@@ -494,6 +494,16 @@ test("mcp: mark_started on a permit of the same harness process under another id
   assert.equal(marked.note, undefined);
 });
 
+test("mcp: an integer has only the bounds of the tool table (#28)", async (t) => {
+  const c = await connectMcp(t, { env: daemonEnv(tempDir("ll-mcp-int-", t)) }, { LOAD_LOCK_NO_SPAWN: "1" });
+  assert.doesNotMatch(JSON.stringify((await c.listTools()).tools), new RegExp(String(Number.MAX_SAFE_INTEGER)));
+  const refused = async (name: string, args: Record<string, unknown>) => /validation/i.test(JSON.stringify(await c.callTool({ name, arguments: args })));
+  const timeout = (timeout_ms: unknown) => refused("wait_for_completion", { request_id: "req_x", timeout_ms });
+  assert.deepEqual([await timeout(0), await timeout(1e18), await timeout(1.5), await timeout("1")], [false, false, true, true]);
+  const pid = (value: number) => refused("attach_pid", { permit_token: "prm_x", pid: value });
+  assert.deepEqual([await pid(1), await pid(0)], [false, true]);
+});
+
 test("mcp: acquire with subscribe_if_busy: false on a busy pool is denied, without advice to rejoin", async (t) => {
   const d = await startDaemon(t);
   const c = await connectMcp(t, d);

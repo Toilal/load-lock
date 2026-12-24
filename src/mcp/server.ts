@@ -113,8 +113,11 @@ function zodType(schema: InputSchema): z.ZodTypeAny {
   switch (schema.type) {
     case "string":
       return schema.minLength === undefined ? z.string() : z.string().min(schema.minLength);
-    case "integer":
-      return schema.minimum === undefined ? z.number().int() : z.number().int().min(schema.minimum);
+    case "integer": {
+      // Not int(): it refuses what lies beyond the safe integers, and advertises these bounds.
+      const integer = z.number().refine(Number.isInteger, "expected an integer").meta({ type: "integer" });
+      return schema.minimum === undefined ? integer : integer.min(schema.minimum);
+    }
     case "boolean":
       return z.boolean();
     case "object":
