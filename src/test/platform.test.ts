@@ -7,10 +7,11 @@
  * Windows machine was available for live verification — see
  * docs/COMPATIBILITY.md (platform matrix).
  */
-import { deadPids, spawnSleep, tempDir } from "./testutil.js";
+import { deadPids, spawnSleep, tempDir, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { rmSync, existsSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import { createServer, type Server } from "node:net";
@@ -24,6 +25,7 @@ import {
   probeTransport,
   removeStaleEndpoint,
   killProcessGroup,
+  processGroupAlive,
 } from "../shared/transport.js";
 import { stateDir, socketPath } from "../core/persist.js";
 import { isProcessAlive, jobAlive, aliveBySignalZero, processStartTime, livenessChecker } from "../core/daemon.js";
@@ -233,6 +235,18 @@ test("jobAlive: scans process groups (Linux /proc, macOS ps)", { skip: NO_PROC_O
   assert.equal(jobAlive(DEAD[0], 1, undefined, PLATFORM), true);
   // Both dead => false.
   assert.equal(jobAlive(DEAD[0], DEAD[1], undefined, PLATFORM), false);
+});
+
+test("jobAlive: a group left with only a zombie has ended (Linux)", { skip: process.platform !== "linux" }, async (t) => {
+  // The shell becomes a sleep, which never reaps the child it leaves in a group of its own.
+  const parent = trackChild(spawn("sh", ["-c", "exec 3<&0; setsid sh -c 'echo $$; read go <&3' & exec sleep 60"], { stdio: ["pipe", "pipe", "ignore"] }), t);
+  const [line] = await once(parent.stdout!, "data");
+  const pgid = Number(String(line));
+  assert.equal(jobAlive(DEAD[0], pgid, undefined, "linux"), true);
+  parent.stdin!.end("go\n");
+  await until("the child is a zombie", () => / Z /.test(readFileSync(`/proc/${pgid}/stat`, "utf8")), 5_000, 20);
+  assert.equal(jobAlive(DEAD[0], pgid, undefined, "linux"), false);
+  assert.equal(processGroupAlive(pgid), false);
 });
 
 // ------------------------------------------------- liveness (macOS, fake ps)

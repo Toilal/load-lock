@@ -52,6 +52,7 @@ const RPC_PARAMS = new Map<string, ParamSpec>([
   ["decline", { required: { offerToken: nonEmptyText } }],
   ["cancel", { required: { requestId: nonEmptyText }, optional: { admin: flag } }],
   ["rejoin", { required: { requestId: nonEmptyText } }],
+  ["permit_info", { required: { permitToken: nonEmptyText } }],
   ["start_job", { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { pgid: positiveInteger } }],
   ["mark_started", { required: { permitToken: nonEmptyText } }],
   ["attach_pid", { required: { permitToken: nonEmptyText, pid: positiveInteger } }],
@@ -59,7 +60,7 @@ const RPC_PARAMS = new Map<string, ParamSpec>([
   ["pending", { required: { agentId: nonEmptyText } }],
   ["status", { optional: { pool: text } }],
   ["configure", { required: { expectedVersion: integer, changes: object, reason: nonEmptyText, author: nonEmptyText } }],
-  ["events", { optional: { agentId: text, sinceEventId: finite, limit: finite } }],
+  ["events", { optional: { agentId: text, sinceEventId: finite, epoch: finite, limit: nonNegative } }],
   ["watch", { optional: { agentId: text } }],
   ["offers_for_cwd", { required: { cwd: text } }],
   [

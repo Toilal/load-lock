@@ -2,32 +2,14 @@
  * The OpenCode plugin's tools, run against a real daemon through the plugin
  * API surface OpenCode gives it.
  */
-import { onCleanup, setEnv, startDaemon, tempDir } from "./testutil.js";
+import { startDaemon } from "./testutil.js";
+import { openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import plugin from "../adapters/opencode/plugin.js";
-
-type Execute = (input: unknown, context: unknown) => Promise<{ content: { text: string }[] }>;
 
 test("opencode: configure maps snake_case changes as MCP does", async (t) => {
   const d = await startDaemon(t);
-  setEnv({ LOAD_LOCK_STATE_DIR: d.dir, LOAD_LOCK_SOCKET: d.sock, LOAD_LOCK_NO_SPAWN: "1", TMPDIR: tempDir("ll-oc-", t) }, t);
-
-  const tools = new Map<string, Execute>();
-  const ctx = {
-    location: { directory: d.dir },
-    tool: {
-      transform: (edit: (editor: unknown) => void) =>
-        edit({ namespace: () => {}, add: (tool: { name: string; execute: Execute }) => tools.set(tool.name, tool.execute) }),
-    },
-    session: { hook: async () => {}, synthetic: async () => {} },
-    skill: { transform: () => {} },
-  };
-  const dispose = await (plugin as any).setup(ctx);
-  onCleanup(t, () => dispose());
-
-  const call = async (name: string, input: unknown = {}) =>
-    JSON.parse((await tools.get(name)!(input, { sessionID: "ses_1" })).content[0].text);
+  const call = await openCodeTools(t, d);
   const configure = async (changes: unknown) => {
     const { config } = await call("get_config");
     return call("configure", { expected_version: config.version, changes, reason: "test" });

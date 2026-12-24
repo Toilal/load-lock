@@ -295,6 +295,24 @@ test("wait_for_turn: a cancellation after a daemon restart still ends the wait a
   assert.equal((await wait).state, "cancelled");
 });
 
+test("wait_for_turn: a restart is noticed when the new daemon's event ids are past the cursor", async (t) => {
+  const { d, cA, cB, requestId } = await heldAndQueued(t);
+  let pulls = 0;
+  const client = intercept(cB, async (method) => {
+    if (method !== "events" || ++pulls !== 2) return;
+    const { latestEventId } = await cA.request("events", {});
+    await d.stop();
+    await d.respawn();
+    await cA.request("cancel", { requestId });
+    for (let i = 0; i < latestEventId; i++) {
+      const { entry } = await cA.request("acquire", ACQ("filler", `op${i}`));
+      await cA.request("cancel", { requestId: entry.requestId });
+    }
+  });
+  const r = await waitForTurn({ client, agentId: "waitB", requestId, timeoutMs: 10_000 });
+  assert.equal(r.state, "cancelled");
+});
+
 for (const target of ["given", "default"]) {
   test(`wait_for_turn: a restart during the first request of a wait is ridden out (${target} request id)`, async (t) => {
     const { d, cB, requestId } = await heldAndQueued(t);

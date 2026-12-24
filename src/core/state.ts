@@ -43,12 +43,15 @@ import {
   EntrySnapshot,
   EntryState,
   EventType,
+  EventsParams,
+  EventsResult,
   GetConfigResult,
   HolderDiag,
   JournalEntry,
   MachineConfig,
   MachineEvent,
   OwnerEntrySnapshot,
+  PermitInfoResult,
   PermitPhase,
   PoolStatus,
   ProtocolError,
@@ -62,6 +65,7 @@ import { checkConfigChanges, readJournalEntry } from "../shared/validate.js";
 import { randomBytes } from "node:crypto";
 
 const MAX_EVENTS = 2000;
+const MAX_PULLED_EVENTS = 500;
 const MAX_HISTORY = 50;
 export const LONG_HOLD_MS = 30 * 60_000; // diagnostics threshold, never a revocation
 const PRUNE_AFTER_MS = 60 * 60_000; // terminal entries kept this long for idempotent retries
@@ -159,11 +163,25 @@ export class Machine {
   }
 
   /** Events with id > since, newest last. */
-  eventsSince(since: number, agentId?: string, limit = 500): MachineEvent[] {
-    const out = this.events.filter(
+  eventsSince(since: number, agentId?: string): MachineEvent[] {
+    return this.events.filter(
       (e) => e.id > since && (!agentId || e.targetAgent === agentId || e.targetAgent === "*"),
     );
-    return out.slice(-limit);
+  }
+
+  /** The answer to `events`. */
+  pullEvents(p: EventsParams): EventsResult {
+    const otherEpoch = p.epoch !== undefined && p.epoch !== this.startedAt;
+    const since = otherEpoch ? 0 : Math.max(0, p.sinceEventId ?? 0);
+    const limit = Math.min(Math.floor(p.limit ?? MAX_PULLED_EVENTS), MAX_PULLED_EVENTS);
+    const matching = this.eventsSince(since, p.agentId);
+    const truncated = matching.length > limit || since < this.events[0].id - 1;
+    return {
+      events: matching.slice(Math.max(0, matching.length - limit)),
+      latestEventId: this.latestEventId(),
+      epoch: this.startedAt,
+      ...(truncated ? { truncated } : {}),
+    };
   }
 
   latestEventId(): number {
@@ -436,6 +454,13 @@ export class Machine {
   }
 
   // -------------------------------------------------------------- start / run
+
+  /** Whether the token is held and startJob() would accept it. Changes nothing. */
+  permitInfo(permitToken: string): PermitInfoResult {
+    const e = this.heldByPermit(permitToken);
+    if (!e) return { held: false, startable: false };
+    return { held: true, startable: e.phase === "claimed", requestId: e.id, phase: e.phase };
+  }
 
   /**
    * Associate a claimed permit with a real process. Atomic with respect to

@@ -112,12 +112,18 @@ Explicit `release` always remains available and is idempotent (a duplicate or
 late release is a no-op, not an error). `admin release` / `recover
 force-release` exists for humans with holder/job diagnostics.
 
-**Association is atomic.** `run_with_permit` spawns the job (its own process
-group) and only then associates pid+pgid with the permit in a single daemon
+**Association is atomic.** `run_with_permit` and `load-lock run` share one
+helper (`src/shared/run-job.ts`). It asks the daemon whether the permit can
+start a job (`permit_info`), and starts nothing when it cannot. It then spawns
+the job (its own process group) and associates pid+pgid with the permit in a single daemon
 operation; a reclamation racing the start loses cleanly (stale token /
 wrong-state error), and a failed start kills the process group immediately.
-Background execution is handled honestly: the helper returns after *the whole
-process group* finishes, never merely when a shell returns a task id.
+Background execution is handled honestly: the result comes when the command
+exits, and the permit goes with *the whole process group*. When processes the
+command left in the background outlive it, the helper does not release: the
+result says so, and the daemon's sweep releases the permit once the group is
+gone. Windows has no process groups: the permit is released when the command
+exits.
 
 **Identity.** Per-agent identity is derived from the harness session
 (issues #49/#50): an explicit `agent_id` / `--agent` / `LOAD_LOCK_AGENT`
@@ -233,7 +239,8 @@ different versions talk to one daemon and one state dir:
   safely (#51, "Persisted format compatibility" above);
 - newer client features degrade against an older daemon instead of
   failing: hooks without `hook_once` act as before, `wait_for_completion`
-  falls back to an events-based poll.
+  falls back to an events-based poll, and without `permit_info` a job is
+  spawned first and killed if `start_job` refuses the permit.
 
 The **install ladder** built on top of this (skill → MCP server → harness
 plugin, plus `npm i -g` + `load-lock install`) is described in
@@ -264,7 +271,7 @@ mechanisms, and labels exactly which apply per harness:
    bounded by `timeout_ms` (capped by the `maxTurnWaitMs` config), and —
    being purely client-side — holds no permit, consumes no capacity, and
    can never orphan a daemon-side waiter when the harness cancels the
-   tool mid-sleep. A daemon restart resets the event cursor and the
+   tool mid-sleep. A daemon restart is noticed by its epoch and the
    wait carries on with the same request id. No model-authored busy-polling required.
    The execution phase has its mirror, `wait_for_completion`
    (`src/shared/wait-completion.ts`), surfaced as the same CLI `wait`
@@ -277,7 +284,9 @@ mechanisms, and labels exactly which apply per harness:
    gone — mirroring `wait_for_turn`'s bounded-sleep shape (checkpoint
    results on every path: finished / still_running / timeout /
    job_unknown / stopped_by_request). Ordering guarantee: the permit is
-   released (capacity freed) *before* waiters are woken. Restarts are
+   released (capacity freed) *before* waiters are woken, except a permit
+   that background processes of an adapter-parented job still hold
+   (`permit_released: false`). Restarts are
    transparent for tracked permits (journal restore), and against older
    daemons the client degrades to a light events-based poll with the
    same structured results.
@@ -293,9 +302,19 @@ mechanisms, and labels exactly which apply per harness:
    - Codex CLI (live-verified in Docker): `Stop` hook with `decision: "block"`
      continuation. Note: Codex async background hooks do **not** start a new
      turn — documented as a limitation.
-4. **Durable event identities.** All events have monotonic IDs; agents can
-   pull owner-filtered events since a cursor and deduplicate after reconnect
-   or daemon restart. A notification NEVER grants permission — only
+4. **Event identities, per daemon.** Event ids increase from 1 in each
+   daemon and are not kept across restarts, nor are the events themselves.
+   What identifies the daemon is its `epoch` (its start time), given by
+   `hello`, `events` and the `watch_started` push: an event is identified by
+   its epoch and its id together. A consumer keeps both as its cursor and
+   passes them to `events`, which returns what came after the cursor, or
+   every event of the new daemon when the epoch is another one. `truncated: true`
+   says that events between the cursor and the first one returned were left
+   out: an answer holds the newest 500 at most, and the daemon keeps the last
+   2000. With an `agentId` filter, those left out may all be other agents'.
+   The waits and the dashboard feed share this logic
+   (`src/shared/event-cursor.ts`); a daemon that gives no epoch is taken for
+   another one when its newest id is below the cursor. A notification NEVER grants permission — only
    `claim(offer_token)` does; expired offers are rejected and stale
    notifications authorize nothing.
 
@@ -422,7 +441,7 @@ names through the same code paths. Adding a second budget (e.g. `network`)
 is configuration, not code.
 
 The read-only status surface also extends without protocol changes: the
-`status` + `events` (durable ids) + `watch` + `inspect` methods are enough
+`status` + `events` (cursor and epoch) + `watch` + `inspect` methods are enough
 to build live viewers. `load-lock dashboard` (alias `top`) and the OpenCode TUI panel
 (`src/dashboard/`) are exactly that — pure view-model shaping over the
 library client (`./shared/client`), never CLI-output scraping, and never

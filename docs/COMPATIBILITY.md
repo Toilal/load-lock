@@ -30,6 +30,18 @@ Status labels mean exactly this:
 | Resource inspection incl. cgroup v2/v1 CPU+memory limits and pressure | Implemented + tested |
 | CLI: acquire/claim/release/run/wait/status/configure/doctor/recover/install | Implemented + tested + demoed |
 
+### `run_with_permit` is a shell
+
+`run_with_permit` runs any command line the agent passes, through a shell, as
+your user and with the adapter's environment. Approving or allow-listing that
+tool in a harness is therefore the same as approving its shell tool, and the
+harness's allow and deny rules on shell commands do not apply to it. To keep
+those rules, leave the tool on "ask", or deny it and have the agent run the
+command with its own shell tool between `mark_started` and `release`. The
+Hermes plugin differs: it passes the command through Hermes's dangerous-command
+check, refuses under a non-local terminal backend and runs the command with an
+allow-listed environment.
+
 ## Per-harness integration
 
 | Harness | MCP tools | Policy injection | Compaction restore | Idle wakeup | Async push into context | Cleanup fidelity | Overall |

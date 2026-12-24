@@ -27,7 +27,7 @@ import { DaemonLock } from "./daemon-lock.js";
 import { openLog } from "./log.js";
 import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
 import { inspectMachine } from "./sysinfo.js";
-import { AcquireParams, MAX_LINE_BYTES, MachineEvent, OwnerEntrySnapshot, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
+import { AcquireParams, EventsParams, MAX_LINE_BYTES, MachineEvent, OwnerEntrySnapshot, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
 import { checkRpcParams, isJsonObject } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
@@ -637,6 +637,7 @@ export class Daemon {
             protocolVersion: 1,
             pid: process.pid,
             startedAt: m.startedAt,
+            epoch: m.startedAt,
             configVersion: m.config.version,
             daemonVersion: DAEMON_VERSION,
             ...(trusted ? {} : { sandbox: true }),
@@ -685,6 +686,9 @@ export class Daemon {
         const snap = m.rejoin({ requestId: String(p.requestId) });
         return [{ state: snap.state, entry: snap }, snap.agentId];
       }
+
+      case "permit_info":
+        return [m.permitInfo(String(p.permitToken)), undefined];
 
       case "start_job": {
         // Atomic execution association. pidStartTime read daemon-side
@@ -745,26 +749,26 @@ export class Daemon {
         return [inspectMachine(m.config), undefined];
 
       case "events": {
-        const since = Number(p.sinceEventId ?? 0);
-        const agentId = p.agentId ? String(p.agentId) : undefined;
-        const evs = m.eventsSince(since, agentId);
+        const params = p as EventsParams;
+        const { agentId } = params;
+        const res = m.pullEvents(params);
         if (agentId) {
-          // Owner-filtered pulls carry claim tokens (durable identities +
-          // tokens survive reconnects); unfiltered pulls never do.
-          for (const ev of evs) {
+          // Owner-filtered pulls carry claim tokens, which survive
+          // reconnects; unfiltered pulls never do.
+          for (const ev of res.events) {
             if (ev.type === "offered" && ev.entry && ev.targetAgent === agentId) {
               const t = m.offerTokenOf(ev.entry.requestId);
               if (t) (ev as MachineEvent & { offerToken?: string }).offerToken = t;
             }
           }
         }
-        return [{ events: evs, latestEventId: m.latestEventId() }, undefined];
+        return [res, undefined];
       }
 
       case "watch": {
         const agentId = p.agentId ? String(p.agentId) : "*";
         this.watchers.add({ socket: sock, agentId });
-        this.send(sock, { event: true, type: "watch_started", targetAgent: agentId, latestEventId: m.latestEventId() });
+        this.send(sock, { event: true, type: "watch_started", targetAgent: agentId, latestEventId: m.latestEventId(), epoch: m.startedAt });
         return [{ ok: true }, undefined];
       }
 
@@ -1262,7 +1266,10 @@ export function jobAlive(pid?: number, pgid?: number, pidStartTime?: string, pla
   return livenessChecker({ platform, ps })(pid, pgid, pidStartTime);
 }
 
-/** Scan /proc for any live process whose pgrp matches pgid. null = /proc unavailable. */
+/**
+ * Scan /proc for any live process whose pgrp matches pgid. null = /proc unavailable.
+ * A zombie is not live: a container's init may never reap the orphans it inherits.
+ */
 function scanProcessGroup(pgid: number): boolean | null {
   let names: string[];
   try {
@@ -1276,8 +1283,9 @@ function scanProcessGroup(pgid: number): boolean | null {
       const stat = readFileSync(`/proc/${name}/stat`, "utf8");
       const close = stat.lastIndexOf(")");
       const fields = stat.slice(close + 2).split(" ");
-      const pgrp = Number(fields[2]); // field 5 overall, minus pid + comm
-      if (pgrp === pgid) return true;
+      const state = fields[0]; // field 3 overall, minus pid + comm
+      const pgrp = Number(fields[2]); // field 5 overall
+      if (pgrp === pgid && state !== "Z" && state !== "X") return true;
     } catch {
       /* process vanished mid-scan */
     }

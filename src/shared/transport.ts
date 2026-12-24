@@ -16,7 +16,7 @@
  * job termination uses `taskkill /PID <pid> /T` to kill the tree.
  */
 import { connect } from "node:net";
-import { unlinkSync } from "node:fs";
+import { readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { win32 as winPath, posix as posixPath } from "node:path";
 import { spawn } from "node:child_process";
@@ -193,4 +193,34 @@ export function killProcessGroup(
   } catch {
     /* group already gone */
   }
+}
+
+/**
+ * Whether a process of the group still runs. POSIX only: false on Windows,
+ * which has no groups. On Linux a zombie does not count, since a container
+ * whose init reaps nothing keeps them forever.
+ */
+export function processGroupAlive(pgid: number, platform: NodeJS.Platform = process.platform): boolean {
+  if (isWindows(platform)) return false;
+  try {
+    process.kill(-pgid, 0);
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+  if (platform !== "linux") return true;
+  let pids: string[];
+  try {
+    pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
+  } catch {
+    return true;
+  }
+  return pids.some((pid) => {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const [state, , pgrp] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      return Number(pgrp) === pgid && state !== "Z" && state !== "X";
+    } catch {
+      return false;
+    }
+  });
 }

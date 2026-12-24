@@ -143,12 +143,22 @@ normally touches:
 | `cancel {requestId}` / `rejoin {requestId}` / `decline {offerToken}` | queue hygiene |
 | `pending {agentId}` | the caller's offers/queue/holds (attach to every tool result) |
 | `status {pool?}` / `inspect` / `get_config` / `configure {expectedVersion, changes, reason, author}` | state + versioned CAS config |
+| `permit_info {permitToken}` | read-only `{held, startable, requestId?, phase?}`: whether `start_job` would accept the permit |
 | `start_job {permitToken, pid, pgid?}` | atomic permit↔process association (tracked) |
 | `mark_started {permitToken}` | untracked lease fallback |
 | `heartbeat {agentId}` | keep untracked leases alive |
-| `watch {agentId\|*}` / `events {sinceEventId, agentId?}` | push/pull event streams (durable ids) |
+| `watch {agentId\|*}` / `events {sinceEventId, epoch?, agentId?, limit?}` | push/pull event streams (see below) |
 | `offers_for_cwd {cwd}` | for hook scripts without session identity |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
+
+Event ids increase from 1 in each daemon. `hello`, `events` and the
+`watch_started` push return the daemon's `epoch`: keep it with the last event
+id, and send both to resume. When the epoch is not the running daemon's,
+`events` starts from its first event; without `epoch`, a restart goes
+unnoticed. `limit` keeps the newest events (500 at most, the default), and
+`truncated: true` says that some after the cursor were left out. Daemons that
+return no `epoch` ignore the one they are sent: take a `latestEventId` below
+your cursor for a restart, and pull again from 0.
 
 The daemon checks the params of every request and answers `invalid` with the
 field's name on a missing or mistyped one: numbers sent as strings are
@@ -159,13 +169,27 @@ closed.
 
 ## Lifecycle contract (the part that must not be improvised)
 
+- TypeScript adapters start jobs with `startJobUnderPermit`
+  (`src/shared/run-job.ts`), others through `load-lock run`; both implement
+  the rules below.
+- Check the permit with `permit_info` *before* spawning, so that nothing runs
+  under a token the daemon refuses. `start_job` still decides. An older daemon
+  answers `unknown method`: go on without the check.
+- A command that cannot start (missing working directory or binary) is an
+  error naming the cause, and its permit is released.
 - Associate a permit with real execution **atomically**: spawn the job in
   its own process group, then `start_job` with pid+pgid; if association
   fails, kill the group immediately. Register exit listeners *before*
   awaiting the association RPC (a fast-exiting job can otherwise lose its
   release event — this was a real bug here).
 - Never release because the shell returned a background-task id; release
-  (or auto-release) on actual process-group completion.
+  (or auto-release) on actual process-group completion. When processes of the
+  group outlive the command, do not send `release`: the daemon's sweep does it.
+- Report a job killed by a signal with exit code 128 + the signal's number,
+  and name the signal.
+- Tell the refusals apart: after `stale_token`, acquire again; after
+  `wrong_state` the permit already covers other work, and acquiring again
+  returns that same permit.
 - Do not auto-release on agent disconnect; that's the whole point of the
   daemon holding ownership.
 - Untracked (`mark_started`) permits are only as good as your heartbeats;

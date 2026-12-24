@@ -228,6 +228,8 @@ export interface HelloResult {
   protocolVersion: number;
   pid: number;
   startedAt: number;
+  /** See EventsResult.epoch. */
+  epoch?: number;
   configVersion: number;
   daemonVersion?: string;
   /** Set when the request came through the sandbox socket. */
@@ -312,7 +314,7 @@ export interface InspectResult {
 }
 
 // ---------------------------------------------------------------------------
-// Events (durable identities, pull- or push-delivered)
+// Events (pull- or push-delivered; their ids increase from 1 in each daemon)
 
 export type EventType =
   | "daemon_started"
@@ -418,6 +420,19 @@ export interface StartJobParams {
   pgid?: number; // process group of the job (covers subprocesses/background jobs)
 }
 
+/** Read-only: may a command be started under this permit? Daemons without it answer `unknown method`. */
+export interface PermitInfoParams {
+  permitToken: string;
+}
+export interface PermitInfoResult {
+  /** False for a token that is unknown or already released. */
+  held: boolean;
+  /** True while `start_job` would accept the permit. */
+  startable: boolean;
+  requestId?: string;
+  phase?: PermitPhase;
+}
+
 /** Mark started without process association: untracked lease applies. */
 export interface MarkStartedParams {
   permitToken: string;
@@ -460,11 +475,18 @@ export interface ConfigureResult {
 export interface EventsParams {
   agentId?: string; // filter targeted events; omitted = all
   sinceEventId?: number;
+  /** Epoch `sinceEventId` was read in: a daemon with another one answers from its first event. */
+  epoch?: number;
+  /** Most events returned, the newest ones; 500 at most, the default. */
   limit?: number;
 }
 export interface EventsResult {
   events: MachineEvent[];
   latestEventId: number;
+  /** The daemon's start time, which event ids are relative to. Older daemons give none. */
+  epoch?: number;
+  /** Events between the cursor and the first one returned were left out; with `agentId`, maybe other agents' only. */
+  truncated?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -543,8 +565,10 @@ export interface WaitForCompletionResult {
   jobId?: string;
   /** The request/permit id whose job was waited on. */
   requestId?: string;
-  /** Adapter-parented jobs only: the child's exit code. */
+  /** Adapter-parented jobs only: the child's exit code, 128 + the signal's number when a signal killed it. */
   exitCode?: number | null;
+  /** Adapter-parented jobs only: the signal that killed the child, if one did. */
+  signal?: string;
   /** Adapter-parented jobs only: last lines of combined output. */
   outputTail?: string;
   /** Wall time from execution start to job end (ms). */
