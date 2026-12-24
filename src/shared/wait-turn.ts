@@ -181,7 +181,6 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   };
 
   let lastSeen: OwnerEntrySnapshot | undefined;
-  let queueLength: number | undefined;
 
   /** What the daemon's own state says of the request; undefined while it is still waiting its turn. */
   const resolvedByState = async (): Promise<WaitForTurnResult | undefined> => {
@@ -197,7 +196,6 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
         });
       }
       lastSeen = entry;
-      queueLength = pending.queue.length;
       if (entry.state === "held") {
         return outcome("granted", "You already hold the permit — start the heavy work now (mark_started / attach_pid, release when done).", {
           autoClaimed: false,
@@ -252,15 +250,17 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     return outcome("still_queued", "The daemon is unreachable; a queued request survives its restart. call wait_for_turn again to keep sleeping.", {
       entry: lastSeen,
       queuePosition: lastSeen.position,
-      queueLength,
       detail: "daemon unreachable at the end of the wait; position as last seen",
     });
   }
 
   let holders: EntrySnapshot[] | undefined;
+  let queueLength: number | undefined;
   try {
     const st = (await client.request("status", { pool: lastSeen.pool })) as StatusResult;
-    holders = st.pools.find((p) => p.pool === lastSeen!.pool)?.holders;
+    const pool = st.pools.find((p) => p.pool === lastSeen!.pool);
+    holders = pool?.holders;
+    queueLength = pool?.queue.length;
   } catch {
     /* best-effort enrichment */
   }

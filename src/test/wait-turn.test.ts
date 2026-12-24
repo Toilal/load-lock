@@ -245,6 +245,16 @@ async function heldAndQueued(
   return { d, cA, cB, permitToken: a.entry.permitToken, requestId: b.entry.requestId };
 }
 
+/** `client`, with `before(method)` awaited ahead of each request. */
+function intercept(client: LLClient, before: (method: string) => Promise<void> | void): LLClient {
+  const wrapped = Object.create(client) as LLClient;
+  wrapped.request = async (method, params, timeoutMs) => {
+    await before(method);
+    return client.request(method, params, timeoutMs);
+  };
+  return wrapped;
+}
+
 /** Free the permit and return the token of the offer waitB gets. */
 async function offerToB(cA: LLClient, permitToken: string): Promise<string> {
   await cA.request("release", { permitToken });
@@ -307,7 +317,7 @@ test("wait_for_turn: a daemon unreachable at the deadline leaves the request sti
   const r = await wait;
   assert.equal(r.state, "still_queued");
   assert.equal(r.queuePosition, 1);
-  assert.match(r.nextAction, /unreachable/);
+  assert.match(r.nextAction, /call wait_for_turn again/);
 });
 
 test("wait_for_turn: an offer landing during the last sleep before the deadline is claimed", async (t) => {
@@ -347,6 +357,21 @@ test("wait_for_turn: a permit claimed elsewhere then reclaimed mid-wait is repor
   const r = await wait;
   assert.equal(r.state, "reclaimed");
   assert.match(r.nextAction, /acquire again/);
+});
+
+test("wait_for_turn: the queue length is the one of the pool, other agents included", async (t) => {
+  const { d, requestId } = await heldAndQueued(t);
+  const cC = d.client();
+  t.after(() => cC.close());
+  const c = await cC.request("acquire", ACQ("waitC", "opC"));
+  assert.equal(c.entry.position, 2);
+
+  const r = await waitForTurn({ client: cC, agentId: "waitC", timeoutMs: 0 });
+  assert.equal(r.state, "still_queued");
+  assert.notEqual(r.requestId, requestId);
+  assert.equal(r.queuePosition, 2);
+  assert.equal(r.queueLength, 2);
+  assert.match(r.nextAction, /position 2 of 2/);
 });
 
 test("wait_for_turn: caller abort leaves no orphan — the request stays healthy and FIFO", async (t) => {
