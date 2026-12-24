@@ -9,8 +9,10 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
 import { join } from "node:path";
 import { Daemon } from "../core/daemon.js";
+import { restrictStateDir } from "../shared/permissions.js";
 
 const skip = process.platform === "win32" && "POSIX permissions";
 
@@ -87,6 +89,25 @@ test("a state dir the user chose keeps its mode, its files and sockets are still
   assert.equal(modeOf(dir), "0775");
   assert.equal(modeOf(join(dir, "sandbox")), "0700");
   for (const name of [...STATE_FILES, "daemon.sock"]) assert.equal(modeOf(join(dir, name)), "0600", name);
+});
+
+test("a user without a home still gets a daemon on the state dir they name", { skip }, (t) => {
+  const dir = tempDir("ll-perm-", t);
+  writeFileSync(join(dir, "journal.json"), "[]");
+  chmodSync(join(dir, "journal.json"), 0o644);
+  setEnv({ HOME: "", USERPROFILE: "" }, t);
+  const { homedir, userInfo } = os;
+  onCleanup(t, () => {
+    Object.assign(os, { homedir, userInfo });
+    syncBuiltinESMExports();
+  });
+  const none = () => {
+    throw Object.assign(new Error("no home"), { code: "ENOENT" });
+  };
+  Object.assign(os, { homedir: none, userInfo: none });
+  syncBuiltinESMExports();
+  assert.deepEqual(restrictStateDir(dir), []);
+  assert.equal(modeOf(join(dir, "journal.json")), "0600");
 });
 
 test("LOAD_LOCK_SOCKET_MODE=0660 lets the group reach the sandbox socket, not the main one nor the files", { skip }, async (t) => {

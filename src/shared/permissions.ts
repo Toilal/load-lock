@@ -55,14 +55,22 @@ export function createStateDir(dir: string): void {
 export function restrictStateDir(dir: string): string[] {
   if (isWindows()) return [];
   const problems: (string | undefined)[] = [];
-  const defaultDir = resolveStateDir(process.platform, { ...process.env, LOAD_LOCK_STATE_DIR: undefined });
-  if (resolve(dir) === resolve(defaultDir)) problems.push(setMode(dir, socketDirMode()));
+  if (isDefaultStateDir(dir)) problems.push(setMode(dir, socketDirMode()));
   try {
     for (const name of readdirSync(dir)) if (STATE_FILE.test(name)) problems.push(restrictFile(join(dir, name)));
   } catch (err) {
     problems.push(`cannot check the permissions of the files of ${dir} (${(err as NodeJS.ErrnoException).code})`);
   }
   return problems.filter((problem) => problem !== undefined);
+}
+
+function isDefaultStateDir(dir: string): boolean {
+  try {
+    return resolve(dir) === resolve(resolveStateDir(process.platform, { ...process.env, LOAD_LOCK_STATE_DIR: undefined }));
+  } catch {
+    // A user without a home has no default location.
+    return false;
+  }
 }
 
 function restrictFile(path: string): string | undefined {
