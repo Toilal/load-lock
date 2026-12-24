@@ -292,6 +292,9 @@ test("daemon.log: start and stop, one line each, rotated once at its size limit"
 
 test("a daemon that finds the socket taken leaves the state files alone", async (t) => {
   const d = await startDaemon(t);
+  const c = await connected(d);
+  await status(c); // an answer means that the daemon has read its state
+  c.close();
   const config = join(d.dir, "config.json");
   writeFileSync(config, "{");
   const { code } = await runNode([daemonMainPath, "--state-dir", d.dir, "--socket", d.sock], { env: d.env });
