@@ -143,6 +143,7 @@ def stop_once_exited(args):
     tools._permit_holder = lambda token: stopped.wait(20) and ask(token)
     job = tools.JOBS.get(tools.h_run_with_permit(args)["job_id"])
     while job.exited_at is None: time.sleep(0.01)
+    assert not job.done.is_set()
     stop = tools.h_job_stop({"job_id": job.id})
     stopped.set()
     end = tools.h_wait_for_completion({"job_id": job.id, "timeout_ms": 20000})
@@ -190,7 +191,7 @@ test("hermes plugin: job results say what became of the command and its permit",
   const stopped = await call("h_wait_for_completion", { job_id: long.job_id, timeout_ms: 20_000 });
   assert.deepEqual([stopped.state, stopped.cause, stopped.permit_released], ["stopped_by_request", "stopped", true]);
 
-  const late = await call("stop_once_exited", { permit_token: await acquire("late"), command: "true" });
+  const late = await call("stop_once_exited", { permit_token: await acquire("late"), command: "sleep 1" });
   assert.equal(late.stop.stopping, false, "nothing was left to stop");
   assert.deepEqual([late.end.state, late.end.cause, late.end.permit_released], ["finished", "job_ended", true]);
 
