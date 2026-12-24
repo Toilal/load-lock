@@ -714,7 +714,7 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
         const left = await step(giveBack());
         fail(
           left === "nothing left"
-            ? `run: pool "${request.pool}" is busy; the command was not started and its request was cancelled. Run it again with a longer --wait-ms, or with --op-key <key> to keep a place in the queue`
+            ? `run: pool "${request.pool}" is busy; the command was not started and its request was cancelled. Give it an --op-key <key> to keep its place in the queue and be told how to wait for its turn`
             : `${notGranted(entry)}\n  or cancel it: load-lock cancel --id ${entry.requestId}`,
           68,
         );

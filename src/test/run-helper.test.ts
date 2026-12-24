@@ -236,7 +236,7 @@ test("run: a queued request stays only when --op-key names it, its id and the ne
   await fill(c);
   const anonymous = await runCli(d, ["run", "--wait-ms", "0", "--", "true"]);
   assert.equal(anonymous.code, 68, anonymous.stderr);
-  assert.match(anonymous.stderr, /request was cancelled/);
+  assert.match(anonymous.stderr, /request was cancelled\. Give it an --op-key/);
   assert.deepEqual((await poolOf(c)).queue, []);
 
   const named = await runCli(d, ["run", "--op-key", "K", "--wait-ms", "0", "--", "true"]);
