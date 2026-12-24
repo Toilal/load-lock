@@ -1,0 +1,7 @@
+version: 2
+updates:
+  # npm is left out: the published tree is frozen and updated by hand (docs/OPERATIONS.md, "Releasing").
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

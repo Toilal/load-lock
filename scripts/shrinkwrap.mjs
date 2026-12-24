@@ -12,8 +12,8 @@
  *                                                # identical to one derived from the
  *                                                # current package-lock.json
  *
- * The derived file drops every `dev` / `devOptional` entry, so whatever an
- * installer does with a dependency's shrinkwrap, it cannot pull our
+ * The derived file keeps only what our production dependencies reach, so
+ * whatever an installer does with a dependency's shrinkwrap, it cannot pull our
  * devDependencies (typescript, solid-js, @opentui/*) into a user's tree.
  *
  * Plain JS on purpose: runs without a build or `npm ci`.
@@ -30,6 +30,30 @@ const DEP_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "
 
 function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8"));
+}
+
+/** The entry of `packages` that `name` resolves to from the package at `from`, as Node looks it up. */
+function resolveEntry(packages, from, name) {
+  for (let dir = from; ; dir = dir.slice(0, Math.max(0, dir.lastIndexOf("/node_modules/")))) {
+    const path = `${dir && `${dir}/`}node_modules/${name}`;
+    if (packages[path]) return path;
+    if (!dir) return undefined;
+  }
+}
+
+/** Paths of the lock entries that the production dependencies of the root reach, root included. */
+function productionPaths(packages) {
+  const paths = new Set([""]);
+  for (const from of paths) {
+    const { dependencies, optionalDependencies = {}, peerDependencies = {}, peerDependenciesMeta = {} } = packages[from];
+    const peers = Object.keys(peerDependencies).filter((name) => !peerDependenciesMeta[name]?.optional);
+    for (const name of new Set([...Object.keys(dependencies ?? {}), ...Object.keys(optionalDependencies), ...peers])) {
+      const path = resolveEntry(packages, from, name);
+      if (path) paths.add(path);
+      else if (!(name in optionalDependencies)) throw new Error(`${from || "the root package"} needs ${name}, which is not locked`);
+    }
+  }
+  return paths;
 }
 
 /** Derive the shrinkwrap text from package.json + package-lock.json; throws if the lock is stale. */
@@ -54,11 +78,8 @@ export function deriveShrinkwrap(root = ROOT) {
   if (problems.length) {
     throw new Error(`package-lock.json is stale (run \`npm install\`):\n  ${problems.join("\n  ")}`);
   }
-  const packages = {};
-  for (const [path, entry] of Object.entries(lock.packages)) {
-    if (path !== "" && (entry.dev || entry.devOptional)) continue;
-    packages[path] = entry;
-  }
+  const kept = productionPaths(lock.packages);
+  const packages = Object.fromEntries(Object.entries(lock.packages).filter(([path]) => kept.has(path)));
   return JSON.stringify({ ...lock, packages }, null, 2) + "\n";
 }
 
@@ -78,16 +99,19 @@ function check(tarball) {
   if (shipped === null) {
     throw new Error(`${tarball} does not contain ${SHRINKWRAP} (is it in package.json "files"? packed with npm >= 12?)`);
   }
+  const sw = JSON.parse(shipped);
+  const production = productionPaths(sw.packages);
+  const others = Object.keys(sw.packages).filter((path) => !production.has(path));
+  if (others.length) {
+    throw new Error(`${SHRINKWRAP} lists packages that no production dependency reaches: ${others.join(", ")}`);
+  }
   if (shipped !== deriveShrinkwrap()) {
     throw new Error(`${SHRINKWRAP} in ${tarball} is stale: it differs from one derived from package-lock.json`);
   }
   const shippedPkg = JSON.parse(read("package.json"));
-  const sw = JSON.parse(shipped);
   if (sw.version !== shippedPkg.version) {
     throw new Error(`${SHRINKWRAP} is for version ${sw.version}, tarball package.json is ${shippedPkg.version}`);
   }
-  const dev = Object.entries(sw.packages).filter(([p, e]) => p && (e.dev || e.devOptional));
-  if (dev.length) throw new Error(`${SHRINKWRAP} lists dev-only packages: ${dev.map(([p]) => p).join(", ")}`);
   console.log(`shrinkwrap ok: ${Object.keys(sw.packages).length - 1} locked packages in ${tarball}`);
 }
 
