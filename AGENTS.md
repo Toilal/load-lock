@@ -89,3 +89,7 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
 - Publishing (`publish.yml`) is triggered by a GitHub Release, uses npm
   Trusted Publishing (OIDC, no tokens), requires Node 24. Read its comments
   before touching the release flow.
+
+## Decisions
+
+Decisions taken on this repository's issues are in `.pacenotes/decisions/`, one file each: read those about what you change, and ask before going against one. <!-- pacenotes:decisions -->
