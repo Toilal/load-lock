@@ -5,7 +5,7 @@
 import { type DaemonHandle, daemonEnv, daemonMainPath, daemonsIn, deadPids, delay, isRunning, probe, runNode, spawnSleep, startDaemon, tempDir, terminate, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -306,6 +306,13 @@ test("daemon.lock: a holder that lost it neither writes over nor removes the oth
   assert.equal(lock.isHeld(), false);
   lock.release();
   assert.equal(lockOf(dir).id, "o");
+});
+
+test("isProcessAlive: a process whose main thread exited lives as long as its other threads", { skip: !LINUX || spawnSync("python3", ["-V"]).status !== 0 }, async (t) => {
+  const script = "import ctypes, threading, time; threading.Thread(target=time.sleep, args=(30,)).start(); ctypes.CDLL(None).pthread_exit(None)";
+  const { pid } = trackChild(spawn("python3", ["-c", script], { stdio: "ignore" }), t);
+  await until("its main thread exited", () => / Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8")), 5_000, 20);
+  assert.equal(isProcessAlive(pid!), true);
 });
 
 test("isProcessAlive: a process that exited and was never reaped is not alive", { skip: !LINUX }, async (t) => {

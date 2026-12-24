@@ -1204,7 +1204,8 @@ export function livenessChecker(opts: LivenessOptions = {}): JobLiveness {
       const close = stat.lastIndexOf(")");
       const fields = stat.slice(close + 2).split(" ");
       // Exited but never reaped, which a container's init may leave for good.
-      if (fields[0] === "Z" || fields[0] === "X") return false;
+      // With threads left (field 20), only the main one has exited.
+      if ((fields[0] === "Z" || fields[0] === "X") && Number(fields[17]) <= 1) return false;
       if (expectedStartTime !== undefined) {
         const starttime = fields[19]; // field 22 overall (1-based), minus pid + comm
         if (starttime !== expectedStartTime) return false; // pid was reused
