@@ -124,8 +124,8 @@ function unquote(word: string): string {
 /**
  * Classify a hook command. The installer writes
  * `<node> <root>/dist/cli/main.js hook <harness> <sub>`, its paths quoted,
- * `<root>` not being another package;
- * anything else running `load-lock hook <harness> ...` is `other`.
+ * `<root>` not being another package; anything else running
+ * `load-lock hook <harness> ...`, that command edited included, is `other`.
  */
 export function hookCommand(cmd: string, harness: string): (EntryOwner & { sub: string }) | null {
   const m = INSTALLER_HOOK.exec(cmd);
@@ -134,8 +134,12 @@ export function hookCommand(cmd: string, harness: string): (EntryOwner & { sub: 
     const copy = copyOfEntry(cli, "cli");
     if (copy && !isOtherPackage(copy)) return { owner: "installer", sub: m[3], copy, stale: !fs.existsSync(cli) };
   }
-  const loose = new RegExp(`load-lock\\S*\\s+hook\\s+${harness}\\s+(\\S+)`).exec(cmd);
-  return loose && { owner: "other", sub: loose[1] };
+  const loose = new RegExp(`(${QUOTED}|\\S+)\\s+hook\\s+${harness}\\s+(\\S+)`).exec(cmd);
+  if (!loose) return null;
+  const program = /^["']/.test(loose[1]) ? unquote(loose[1]) : loose[1];
+  const copy = copyOfEntry(program, "cli");
+  if (copy ? isOtherPackage(copy) : !program.includes("load-lock")) return null;
+  return { owner: "other", sub: loose[2], ...(copy ? { copy, stale: !fs.existsSync(program) } : {}) };
 }
 
 /** Collect every `command` string in a hooks structure (nested or flat). */

@@ -295,3 +295,15 @@ test("an entry of the same layout that runs another package is not load-lock's",
     assert.ok(read(settings).includes(JSON.stringify(command)), "install keeps the hook");
   }
 });
+
+test("a hook of ours the user edited is theirs: kept, and reported by setup and uninstall", async (t) => {
+  const { ok, write, read } = sandbox(t);
+  const rel = HOOK_FILES["claude-code"];
+  await ok(["install", "--harness", "claude-code"]);
+  const edited = "hook claude-code stop 2>/dev/null";
+  write(rel, read(rel).replace("hook claude-code stop", edited));
+  const { plan } = JSON.parse(await ok(["setup", "--json"]));
+  assert.ok(plan.steps.some((s: any) => s.action === "manual" && s.detail.includes("Stop:stop")), JSON.stringify(plan));
+  assert.match(await ok(["uninstall", "--harness", "claude-code"]), /kept Stop:stop in .*settings\.json: not written by load-lock install/);
+  assert.ok(read(rel).includes(edited));
+});

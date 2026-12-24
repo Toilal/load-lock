@@ -1909,7 +1909,10 @@ test("hook commands: each path is one shell word, and the commands of any versio
     [`/opt/my node/node ${JSON.stringify(cli)} hook codex stop`, "installer"],
     [`${windows.node} ${JSON.stringify(windows.cli)} hook codex stop`, "installer"],
     ["load-lock hook codex stop", "other"],
-    [`cd /x && /usr/bin/node ${JSON.stringify(cli)} hook codex stop`, undefined],
+    [`cd /x && /usr/bin/node ${JSON.stringify(cli)} hook codex stop`, "other"],
+    [`/usr/bin/node ${JSON.stringify(cli)} hook codex stop 2>/dev/null`, "other"],
+    ["npx -y @aron98/load-lock hook codex stop", "other"],
+    ["/opt/tool/main.js hook codex stop", undefined],
     [`/usr/bin/node ${JSON.stringify(cli)} hook claude-code stop`, undefined],
   ] as const) {
     assert.equal(hookCommand(cmd, "codex")?.owner, owner, cmd);
