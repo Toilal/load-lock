@@ -24,6 +24,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { answeringSocket, noSpawnReason, withClient } from "../shared/client.js";
 import { isWindows, probeTransport } from "../shared/transport.js";
 import { compareVersions, packageVersion, skewHint } from "../shared/version.js";
+import type { HelloResult } from "../shared/protocol.js";
 import { rawHello } from "../shared/raw-hello.js";
 import { lockHolder } from "../core/daemon-lock.js";
 import { isProcessAlive } from "../core/daemon.js";
@@ -66,7 +67,7 @@ export async function awaitDaemonUpgraded(
   sockPath: string,
   timeoutMs: number,
   installed: string,
-): Promise<{ pid?: number; daemonVersion?: string } | null> {
+): Promise<Partial<HelloResult> | null> {
   const deadline = Date.now() + Math.max(0, timeoutMs);
   for (;;) {
     const h = await rawHello(sockPath, 1500);

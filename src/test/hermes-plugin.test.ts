@@ -126,7 +126,7 @@ test("hermes plugin: run_with_permit recognizes what `load-lock run` says", () =
 
 /** Runs h_* calls, one [name, args] per line on stdin, one JSON answer per line on stdout. */
 const DRIVER = `
-import json, sys, types
+import json, sys, threading, time, types
 root, node, cli = sys.argv[1:4]
 package = types.ModuleType("hermes"); package.__path__ = [root]; sys.modules["hermes"] = package
 from hermes import runtime, tools
@@ -137,6 +137,19 @@ def fail_pending(args):
 tools.fail_pending = fail_pending
 runtime.terminal_backend = lambda: "local"
 tools.HEARTBEAT.touch = lambda *a: None
+def stop_once_exited(args):
+    """h_job_stop between the exit of the process and the end of what follows it."""
+    ask, stopped = tools._permit_holder, threading.Event()
+    tools._permit_holder = lambda token: stopped.wait(20) and ask(token)
+    job = tools.JOBS.get(tools.h_run_with_permit(args)["job_id"])
+    while job.exited_at is None: time.sleep(0.01)
+    assert not job.done.is_set()
+    stop = tools.h_job_stop({"job_id": job.id})
+    stopped.set()
+    end = tools.h_wait_for_completion({"job_id": job.id, "timeout_ms": 20000})
+    tools._permit_holder = ask
+    return {"stop": stop, "end": end}
+tools.stop_once_exited = stop_once_exited
 tools.end_session = lambda args: tools.on_session_end(**args)
 for line in sys.stdin:
     name, args = json.loads(line)
@@ -172,6 +185,15 @@ test("hermes plugin: job results say what became of the command and its permit",
   assert.deepEqual(outcome(await run("prm_bogus", "true")), ["failed", false, 69, true], "unknown permit");
   assert.deepEqual(outcome(await run(await acquire("ok"), "exit 3")), ["finished", true, 3, true]);
   assert.deepEqual(outcome(await run(await acquire("signal"), "kill -TERM $$")), ["finished", true, 143, true]);
+
+  const long = await run(await acquire("stopped"), "sleep 60", { wait: false });
+  for (let i = 0; i < 2; i++) await call("h_job_stop", { job_id: long.job_id });
+  const stopped = await call("h_wait_for_completion", { job_id: long.job_id, timeout_ms: 20_000 });
+  assert.deepEqual([stopped.state, stopped.cause, stopped.permit_released], ["stopped_by_request", "stopped", true]);
+
+  const late = await call("stop_once_exited", { permit_token: await acquire("late"), command: "sleep 1" });
+  assert.equal(late.stop.stopping, false, "nothing was left to stop");
+  assert.deepEqual([late.end.state, late.end.cause, late.end.permit_released], ["finished", "job_ended", true]);
 
   const missing = join(d.dir, "missing");
   const cwd = await run(await acquire("cwd"), "true", { cwd: missing });
@@ -295,11 +317,15 @@ test("hermes plugin: claim, cancel and rejoin act as the agent that acquired", {
   const { request_id } = await call("h_acquire", { reason: "test", op_key: "k", agent_id: "worker" });
   await c.request("release", { permitToken: held.entry.permitToken });
   const [offer] = (await c.request("pending", { agentId: "worker" })).offers;
-  assert.match(JSON.stringify(await call("h_claim", { offer_token: offer.offerToken })), /belongs to another agent/);
+  const refused = await call("h_claim", { offer_token: offer.offerToken });
+  assert.match(JSON.stringify(refused), /belongs to another agent/);
+  assert.equal(refused.next_action, undefined, "a refused claim starts nothing");
   await c.request("decline", { offerToken: offer.offerToken });
   const rejoined = await call("h_rejoin", { request_id, agent_id: "worker" });
   assert.equal(rejoined.state, "offered", JSON.stringify(rejoined));
-  assert.ok((await call("h_claim", { offer_token: rejoined.offer_token, agent_id: "worker" })).permit_token);
+  const claimed = await call("h_claim", { offer_token: rejoined.offer_token, agent_id: "worker" });
+  assert.ok(claimed.permit_token);
+  assert.equal(claimed.state, "granted");
 
   const own = await call("h_acquire", { reason: "test", op_key: "own" });
   assert.equal((await call("h_cancel", { request_id: own.request_id })).entry.state, "cancelled");

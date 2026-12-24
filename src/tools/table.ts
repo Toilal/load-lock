@@ -132,7 +132,7 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
         input,
         host,
         {
-          state: "held",
+          state: "granted",
           request_id: e.requestId,
           permit_token: e.permitToken,
           phase: e.phase,
@@ -227,7 +227,8 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
 - paused: the offer expired or was declined meanwhile; next_action has rejoin instructions;
 - cancelled: the request was cancelled meanwhile;
 - reclaimed: the permit was claimed elsewhere, then reclaimed meanwhile; acquire again;
-- not_found: the daemon does not know the request — it ended; acquire again.
+- not_found: the daemon does not know the request — it ended; acquire again;
+- aborted: this wait call was aborted/cancelled (harness tool timeout, AbortSignal) — the request keeps its queue position; call again.
 Input: request_id (default: your oldest offered, then front-most queued, then oldest paused request), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs config — get_config shows the cap). timeout_ms 0 = check-only. The wait holds NO permit and NO capacity (it is light work); cancelling this call is safe and never strands anything — you simply stop sleeping and the request keeps its queue position. A daemon restart mid-wait is handled transparently: the request survives it under the same request_id; offer tokens do not.`,
     params: {
       request_id: text("Request to watch (default: your oldest offered/front-most queued/oldest paused request)"),
@@ -391,6 +392,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         ...started,
         command: job.command,
         state: r.state,
+        cause: r.cause,
         exit_code: r.exitCode,
         signal: r.signal,
         output_tail: r.outputTail,
@@ -438,9 +440,10 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
 Returns a STRUCTURED result on every path — never an error for a normal resolution:
 - finished: exit_code, output_tail, duration_ms, permit_released — the command is done, the permit is (being) freed; permit_released false with background processes still running: next_action says how to wait for them;
 - still_running: timed out mid-execution — a checkpoint; call wait_for_completion again (long jobs = a handful of long sleeps, not a poll loop);
-- timeout: this wait call was aborted/cancelled (harness tool timeout, AbortSignal) — the job is UNTOUCHED; call again;
+- aborted: this wait call was aborted/cancelled (harness tool timeout, AbortSignal) — the job is UNTOUCHED; call again;
 - job_unknown: no such job/request, or the permit was reclaimed/expired meanwhile;
-- stopped_by_request: the job/permit was stopped by an explicit admin action.
+- stopped_by_request: the job was stopped by job_stop (cause "stopped"), or its permit was force-released by an admin (cause "admin").
+cause says how the job or its permit ended: job_ended, released, stopped, admin, start_deadline or lease_expired. With job_unknown, daemon_stopping means that the daemon stopped during the wait and the job is untouched: call again.
 Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs cap for daemon-tracked waits; 0 = check-only). The wait itself holds NO permit and NO capacity. A daemon restart mid-wait is handled transparently (tracked permits survive restarts via the journal); worst case it resolves with job_unknown + re-check instructions.`,
     params: {
       job_id: text("A run_with_permit job_id (adapter-parented; exact exit wake)"),
@@ -454,6 +457,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
         const r = await waitForLocalJob(job, { timeoutMs: input.timeout_ms, signal: host.signal });
         return answer(input, host, {
           state: r.state,
+          cause: r.cause,
           job_id: job.id,
           request_id: job.requestId,
           exit_code: r.exitCode,
@@ -480,6 +484,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
       const r = await waitForTrackedJob({ client: host.client, requestId, timeoutMs: input.timeout_ms, signal: host.signal });
       return answer(input, host, {
         state: r.state,
+        cause: r.cause,
         request_id: r.requestId ?? requestId,
         exit_code: r.exitCode,
         signal: r.signal,

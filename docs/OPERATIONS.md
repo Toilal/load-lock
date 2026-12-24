@@ -418,7 +418,7 @@ counting it as an active plugin.
   them as `daemonRuntime` and `knownRuntimes`.
 
 ```sh
-load-lock service status   # hello + pid + daemon version
+load-lock service status   # hello + pid + daemon version, and a protocol difference
 load-lock service start    # ensure running (idempotent); refusals name the conflicting pid
 load-lock service stop     # SIGTERM → bounded wait → SIGKILL; verifies the socket is free
 load-lock service restart  # stop then start; both phases reported; failures name the phase

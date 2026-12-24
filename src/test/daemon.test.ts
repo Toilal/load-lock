@@ -86,7 +86,7 @@ test("concurrent burst: exactly one grant, FIFO queue, no missed wakeup", async 
     assert.ok(starEv.offerToken, 'watch push for a "*" multiplexer carries the claim token');
 
     const claimed = await clients[headIdx].request("claim", { offerToken: p.offers[0].offerToken });
-    assert.equal((claimed as any).entry.state, "held");
+    assert.deepEqual([(claimed as any).state, (claimed as any).entry.state], ["granted", "held"]);
 
     // capacity again: claim consumed the offer, no double admission
     const st2 = (await c.request("status", {})) as any;
@@ -554,6 +554,7 @@ test("RPC params of the wrong type are refused with the field's name, unknown on
     ["configure", { expectedVersion: 1, changes: { offerTimeoutMs: "30000" }, reason: "r", author: "t" }, /offerTimeoutMs/],
     ["configure", { expectedVersion: 1, changes: { offerTimeoutMs: NaN }, reason: "r", author: "t" }, /offerTimeoutMs/],
   ];
+  await assert.rejects(c.request("no_such_method", {}), { code: "unknown_method" });
   const before = await c.request("get_config", {});
   for (const [method, params, message] of bad) {
     await assert.rejects(c.request(method, params), (e: any) => e.code === "invalid" && message.test(e.message), `${method} ${message}`);

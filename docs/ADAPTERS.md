@@ -156,7 +156,7 @@ normally touches:
 | Method | Purpose |
 | --- | --- |
 | `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity or others wait for it (idempotent per agent+opKey, and `invalid` when the live request is in another pool; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client). Free text is stored bounded and cleaned: compare requests by `requestId`, not by the `opKey` sent |
-| `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work). For an offer that ended: `offer_expired` when it expired or was declined, `wrong_state` when the request was cancelled; send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
+| `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work). For an offer that ended: `offer_expired` when it expired or was declined, `wrong_state` when the request was cancelled, and `details.cause` says which (`expired`, `declined`, `cancelled`); send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
 | `release {permitToken, outcome?}` | idempotent: `releasedNow` is false for a permit that had already ended, and `entry.endCause` says how (`released`, `job_ended`, `start_deadline`, `lease_expired`, `admin`) |
 | `cancel {requestId, agentId?, harness?, admin?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
 | `pending {agentId, harness?}` | the caller's offers/queue/holds (attach to every tool result) |
@@ -166,6 +166,7 @@ normally touches:
 | `attach_pid {permitToken, pid, ignorePgids?}` | same for a process that already runs; the daemon resolves its process group. Send the groups that outlive the job (the harness's, your server's) in `ignorePgids`: a pid in one of them, in the group of a shell still open that started it, or sent without the field, is tracked alone. Returns `{entry, tracks: "process_group"\|"pid", note?}`; daemons that return no `tracks` track the pid alone |
 | `mark_started {permitToken}` | untracked lease fallback |
 | `heartbeat {agentId, harness?}` | keep untracked leases alive |
+| `wait_for_completion {requestId, timeoutMs?}` | held until the tracked job ends or `timeoutMs` (0, the default: answers at once): `{state, cause?, permitReleased?, durationMs?, waitedMs, nextAction, detail?}`. On `cause: "daemon_stopping"`, ask the next daemon |
 | `watch {agentId\|*}` / `events {sinceEventId, epoch?, agentId?, limit?}` | push/pull event streams (see below) |
 | `offers_for_cwd {cwd}` | the offers of any agent whose request has this cwd, for hook scripts without session identity |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
@@ -176,6 +177,30 @@ To get the `pending` of the agent asking in any result, name that agent beside
 `pending`, that agent's; daemons that do not know the field do the same. `withOffers` and
 `requestWithOffers` (`src/shared/offers.ts`) turn it into the `offers` list of
 a tool result.
+
+Decide on codes, never on a text: `message`, `detail` and `nextAction` are for
+people and agents, and their wording changes. A method the daemon does not have
+is refused with the code `unknown_method`. The daemons up to 1.7.4 answer
+`invalid` with a message that contains `unknown method`, and send neither
+`endCause` nor `cause`; `isUnknownMethod` (`src/shared/protocol.ts`) and
+`endCauseOf` (`src/shared/completion.ts`) hold these fallbacks. `hello` gives the
+`protocolVersion`, raised only for a change that is not additive: a difference
+is shown by `load-lock doctor` and `service status`, and refuses nothing.
+
+The same words name the same things everywhere:
+
+| Word | Is |
+| --- | --- |
+| `granted` | the `state` of a result that gives a permit: `acquire`, `claim` (the daemons up to 1.7.4 send no `state` there), `wait_for_turn` |
+| `held` | the `state` of an entry that has a permit |
+| `claimed`, `running_tracked`, `running_untracked` | the `phase` of a held entry; `claimed`: its work has not started, whether it came from an offer or at once. The event `claimed` is for an offer only, `granted` for a permit given at once |
+| `aborted` | the `state` of a wait its caller interrupted, for a turn or a job; what it waited for is untouched |
+| `released` | the `state` of an entry whose permit ended, however it did |
+| `entry.endCause`, also on the entry of the event | how the permit ended: `released` by its owner, `job_ended`, `start_deadline`, `lease_expired`, `admin` (force-released) |
+| `cause` of a completion | the same, plus `stopped` (by `job_stop`) and `daemon_stopping` (the wait ended with its daemon; the job is untouched) |
+| `phaseAgeMs` (`admin_list`) | how long the permit has been held, whatever its phase |
+| `maxTurnWaitMs` | the longest a single `wait_for_turn` call lasts, or a `wait_for_completion` on a `request_id`; one on a `job_id` is not capped |
+| `watch_started` | the push that opens a `watch`: not an event, without id, never in `events` |
 
 Event ids increase from 1 in each daemon. `hello`, `events` and the
 `watch_started` push return the daemon's `epoch`: keep it with the last event
@@ -200,7 +225,7 @@ closed.
   the rules below.
 - Check the permit with `permit_info` *before* spawning, so that nothing runs
   under a token the daemon refuses. `start_job` still decides. An older daemon
-  answers `unknown method`: go on without the check.
+  does not know the method (see below): go on without the check.
 - A command that cannot start (missing working directory or binary) is an
   error naming the cause, and its permit is released.
 - Associate a permit with real execution **atomically**: spawn the job in
