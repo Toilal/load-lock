@@ -1,8 +1,10 @@
 /** An agent's outstanding offers in the results of its tools, through each adapter (#18). */
-import { type CleanupScope, type DaemonHandle, spawnSleep, startDaemon } from "./testutil.js";
+import { type CleanupScope, type DaemonHandle, onCleanup, runCli, spawnSleep, startDaemon, until } from "./testutil.js";
 import { type CallTool, connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { EndCause, EntrySnapshot } from "../shared/protocol.js";
+import { releaseNote } from "../shared/next-action.js";
 import { withOffers } from "../shared/offers.js";
 
 interface Surface {
@@ -39,6 +41,39 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     const released = await call("release", { permit_token: held.permit_token });
     assert.deepEqual(opKeys(released), ["next"]);
     assert.equal((await call("claim", { offer_token: released.offers[0].offerToken })).request_id, queued.request_id);
+  });
+
+  test(`${name}: releasing a permit taken back at the start deadline says so (#17)`, async (t) => {
+    const d = await startDaemon(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    await c.request("configure", { expectedVersion: 1, changes: { startTimeoutMs: 1_000 }, reason: "r", author: "test" });
+    const { call } = await connect(t, d);
+    const { permit_token } = await call("acquire", { reason: "r", op_key: "late" });
+    await until("the permit is taken back", async () => (await c.request("status")).pools[0].holders.length === 0);
+
+    const late = await call("release", { permit_token });
+    assert.deepEqual([late.released_now, late.end_cause], [false, "start_deadline"]);
+    assert.match(late.note, /already been taken back: it was not started within the start deadline.*may have overlapped/);
+    const cli = JSON.parse((await runCli(d, ["release", "--permit", permit_token])).stdout);
+    assert.deepEqual([cli.releasedNow, cli.entry.endCause, cli.note], [false, "start_deadline", late.note]);
+  });
+
+  test(`${name}: an agent whose work runs is not told to start it again (#17)`, async (t) => {
+    const { call } = await connect(t, await startDaemon(t));
+    const acquire = () => call("acquire", { reason: "r", op_key: "op" });
+    const { permit_token, next_action } = await acquire();
+    assert.match(next_action, /Start the heavy work now via run_with_permit/);
+    assert.match((await call("wait_for_turn", { request_id: (await acquire()).request_id })).next_action, /Start the heavy work now/);
+    await call("mark_started", { permit_token });
+    const again = await acquire();
+    assert.match(again.next_action, /do not start it again.*Release/);
+    assert.equal((await call("wait_for_turn", { request_id: again.request_id })).next_action, again.next_action);
+
+    await call("release", { permit_token });
+    const tracked = await acquire();
+    await call("attach_pid", { permit_token: tracked.permit_token, pid: spawnSleep(60, t).pid });
+    assert.match((await acquire()).next_action, /do not start it again.*wait_for_completion/);
   });
 
   test(`${name}: every tool result shows an outstanding offer (#18)`, async (t) => {
@@ -133,4 +168,18 @@ for (const [name, connect] of Object.entries(SURFACES)) {
 test("a tool result does not wait long for a daemon that does not answer (#18)", async () => {
   const result = { running: true };
   assert.deepEqual(await withOffers({ request: () => new Promise(() => {}) }, "A", result), result);
+});
+
+test("a daemon that does not say how a permit ended: the release is only idempotent (#17)", () => {
+  assert.equal(releaseNote({ releasedNow: false, entry: {} as any }), "Already released (idempotent).");
+});
+
+test("the note of a late release advises by how the permit ended (#17)", () => {
+  const note = (endCause: EndCause) => releaseNote({ releasedNow: false, entry: { endCause } as EntrySnapshot });
+  assert.match(note("start_deadline"), /Next time.*mark_started right before/);
+  assert.match(note("lease_expired"), /Next time.*run_with_permit or attach_pid/);
+  assert.doesNotMatch(note("lease_expired"), /mark_started/);
+  assert.match(note("admin"), /force-released/);
+  assert.doesNotMatch(note("admin"), /Next time/);
+  for (const ended of ["released", "job_ended"] as const) assert.equal(note(ended), "Already released (idempotent).");
 });

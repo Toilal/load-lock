@@ -67,6 +67,8 @@ test("wait_for_turn: sleeper wakes granted with an auto-claimed permit after the
     assert.equal(rB.state, "granted");
     assert.equal(rB.autoClaimed, true, "the offer was auto-claimed inside the claim window");
     assert.ok(rB.entry?.permitToken, "granted result carries the permit token");
+    assert.match(rB.nextAction, /via run_with_permit/);
+    assert.doesNotMatch(rB.nextAction, /load_lock/);
     assert.ok((rB.entry as any).offerToken === undefined || !(rB.entry as any).offerToken, "claimed permit has no lingering offer token");
     assert.ok(rB.waitedMs >= 300);
 

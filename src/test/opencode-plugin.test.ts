@@ -39,7 +39,7 @@ test("opencode: acquire with subscribe_if_busy: false on a busy pool is denied, 
   await call("acquire", { reason: "build", op_key: "hold" });
   const denied = await call("acquire", { reason: "tests", op_key: "K", subscribe_if_busy: false });
   assert.equal(denied.state, "denied");
-  assert.equal(denied.next_action, acquireNextAction("denied"));
+  assert.equal(denied.next_action, acquireNextAction({ state: "denied", entry: null }));
   assert.doesNotMatch(JSON.stringify(denied), /rejoin/);
   assert.deepEqual((await call("status")).pools[0].queue, []);
 });
