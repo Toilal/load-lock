@@ -158,8 +158,6 @@ export interface EntrySnapshot {
   /** Present when state === "held". */
   phase?: PermitPhase;
   since: number; // when the request entered its current state (epoch ms)
-  /** When the request was first made (epoch ms). Older daemons give none. */
-  requestedAt?: number;
   /** 1-based FIFO position, only for queued entries. */
   position?: number;
   pid?: number;
@@ -375,10 +373,11 @@ export interface AcquireParams {
   pidStartTime?: string;
 }
 
+/** `created`: the request is this call's, not a live one it found. Older daemons never say. */
 export type AcquireResult =
-  | { state: "granted"; entry: OwnerEntrySnapshot }
+  | { state: "granted"; entry: OwnerEntrySnapshot; created?: true }
   | { state: "offered"; entry: OwnerEntrySnapshot } // queued earlier; an offer is waiting for claim()
-  | { state: "queued"; entry: OwnerEntrySnapshot }
+  | { state: "queued"; entry: OwnerEntrySnapshot; created?: true }
   | { state: "paused"; entry: OwnerEntrySnapshot }
   | { state: "denied"; entry: null };
 

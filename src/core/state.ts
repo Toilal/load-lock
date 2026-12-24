@@ -228,7 +228,6 @@ export class Machine {
       weight: e.weight,
       state: e.state,
       since: e.since,
-      requestedAt: e.enqueuedAt ?? e.since,
     };
     if (e.state === "queued") s.position = this.position(e) ?? undefined;
     if (e.pid !== undefined) s.pid = e.pid;
@@ -390,7 +389,7 @@ export class Machine {
       this.newPermit(e);
       this.byKey.set(`${e.agentId}\u0000${e.opKey}`, e.id);
       this.emit("granted", e);
-      return { state: "granted", entry: this.ownerSnapshot(e) };
+      return { state: "granted", entry: this.ownerSnapshot(e), created: true };
     }
 
     if (p.subscribeIfBusy === false) {
@@ -415,7 +414,7 @@ export class Machine {
     if (!this.queues.has(pool)) this.queues.set(pool, []);
     this.queues.get(pool)!.push(e.id);
     this.emit("queued", e);
-    return { state: "queued", entry: this.ownerSnapshot(e) };
+    return { state: "queued", entry: this.ownerSnapshot(e), created: true };
   }
 
   // ------------------------------------------------------------------- claim

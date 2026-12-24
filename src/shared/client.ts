@@ -281,7 +281,6 @@ export class LLClient {
     if (!this.sock || this.sock.destroyed) await this.connect();
     const sock = this.ensureSock();
     const acquireKey = method === "acquire" ? JSON.stringify([params.agentId, params.opKey]) : undefined;
-    const sentAt = Date.now();
     if (acquireKey) this.acquires.set(acquireKey, id);
     /** Whether this was the last `acquire` sent for its key. */
     const settleAcquire = (): boolean => acquireKey !== undefined && this.acquires.get(acquireKey) === id && this.acquires.delete(acquireKey);
@@ -290,7 +289,7 @@ export class LLClient {
         if (acquireKey) {
           this.pending.set(id, {
             resolve: (late: AcquireResult) => {
-              if (settleAcquire()) this.giveBack(late, sentAt);
+              if (settleAcquire()) this.giveBack(late);
             },
             reject: settleAcquire,
           });
@@ -317,8 +316,9 @@ export class LLClient {
    * Undo an `acquire` whose caller has given up waiting, when it made the
    * request it answers for: an older one is the agent's, queued or in use.
    */
-  private giveBack({ state, entry }: AcquireResult, sentAt: number): void {
-    if (!entry?.requestedAt || entry.requestedAt < sentAt) return;
+  private giveBack(late: AcquireResult): void {
+    if (!("created" in late)) return;
+    const { state, entry } = late;
     const undo =
       state === "granted"
         ? this.request("release", { permitToken: entry.permitToken })
