@@ -355,6 +355,18 @@ test("a permit held in a pool lost with config.json brings the pool back with ca
   c.close();
 });
 
+test("a config.json with a bad value is left as it is when a pool is brought back for a held permit", async (t) => {
+  const dir = tempDir("ll-persist-", t);
+  const config = join(dir, "config.json");
+  const content = JSON.stringify({ config: { version: 3, pools: [{ gpu: { capacity: 4 } }] }, history: [] });
+  writeFileSync(config, content);
+  writeFileSync(join(dir, "journal.json"), JSON.stringify([held("running", { pool: "gpu" })]));
+  const c = await connected(await startDaemon(t, dir));
+  assert.deepEqual((await status(c)).pools.map((p) => [p.pool, p.capacity]), [["heavy", 1], ["gpu", 0]]);
+  assert.equal(readFileSync(config, "utf8"), content);
+  c.close();
+});
+
 test("the queue of a pool brought back for a held permit survives the next restart", async (t) => {
   const dir = tempDir("ll-persist-", t);
   writeFileSync(

@@ -155,7 +155,9 @@ export class Daemon {
       ...(skipped > 0 ? [`skipped ${skipped} entr${skipped === 1 ? "y" : "ies"} malformed or of an unknown kind`] : []),
       ...(dropped > 0 ? [`dropped ${dropped} waiting request${dropped === 1 ? "" : "s"} of pools that are not configured`] : []),
     ];
-    if (recreatedPools.length > 0) this.persist("config.json", () => saveState(this.stateDirPath, this.machine.config, this.machine.history));
+    // A file with bad values stays as the user wrote it, to be repaired.
+    const repairable = st.problems.length > 0 && !st.damaged;
+    if (recreatedPools.length > 0 && !repairable) this.persist("config.json", () => saveState(this.stateDirPath, this.machine.config, this.machine.history));
     this.recreatedPools = recreatedPools;
     this.reportRecovery(this.poolWarnings(), []);
     if (lost.length > 0) {
