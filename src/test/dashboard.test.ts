@@ -196,6 +196,7 @@ test("utilizationBar clamps and fills", () => {
 // ---------------------------------------------------------------- eventText
 
 test("eventText renders one-liners per event type", () => {
+  assert.match(eventText({ id: 8, ts: 0, type: "released", entry: holder(), outcome: "failure", detail: "3 tests failed" }), / — failure — 3 tests failed$/);
   assert.equal(
     eventText({ id: 6, ts: 0, type: "started", entry: holder(), detail: "tracked pid 111" }),
     "started claude-verify: tracked pid 111",

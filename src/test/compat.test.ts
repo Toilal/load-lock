@@ -128,7 +128,7 @@ test("compat: unknown journal entry kinds don't break restore; unknown fields ro
   const out = m.journalEntries();
   const phase = out.find((e) => e.requestId === "req_phase")!;
   assert.equal(phase.phase, "running_untracked");
-  assert.ok(phase.leaseDeadline && phase.leaseDeadline > now);
+  assert.ok(m.entryById("req_phase").leaseDeadline! > now);
 
   // unknown per-entry fields are written back while the entry lives
   saveJournal(dir, out);
@@ -136,6 +136,16 @@ test("compat: unknown journal entry kinds don't break restore; unknown fields ro
   assert.deepEqual(back.find((e) => e.requestId === "req_held")!.futureEntryField, { x: 1 });
   assert.equal(back.find((e) => e.requestId === "req_q")!.futureQueued, "q");
   assert.ok(back.every((e) => e.formatVersion === STATE_FORMAT_VERSION));
+});
+
+test("compat: the lease deadline journaled up to 1.7.4 gives way to a fresh one and is not written back (#36)", () => {
+  const now = Date.now();
+  const m = new Machine(() => now);
+  const old = { requestId: "req_1", pool: "heavy", agentId: "A", opKey: "o", reason: "r", weight: 1, permitToken: "prm_1", claimedAt: 1 };
+  m.restore([{ ...old, phase: "running_untracked", leaseDeadline: 2 }], () => null);
+  m.tick(now);
+  assert.equal(m.entryById("req_1").leaseDeadline, now + m.config.untrackedLeaseMs);
+  assert.ok(!("leaseDeadline" in m.journalEntries()[0]));
 });
 
 test("compat: a daemon started on a newer-format state dir serves it and preserves unknown fields", async (t) => {

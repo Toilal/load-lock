@@ -70,11 +70,12 @@ import {
   PoolStatus,
   ProtocolError,
   RejoinParams,
+  ReleaseParams,
   ReleaseResult,
   StatusResult,
 } from "../shared/protocol.js";
 import { withoutAdapterCopies } from "../shared/configure.js";
-import { boundedRequestText, boundedText, MAX_LABEL } from "../shared/text.js";
+import { boundedRequestText, boundedText, MAX_LABEL, MAX_OUTCOME, MAX_REASON } from "../shared/text.js";
 import { checkConfigChanges, readJournalEntry } from "../shared/validate.js";
 
 import { randomBytes } from "node:crypto";
@@ -137,6 +138,9 @@ interface Caller {
   harness?: string;
 }
 
+/** What an `acquire` finds: the daemon claims an offer before it answers. */
+export type FoundRequest = AcquireResult | { state: "offered"; entry: OwnerEntrySnapshot };
+
 /** An offer that ended without a claim. */
 interface PastOffer {
   requestId: string;
@@ -144,7 +148,10 @@ interface PastOffer {
   at: number;
 }
 
-/** Journal entry fields this version understands; everything else is carried through (issue #51). */
+/**
+ * Journal entry fields this version understands; everything else is carried through (issue #51).
+ * `leaseDeadline`, written up to 1.7.4, is dropped: a restart gives a fresh lease.
+ */
 const KNOWN_JOURNAL_KEYS = new Set([
   "formatVersion", "requestId", "pool", "agentId", "harness", "agentLabel", "cwd", "opKey", "reason", "weight",
   "permitToken", "phase", "pid", "pgid", "pidStartTime", "claimedAt", "startDeadline", "startedAt", "leaseDeadline", "state",
@@ -388,7 +395,7 @@ export class Machine {
     this.permitTokens.set(e.permitToken, e.id);
   }
 
-  acquire(p: AcquireParams): AcquireResult {
+  acquire(p: AcquireParams): FoundRequest {
     const pool = p.pool ?? "heavy";
     if (!Object.hasOwn(this.config.pools, pool)) throw this.unknownPool(pool);
     if (!p.agentId) throw new ProtocolError("invalid", "agentId is required");
@@ -473,7 +480,7 @@ export class Machine {
   }
 
   /** What an `acquire` that finds this live request answers. */
-  acquireResult(requestId: string): AcquireResult {
+  acquireResult(requestId: string): FoundRequest {
     const e = this.entries.get(requestId);
     if (!e) throw new ProtocolError("not_found", "unknown request id");
     if (e.state === "cancelled" || e.state === "released") {
@@ -600,7 +607,7 @@ export class Machine {
   // ------------------------------------------------------------------ release
 
   /** Idempotent release: a second release returns the terminal state. */
-  release(permitToken: string): ReleaseResult {
+  release(permitToken: string, { outcome = "", reason = "" }: Omit<ReleaseParams, "permitToken"> = {}): ReleaseResult {
     const id = this.permitTokens.get(permitToken);
     if (!id) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     const e = this.entries.get(id)!;
@@ -608,7 +615,10 @@ export class Machine {
       return { entry: this.snapshot(e), releasedNow: false }; // idempotent
     }
     if (e.state !== "held") throw new ProtocolError("wrong_state", `request is ${e.state}, not held`);
-    this.finish(e, "released", "released");
+    this.finish(e, "released", "released", {
+      outcome: boundedText(outcome.trim(), MAX_OUTCOME).trim() || undefined,
+      detail: boundedText(reason.trim(), MAX_REASON).trim() || undefined,
+    });
     return { entry: this.snapshot(e), releasedNow: true };
   }
 
@@ -620,16 +630,16 @@ export class Machine {
   autoRelease(entryId: string, cause: string): void {
     const e = this.entries.get(entryId);
     if (!e || e.state !== "held") return;
-    this.finish(e, "auto_released", "job_ended", cause);
+    this.finish(e, "auto_released", "job_ended", { detail: cause });
   }
 
-  private finish(e: Entry, eventType: EventType, cause: EndCause, detail?: string): void {
+  private finish(e: Entry, eventType: EventType, cause: EndCause, says: Pick<MachineEvent, "outcome" | "detail">): void {
     const pool = e.pool;
     e.state = "released";
     e.endCause = cause;
     e.since = this.now();
     this.retire(e);
-    this.emit(eventType, e, detail ? { detail } : undefined);
+    this.emit(eventType, e, says);
     this.admit(pool);
   }
 
@@ -667,14 +677,14 @@ export class Machine {
       if (e.state === "offered" && e.offerExpiresAt !== undefined && now >= e.offerExpiresAt) {
         this.expireOffer(e);
       } else if (e.state === "held" && e.phase === "claimed" && e.startDeadline !== undefined && now >= e.startDeadline) {
-        this.finish(e, "reclaimed", "start_deadline", "start deadline exceeded: permit was claimed but execution never started");
+        this.finish(e, "reclaimed", "start_deadline", { detail: "start deadline exceeded: permit was claimed but execution never started" });
       } else if (
         e.state === "held" &&
         e.phase === "running_untracked" &&
         e.leaseDeadline !== undefined &&
         now >= e.leaseDeadline
       ) {
-        this.finish(e, "reclaimed", "lease_expired", "untracked lease expired: no heartbeat from the owning agent");
+        this.finish(e, "reclaimed", "lease_expired", { detail: "untracked lease expired: no heartbeat from the owning agent" });
       } else if (e.state === "paused" && now - e.since >= PAUSED_FOR_MS) {
         this.giveUp(e, `paused for ${PAUSED_FOR_MS / 60_000} min without rejoining`);
       }
@@ -871,7 +881,7 @@ export class Machine {
     const e = this.entries.get(requestId);
     if (!e) throw new ProtocolError("not_found", "unknown request id");
     if (e.state !== "held") throw new ProtocolError("wrong_state", `request is ${e.state}; only held permits can be force-released`);
-    this.finish(e, "reclaimed", "admin", "admin force-release");
+    this.finish(e, "reclaimed", "admin", { detail: "admin force-release" });
   }
 
   // ------------------------------------------------------------- diagnostics
@@ -1045,7 +1055,6 @@ export class Machine {
         claimedAt: e.since,
         startDeadline: e.startDeadline,
         startedAt: e.startedAt,
-        leaseDeadline: e.leaseDeadline,
       });
     }
     // In queue order: enqueue times can be equal.
