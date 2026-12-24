@@ -41,8 +41,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   pass or fail. Never signal a pid the test did not start; `deadPids()` gives
   ids of exited processes.
 - Test daemons sweep every 250 ms (`LOAD_LOCK_SWEEP_MS`), 5 s in production.
-- `npm test` bounds the tests to 120 s with `--test-timeout`: each test on
-  Node 24, each test file on Node 20 and 22.
+- `npm test` bounds the tests to 120 s with `--test-timeout`, which needs Node
+  20.11 or later: each test on Node 24, each test file on Node 20 and 22.
 - `src/test/testutil.ts` is a helper, not a test file (excluded by the
   `*.test.js` pattern); path constants there resolve binaries from `dist/`,
   not `src/`.
