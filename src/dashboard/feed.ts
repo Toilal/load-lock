@@ -7,12 +7,15 @@
  *   resumes from its event cursor. A daemon restart resets event ids;
  *   that is detected (see shared/event-cursor.ts), the history is replaced
  *   by the new daemon's, and the view gains a "daemon restarted" note.
+ * - Says `down` after FAILURES_BEFORE_DOWN failed attempts in a row, or at the
+ *   first one when the client may not start a daemon. It keeps retrying.
  * - Pulls `status` after each event burst (debounced) and a slow periodic
  *   refresh keeps heartbeat-driven fields (untracked lease deadlines)
  *   honest. No polling storm: event-driven by design.
  *
  * Read-only: it never acquires a permit; dashboards are light work.
  */
+import { setTimeout as delay } from "node:timers/promises";
 import type * as P from "../shared/protocol.js";
 import { pullNewEvents, type EventCursor, type NewEvents } from "../shared/event-cursor.js";
 import { buildDashboardView, type DashboardView, type FeedState } from "./view.js";
@@ -24,6 +27,8 @@ export interface FeedClient {
   request<T = any>(method: string, params?: Record<string, unknown>): Promise<T>;
   watch(agentId: string, onEvent: (ev: Record<string, unknown>) => void, opts: { reconnect: false }): Promise<void>;
   onDisconnect(cb: () => void): unknown;
+  /** Whether connect() may start a daemon when none answers. Absent: it may. */
+  maySpawn?(): boolean;
   close(): void;
 }
 
@@ -63,6 +68,8 @@ const DEFAULTS = {
   driftSurface: "cli" as const,
 };
 
+const FAILURES_BEFORE_DOWN = 3;
+
 export class DashboardFeed {
   private client: FeedClient;
   private opts: Required<FeedOptions>;
@@ -84,6 +91,14 @@ export class DashboardFeed {
   private driftTimer: NodeJS.Timeout | null = null;
   private drift: InstallDrift | null = null;
   private stopped = false;
+  /** Aborted to end the wait between two attempts. */
+  private waiting: AbortController | null = null;
+  /** Whether the connection was lost since the attempt that made it. */
+  private dropped = false;
+  /** Failed attempts since the feed was last live. */
+  private failures = 0;
+  /** Why the last attempt failed. Unset once live. */
+  private problem: string | undefined;
   private unsub: (() => void) | null = null;
   private connecting: Promise<void> | null = null;
   private viewSeq = 0;
@@ -157,7 +172,7 @@ export class DashboardFeed {
       // could ever fire handleDisconnect and the feed wedged in
       // "connecting" forever. Enter the standard reconnect loop instead —
       // the loop owns recovery, and start() still reports the failure.
-      this.setState("reconnecting");
+      this.attemptFailed(e);
       void this.reconnectLoop();
       throw e;
     }
@@ -165,6 +180,7 @@ export class DashboardFeed {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    this.waiting?.abort();
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     if (this.slowTimer) clearInterval(this.slowTimer);
     if (this.driftTimer) clearInterval(this.driftTimer);
@@ -177,12 +193,29 @@ export class DashboardFeed {
   }
 
   private async connectAndSync(): Promise<void> {
-    this.setState("connecting");
     await this.client.connect();
+    this.dropped = false;
     this.pushed = [];
     await this.client.watch("*", (ev) => this.handleEvent(ev), { reconnect: false });
     await this.resync();
+    if (this.dropped) throw new Error("the daemon closed the connection");
+    this.failures = 0;
+    this.problem = undefined;
     this.setState("live");
+  }
+
+  private attemptFailed(e: unknown): void {
+    if (this.stopped) return;
+    this.failures++;
+    this.problem = e instanceof Error ? e.message : String(e);
+    const down = this.failures >= FAILURES_BEFORE_DOWN || this.client.maySpawn?.() === false;
+    this.setState(down ? "down" : "reconnecting");
+  }
+
+  /** What a user asks for: a full snapshot, or an attempt to reconnect at once. */
+  async reload(): Promise<void> {
+    if (this.state === "live") await this.resync();
+    else this.waiting?.abort();
   }
 
   /** Full snapshot: status + events since cursor (+ inspect if stale). One runs at a time. */
@@ -216,7 +249,7 @@ export class DashboardFeed {
       if (wasSynced) this.applyPushed();
       throw e;
     }
-    this.status = status;
+    this.setStatus(status);
     this.daemonStartedAt = status.daemon?.startedAt ?? 0;
     let restartNote: string | undefined;
     if (pulled.restarted) {
@@ -239,15 +272,19 @@ export class DashboardFeed {
     if (this.inspectAt === 0 || Date.now() - this.inspectAt > this.opts.inspectEveryMs) {
       await this.refreshInspect();
     }
-    this.lastSyncAt = Date.now();
     this.emitChange();
+  }
+
+  private setStatus(status: P.StatusResult): void {
+    this.status = status;
+    this.lastSyncAt = Date.now();
   }
 
   /** Status-only pull (used after event bursts; keeps inspect cached). */
   async refresh(): Promise<void> {
     if (this.stopped) return;
     try {
-      this.status = await this.client.request<P.StatusResult>("status", {});
+      this.setStatus(await this.client.request<P.StatusResult>("status", {}));
     } catch (e) {
       if ((e as P.ProtocolError)?.code === "unavailable") {
         void this.handleDisconnect();
@@ -256,7 +293,6 @@ export class DashboardFeed {
       throw e;
     }
     if (Date.now() - this.inspectAt > this.opts.inspectEveryMs) await this.refreshInspect();
-    this.lastSyncAt = Date.now();
     this.emitChange();
   }
 
@@ -307,7 +343,8 @@ export class DashboardFeed {
   private handleDisconnect(): void {
     // The next daemon to answer may not be the one that pushed them.
     if (this.pushed) this.pushed = [];
-    if (this.stopped || this.state === "reconnecting") return;
+    this.dropped = true;
+    if (this.stopped || this.state !== "live") return;
     this.setState("reconnecting");
     void this.reconnectLoop();
   }
@@ -318,14 +355,18 @@ export class DashboardFeed {
       let attempt = 0;
       while (!this.stopped) {
         const wait = Math.min(this.opts.reconnectBaseMs * 2 ** Math.min(attempt, 5), 8_000);
-        if (attempt > 0) await new Promise((r) => setTimeout(r, wait));
+        if (attempt > 0) {
+          this.waiting = new AbortController();
+          await delay(wait, undefined, { signal: this.waiting.signal }).catch(() => {});
+        }
+        if (this.stopped) break;
         attempt++;
         try {
           await this.connectAndSync();
           this.connecting = null;
           return;
-        } catch {
-          this.setState("reconnecting");
+        } catch (e) {
+          this.attemptFailed(e);
         }
       }
       this.connecting = null;
@@ -366,6 +407,7 @@ export class DashboardFeed {
       events: this.events,
       latestEventId: this.cursor.id,
       state: this.state,
+      problem: this.problem,
       lastSyncAt: this.lastSyncAt,
       daemonRestartNote: this.restartNote,
       installDrift: this.drift,

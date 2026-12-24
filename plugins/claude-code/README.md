@@ -15,8 +15,8 @@ It provides:
   `claim`, `agent_guide`);
 - a `SessionStart` hook that injects the policy brief at startup and again
   after compaction;
-- a `Stop` hook and an async `await-offer` watcher (`asyncRewake`) that wake
-  the session when capacity is offered to it;
+- a `Stop` hook and an async `await-offer` watcher (`asyncRewake`, for up
+  to 4 hours) that wake the session when capacity is offered to it;
 - a `SessionEnd` hook that cancels the requests the session still waits for;
   permits it holds are kept.
 

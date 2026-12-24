@@ -147,7 +147,8 @@ to a node that path no longer exists for, re-run `load-lock install`.
   `load-lock 1.7.2 @aron98/load-lock@1.7.2`. OpenCode 1.x used the
   `plugin` key and was not checked.
 - **claude-code** — adds `mcpServers.load-lock` to `~/.claude.json`; hooks
-  (`SessionStart`, `Stop`, `SessionEnd`, async `await-offer`) to `~/.claude/settings.json`;
+  (`SessionStart`, `Stop`, `SessionEnd`, and the async `await-offer` on the first
+  two and on `PostToolUse`) to `~/.claude/settings.json`;
   a marked section to `~/.claude/CLAUDE.md`; copies the skill to
   `~/.claude/skills/load-lock/`. A skill dir it didn't write (an ACE
   install with an `.ace.json` stamp, or a symlink) is left alone by both
@@ -290,10 +291,12 @@ in `plugins/claude-code/`:
 - **MCP server** `load-lock`, declared inline in `plugin.json` and started
   through the launcher (`--bin load-lock-mcp`). Tools are named
   `mcp__plugin_load-lock-plugin_load-lock__<tool>`.
-- **Hooks** in `hooks/hooks.json`, the same four as the loose install:
-  `SessionStart` (policy + machine summary), `Stop` (offer continuation),
-  `SessionEnd` (cancels what the session still waits for)
-  and the `async` + `asyncRewake` `await-offer` watcher. Each runs in shell
+- **Hooks** in `hooks/hooks.json`, the same as the loose install, timeouts
+  included: `SessionStart` (policy + machine summary), `Stop` (offer
+  continuation), `SessionEnd` (cancels what the session still waits for) and, on
+  the first two and after `acquire` and `rejoin` (`PostToolUse`), the `async` +
+  `asyncRewake` `await-offer` watcher ([its lifetime](#claude-code-idle-wakeup)).
+  Each runs in shell
   form, one command string `node "${CLAUDE_PLUGIN_ROOT}/scripts/load-lock.mjs"
   hook claude-code <event>` with the root quoted (#63). Shell form is the
   long-documented hook shape; exec form (`command` + `args`) has no
@@ -512,6 +515,29 @@ file cache, daemon running), median over 20 runs:
 So the launcher adds about 20 ms (one extra Node start plus PATH/package.json
 lookups). A warm npx (`--offline`) run adds about 0.2 s; a cold one fails in
 about 0.2 s.
+
+## Claude Code idle wakeup
+
+The `await-offer` watcher wakes an idle Claude Code session when its offer
+arrives. `SessionStart`, the tools `acquire` and `rejoin`, and `Stop` start one
+unless one already runs for that Claude Code process. It ends:
+
+- at once when the session has nothing queued or offered, when the daemon
+  cannot be reached, or in a `claude -p` run of one prompt, which it could not
+  wake;
+- when it has told the session of an offer (each is told once, by the watcher
+  or by the `Stop` hook);
+- once what the session waited for is claimed, cancelled or paused;
+- `LOAD_LOCK_AWAIT_MS` milliseconds after it started, 4 hours (14400000) by default. The
+  hooks have a `timeout` one minute above that default (14460 s), at which
+  Claude Code stops the watcher: a higher `LOAD_LOCK_AWAIT_MS` has no effect
+  past it. A value that is not a positive number means the default.
+
+An offer that comes after that wakes nobody: the session finds it, or its paused
+request, at its next load-lock call.
+
+After an update of a loose install, `load-lock setup --yes` adds the hooks it
+lacks; the plugin brings its own.
 
 ## Update lifecycle
 
@@ -736,8 +762,26 @@ event feed, and the `inspect_machine` panel. It reconnects with backoff if
 the daemon dies, and a daemon restart is announced and re-synced (event
 ids start again at 1 in each daemon, which its `epoch` tells apart).
 
-Zero extra dependencies: it renders plain text lines over the standard
-alternate screen, so it works anywhere the CLI works.
+Both dashboards say in words when they have no live data:
+
+- `CONNECTING`, then `RECONNECTING` while a lost or failed connection is
+  retried. After 3 failed attempts in a row, or the first one where the client
+  may not start a daemon (`LOAD_LOCK_NO_SPAWN`, sandboxes), `DAEMON DOWN` with
+  the reason. The dashboard keeps retrying, and goes live by itself; `r`
+  retries at once.
+- The last figures stay on screen under their age (`last update 40s ago`),
+  with their durations stopped. Before a first answer, no pool is shown.
+
+A pool that holds more than its capacity, as after a decrease, reads
+`5/3 used · over by 2`.
+
+A terminal too small for the whole frame shows `… N more` above the key hints.
+`--once` and a pipe print no key hints and no colors, and fail when no daemon
+answers; the live dashboard has no colors either with `NO_COLOR` set.
+
+Zero extra dependencies: it renders text lines over the standard
+alternate screen, so it works anywhere the CLI works. A repaint writes over
+the previous frame without clearing the screen, and only when it changed.
 
 ### OpenCode TUI panel
 
@@ -750,13 +794,15 @@ companion to the main plugin, which is unchanged). Inside the opencode TUI:
   of the TUI layout still visible beside it.
 - Every session screen shows an at-a-glance widget at the bottom of the
   right sidebar: `load-lock 0/3` colored by pool health (green ok, yellow
-  full/queued, red daemon down) plus a hint line. Clicking it opens the
+  full/queued, red not connected) plus a hint line. Without a connection it
+  says so: `load-lock daemon down (0/3, 40s ago)`. Clicking it opens the
   dashboard; `/load-lock` is the fallback for terminals that don't deliver
   mouse events. The home screen keeps its `lock 1/1·Q2` footer indicator —
   the sidebar widget only renders on session screens, so the two never
   double-render.
-- `r` resyncs; `x` opens force-release, which requires an explicit
-  select + confirm — the panel itself is read-only.
+- `r` resyncs, or retries at once without a connection; `x` opens force-release, which requires an explicit
+  select + confirm, the confirm naming the agent and its reason — the panel
+  itself is read-only.
 - `Esc` closes the panel (the footer has always advertised this). It is
   deliberately inactive while a dialog — force-release, the command
   palette — is open, so Esc keeps cancelling the dialog instead of
@@ -778,10 +824,10 @@ The obvious modifier chord, `ctrl+g`, is already the host's documented
 default for `session.first` ("Navigate to first message") in opencode
 >= 2.0.32, so binding it would shadow a host feature; per the issue's
 fallback the command is unbound instead — the sidebar click, the command
-palette, and `/load-lock` are the entry points. (The panel-scoped `r` and
-`x` bindings are fine: they are `enabled` only while the dashboard panel
-itself is fullscreen, when the composer is suspended and no typing can be
-swallowed.)
+palette, and `/load-lock` are the entry points. The `r` and `x` bindings are
+`enabled` only while the dashboard panel is open. Whether the composer still
+takes keys beside the open panel is not verified; an accidental `x` only opens
+the force-release choice.
 
 Verified live against opencode 2.0.32 (real pty session): the sidebar
 widget renders with live daemon data, a mouse press on the widget opens
@@ -868,7 +914,7 @@ Recovery policy summary:
 | Codex hooks never fire | Run `/hooks` in Codex and trust the load-lock entries; check `[features] hooks` is not disabled. |
 | Settings are back to defaults, or permits vanished after a restart | A state file was damaged. `load-lock status` and `load-lock doctor` name it (`warnings`), `daemon.log` in the state dir keeps the trace. A `journal.json` with entries the daemon had to leave out is copied to `journal.json.corrupt`. Repair `config.json.corrupt`, stop the daemon, put it back as `config.json`; or set the values again with `load-lock configure`. |
 | `status` warns that `journal.json` cannot be written | Disk full or state dir not writable. Permits still work, but a daemon that stops cannot start again until the state dir can be written, and restores the last journal written. The warning goes at the first write that succeeds. |
-| Claude Code doesn't wake when idle | The async `await-offer` hook must be in `~/.claude/settings.json` with `async: true, asyncRewake: true` — verify with `load-lock doctor` / inspect the file. |
+| Claude Code doesn't wake when idle | The async `await-offer` hook must be in `~/.claude/settings.json` under `SessionStart`, `PostToolUse` and `Stop`, with `async: true, asyncRewake: true` — `load-lock setup` lists the hooks, `load-lock setup --yes` adds those missing. It also stops waiting after 4 hours: see [Claude Code idle wakeup](#claude-code-idle-wakeup). |
 | Config change lost | Configuration is CAS-versioned: fetch `get_config`, retry with the fresh `version` on `version_conflict`. |
 | After OS reboot | Nothing to do: state dir persists config; daemon respawns on first use; journal reconciliation releases permits whose processes died. |
 

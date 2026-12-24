@@ -98,7 +98,7 @@ test("load-lock dashboard --once renders one frame and exits clean", async () =>
   assert.equal(r.code, 0);
   assert.ok(r.stdout.includes("load-lock dashboard"), "banner present");
   assert.ok(r.stdout.includes("POOL heavy"), "pool line present");
-  assert.ok(r.stdout.includes("never acquires a permit"), "read-only note present");
+  assert.doesNotMatch(r.stdout, /q quit|r resync/, "no key hints");
 });
 
 test("load-lock dashboard auto-once when stdout is not a TTY", async () => {
@@ -107,6 +107,7 @@ test("load-lock dashboard auto-once when stdout is not a TTY", async () => {
   assert.equal(r.code, 0);
   assert.ok(r.stdout.includes("load-lock dashboard"), "frame rendered");
   assert.ok(!r.stdout.includes("\x1b[?1049h"), "no alt-screen escape in a pipe");
+  assert.doesNotMatch(r.stdout, /q quit|r resync/, "no key hints");
 });
 
 test("top stays a working compat alias for dashboard", async () => {

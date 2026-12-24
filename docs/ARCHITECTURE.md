@@ -356,7 +356,8 @@ mechanisms, and labels exactly which apply per harness:
    - Claude Code (live-verified in Docker with the loose install, and for
      the plugin in a host session, #63): a `Stop` hook checks for the
      session's offers and continues the session with a claim instruction; an async
-     `await-offer` watcher with `asyncRewake: true` wakes idle sessions.
+     `await-offer` watcher with `asyncRewake: true`, armed at session start,
+     after `acquire` and `rejoin`, and at every `Stop`, wakes idle sessions.
      A `SessionEnd` hook cancels the requests the session still waits for.
    - Codex CLI (live-verified in Docker): `Stop` hook with `decision: "block"`
      continuation. Note: Codex async background hooks do **not** start a new
@@ -418,10 +419,13 @@ drops duplicates: each hook handler first calls `hook_once` with the key
 rest exit 0 silently. The occurrence separates legitimate repeats:
 SessionStart uses its `source` (a later `compact` re-injects the policy),
 Stop hooks (Claude Code, Codex, Cursor) use the offer token being delivered
-(each offer becomes at most one continuation per session). Keys expire on
+(each offer becomes at most one continuation per session, and the Claude Code
+watcher marks the one it tells of with the same key). Keys expire on
 their own (default 60s) and are never persisted; the `await-offer` watcher
 instead *holds* its key for its connection's lifetime, so a session has at
-most one live watcher and the key frees when the watcher exits. Hooks fail
+most one live watcher and the key frees when the watcher exits. A Claude Code
+process has one session, whose id changes on `/clear`: the watcher and the Stop
+hook use the process instead of `session_id` when it is known. Hooks fail
 open: no session id, a daemon without `hook_once` (`unknown method`), or
 any error means the hook acts exactly as before.
 
