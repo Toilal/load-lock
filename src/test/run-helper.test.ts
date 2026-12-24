@@ -261,6 +261,12 @@ test("run: --no-queue on a busy pool exits 68 without queueing", async (t) => {
   assert.equal(existsSync(ran), false);
   const { events } = await c.request("events", { sinceEventId: 0 });
   assert.deepEqual(events.filter((e: { type: string }) => e.type === "queued"), []);
+
+  const { entry } = await c.request("acquire", { agentId: "me", opKey: "K", reason: "asked earlier" });
+  const start = Date.now();
+  const again = await runCli(d, ["run", "--no-queue", "--agent", "me", "--op-key", "K", "--", "true"]);
+  assert.ok(again.stderr.includes(`request ${entry.requestId}`), again.stderr);
+  assert.ok(Date.now() - start < 4_000, "no wait for a request already queued");
 });
 
 test("run: a permit held for the same --op-key is used while claimed, refused once it runs a job", async (t) => {

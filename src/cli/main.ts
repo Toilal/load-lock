@@ -696,7 +696,7 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
         agentLabel: S("label") || "load-lock run",
         opKey: S("op-key") || `run/${described}/${Date.now()}-${process.pid}`,
         reason: S("reason") || described,
-        waitMs: N("wait-ms") ?? 5_000,
+        waitMs: B("no-queue") ? 0 : (N("wait-ms") ?? 5_000),
       });
       asked = { ...request, named: S("op-key") !== "", at: Date.now() };
       let acquired: AcquireResult;
