@@ -13,15 +13,13 @@
  *  - `load-lock top --once` smoke test (read-only, never acquires; `top`
  *    is the compat alias of the same `dashboard` command)
  */
+import { runCli, startDaemon, terminate, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
-import { rmSync } from "node:fs";
 import type * as P from "../shared/protocol.js";
 import { DashboardFeed } from "../dashboard/feed.js";
 import { renderFrame, utilizationBar } from "../dashboard/frame.js";
 import { buildDashboardView, eventText, fmtBytes, fmtDuration, type DashboardInputs } from "../dashboard/view.js";
-import { daemonMainPath, delay, probe, runCli, startDaemon, until } from "./testutil.js";
 
 const NOW = 1_760_000_000_000;
 
@@ -314,16 +312,8 @@ test("renderFrame clamps width and height", () => {
 
 // -------------------------------------------------- feed against a real daemon
 
-/** Kill the daemon handle's child hard (SIGKILL) and wait for exit. */
-async function killDaemon(child: ChildProcess): Promise<void> {
-  child.kill("SIGKILL");
-  if (child.exitCode === null) {
-    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
-  }
-}
-
-test("feed: live view, queue, release, cursor resume across a daemon restart", async () => {
-  const d = await startDaemon();
+test("feed: live view, queue, release, cursor resume across a daemon restart", async (t) => {
+  const d = await startDaemon(t);
   const feed = new DashboardFeed(d.client(), {
     refreshDebounceMs: 5,
     reconnectBaseMs: 40,
@@ -331,7 +321,6 @@ test("feed: live view, queue, release, cursor resume across a daemon restart", a
     inspectEveryMs: 10_000,
     eventHistory: 100,
   });
-  let child2: ChildProcess | null = null;
   try {
     await feed.start();
     assert.equal(feed.currentState(), "live");
@@ -417,16 +406,12 @@ test("feed: live view, queue, release, cursor resume across a daemon restart", a
     await until("second holder visible (tracked)", () => feed.view().pools[0]?.holders[0]?.phase === "running_tracked");
 
     const oldPid = feed.view().daemon?.pid;
-    await killDaemon(d.child); // SIGKILL: no clean shutdown
+    await terminate(d.child, "SIGKILL"); // SIGKILL: no clean shutdown
 
     await until("feed notices the loss", () => feed.currentState() === "reconnecting");
 
     // fresh daemon on the SAME state dir + socket (journal recovery path)
-    child2 = spawn(process.execPath, [daemonMainPath, "--state-dir", d.dir, "--socket", d.sock], {
-      env: d.env,
-      stdio: "ignore",
-    });
-    await until("replacement daemon is up", () => probe(d.sock));
+    await d.respawn();
     await until("feed is live again", () => feed.currentState() === "live");
 
     const v = feed.view();
@@ -447,19 +432,14 @@ test("feed: live view, queue, release, cursor resume across a daemon restart", a
     ctl.close();
   } finally {
     await feed.stop();
-    if (child2 && child2.exitCode === null) {
-      child2.kill("SIGKILL");
-      await new Promise<void>((resolve) => child2!.once("exit", () => resolve()));
-    }
-    rmSync(d.dir, { recursive: true, force: true });
-    d.child.kill("SIGKILL");
+    await d.stop();
   }
 });
 
 // ------------------------------------------------------------- top smoke
 
-test("load-lock top --once renders one frame and exits clean", async () => {
-  const d = await startDaemon();
+test("load-lock top --once renders one frame and exits clean", async (t) => {
+  const d = await startDaemon(t);
   try {
     const r = await runCli(d, ["top", "--once"]);
     assert.equal(r.code, 0);

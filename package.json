@@ -88,7 +88,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "test": "tsc -p tsconfig.json && node --test dist/test/*.test.js",
+    "test": "node -e \"fs.rmSync('dist/test', { recursive: true, force: true })\" && tsc -p tsconfig.json && node --test --test-timeout=120000 dist/test/*.test.js",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "prepack": "node scripts/shrinkwrap.mjs",
     "postpack": "node scripts/shrinkwrap.mjs --clean",

@@ -7,10 +7,10 @@
  * Windows machine was available for live verification — see
  * docs/COMPATIBILITY.md (platform matrix).
  */
+import { deadPids, spawnSleep, tempDir } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, mkdirSync, existsSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServer, type Server } from "node:net";
 import { spawn } from "node:child_process";
@@ -28,9 +28,9 @@ import { stateDir, socketPath } from "../core/persist.js";
 import { isProcessAlive, jobAlive, aliveBySignalZero, processStartTime, livenessChecker } from "../core/daemon.js";
 import type { PsRunner } from "../shared/identity.js";
 
-const TMP_BASE = process.env.LL_TEST_TMP ?? join(tmpdir(), "opencode");
-mkdirSync(TMP_BASE, { recursive: true });
-const tmp = mkdtempSync(join(TMP_BASE, "ll-platform-"));
+const tmp = tempDir("ll-platform-");
+/** Ids of exited processes, for what must be seen as dead. */
+const DEAD = await deadPids(12);
 
 test("namedPipePath builds \\\\.\\pipe\\load-lock by default", () => {
   assert.equal(namedPipePath(), "\\\\.\\pipe\\load-lock");
@@ -155,9 +155,8 @@ test("removeStaleEndpoint: POSIX unlinks, win32 is a no-op", () => {
   removeStaleEndpoint(join(tmp, "never-there.sock"), "linux");
 });
 
-test("killProcessGroup: POSIX path kills a detached process group", async () => {
-  const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
-  child.unref();
+test("killProcessGroup: POSIX path kills a detached process group", async (t) => {
+  const child = spawnSleep(30, t, true);
   const pid = child.pid!;
   // Give the process a moment to be scheduled.
   await new Promise((r) => setTimeout(r, 100));
@@ -174,12 +173,12 @@ test("killProcessGroup: POSIX path kills a detached process group", async () => 
 
 test("killProcessGroup: win32 branch on Linux swallows taskkill failure", () => {
   // taskkill does not exist on Linux; the spawn must not throw.
-  assert.doesNotThrow(() => killProcessGroup(12345, "SIGKILL", "win32"));
-  assert.doesNotThrow(() => killProcessGroup(12345, "SIGTERM", "win32"));
+  assert.doesNotThrow(() => killProcessGroup(DEAD[0], "SIGKILL", "win32"));
+  assert.doesNotThrow(() => killProcessGroup(DEAD[0], "SIGTERM", "win32"));
 });
 
 test("killProcessGroup: POSIX path tolerates a dead pgid", () => {
-  assert.doesNotThrow(() => killProcessGroup(999_999, "SIGKILL", "linux"));
+  assert.doesNotThrow(() => killProcessGroup(DEAD[0], "SIGKILL", "linux"));
 });
 
 // ------------------------------------------------------------- liveness (win32)
@@ -189,16 +188,15 @@ test("isProcessAlive: win32 branch uses signal-0 semantics (injected platform)",
   // A start time can't be verified without /proc — pid must still count as
   // alive (conservative; the pid-reuse defense is documented as absent).
   assert.equal(isProcessAlive(process.pid, "9999", "win32"), true);
-  // 4194303 is the Windows ceiling; a pid that high is never in use here.
-  assert.equal(isProcessAlive(4_194_303, undefined, "win32"), false);
+  assert.equal(isProcessAlive(DEAD[0], undefined, "win32"), false);
 });
 
-test("aliveBySignalZero: own pid alive, pid 1 alive (ours or EPERM), huge pid dead", () => {
+test("aliveBySignalZero: own pid alive, pid 1 alive (ours or EPERM), exited pid dead", () => {
   assert.equal(aliveBySignalZero(process.pid), true);
   // On Linux init is owned by root: signal 0 yields EPERM, which must count
   // as alive. On a container where we are root, it trivially succeeds.
   assert.equal(aliveBySignalZero(1), true);
-  assert.equal(aliveBySignalZero(4_194_303), false);
+  assert.equal(aliveBySignalZero(DEAD[0]), false);
 });
 
 // The start-time check and the process-group scan need /proc (Linux) or the
@@ -217,24 +215,24 @@ test("jobAlive: win32 skips the process-group scan", () => {
   assert.equal(jobAlive(process.pid, undefined, undefined, "win32"), true);
   // Dead main pid: released even though a group scan would have been
   // possible on Linux — Windows has no process groups.
-  assert.equal(jobAlive(4_194_303, process.pid, undefined, "win32"), false);
+  assert.equal(jobAlive(DEAD[0], process.pid, undefined, "win32"), false);
   // pgid-only on win32: unknown => conservative keep.
-  assert.equal(jobAlive(undefined, 12345, undefined, "win32"), null);
+  assert.equal(jobAlive(undefined, DEAD[0], undefined, "win32"), null);
 });
 
 test("jobAlive: scans process groups (Linux /proc, macOS ps)", { skip: NO_PROC_OR_PS }, () => {
   assert.equal(jobAlive(process.pid, undefined, undefined, PLATFORM), true);
   // pgid 1 (init/launchd) exists: a dead pid + live pgid keeps the job
   // "alive" via the group scan.
-  assert.equal(jobAlive(4_194_303, 1, undefined, PLATFORM), true);
-  // Both dead => false (group 999999 has no members).
-  assert.equal(jobAlive(4_194_303, 999_999, undefined, PLATFORM), false);
+  assert.equal(jobAlive(DEAD[0], 1, undefined, PLATFORM), true);
+  // Both dead => false.
+  assert.equal(jobAlive(DEAD[0], DEAD[1], undefined, PLATFORM), false);
 });
 
 // ------------------------------------------------- liveness (macOS, fake ps)
 // Issue #116: macOS liveness reads one `ps -A -o pid=,pgid=,lstart=` table
-// per batch. Pids >= 4_000_000 are never in use, so a row in the fake table
-// is the only thing that can make them alive.
+// per batch. The pids are dead, so a row in the fake table is the only thing
+// that can make them alive.
 
 const LSTART_A = "Fri Nov 27 17:15:58 2026";
 const LSTART_B = "Fri Nov 27 17:16:30 2026";
@@ -257,50 +255,50 @@ function fakePsTable(rows: [number, number, string][], calls?: string[][]): PsRu
 const failingPs: PsRunner = () => null;
 
 test("macOS liveness (#116): a different lstart for the same pid means reuse", () => {
-  const ps = fakePsTable([[4_100_001, 4_100_001, LSTART_A]]);
-  const st = processStartTime(4_100_001, "darwin", ps);
+  const ps = fakePsTable([[DEAD[1], DEAD[1], LSTART_A]]);
+  const st = processStartTime(DEAD[1], "darwin", ps);
   assert.equal(st, secs(LSTART_A), "attach records lstart as epoch seconds");
-  assert.equal(isProcessAlive(4_100_001, st, "darwin", ps), true);
+  assert.equal(isProcessAlive(DEAD[1], st, "darwin", ps), true);
   // pid reused by a process started later: dead, even though the pid exists
-  const reused = fakePsTable([[4_100_001, 4_100_001, LSTART_B]]);
-  assert.equal(isProcessAlive(4_100_001, st, "darwin", reused), false);
-  assert.equal(jobAlive(4_100_001, undefined, st, "darwin", reused), false);
+  const reused = fakePsTable([[DEAD[1], DEAD[1], LSTART_B]]);
+  assert.equal(isProcessAlive(DEAD[1], st, "darwin", reused), false);
+  assert.equal(jobAlive(DEAD[1], undefined, st, "darwin", reused), false);
   // gone entirely
-  assert.equal(isProcessAlive(4_100_001, st, "darwin", fakePsTable([[1, 1, LSTART_A]])), false);
+  assert.equal(isProcessAlive(DEAD[1], st, "darwin", fakePsTable([[1, 1, LSTART_A]])), false);
 });
 
 test("macOS liveness (#116): known limitation — reuse within the same second is not detected", () => {
   // lstart has 1 s resolution: a pid that exits and is reused by another
   // process started in the same second carries the same start time. Like
   // Linux's clock-tick start time, but coarser (documented in OPERATIONS).
-  const st = processStartTime(4_100_002, "darwin", fakePsTable([[4_100_002, 4_100_002, LSTART_A]]));
-  const reusedSameSecond = fakePsTable([[4_100_002, 4_200_000, LSTART_A]]);
-  assert.equal(isProcessAlive(4_100_002, st, "darwin", reusedSameSecond), true);
+  const st = processStartTime(DEAD[2], "darwin", fakePsTable([[DEAD[2], DEAD[2], LSTART_A]]));
+  const reusedSameSecond = fakePsTable([[DEAD[2], DEAD[11], LSTART_A]]);
+  assert.equal(isProcessAlive(DEAD[2], st, "darwin", reusedSameSecond), true);
 });
 
 test("macOS liveness (#116): group members keep a job alive after its leader exits", () => {
-  const leader = 4_100_003;
+  const leader = DEAD[3];
   const st = secs(LSTART_A);
   // leader gone, a child in its process group still runs
-  const childOnly = fakePsTable([[1, 1, LSTART_A], [4_100_004, leader, LSTART_B]]);
+  const childOnly = fakePsTable([[1, 1, LSTART_A], [DEAD[4], leader, LSTART_B]]);
   assert.equal(jobAlive(leader, leader, st, "darwin", childOnly), true);
   // pgid-only tracking works too
   assert.equal(jobAlive(undefined, leader, undefined, "darwin", childOnly), true);
   // whole group gone => confirmed dead
-  const none = fakePsTable([[1, 1, LSTART_A], [4_100_004, 4_100_004, LSTART_B]]);
+  const none = fakePsTable([[1, 1, LSTART_A], [DEAD[4], DEAD[4], LSTART_B]]);
   assert.equal(jobAlive(leader, leader, st, "darwin", none), false);
   assert.equal(jobAlive(undefined, leader, undefined, "darwin", none), false);
 });
 
 test("macOS liveness (#116): one ps call per batch, however many jobs are checked", () => {
   const calls: string[][] = [];
-  const ps = fakePsTable([[4_100_005, 4_100_005, LSTART_A], [4_100_006, 4_100_005, LSTART_A]], calls);
+  const ps = fakePsTable([[DEAD[5], DEAD[5], LSTART_A], [DEAD[6], DEAD[5], LSTART_A]], calls);
   const check = livenessChecker({ platform: "darwin", ps });
   assert.equal(calls.length, 0, "the snapshot is lazy");
-  assert.equal(check(4_100_005, 4_100_005, secs(LSTART_A)), true);
-  assert.equal(check(4_190_000, 4_100_005, undefined), true);
-  assert.equal(check(4_190_001, 4_190_001, secs(LSTART_B)), false);
-  assert.equal(check(4_100_006, undefined, secs(LSTART_B)), false);
+  assert.equal(check(DEAD[5], DEAD[5], secs(LSTART_A)), true);
+  assert.equal(check(DEAD[9], DEAD[5], undefined), true);
+  assert.equal(check(DEAD[10], DEAD[10], secs(LSTART_B)), false);
+  assert.equal(check(DEAD[6], undefined, secs(LSTART_B)), false);
   assert.equal(calls.length, 1, "all checks share one ps -A snapshot");
 });
 
@@ -309,10 +307,10 @@ test("macOS liveness (#116): ps failure falls back to kill(pid, 0)", () => {
     // signal 0 only: a live pid is alive whatever start time was recorded
     // (no reuse defense without ps), a dead one is dead
     assert.equal(isProcessAlive(process.pid, "9999", "darwin", ps), true);
-    assert.equal(isProcessAlive(4_194_303, "9999", "darwin", ps), false);
+    assert.equal(isProcessAlive(DEAD[0], "9999", "darwin", ps), false);
     // no group scan: dead pid => dead; pgid-only => unknown (kept)
-    assert.equal(jobAlive(4_194_303, 4_194_303, undefined, "darwin", ps), false);
-    assert.equal(jobAlive(undefined, 4_194_303, undefined, "darwin", ps), null);
+    assert.equal(jobAlive(DEAD[0], DEAD[0], undefined, "darwin", ps), false);
+    assert.equal(jobAlive(undefined, DEAD[0], undefined, "darwin", ps), null);
     assert.equal(processStartTime(process.pid, "darwin", ps), undefined);
   }
 });
@@ -320,9 +318,9 @@ test("macOS liveness (#116): ps failure falls back to kill(pid, 0)", () => {
 test("macOS liveness (#116): permits journaled without a start time (older daemon) are existence-checked", () => {
   // Pre-#116 macOS daemons recorded no pidStartTime. Restoring such a permit
   // must not treat it as reused: a live pid keeps it, a dead one releases.
-  const ps = fakePsTable([[4_100_007, 4_100_007, LSTART_B]]);
-  assert.equal(jobAlive(4_100_007, undefined, undefined, "darwin", ps), true);
-  assert.equal(jobAlive(4_100_008, undefined, undefined, "darwin", ps), false);
+  const ps = fakePsTable([[DEAD[7], DEAD[7], LSTART_B]]);
+  assert.equal(jobAlive(DEAD[7], undefined, undefined, "darwin", ps), true);
+  assert.equal(jobAlive(DEAD[8], undefined, undefined, "darwin", ps), false);
   // a live pid missing from the table (e.g. hidden from ps) falls back to signal 0
   assert.equal(jobAlive(process.pid, undefined, undefined, "darwin", ps), true);
 });
@@ -343,9 +341,4 @@ test("macOS liveness (#116): real processes — reuse check and leader-exited gr
   const deadline = Date.now() + 5000;
   while (jobAlive(pgid, pgid, st, "darwin") !== false && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
   assert.equal(jobAlive(pgid, pgid, st, "darwin"), false, "whole group gone => dead");
-});
-
-// Clean up once everything finished.
-test("cleanup tmp dir", () => {
-  rmSync(tmp, { recursive: true, force: true });
 });

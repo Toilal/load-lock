@@ -3,34 +3,18 @@
  * way Claude Code / Codex invoke hooks (harness JSON on stdin), against a real
  * daemon with real offers outstanding.
  */
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, onCleanup, runNode, startDaemon, tempDir, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startDaemon, runCli, delay, cliMainPath, type DaemonHandle } from "./testutil.js";
 
 const POLICY_MARK = "# load-lock: machine-wide heavy-work budget";
 
-// Same override as daemon.test.ts / testutil.ts: never touch the user's
-// real state dir; LL_TEST_TMP redirects where scratch dirs are created.
-const TMP_BASE = process.env.LL_TEST_TMP ?? join(tmpdir(), "opencode");
-
 function runHook(d: DaemonHandle, args: string[], input?: Record<string, unknown>, env?: Record<string, string>) {
-  return new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-    const child = spawn(process.execPath, [cliMainPath, "hook", ...args], {
-      env: { ...d.env, ...env },
-      stdio: ["pipe", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout!.on("data", (b) => (stdout += b));
-    child.stderr!.on("data", (b) => (stderr += b));
-    child.on("exit", (code) => resolve({ code, stdout, stderr }));
-    child.on("error", reject);
-    child.stdin.end(input === undefined ? "" : JSON.stringify(input));
+  return runNode([cliMainPath, "hook", ...args], {
+    env: { ...d.env, ...env },
+    input: input === undefined ? "" : JSON.stringify(input),
   });
 }
 
@@ -46,8 +30,8 @@ async function outstandingOffer(d: DaemonHandle, cwd: string) {
   return offers.offers[0];
 }
 
-test("hooks: session-start events print the policy brief + machine state", async () => {
-  const d = await startDaemon();
+test("hooks: session-start events print the policy brief + machine state", async (t) => {
+  const d = await startDaemon(t);
   try {
     for (const ev of [
       ["claude-code", "session-start"],
@@ -65,10 +49,10 @@ test("hooks: session-start events print the policy brief + machine state", async
   }
 });
 
-test("hooks: claude-code stop with a matching offer -> decision block carrying the offer token", async () => {
-  const d = await startDaemon();
+test("hooks: claude-code stop with a matching offer -> decision block carrying the offer token", async (t) => {
+  const d = await startDaemon(t);
   try {
-    const cwd = mkdtempSync(join(TMP_BASE, "ll-hook-wt-"));
+    const cwd = tempDir("ll-hook-wt-", t);
     const offer = await outstandingOffer(d, cwd);
     assert.ok(offer?.offerToken, "waiter has an outstanding offer");
 
@@ -96,10 +80,10 @@ test("hooks: claude-code stop with a matching offer -> decision block carrying t
   }
 });
 
-test("hooks: codex stop behaves the same (decision block JSON)", async () => {
-  const d = await startDaemon();
+test("hooks: codex stop behaves the same (decision block JSON)", async (t) => {
+  const d = await startDaemon(t);
   try {
-    const cwd = mkdtempSync(join(TMP_BASE, "ll-hook-wt-"));
+    const cwd = tempDir("ll-hook-wt-", t);
     const offer = await outstandingOffer(d, cwd);
     assert.ok(offer?.offerToken);
     const r = await runHook(d, ["codex", "stop"], { session_id: "s1", cwd, stop_hook_active: false });
@@ -111,10 +95,10 @@ test("hooks: codex stop behaves the same (decision block JSON)", async () => {
   }
 });
 
-test("hooks: cursor stop with a matching offer -> followup_message carrying the offer token", async () => {
-  const d = await startDaemon();
+test("hooks: cursor stop with a matching offer -> followup_message carrying the offer token", async (t) => {
+  const d = await startDaemon(t);
   try {
-    const cwd = mkdtempSync(join(TMP_BASE, "ll-hook-wt-"));
+    const cwd = tempDir("ll-hook-wt-", t);
     const offer = await outstandingOffer(d, cwd);
     assert.ok(offer?.offerToken, "waiter has an outstanding offer");
 
@@ -163,10 +147,10 @@ test("hooks: cursor stop with a matching offer -> followup_message carrying the 
   }
 });
 
-test("hooks: claude-code await-offer wakes (exit 2 + stderr, no token leak) on offer", async () => {
-  const d = await startDaemon();
+test("hooks: claude-code await-offer wakes (exit 2 + stderr, no token leak) on offer", async (t) => {
+  const d = await startDaemon(t);
   try {
-    const cwd = mkdtempSync(join(TMP_BASE, "ll-hook-wt-"));
+    const cwd = tempDir("ll-hook-wt-", t);
     const c = d.client();
     await c.connect();
     // holder + waiter, offer NOT yet delivered
@@ -188,9 +172,9 @@ test("hooks: claude-code await-offer wakes (exit 2 + stderr, no token leak) on o
     assert.equal(r.stdout, "");
 
     // timeout path: no offer in window -> exit 0, silent
-    const t = await runHook(d, ["claude-code", "await-offer"], { session_id: "s1", cwd: "/nowhere" }, { LOAD_LOCK_AWAIT_MS: "500" });
-    assert.equal(t.code, 0);
-    assert.equal(t.stderr, "");
+    const idle = await runHook(d, ["claude-code", "await-offer"], { session_id: "s1", cwd: "/nowhere" }, { LOAD_LOCK_AWAIT_MS: "500" });
+    assert.equal(idle.code, 0);
+    assert.equal(idle.stderr, "");
   } finally {
     await d.stop();
   }
@@ -200,8 +184,8 @@ test("hooks: claude-code await-offer wakes (exit 2 + stderr, no token leak) on o
 // Duplicate wiring (loose hooks + plugin, two plugins) fires every hook
 // twice with the same stdin. The daemon's hook_once lets exactly one act.
 
-test("dedupe: duplicate session-start hooks inject the policy once per firing", async () => {
-  const d = await startDaemon();
+test("dedupe: duplicate session-start hooks inject the policy once per firing", async (t) => {
+  const d = await startDaemon(t);
   try {
     for (const ev of [
       ["claude-code", "session-start"],
@@ -232,15 +216,15 @@ test("dedupe: duplicate session-start hooks inject the policy once per firing", 
   }
 });
 
-test("dedupe: duplicate stop hooks deliver one continuation (claude-code, codex, cursor)", async () => {
+test("dedupe: duplicate stop hooks deliver one continuation (claude-code, codex, cursor)", async (t) => {
   for (const [harness, input, field] of [
     ["claude-code", (cwd: string) => ({ session_id: "dup-s", cwd }), "reason"],
     ["codex", (cwd: string) => ({ session_id: "dup-s", cwd, stop_hook_active: false }), "reason"],
     ["cursor", (cwd: string) => ({ conversation_id: "dup-c", workspace_roots: [cwd], loop_count: 0 }), "followup_message"],
   ] as const) {
-    const d = await startDaemon();
+    const d = await startDaemon(t);
     try {
-      const cwd = mkdtempSync(join(TMP_BASE, "ll-hook-wt-"));
+      const cwd = tempDir("ll-hook-wt-", t);
       const offer = await outstandingOffer(d, cwd);
       const rs = await Promise.all([runHook(d, [harness, "stop"], input(cwd)), runHook(d, [harness, "stop"], input(cwd))]);
       assert.deepEqual(rs.map((r) => r.code), [0, 0]);
@@ -253,10 +237,10 @@ test("dedupe: duplicate stop hooks deliver one continuation (claude-code, codex,
   }
 });
 
-test("dedupe: duplicate await-offer watchers -> one live watcher; key freed when it exits", async () => {
-  const d = await startDaemon();
+test("dedupe: duplicate await-offer watchers -> one live watcher; key freed when it exits", async (t) => {
+  const d = await startDaemon(t);
   try {
-    const cwd = mkdtempSync(join(TMP_BASE, "ll-hook-wt-"));
+    const cwd = tempDir("ll-hook-wt-", t);
     const c = d.client();
     await c.connect();
     await c.request("acquire", { agentId: "dup-holder", opKey: "h", reason: "holding" });
@@ -278,16 +262,18 @@ test("dedupe: duplicate await-offer watchers -> one live watcher; key freed when
     // the winner exited -> its connection closed -> the key is free again
     const next = await runHook(d, ["claude-code", "await-offer"], { session_id: "dup-w", cwd: "/nowhere" }, { LOAD_LOCK_AWAIT_MS: "600" });
     assert.equal(next.code, 0);
-    const r = (await c.request("hook_once", { harness: "claude-code", sessionId: "dup-w", event: "await-offer", hold: true })) as any;
-    assert.equal(r.first, true, "no stale hold after the watchers are gone");
+    await until("the watchers' hold is released", async () => {
+      const r = (await c.request("hook_once", { harness: "claude-code", sessionId: "dup-w", event: "await-offer", hold: true })) as any;
+      return r.first === true;
+    });
     c.close();
   } finally {
     await d.stop();
   }
 });
 
-test("dedupe: hook_once TTL keys expire; params are validated", async () => {
-  const d = await startDaemon();
+test("dedupe: hook_once TTL keys expire; params are validated", async (t) => {
+  const d = await startDaemon(t);
   try {
     const c = d.client();
     await c.connect();
@@ -308,8 +294,8 @@ test("dedupe: hook_once TTL keys expire; params are validated", async () => {
  * A daemon predating hook_once: answers `unknown method` for it, serves one
  * cwd-matched offer and pushes one `offered` event to watchers.
  */
-async function oldDaemon(cwd: string) {
-  const dir = mkdtempSync(join(TMP_BASE, "ll-old-daemon-"));
+async function oldDaemon(cwd: string, t: CleanupScope) {
+  const dir = tempDir("ll-old-daemon-", t);
   const sock = join(dir, "daemon.sock");
   const entry = { requestId: "req_old", pool: "heavy", opKey: "w", reason: "waiting", cwd, offerToken: "off_old", offerExpiresAt: Date.now() + 30_000 };
   const seen: string[] = [];
@@ -333,41 +319,34 @@ async function oldDaemon(cwd: string) {
     });
   });
   await new Promise<void>((r) => server.listen(sock, r));
-  const env = { ...process.env, LOAD_LOCK_STATE_DIR: dir, LOAD_LOCK_SOCKET: sock, LOAD_LOCK_NO_SPAWN: "1" } as Record<string, string>;
+  onCleanup(t, () => server.close());
+  const env = { ...daemonEnv(dir), LOAD_LOCK_NO_SPAWN: "1" };
   return {
     handle: { env } as unknown as DaemonHandle,
     seen,
-    close: () => {
-      server.close();
-      rmSync(dir, { recursive: true, force: true });
-    },
   };
 }
 
-test("dedupe fallback: a daemon without hook_once -> every hook acts as before", async () => {
-  const cwd = mkdtempSync(join(TMP_BASE, "ll-hook-wt-"));
-  const old = await oldDaemon(cwd);
-  try {
-    const d = old.handle;
-    const two = (args: string[], input: Record<string, unknown>, env?: Record<string, string>) =>
-      Promise.all([runHook(d, args, input, env), runHook(d, args, input, env)]);
+test("dedupe fallback: a daemon without hook_once -> every hook acts as before", async (t) => {
+  const cwd = tempDir("ll-hook-wt-", t);
+  const old = await oldDaemon(cwd, t);
+  const d = old.handle;
+  const two = (args: string[], input: Record<string, unknown>, env?: Record<string, string>) =>
+    Promise.all([runHook(d, args, input, env), runHook(d, args, input, env)]);
 
-    for (const r of await two(["claude-code", "session-start"], { session_id: "old", cwd, source: "startup" })) {
-      assert.ok(r.stdout.startsWith(POLICY_MARK), "both inject (no dedupe available)");
-    }
-    for (const h of ["claude-code", "codex"]) {
-      for (const r of await two([h, "stop"], { session_id: "old", cwd })) {
-        assert.equal(JSON.parse(r.stdout).decision, "block", `${h} stop still delivers`);
-      }
-    }
-    for (const r of await two(["cursor", "stop"], { conversation_id: "old", workspace_roots: [cwd], loop_count: 0 })) {
-      assert.ok(JSON.parse(r.stdout).followup_message.includes("off_old"));
-    }
-    for (const r of await two(["claude-code", "await-offer"], { session_id: "old", cwd }, { LOAD_LOCK_AWAIT_MS: "5000" })) {
-      assert.equal(r.code, 2, "both watchers still wake");
-    }
-    assert.ok(old.seen.includes("hook_once"), "the hooks did try the new method");
-  } finally {
-    old.close();
+  for (const r of await two(["claude-code", "session-start"], { session_id: "old", cwd, source: "startup" })) {
+    assert.ok(r.stdout.startsWith(POLICY_MARK), "both inject (no dedupe available)");
   }
+  for (const h of ["claude-code", "codex"]) {
+    for (const r of await two([h, "stop"], { session_id: "old", cwd })) {
+      assert.equal(JSON.parse(r.stdout).decision, "block", `${h} stop still delivers`);
+    }
+  }
+  for (const r of await two(["cursor", "stop"], { conversation_id: "old", workspace_roots: [cwd], loop_count: 0 })) {
+    assert.ok(JSON.parse(r.stdout).followup_message.includes("off_old"));
+  }
+  for (const r of await two(["claude-code", "await-offer"], { session_id: "old", cwd }, { LOAD_LOCK_AWAIT_MS: "5000" })) {
+    assert.equal(r.code, 2, "both watchers still wake");
+  }
+  assert.ok(old.seen.includes("hook_once"), "the hooks did try the new method");
 });

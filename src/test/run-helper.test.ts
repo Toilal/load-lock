@@ -3,12 +3,12 @@
  * (independent OS processes, as a real agent would spawn them) against a real
  * daemon; exit codes and automatic release semantics.
  */
+import { type DaemonHandle, delay, runCli, startDaemon } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { startDaemon, runCli, delay, type DaemonHandle } from "./testutil.js";
 
-test("run: success and failure propagate exit codes and auto-release", async () => {
-  const d = await startDaemon();
+test("run: success and failure propagate exit codes and auto-release", async (t) => {
+  const d = await startDaemon(t);
   try {
     const ok = await runCli(d, ["run", "--reason", "build", "--op-key", "ok1", "--", "sh", "-c", "echo heavy-done"]);
     assert.equal(ok.code, 0, `stdout: ${ok.stdout}\nstderr: ${ok.stderr}`);
@@ -27,8 +27,8 @@ test("run: success and failure propagate exit codes and auto-release", async () 
   }
 });
 
-test("run: exits 68 (queued) while another process holds the permit; FIFO continuation", async () => {
-  const d = await startDaemon();
+test("run: exits 68 (queued) while another process holds the permit; FIFO continuation", async (t) => {
+  const d = await startDaemon(t);
   const c = d.client();
   try {
     await c.connect();
@@ -54,8 +54,8 @@ test("run: exits 68 (queued) while another process holds the permit; FIFO contin
   }
 });
 
-test("decline: CLI declines an offer and capacity passes on; heartbeat renews a lease", async () => {
-  const d = await startDaemon();
+test("decline: CLI declines an offer and capacity passes on; heartbeat renews a lease", async (t) => {
+  const d = await startDaemon(t);
   const c = d.client();
   try {
     await c.connect();
@@ -104,8 +104,8 @@ test("decline: CLI declines an offer and capacity passes on; heartbeat renews a 
   }
 });
 
-test("wait: bounded blocking offer-watcher for scriptable flows", async () => {
-  const d: DaemonHandle = await startDaemon();
+test("wait: bounded blocking offer-watcher for scriptable flows", async (t) => {
+  const d: DaemonHandle = await startDaemon(t);
   const c = d.client();
   try {
     await c.connect();

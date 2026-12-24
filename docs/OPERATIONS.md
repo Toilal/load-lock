@@ -69,6 +69,12 @@ load-lock install --harness generic   # prints MCP snippets for other harnesses
 What each installer does (all merges are non-destructive; uninstall removes
 exactly the entries it added):
 
+The policy section in an instructions file (`CLAUDE.md`, `AGENTS.md`,
+`GEMINI.md`, `copilot-instructions.md`, `.goosehints`) sits between
+`<!-- load-lock:begin -->` and `<!-- load-lock:end -->`, each alone on its
+line; removal cuts that span only. If the end marker is missing, the file is
+left untouched and the output says so: remove the section by hand.
+
 Hook-bearing installers (claude-code, codex, cursor) recognize their own
 hook entries by the JSON-quoted CLI path embedded in the hook command, so
 re-running an installer is idempotent and uninstall removes exactly our
@@ -244,8 +250,10 @@ Guards, each turning an `install` into a `manual` step:
   when the project already has their installer wiring.
 
 `load-lock uninstall --harness <h>` still removes everything load-lock
-added, after a converge as before it. The MCP instructions and the
-session-start brief end with a one-line pointer to `load-lock setup`.
+added, after a converge as before it, except a policy section that lost its
+end marker (left and reported, see "What each installer does" above). The
+MCP instructions and the session-start brief end with a one-line pointer to
+`load-lock setup`.
 
 ### Claude Code plugin
 
@@ -352,6 +360,9 @@ counting it as an active plugin.
   `LOAD_LOCK_NO_SPAWN` to any non-empty value except `0` to forbid
   spawning (client-only mode for sandboxes — see
   [Sandboxes](#sandboxes)).
+- `LOAD_LOCK_SWEEP_MS`: interval of the liveness sweep in whole milliseconds,
+  50 to 60000 (default 5000; any other value means the default). Meant for
+  tests.
 - Also honored by the shared client: `LOAD_LOCK_LABEL_PREFIX` (prefix for
   holder labels; see Sandboxes).
 - Files: `config.json` (settings + history), `journal.json` (held permits +
