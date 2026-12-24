@@ -64,7 +64,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { POLICY_BRIEF } from "../policy/text.js";
+import { AGENT_TOOLS, shortPolicy } from "../policy/text.js";
 import { resolveStateDir, sandboxDir } from "../shared/transport.js";
 import { npxCacheRoot, opencodeCacheDir } from "../shared/pkginfo.js";
 import {
@@ -442,20 +442,7 @@ function installClaudeCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
   actions.push(`hooks (SessionStart policy, Stop offer wakeup, await-offer watcher) in ${settingsFile}`);
 
   // 3. CLAUDE.md pointer
-  const marker = "<!-- load-lock:begin -->";
-  if (
-    mdSection(
-      md,
-      `${marker}\n## load-lock: machine-wide heavy-work budget\n\n` +
-        `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine:\n\n` +
-        `1. Call the load-lock \`acquire\` tool (reason + op_key) — it grants a permit or queues you.\n` +
-        `2. While queued, keep doing light work. When an offer arrives (hook wakeup or the \`pending\` tool), claim it via the \`claim\` tool within the window (default 30s).\n` +
-        `3. Only start heavy work after acquire/claim succeeds. Use \`run_with_permit\` for full lifecycle ownership (auto-release), or \`attach_pid\` for processes you already started.\n` +
-        `4. Release (or cancel queued work) promptly. Inspect the machine with \`inspect_machine\`; adjust capacity via \`configure\` when warranted.\n\n` +
-        `Exact tool names vary with the wiring (standalone MCP server vs. plugin); use the load-lock tools you have.\n\n` +
-        `Full guide: \`load-lock agent-guide\`.\n<!-- load-lock:end -->\n`,
-    )
-  )
+  if (mdSection(md, markedPolicy("A load-lock hook wakes you when an offer arrives while you are idle.")))
     actions.push(`CLAUDE.md section in ${md}`);
 
   // 4. skill
@@ -592,14 +579,7 @@ function installCodex(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
   }
 
   // 3. AGENTS.md pointer
-  if (
-    mdSection(
-      agentsMd,
-      `<!-- load-lock:begin -->\n## load-lock: machine-wide heavy-work budget\n\n` +
-        `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine via the \`load-lock\` MCP tools (acquire / claim / release / run_with_permit / pending / status / inspect_machine / configure). ` +
-        `Acquire before heavy work, keep doing light work while queued, claim offers promptly (they expire), release when done. Full guide: \`load-lock agent-guide\`.\n<!-- load-lock:end -->\n`,
-    )
-  )
+  if (mdSection(agentsMd, markedPolicy()))
     actions.push(`AGENTS.md section in ${agentsMd}`);
 
   actions.push("IMPORTANT: run `/hooks` inside Codex and grant trust to the new hooks (they are inert until trusted)");
@@ -674,20 +654,7 @@ function installGeminiCli(opts: InstallOptions, P: ReturnType<typeof pkgPaths>):
   actions.push(`MCP server "load-lock" (stdio) in ${settingsFile}`);
 
   // 2. marked policy section in ~/.gemini/GEMINI.md (global instructions file)
-  const marker = "<!-- load-lock:begin -->";
-  if (
-    mdSection(
-      geminiMd,
-      `${marker}\n## load-lock: machine-wide heavy-work budget\n\n` +
-        `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine:\n\n` +
-        `1. Call the \`load-lock\` MCP \`acquire\` tool (reason + op_key) — it grants a permit or queues you. Pass \`wait_ms\` for a bounded blocking wait, or keep doing light work while queued.\n` +
-        `2. Offers surface in every tool result (tool-boundary delivery) — check \`pending\` and claim promptly via \`claim\` within the window (default 30s); expired offers pass capacity to the next waiter.\n` +
-        `3. Only start heavy work after acquire/claim succeeds. Prefer \`run_with_permit\` for full lifecycle ownership (auto-release), or \`attach_pid\` / \`mark_started\` for processes you already started.\n` +
-        `4. Release (or cancel queued work) promptly when done. Inspect the machine with \`inspect_machine\`; adjust capacity via \`configure\` when warranted.\n\n` +
-        `Note: Gemini CLI has no hooks and no async push — there is NO idle wakeup. You discover offers at your next tool call or via a bounded \`wait_ms\`.\n` +
-        `Full guide: \`load-lock agent-guide\`.\n<!-- load-lock:end -->\n`,
-    )
-  )
+  if (mdSection(geminiMd, markedPolicy(NO_WAKEUP_NOTE("Gemini CLI"))))
     actions.push(`GEMINI.md section in ${geminiMd}`);
 
   // 3. be honest about the tier
@@ -723,25 +690,20 @@ function configHome(): string {
   return xdg && xdg.trim() ? path.resolve(xdg) : path.join(HOME, ".config");
 }
 
-/**
- * Policy section for MCP-fallback-tier harnesses (no hooks, no async push).
- * `note` states the harness-specific honesty line (never claim wakeup).
- */
-function fallbackSection(note: string): string {
-  return (
-    `## load-lock: machine-wide heavy-work budget\n\n` +
-    `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine:\n\n` +
-    `1. Call the \`load-lock\` MCP \`acquire\` tool (reason + op_key) — it grants a permit or queues you. Pass \`wait_ms\` for a bounded blocking wait, or keep doing light work while queued.\n` +
-    `2. Offers surface in every tool result (tool-boundary delivery) — check \`pending\` and claim promptly via \`claim\` within the window (default 30s); expired offers pass capacity to the next waiter.\n` +
-    `3. Only start heavy work after acquire/claim succeeds. Prefer \`run_with_permit\` for full lifecycle ownership (auto-release), or \`attach_pid\` / \`mark_started\` for processes you already started.\n` +
-    `4. Release (or cancel queued work) promptly when done. Inspect the machine with \`inspect_machine\`; adjust capacity via \`configure\` when warranted.\n\n` +
-    `Note: ${note}\n` +
-    `Full guide: \`load-lock agent-guide\`.\n`
-  );
+const POLICY_TITLE = "load-lock: machine-wide heavy-work budget";
+
+/** The marked policy section of an instructions file of the harness. */
+function markedPolicy(note?: string): string {
+  return `<!-- load-lock:begin -->\n## ${POLICY_TITLE}\n\n${shortPolicy(note)}<!-- load-lock:end -->\n`;
+}
+
+/** The policy as a rule file of our own. */
+function policyRule(note: string): string {
+  return `# ${POLICY_TITLE}\n\n${shortPolicy(note)}`;
 }
 
 const NO_WAKEUP_NOTE = (h: string) =>
-  `${h} has no hooks and no async push — there is NO idle wakeup. You discover offers at your next tool call or via a bounded \`wait_ms\`.`;
+  `${h} has no hooks and no async push — there is NO idle wakeup. You discover offers at your next tool call or via a bounded wait.`;
 
 /** Prepare the merge of our `mcpServers["load-lock"]` into a JSON settings file. */
 function prepareMcpServer(file: string, entry: Record<string, unknown>): () => void {
@@ -797,17 +759,9 @@ function installCopilotCli(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
   actions.push(`MCP server "load-lock" (type: local / stdio) in ${cfgFile}`);
 
   // 2. marked policy section in the global personal instructions file
-  const marker = "<!-- load-lock:begin -->";
-  if (
-    mdSection(
-      instructions,
-      `${marker}\n` +
-        fallbackSection(
-          `Copilot CLI hook support is ecosystem-reported but NOT verified in official docs — load-lock installs no hooks here; there is no idle wakeup. You discover offers at your next tool call or via a bounded \`wait_ms\`.`,
-        ) +
-        `<!-- load-lock:end -->\n`,
-    )
-  )
+  const note =
+    "Copilot CLI hook support is ecosystem-reported but NOT verified in official docs — load-lock installs no hooks here; there is no idle wakeup. You discover offers at your next tool call or via a bounded wait.";
+  if (mdSection(instructions, markedPolicy(note)))
     actions.push(`marked section in ${instructions} (global personal instructions)`);
 
   // 3. be honest about the tier
@@ -844,14 +798,7 @@ function installCline(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
   const cfgFile = clineMcpSettingsFile();
   const writeMcp = prepareMcpServer(cfgFile, { command: P.node, args: [P.mcp], env: {}, disabled: false, autoApprove: [] });
   const ruleFile = path.join(HOME, ".cline", "rules", "load-lock.md");
-  const writeRule = prepareFile(
-    ruleFile,
-    `# load-lock: machine-wide heavy-work budget\n\n` +
-      `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine via the \`load-lock\` MCP tools (acquire / claim / release / cancel / rejoin / pending / status / run_with_permit / attach_pid / mark_started / inspect_machine / configure). ` +
-      `Acquire before heavy work, keep doing light work while queued, claim offers promptly (they expire), release when done.\n\n` +
-      `${NO_WAKEUP_NOTE("Cline")}\n` +
-      `Full guide: \`load-lock agent-guide\`.\n`,
-  );
+  const writeRule = prepareFile(ruleFile, policyRule(NO_WAKEUP_NOTE("Cline")));
   if (opts.check) return actions;
   writeMcp();
   actions.push(`MCP server "load-lock" (stdio) in ${cfgFile}`);
@@ -913,14 +860,7 @@ function installRooCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): s
   const entry = { command: P.node, args: [P.mcp], disabled: false };
   const [writeProject, ...writeGlobals] = [projMcp, ...globals].map((f) => prepareMcpServer(f, entry));
   const ruleFile = path.join(HOME, ".roo", "rules", "load-lock.md");
-  const writeRule = prepareFile(
-    ruleFile,
-    `# load-lock: machine-wide heavy-work budget\n\n` +
-      `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine via the \`load-lock\` MCP tools (acquire / claim / release / cancel / rejoin / pending / status / run_with_permit / attach_pid / mark_started / inspect_machine / configure). ` +
-      `Acquire before heavy work, keep doing light work while queued, claim offers promptly (they expire), release when done.\n\n` +
-      `${NO_WAKEUP_NOTE("Roo Code")}\n` +
-      `Full guide: \`load-lock agent-guide\`.\n`,
-  );
+  const writeRule = prepareFile(ruleFile, policyRule(NO_WAKEUP_NOTE("Roo Code")));
   if (opts.check) return actions;
   writeProject();
   actions.push(`MCP server "load-lock" (stdio) in ${projMcp} (project-level; Roo/Zoo auto-loads it)`);
@@ -1110,8 +1050,7 @@ function installGoose(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
   actions.push(`extensions.load-lock (type: stdio) in ${cfgFile}`);
 
   // 2. marked section in the global hints file (~/.config/goose/.goosehints)
-  const marker = "<!-- load-lock:begin -->";
-  if (mdSection(hints, `${marker}\n` + fallbackSection(NO_WAKEUP_NOTE("Goose")) + `<!-- load-lock:end -->\n`))
+  if (mdSection(hints, markedPolicy(NO_WAKEUP_NOTE("Goose"))))
     actions.push(`marked section in ${hints} (global hints)`);
 
   // 3. be honest about the tier
@@ -1153,14 +1092,9 @@ function uninstallGoose(left: string[]): string[] {
  * (YAML frontmatter with alwaysApply: true — plain .md is ignored by Cursor).
  */
 function cursorRuleText(): string {
-  return (
-    `---\nalwaysApply: true\n---\n` +
-    `# load-lock: machine-wide heavy-work budget\n\n` +
-    `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine via the \`load-lock\` MCP tools (acquire / claim / release / cancel / rejoin / pending / status / run_with_permit / attach_pid / mark_started / inspect_machine / configure). ` +
-    `Acquire before heavy work, keep doing light work while queued, claim offers promptly (they expire), release when done.\n\n` +
-    `When you are queued and idle, a load-lock stop hook wakes you: Cursor auto-submits a follow-up message telling you which offer_token to claim — claim it immediately (it expires) and start your heavy work right away.\n\n` +
-    `Full guide: \`load-lock agent-guide\`.\n`
-  );
+  const note =
+    "When you are queued and idle, a load-lock stop hook wakes you: Cursor auto-submits a follow-up message telling you which offer_token to claim. Claim it immediately (it expires) and start your heavy work right away.";
+  return `---\nalwaysApply: true\n---\n${policyRule(note)}`;
 }
 
 /**
@@ -1542,8 +1476,7 @@ export async function installCommand(opts: InstallOptions): Promise<void> {
       process.stdout.write(
         `\nAdd this MCP stdio server to your harness's MCP config:\n\n` +
           `  name: load-lock\n  command: ${P.node}\n  args: [${JSON.stringify(P.mcp)}]\n\n` +
-          `Tools: acquire, claim, release, cancel, rejoin, pending, status, inspect_machine,\n` +
-          `get_config, configure, run_with_permit, job_status, job_stop, attach_pid, mark_started.\n` +
+          `Tools: ${AGENT_TOOLS.join(", ")}.\n` +
           `Then make sure your harness instructions tell agents to use it (see docs/AGENT_GUIDE.md).\n\n`,
       );
       return;
@@ -1604,6 +1537,3 @@ export async function uninstallCommand(opts: UninstallOptions): Promise<boolean>
   process.stdout.write("\n");
   return left.length === 0;
 }
-
-// keep POLICY_BRIEF referenced for potential future use in generic snippets
-void POLICY_BRIEF;
