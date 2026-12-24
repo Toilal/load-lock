@@ -13,12 +13,13 @@
  *  - `load-lock top --once` smoke test (read-only, never acquires; `top`
  *    is the compat alias of the same `dashboard` command)
  */
-import { runCli, startDaemon, terminate, until } from "./testutil.js";
+import { cliMainPath, homeEnv, runCli, startDaemon, tempDir, terminate, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import type * as P from "../shared/protocol.js";
 import { DashboardFeed } from "../dashboard/feed.js";
-import { renderFrame, utilizationBar } from "../dashboard/frame.js";
+import { lineText, renderFrame, utilizationBar } from "../dashboard/frame.js";
 import { buildDashboardView, eventText, fmtBytes, fmtDuration, type DashboardInputs } from "../dashboard/view.js";
 
 const NOW = 1_760_000_000_000;
@@ -298,17 +299,85 @@ test("renderFrame clamps width and height", () => {
     [10, 10], // width floors at 48
   ] as const) {
     const maxW = Math.max(48, Math.min(w, 240));
-    const lines = renderFrame(v, w, h);
+    const lines = renderFrame(v, w, h).map(lineText);
     assert.ok(lines.length <= h, `height respected for ${w}x${h}`);
     for (const line of lines) assert.ok(line.length <= maxW, `width respected for ${w}x${h}`);
   }
-  const tall = renderFrame(v, 100, 1000);
+  const tall = renderFrame(v, 100, 1000).map(lineText);
   assert.ok(tall.some((l) => l.includes("POOL heavy")));
   assert.ok(tall.some((l) => l.includes("EVENTS (newest first)")));
   assert.ok(tall.some((l) => l.includes("HELD   claude-verify")));
   assert.ok(tall.some((l) => l.includes("OFFER  agent-b")));
   assert.ok(tall.some((l) => l.includes("QUEUE  #1")));
   assert.ok(tall.some((l) => l.includes("PAUSED agent-d")));
+});
+
+/** The frame as text, one row per line. */
+const frameText = (over: Partial<DashboardInputs>, height?: number, hints?: string[]): string =>
+  renderFrame(buildDashboardView(inputs(over)), 100, height, hints).map(lineText).join("\n");
+
+test("a feed that never had a status shows the connection, not an empty configuration", () => {
+  const none = { status: null, inspect: null, events: [], lastSyncAt: 0 };
+  for (const [state, words] of [
+    ["connecting", /connecting…/],
+    ["reconnecting", /not connected, retrying/],
+    ["down", /unreachable, still retrying/],
+  ] as const) {
+    const text = frameText({ ...none, state });
+    assert.match(text, words);
+    assert.doesNotMatch(text, /no pools|EVENTS|ago|never/, state);
+  }
+});
+
+test("a down frame gives the whole reason, on lines that fit", () => {
+  const problem = `the daemon is not reachable ${"and so on ".repeat(20)}until the end`;
+  const text = frameText({ status: null, inspect: null, state: "down", problem });
+  assert.match(text, /until the end/);
+  assert.doesNotMatch(text, /…/);
+  assert.doesNotMatch(frameText({ state: "reconnecting", problem }), /until the end/);
+});
+
+test("stale data shows its age, and its durations stop", () => {
+  const lastSyncAt = NOW - 40_000;
+  for (const state of ["reconnecting", "down"] as const) {
+    const v = buildDashboardView(inputs({ state, lastSyncAt }));
+    assert.equal(v.staleMs, 40_000);
+    assert.equal(v.daemon?.uptimeMs, 50_000);
+    const later = buildDashboardView(inputs({ state, lastSyncAt, now: NOW + 5_000 }));
+    assert.equal(later.staleMs, 45_000);
+    assert.deepEqual(later.pools, v.pools);
+    assert.deepEqual(later.daemon, v.daemon);
+    const frame = renderFrame(v);
+    assert.match(lineText(frame[0]!), /last update 40s ago/);
+    assert.match(frame.map(lineText).join("\n"), /POOL heavy/);
+  }
+  assert.equal(buildDashboardView(inputs()).staleMs, undefined);
+  assert.doesNotMatch(frameText({}), /last update/);
+});
+
+test("a pool above its capacity says by how much", () => {
+  const status = statusFixture();
+  status.pools[0]!.used = 5;
+  const pool = buildDashboardView(inputs({ status })).pools[0]!;
+  assert.deepEqual([pool.overBy, pool.free, pool.utilization], [3, 0, 1]);
+  assert.match(frameText({ status }), /5\/2 used · over by 3/);
+  assert.equal(buildDashboardView(inputs()).pools[0]!.overBy, 0);
+  assert.doesNotMatch(frameText({}), /over by/);
+});
+
+test("the machine suggestion is on the frame", () => {
+  assert.match(frameText({}), /suggestion: 1 parallel heavy job fits the quota/);
+});
+
+test("a frame that is cut says how many rows are, and keeps the first hint", () => {
+  const hints = ["q quit", "a second hint"];
+  const all = frameText({}).split("\n");
+  assert.deepEqual(frameText({}, 1000, hints).split("\n"), [...all, "", ...hints]);
+  assert.deepEqual(frameText({}, all.length + 1, hints).split("\n"), [...all, "q quit"]);
+  assert.deepEqual(frameText({}, all.length, hints).split("\n"), [...all.slice(0, -2), "… 2 more", "q quit"]);
+  assert.deepEqual(frameText({}, 3, hints).split("\n"), [all[0], `… ${all.length - 1} more`, "q quit"]);
+  assert.deepEqual(frameText({}, 2, hints).split("\n"), [all[0], `… ${all.length - 1} more`]);
+  assert.deepEqual(frameText({}, 1, hints).split("\n"), [all[0]]);
 });
 
 // -------------------------------------------------- feed against a real daemon
@@ -409,7 +478,7 @@ test("feed: live view, queue, release, cursor resume across a daemon restart", a
     const oldPid = feed.view().daemon?.pid;
     await terminate(d.child, "SIGKILL"); // SIGKILL: no clean shutdown
 
-    await until("feed notices the loss", () => feed.currentState() === "reconnecting");
+    await until("feed notices the loss", () => feed.currentState() !== "live");
 
     // fresh daemon on the SAME state dir + socket (journal recovery path)
     await d.respawn();
@@ -446,9 +515,51 @@ test("load-lock top --once renders one frame and exits clean", async (t) => {
     assert.equal(r.code, 0);
     assert.ok(r.stdout.includes("load-lock dashboard"), "banner present");
     assert.ok(r.stdout.includes("POOL heavy"), "pool line present");
-    assert.ok(r.stdout.includes("q quit"), "footer present");
-    assert.ok(r.stdout.includes("never acquires a permit"), "read-only note present");
+    assert.doesNotMatch(r.stdout, /q quit|r resync/, "no key hints");
+    assert.ok(!r.stdout.includes("\x1b"), "plain text");
   } finally {
     await d.stop();
   }
+});
+
+/** Runs argv[1:] in a terminal of 24 rows and 80 columns, its keys on stdin. */
+const PTY_DRIVER = `
+import fcntl, os, pty, select, struct, sys, termios
+pid, fd = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+while True:
+    ready, _, _ = select.select([fd, 0], [], [])
+    if fd in ready:
+        try:
+            data = os.read(fd, 65536)
+        except OSError:
+            break
+        if not data:
+            break
+        os.write(1, data)
+    if 0 in ready:
+        keys = os.read(0, 16)
+        if not keys:
+            break
+        os.write(fd, keys)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+`;
+const noPty = process.platform === "win32" || spawnSync("python3", ["-c", "import pty"]).status !== 0;
+
+test("the live dashboard stays open without a daemon, says so, and never clears the screen", { skip: noPty }, async (t) => {
+  const dir = tempDir("ll-top-", t);
+  const env = { ...homeEnv(dir), LOAD_LOCK_STATE_DIR: dir, LOAD_LOCK_NO_SPAWN: "1", TERM: "xterm" };
+  const child = trackChild(spawn("python3", ["-c", PTY_DRIVER, process.execPath, cliMainPath, "dashboard"], { env }), t);
+  let out = "";
+  child.stdout!.on("data", (data) => (out += data));
+  await until("the frame says it", () => out.includes("DAEMON DOWN") && out.includes("LOAD_LOCK_NO_SPAWN is set"));
+  assert.match(out, /unreachable, still retrying/);
+  assert.match(out, /q quit/);
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  child.stdin!.write("q");
+  assert.equal(await exited, 0);
+  assert.ok(!out.includes("\x1b[2J"), "no full clear");
+  assert.ok(out.includes("\x1b[?7h"), "wrapping is back");
 });

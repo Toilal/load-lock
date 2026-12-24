@@ -135,6 +135,11 @@ export class LLClient {
     return this.reach(true);
   }
 
+  /** Whether connect() may start a daemon when none answers. */
+  maySpawn(): boolean {
+    return this.opts.spawnDaemon && !noSpawnRequested();
+  }
+
   /** Connect. `spawn` false never starts a daemon, but joins an attempt that may. */
   private async reach(spawn: boolean): Promise<void> {
     const closes = this.closes;

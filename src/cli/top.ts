@@ -8,7 +8,7 @@
  * Read-only. The viewer itself is light work — it never acquires a permit.
  */
 import { DashboardFeed } from "../dashboard/feed.js";
-import { renderFrame } from "../dashboard/frame.js";
+import { lineText, renderFrame, type Role, type Segment } from "../dashboard/frame.js";
 import { LLClient } from "../shared/client.js";
 
 export interface TopOptions {
@@ -22,18 +22,35 @@ const HIDE_CURSOR = "\x1b[?25l";
 const SHOW_CURSOR = "\x1b[?25h";
 const ALT_SCREEN = "\x1b[?1049h";
 const LEAVE_ALT = "\x1b[?1049l";
+/** A line with wide characters is cut by the terminal instead of taking two rows. */
+const NO_WRAP = "\x1b[?7l";
+const WRAP = "\x1b[?7h";
+const HOME = "\x1b[H";
+const CLEAR_LINE_END = "\x1b[K";
+const CLEAR_BELOW = "\x1b[J";
+
+const SGR: Record<Role, string> = { base: "", dim: "2", accent: "36", good: "32", warn: "33", bad: "31" };
+
+const HINTS = [
+  "q quit · r resync · read-only viewer — light work, never acquires a permit",
+  "force-release is an admin action gated behind an explicit confirm (not available here; use the OpenCode panel or load-lock recover force-release)",
+];
+
+const colored = ({ text, role }: Segment): string => (SGR[role] ? `\x1b[${SGR[role]}m${text}\x1b[0m` : text);
 
 export async function topCommand(opts: TopOptions = {}): Promise<void> {
   const once = opts.once || !process.stdout.isTTY;
   const client = new LLClient();
   const feed = new DashboardFeed(client);
   try {
-    await feed.start();
     if (once) {
-      const frame = renderFrame(feed.view(), process.stdout.columns || 100, 1000);
-      process.stdout.write(frame.join("\n") + "\n");
+      await feed.start();
+      const frame = renderFrame(feed.view(), process.stdout.columns || 100);
+      process.stdout.write(frame.map(lineText).join("\n") + "\n");
       return;
     }
+    // The feed retries a start that fails, and the frame says why it did.
+    void feed.start().catch(() => {});
     await runLive(feed, opts);
   } finally {
     await feed.stop();
@@ -43,30 +60,31 @@ export async function topCommand(opts: TopOptions = {}): Promise<void> {
 async function runLive(feed: DashboardFeed, opts: TopOptions): Promise<void> {
   const out = process.stdout;
   const tickMs = Math.max(100, opts.tickMs ?? 500);
+  const style = process.env.NO_COLOR ? (s: Segment) => s.text : colored;
   let stopped = false;
+  let painted = "";
 
   const paint = () => {
-    const width = out.columns || 100;
-    const height = out.rows || 40;
-    const frame = renderFrame(feed.view(), width, Math.max(1, height - 1));
-    // Pad to full height so old content never lingers after shrinking.
-    while (frame.length < height - 1) frame.push("");
-    const body = frame.map((l) => l + "\x1b[K").join("\n");
-    out.write(`\x1b[H\x1b[2J${body}\n`);
+    // Clearing the line end with the cursor on the last column would erase that column.
+    const width = (out.columns || 100) - 1;
+    const frame = renderFrame(feed.view(), width, out.rows || 40, HINTS);
+    const body = frame.map((line) => line.map(style).join("") + CLEAR_LINE_END).join("\n");
+    if (body === painted) return;
+    painted = body;
+    out.write(HOME + body + CLEAR_BELOW);
   };
 
   // The feed signals change asynchronously; the tick loop below repaints on
   // every tick anyway (cheap string render) so new events and countdowns
   // both appear promptly without a paint storm per event burst.
 
-  out.write(ALT_SCREEN + HIDE_CURSOR);
-  out.write("\x1b[H\x1b[2J");
+  out.write(ALT_SCREEN + HIDE_CURSOR + NO_WRAP);
   process.stdin.setRawMode?.(true);
   process.stdin.resume();
 
   const restore = () => {
     process.stdin.setRawMode?.(false);
-    out.write(SHOW_CURSOR + LEAVE_ALT);
+    out.write(WRAP + SHOW_CURSOR + LEAVE_ALT);
   };
 
   let exiting = false;
@@ -84,7 +102,10 @@ async function runLive(feed: DashboardFeed, opts: TopOptions): Promise<void> {
     else if (k === "r" || k === "R") void feed.resync().catch(() => {});
   };
   process.stdin.on("data", onKey);
-  const onResize = () => paint();
+  const onResize = () => {
+    painted = "";
+    paint();
+  };
   out.on("resize", onResize);
   const onSignal = () => {
     quit();

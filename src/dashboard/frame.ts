@@ -1,26 +1,38 @@
 /**
- * Plain-text frame renderer for `load-lock dashboard` (alias `top`) — and
- * for any other terminal surface that wants the same dashboard without a
- * TUI toolkit.
- * Pure function: view-model in, string[] out (one line per row).
+ * The text layout of the dashboard, for `load-lock dashboard` (alias `top`)
+ * and the OpenCode TUI panel.
+ * Pure function: view-model in, lines out. A line is a list of segments, each
+ * with the role of its text; a surface only gives the roles their colors.
  *
- * Deliberately zero-dependency (ANSI handled by the caller): this keeps
- * the published package lightweight and makes the layout unit-testable.
+ * Deliberately zero-dependency: this keeps the published package lightweight
+ * and makes the layout unit-testable.
  */
 import {
   type DashboardView,
+  type FeedState,
+  type HolderCard,
   type PoolView,
   fmtBytes,
   fmtClock,
   fmtDuration,
-  trunc,
 } from "./view.js";
 
-const STATE_LABEL: Record<string, string> = {
-  live: "LIVE",
-  connecting: "CONNECTING",
-  reconnecting: "RECONNECTING",
-  down: "DAEMON DOWN",
+export type Role = "base" | "dim" | "accent" | "good" | "warn" | "bad";
+
+export interface Segment {
+  text: string;
+  role: Role;
+}
+
+export type Line = Segment[];
+
+export const lineText = (line: Line): string => line.map((s) => s.text).join("");
+
+const STATE: Record<FeedState, { label: string; role: Role; text: string }> = {
+  live: { label: "LIVE", role: "good", text: "daemon: connected" },
+  connecting: { label: "CONNECTING", role: "dim", text: "daemon: connecting…" },
+  reconnecting: { label: "RECONNECTING", role: "bad", text: "daemon: not connected, retrying…" },
+  down: { label: "DAEMON DOWN", role: "bad", text: "daemon: unreachable, still retrying" },
 };
 
 export function utilizationBar(frac: number, width = 10): string {
@@ -29,86 +41,151 @@ export function utilizationBar(frac: number, width = 10): string {
   return `${"#".repeat(filled)}${"-".repeat(w - filled)}`;
 }
 
-function holderLines(pool: PoolView, out: (s: string) => void): void {
-  for (const h of pool.holders) {
-    const id = h.requestId.slice(0, 14);
-    let meta = h.phaseLabel;
-    if (h.phase === "claimed" && h.startDeadlineInMs !== undefined) meta += ` · must start in ${fmtDuration(h.startDeadlineInMs)}`;
-    if (h.phase === "running_tracked" && h.pid !== undefined) meta += ` · pid ${h.pid}` + (h.pgid !== undefined && h.pgid !== h.pid ? ` · pgid ${h.pgid}` : "");
-    if (h.phase === "running_untracked" && h.leaseDeadlineInMs !== undefined) meta += ` · lease ends in ${fmtDuration(h.leaseDeadlineInMs)}`;
-    out(`  HELD   ${h.agent} (${id}) · ${meta} · age ${fmtDuration(h.heldMs)}`);
-    out(`         reason: ${h.reason}`);
+/** The line cut to `width`, with an ellipsis. */
+function fit(line: Line, width: number): Line {
+  if (lineText(line).length <= width) return line;
+  const out: Line = [];
+  let left = width - 1;
+  for (const { text, role } of line) {
+    if (text.length > left) {
+      out.push({ text: text.slice(0, left) + "…", role });
+      break;
+    }
+    out.push({ text, role });
+    left -= text.length;
   }
-  for (const o of pool.offers) {
-    const id = o.requestId.slice(0, 14);
-    const window = o.claimInMs >= 0 ? `claim within ${fmtDuration(o.claimInMs)}` : "claim window elapsed (pause pending)";
-    out(`  OFFER  ${o.agent} (${id}) · ${window} · expires ${fmtClock(o.expiresAt)}`);
-    out(`         reason: ${o.reason}`);
-  }
-  for (const q of pool.queue) {
-    out(`  QUEUE  #${q.position}  ${q.agent} — ${q.reason} (waiting ${fmtDuration(q.waitMs)})`);
-  }
-  for (const p of pool.paused) {
-    out(`  PAUSED ${p.agent} — ${p.reason} (paused ${fmtDuration(p.pausedMs)} · rejoin required)`);
-  }
+  return out;
 }
 
-/** Render one full frame; `width`/`height` bound the output (rows last). */
-export function renderFrame(view: DashboardView, width = 100, height = 40): string[] {
-  const W = Math.max(48, Math.min(width, 240));
-  const lines: string[] = [];
-  const push = (s: string) => {
-    if (s.length > W) lines.push(s.slice(0, W - 1) + "…");
-    else lines.push(s);
-  };
-
-  const state = STATE_LABEL[view.state] ?? String(view.state);
-  const syncAge = view.lastSyncAt ? fmtDuration(Math.max(0, view.now - view.lastSyncAt)) : "never";
-  push(`load-lock dashboard — machine-wide heavy-work budget   ${state}   synced ${syncAge} ago`);
-
-  if (view.daemon) {
-    push(
-      `daemon pid ${view.daemon.pid} · uptime ${fmtDuration(view.daemon.uptimeMs)} · config v${view.daemon.configVersion} · protocol v${view.daemon.protocolVersion}` +
-        (view.daemon.daemonVersion ? ` · daemon v${view.daemon.daemonVersion}` : "") +
-        ` · events through #${view.latestEventId}`,
-    );
-  } else {
-    push(`daemon: unreachable — it auto-spawns on the next load-lock command`);
+function wrap(text: string, width: number): string[] {
+  const rows: string[] = [];
+  let row = "";
+  for (const word of text.split(" ")) {
+    if (row && row.length + 1 + word.length > width) {
+      rows.push(row);
+      row = word;
+    } else {
+      row = row ? `${row} ${word}` : word;
+    }
   }
-  if (view.daemonRestartNote) push(`note: ${view.daemonRestartNote}`);
-  if (view.versionSkewNote) push(`note: ${view.versionSkewNote}`);
-  if (view.installDriftNote) push(`note: ${view.installDriftNote}`);
+  return [...rows, row];
+}
 
-  if (view.machine) {
-    const m = view.machine;
-    const cg =
-      m.cgroupCpuQuota != null ? ` · cgroup ${m.cgroupVersion ?? ""} quota ${m.cgroupCpuQuota / 100} CPU` : "";
-    push(
-      `MACHINE  ${m.logicalCores} cores (effective ${m.effectiveCores}${cg}) · load ${m.loadavg.map((n) => n.toFixed(2)).join(" ")} = ${m.loadPerEffectiveCore.toFixed(2)}/core · mem ${fmtBytes(m.memTotalBytes)} total, ${fmtBytes(m.memAvailableBytes)} avail (limit ${fmtBytes(m.memEffectiveLimitBytes)})`,
-    );
-    push(`         pressure: cpu ${m.loadPressure}, mem ${m.memPressure} — ${m.note}`);
+/** What a holder is doing: its phase, with the pid or the deadline that goes with it. */
+function holderMeta(h: HolderCard): string {
+  if (h.phase === "claimed" && h.startDeadlineInMs !== undefined) return `${h.phaseLabel} · must start in ${fmtDuration(h.startDeadlineInMs)}`;
+  if (h.phase === "running_tracked" && h.pid !== undefined) {
+    return `${h.phaseLabel} · pid ${h.pid}` + (h.pgid !== undefined && h.pgid !== h.pid ? ` · pgid ${h.pgid}` : "");
   }
+  if (h.phase === "running_untracked" && h.leaseDeadlineInMs !== undefined) return `${h.phaseLabel} · lease ends in ${fmtDuration(h.leaseDeadlineInMs)}`;
+  return h.phaseLabel;
+}
 
-  push("");
-  if (!view.pools.length) push(`no pools configured`);
-  for (const p of view.pools) {
-    push(
-      `POOL ${p.pool}  [${utilizationBar(p.utilization)}]  ${p.used}/${p.capacity} used (held ${p.heldWeight}, offered ${p.offeredWeight}, free ${p.free}) · queue ${p.queue.length} · paused ${p.paused.length}`,
-    );
-    holderLines(p, push);
+function poolLines(p: PoolView): Line[] {
+  const lines: Line[] = [];
+  const push = (text: string, role: Role) => lines.push([{ text, role }]);
+  const full = p.capacity > 0 && p.used >= p.capacity;
+  const role = full ? "warn" : "accent";
+  lines.push([
+    { text: `POOL ${p.pool}  [${utilizationBar(p.utilization)}]  ${p.used}/${p.capacity} used`, role },
+    ...(p.overBy > 0 ? [{ text: ` · over by ${p.overBy}`, role: "bad" } as const] : []),
+    { text: ` (held ${p.heldWeight}, offered ${p.offeredWeight}, free ${p.free}) · queue ${p.queue.length} · paused ${p.paused.length}`, role },
+  ]);
+  for (const h of p.holders) {
+    push(`  HELD   ${h.agent} (${h.requestId.slice(0, 14)}) · ${holderMeta(h)} · age ${fmtDuration(h.heldMs)}`, "good");
+    push(`         reason: ${h.reason}`, "dim");
   }
-
-  push("");
-  push(`EVENTS (newest first)`);
-  if (!view.events.length) push(`  (no events yet)`);
-  for (const e of view.events.slice(0, 12)) {
-    push(`  #${e.id} ${fmtClock(e.ts)}  ${e.text}`);
+  for (const o of p.offers) {
+    const window = o.claimInMs >= 0 ? `claim within ${fmtDuration(o.claimInMs)}` : "claim window elapsed (pause pending)";
+    push(`  OFFER  ${o.agent} (${o.requestId.slice(0, 14)}) · ${window} · expires ${fmtClock(o.expiresAt)}`, "warn");
+    push(`         reason: ${o.reason}`, "dim");
   }
-
-  push("");
-  push(`q quit · r resync · read-only viewer — light work, never acquires a permit`);
-  push(`force-release is an admin action gated behind an explicit confirm (not available here; use the OpenCode panel or load-lock recover force-release)`);
-
-  if (lines.length > Math.max(1, height)) return lines.slice(0, Math.max(1, height));
+  for (const q of p.queue) {
+    push(`  QUEUE  #${q.position}  ${q.agent} — ${q.reason} (waiting ${fmtDuration(q.waitMs)})`, "base");
+  }
+  for (const q of p.paused) {
+    push(`  PAUSED ${q.agent} — ${q.reason} (paused ${fmtDuration(q.pausedMs)} · rejoin required)`, "bad");
+  }
   return lines;
+}
+
+function headerLines(view: DashboardView, width: number): Line[] {
+  const lines: Line[] = [];
+  const push = (text: string, role: Role) => lines.push([{ text, role }]);
+  const state = STATE[view.state];
+
+  const title: Line = [
+    { text: "load-lock dashboard   ", role: "base" },
+    { text: state.label, role: state.role },
+  ];
+  if (view.staleMs !== undefined) title.push({ text: `   last update ${fmtDuration(view.staleMs)} ago`, role: "warn" });
+  else if (view.hasStatus) title.push({ text: `   synced ${fmtDuration(Math.max(0, view.now - view.lastSyncAt))} ago`, role: "dim" });
+  lines.push(title);
+
+  if (view.state !== "live") push(state.text, state.role);
+  if (view.state === "down" && view.problem) {
+    for (const row of wrap(view.problem, width - 2)) push(`  ${row}`, "dim");
+  }
+  if (view.daemon) {
+    const d = view.daemon;
+    push(
+      `daemon pid ${d.pid} · uptime ${fmtDuration(d.uptimeMs)} · config v${d.configVersion} · protocol v${d.protocolVersion}` +
+        (d.daemonVersion ? ` · daemon v${d.daemonVersion}` : "") +
+        ` · events through #${view.latestEventId}`,
+      "dim",
+    );
+  }
+  for (const note of [view.daemonRestartNote, view.versionSkewNote, view.installDriftNote]) {
+    if (note) push(`note: ${note}`, "warn");
+  }
+  return lines;
+}
+
+function machineLines(m: NonNullable<DashboardView["machine"]>): Line[] {
+  const cg = m.cgroupCpuQuota != null ? ` · cgroup ${m.cgroupVersion ?? ""} quota ${m.cgroupCpuQuota / 100} CPU` : "";
+  return [
+    [
+      {
+        text: `MACHINE  ${m.logicalCores} cores (effective ${m.effectiveCores}${cg}) · load ${m.loadavg.map((n) => n.toFixed(2)).join(" ")} = ${m.loadPerEffectiveCore.toFixed(2)}/core · mem ${fmtBytes(m.memTotalBytes)} total, ${fmtBytes(m.memAvailableBytes)} avail (limit ${fmtBytes(m.memEffectiveLimitBytes)})`,
+        role: "accent",
+      },
+    ],
+    [{ text: `         pressure: cpu ${m.loadPressure}, mem ${m.memPressure} — ${m.note}`, role: "dim" }],
+    ...(m.suggestion ? [[{ text: `         suggestion: ${m.suggestion}`, role: "dim" } as const]] : []),
+  ];
+}
+
+const BLANK: Line = [{ text: "", role: "base" }];
+
+function dataLines(view: DashboardView): Line[] {
+  const lines: Line[] = view.machine ? machineLines(view.machine) : [];
+  if (view.hasStatus) {
+    lines.push(BLANK);
+    if (!view.pools.length) lines.push([{ text: "no pools configured", role: "dim" }]);
+    for (const p of view.pools) lines.push(...poolLines(p));
+    lines.push(BLANK, [{ text: "EVENTS (newest first)", role: "accent" }]);
+    if (!view.events.length) lines.push([{ text: "  (no events yet)", role: "dim" }]);
+    for (const e of view.events.slice(0, 12)) lines.push([{ text: `  #${e.id} ${fmtClock(e.ts)}  ${e.text}`, role: "base" }]);
+  }
+  if (view.staleMs === undefined) return lines;
+  return lines.map((line) => line.map(({ text }) => ({ text, role: "dim" })));
+}
+
+/**
+ * Render one full frame of at most `width` columns and `height` rows. `hints`
+ * are the footer: a frame with more rows says how many are cut, and keeps the
+ * first hint.
+ */
+export function renderFrame(view: DashboardView, width = 100, height = Infinity, hints: string[] = []): Line[] {
+  const W = Math.max(40, Math.min(width, 240));
+  const H = Math.max(1, height);
+  const body = [...headerLines(view, W), ...dataLines(view)].map((line) => fit(line, W));
+  const footer = hints.map((text): Line => fit([{ text, role: "dim" }], W));
+  if (footer.length && body.length + 1 + footer.length <= H) return [...body, BLANK, ...footer];
+
+  const kept = H > 2 ? footer.slice(0, 1) : [];
+  if (body.length + kept.length <= H) return [...body, ...kept];
+  if (H === 1) return body.slice(0, 1);
+  const shown = body.slice(0, H - 1 - kept.length);
+  return [...shown, [{ text: `… ${body.length - shown.length} more`, role: "warn" }], ...kept];
 }

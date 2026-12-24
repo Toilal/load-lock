@@ -27,7 +27,7 @@
  *    probe ("did not come up") instead of crashing the host process with an
  *    uncaught ENOENT (subprocess test).
  */
-import { type CleanupScope, daemonEnv, type DaemonHandle, daemonMainPath, onCleanup, runNode, startDaemon, tempDir, until } from "./testutil.js";
+import { type CleanupScope, daemonEnv, type DaemonHandle, daemonMainPath, onCleanup, runNode, setEnv, startDaemon, tempDir, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
@@ -37,7 +37,7 @@ import type * as P from "../shared/protocol.js";
 import { DashboardFeed, type FeedClient } from "../dashboard/feed.js";
 import { LLClient } from "../shared/client.js";
 import { buildDashboardView, type DashboardInputs } from "../dashboard/view.js";
-import { renderFrame } from "../dashboard/frame.js";
+import { lineText, renderFrame } from "../dashboard/frame.js";
 import {
   detectInstallDrift,
   hostInstalls,
@@ -80,11 +80,10 @@ test("feed: failed initial connect recovers once the daemon appears (issue #39 H
     inspectEveryMs: 60_000,
     driftCheckMs: 0,
   });
+  onCleanup(t, () => feed.stop());
   await assert.rejects(feed.start(), /unavailable|not running/);
-  // The reconnect loop re-enters "connecting" on each attempt; wait for the
-  // failed attempt to land in "reconnecting" (old code: wedged in
-  // "connecting" forever, so this alone catches the regression).
-  await until("failed start enters the reconnect loop", () => feed.currentState() === "reconnecting");
+  // This client may not spawn a daemon: one failed attempt is enough.
+  assert.equal(feed.currentState(), "down");
 
   // Daemon shows up LATE. Before the fix, the feed stayed wedged in
   // "connecting" forever (no socket ever attached → no close event →
@@ -124,8 +123,6 @@ test("feed: SIGKILL daemon under live feed → auto-respawn and live again (issu
 
     d.child.kill("SIGKILL");
     await until("feed notices the daemon died", () => feed!.currentState() !== "live");
-    // (State briefly reads "reconnecting" then "connecting" while the client
-    // auto-spawns a replacement; the outcome assertion below is what counts.)
 
     // Reconnect machinery (existing code) + client auto-spawn bring it back.
     await until("feed is live again on the respawned daemon", () => feed!.currentState() === "live");
@@ -149,6 +146,10 @@ class MockClient implements FeedClient {
   latestEventId: number;
   /** Daemons older than the epoch give none. */
   withEpoch = false;
+  /** Makes connect() fail. */
+  refuses: string | undefined;
+  /** Absent as in a client that does not tell. */
+  maySpawn?: () => boolean;
   /** Runs once the answer to a request is made, before the client reads it. */
   answered: (method: string) => void = () => {};
   private disconnected: () => void = () => {};
@@ -160,7 +161,9 @@ class MockClient implements FeedClient {
     this.latestEventId = 1;
   }
 
-  async connect(): Promise<void> {}
+  async connect(): Promise<void> {
+    if (this.refuses) throw new Error(this.refuses);
+  }
 
   async request<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
     const answer = this.answer<T>(method, params);
@@ -514,7 +517,7 @@ test("frame: with an older daemon, the command to run fits an 80-column terminal
   const note = (sandbox?: true) => {
     const inputs = viewInputs(null);
     inputs.status = { pools: [], config: { version: 1 }, daemon: { pid: 1, startedAt: 1, protocolVersion: 1, daemonVersion: "0.1.0", sandbox } } as any;
-    return renderFrame(buildDashboardView(inputs), 80).find((l) => l.includes("v0.1.0 is older")) ?? "";
+    return renderFrame(buildDashboardView(inputs), 80).map(lineText).find((l) => l.includes("v0.1.0 is older")) ?? "";
   };
   assert.match(note(), /note: run `load-lock service restart`: daemon v0\.1\.0 is older/);
   assert.match(note(true), /`load-lock service restart` on the host/);
@@ -522,8 +525,94 @@ test("frame: with an older daemon, the command to run fits an 80-column terminal
 
 test("frame: drift note renders as a `note:` line", () => {
   const v = buildDashboardView(viewInputs(STALE_DRIFT, "opencode"));
-  const lines = renderFrame(v, 160).join("\n");
+  const lines = renderFrame(v, 160).map(lineText).join("\n");
   assert.match(lines, /note: plugin updated — restart opencode to pick up v99\.0\.0/);
+});
+
+// ------------------------------------------------- unreachable daemon (issue #32)
+
+/** The states the feed goes through, in order. */
+function statesOf(feed: DashboardFeed): string[] {
+  const states: string[] = [];
+  feed.onState = (s) => states.push(s);
+  return states;
+}
+
+test("feed: the third failed attempt in a row makes it down, and it still comes back", async (t) => {
+  const c = new MockClient("1.4.0");
+  const feed = mockFeed(c);
+  onCleanup(t, () => feed.stop());
+  const states = statesOf(feed);
+  await feed.start();
+  c.refuses = "nobody answers";
+  let attempts = 0;
+  const connect = c.connect.bind(c);
+  c.connect = () => {
+    attempts++;
+    if (attempts <= 3) assert.equal(feed.currentState(), "reconnecting", `attempt ${attempts}`);
+    return connect();
+  };
+  c.disconnect();
+  await until("the feed is down", () => feed.currentState() === "down", 5_000, 1);
+  assert.ok(attempts >= 3);
+  assert.equal(feed.view().problem, "nobody answers");
+  await until("it keeps retrying", () => attempts > 4, 5_000, 1);
+  c.refuses = undefined;
+  await until("the feed is live", () => feed.currentState() === "live", 5_000, 1);
+  assert.equal(feed.view().problem, undefined);
+  assert.equal(feed.view().staleMs, undefined);
+  assert.deepEqual(states, ["live", "reconnecting", "down", "live"]);
+});
+
+test("feed: one failed attempt makes it down when the client may not start a daemon", async (t) => {
+  const c = new MockClient("1.4.0");
+  c.maySpawn = () => false;
+  c.refuses = "nobody answers";
+  const feed = mockFeed(c);
+  onCleanup(t, () => feed.stop());
+  const states = statesOf(feed);
+  await assert.rejects(feed.start(), /nobody answers/);
+  assert.deepEqual(states, ["down"]);
+  assert.equal(feed.view().hasStatus, false);
+});
+
+test("feed: a connection lost before the first sync ends is not live", async (t) => {
+  const c = new MockClient("1.4.0");
+  const request = c.request.bind(c);
+  c.request = async (method, params) => {
+    if (method === "inspect") {
+      c.request = request;
+      c.disconnect();
+    }
+    return request(method, params);
+  };
+  const feed = mockFeed(c);
+  onCleanup(t, () => feed.stop());
+  await assert.rejects(feed.start(), /closed the connection/);
+  await until("the feed is live", () => feed.currentState() === "live", 5_000, 1);
+});
+
+test("feed: stopping ends the wait before the next attempt", async (t) => {
+  const c = new MockClient("1.4.0");
+  c.refuses = "nobody answers";
+  const feed = new DashboardFeed(c, { driftCheckMs: 0, slowRefreshMs: 0, reconnectBaseMs: 60_000 });
+  onCleanup(t, () => feed.stop());
+  const timers = () => process.getActiveResourcesInfo().filter((r) => r === "Timeout").length;
+  const turn = () => new Promise((r) => setImmediate(r));
+  const before = timers();
+  await assert.rejects(feed.start());
+  await turn();
+  assert.equal(timers(), before + 1, "the loop is waiting");
+  await feed.stop();
+  await turn();
+  assert.equal(timers(), before);
+});
+
+test("client: maySpawn follows the option and LOAD_LOCK_NO_SPAWN", (t) => {
+  assert.equal(new LLClient().maySpawn(), true);
+  assert.equal(new LLClient({ spawnDaemon: false }).maySpawn(), false);
+  setEnv({ LOAD_LOCK_NO_SPAWN: "1" }, t);
+  assert.equal(new LLClient().maySpawn(), false);
 });
 
 // ------------------------------------------------------------ resolveDaemonEntry
