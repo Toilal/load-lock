@@ -132,10 +132,13 @@ export function buildServer(opts: McpServerOptions): McpServer {
     {
       title: "Claim offered permit",
       description: CLAIM_DESC,
-      inputSchema: { offer_token: z.string().describe("Token from your offer") },
+      inputSchema: {
+        offer_token: z.string().describe("Token from your offer"),
+        agent_id: z.string().optional().describe("The agent_id given to acquire, if any"),
+      },
     },
     async (input) => {
-      const res = await client.request("claim", { offerToken: input.offer_token });
+      const res = await client.request("claim", { offerToken: input.offer_token, agentId: agentIdOf(input) });
       const e = res.entry ?? {};
       return json({
         state: "held",
@@ -175,9 +178,9 @@ export function buildServer(opts: McpServerOptions): McpServer {
     {
       title: "Cancel queued request",
       description: "Cancel a queued/offered/paused request you no longer need. Held permits must be released instead.",
-      inputSchema: { request_id: z.string() },
+      inputSchema: { request_id: z.string(), agent_id: z.string().optional().describe("The agent_id given to acquire, if any") },
     },
-    async (input) => json(await client.request("cancel", { requestId: input.request_id })),
+    async (input) => json(await client.request("cancel", { requestId: input.request_id, agentId: agentIdOf(input) })),
   );
 
   server.registerTool(
@@ -195,10 +198,10 @@ export function buildServer(opts: McpServerOptions): McpServer {
     {
       title: "Rejoin queue after pause",
       description: "Rejoin the FIFO queue after your offer expired or you declined. Paused requests never auto-recycle — rejoining is your explicit choice.",
-      inputSchema: { request_id: z.string() },
+      inputSchema: { request_id: z.string(), agent_id: z.string().optional().describe("The agent_id given to acquire, if any") },
     },
     async (input) => {
-      const res = await client.request("rejoin", { requestId: input.request_id });
+      const res = await client.request("rejoin", { requestId: input.request_id, agentId: agentIdOf(input) });
       return json({
         state: res.state,
         request_id: res.entry?.requestId,

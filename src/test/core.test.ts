@@ -194,6 +194,53 @@ test("release is idempotent; cancel paths behave", () => {
   assert.equal(stateOf(m, d.requestId), "released");
 });
 
+test("claim, cancel and rejoin are refused to an agent that names itself and is not the owner", () => {
+  const { m } = mk();
+  const denied = (e: unknown) => e instanceof ProtocolError && e.code === "denied";
+  const a = grant(m, A);
+  const b = m.acquire({ agentId: B, opKey: "op1", reason: "b" }).entry!;
+  assert.throws(() => m.cancel({ requestId: a.requestId, agentId: B }), denied);
+  assert.throws(() => m.cancel({ requestId: b.requestId, agentId: A, admin: false }), denied);
+  assert.equal(stateOf(m, b.requestId), "queued");
+
+  m.release(a.permitToken!);
+  const offer = offerOf(m, B);
+  assert.throws(() => m.claim(offer, A), denied);
+  assert.equal(offerOf(m, B), offer, "the offer stays its owner's");
+  const held = m.claim(offer, B).entry;
+  assert.equal(held.state, "held");
+  m.release(held.permitToken!);
+
+  const blocker = grant(m, A, "op2");
+  const c = m.acquire({ agentId: C, opKey: "op1", reason: "c" }).entry!;
+  m.release(blocker.permitToken!);
+  m.decline(offerOf(m, C));
+  assert.throws(() => m.rejoin({ requestId: c.requestId, agentId: A }), denied);
+  assert.equal(stateOf(m, c.requestId), "paused");
+  assert.equal(m.rejoin({ requestId: c.requestId, agentId: C }).state, "offered");
+});
+
+test("claim, cancel and rejoin without an agent id are not checked: copies up to 1.7.4 send none", () => {
+  const { m } = mk();
+  const a = grant(m, A);
+  const b = m.acquire({ agentId: B, opKey: "op1", reason: "b" }).entry!;
+  m.release(a.permitToken!);
+  m.decline(offerOf(m, B));
+  assert.equal(m.rejoin({ requestId: b.requestId }).state, "offered");
+  assert.equal(m.claim(offerOf(m, B)).entry.state, "held");
+  const c = m.acquire({ agentId: C, opKey: "op1", reason: "c" }).entry!;
+  assert.equal(m.cancel({ requestId: c.requestId }).entry.state, "cancelled");
+});
+
+test("cancel with admin acts on any agent's request, and force-releases a held permit", () => {
+  const { m } = mk();
+  const a = grant(m, A);
+  const b = m.acquire({ agentId: B, opKey: "op1", reason: "b" }).entry!;
+  assert.equal(m.cancel({ requestId: b.requestId, agentId: C, admin: true }).entry.state, "cancelled");
+  assert.equal(m.cancel({ requestId: a.requestId, agentId: C, admin: true }).entry.state, "released");
+  assert.equal(m.lastEventForRequest(a.requestId, 0)?.type, "reclaimed");
+});
+
 test("weighted requests: the FIFO head blocks lighter requests behind it", () => {
   const cfg = defaultConfig();
   cfg.pools = { heavy: { capacity: 3 } };

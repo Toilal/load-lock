@@ -132,9 +132,20 @@ test("mcp: tool listing + acquire/release/configure round trip", async (t) => {
     assert.ok(pend.offers[0].offerToken, "offer carries token");
 
     // claim it
-    const claimed = await callJson(c, "claim", { offer_token: pend.offers[0].offerToken });
+    const stolen = await c.callTool({ name: "claim", arguments: { offer_token: pend.offers[0].offerToken } });
+    assert.equal(stolen.isError, true, "the server's own identity does not own the offer");
+    assert.match((stolen.content as any)[0].text, /belongs to another agent/);
+    const claimed = await callJson(c, "claim", { offer_token: pend.offers[0].offerToken, agent_id: "mcpAgentB" });
     assert.equal(claimed.state, "held");
     assert.ok(claimed.permit_token);
+
+    const acqC = await callJson(c, "acquire", { reason: "lint", op_key: "mcp-c", agent_id: "mcpAgentC" });
+    assert.equal(acqC.state, "queued");
+    for (const name of ["cancel", "rejoin"]) {
+      const refused = await c.callTool({ name, arguments: { request_id: acqC.request_id } });
+      assert.match((refused.content as any)[0].text, /belongs to another agent/, name);
+    }
+    assert.equal((await callJson(c, "cancel", { request_id: acqC.request_id, agent_id: "mcpAgentC" })).entry.state, "cancelled");
 
     // duplicate claim must fail cleanly (expired/stale token), not corrupt state
     const dup = await c.callTool({ name: "claim", arguments: { offer_token: pend.offers[0].offerToken } });

@@ -126,10 +126,10 @@ async function roleC() {
       "capacity moved on, and I am not endlessly recycled).",
   );
   log("I'm ready now — explicitly rejoining the queue.");
-  ll(["rejoin", "--id", acq.json.entry.requestId]);
+  ll(["rejoin", "--id", acq.json.entry.requestId, "--agent", agent]);
   const offer2 = await waitForOffer();
   log(`re-offered (request retained its FIFO identity). Claiming now, before the window lapses.`);
-  const claim = ll(["claim", "--offer", offer2.offerToken]);
+  const claim = ll(["claim", "--offer", offer2.offerToken, "--agent", agent]);
   if (claim.code !== 0) fail(`claim failed: ${claim.stderr.trim() || claim.stdout.trim()}`);
   const permit = claim.json.entry.permitToken;
   log(`claimed (${permit.slice(0, 12)}…). Starting heavy work.`);

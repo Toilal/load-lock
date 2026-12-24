@@ -65,7 +65,8 @@ to the CLI:
 - `load-lock hook <harness> session-start` → prints `POLICY_BRIEF` +
   machine summary for context injection (register for post-compaction too,
   if the harness has a compact matcher).
-- `load-lock hook <harness> stop` → checks cwd-matched offers and, if one
+- `load-lock hook <harness> stop` → checks the offers of the
+  session's agent id (by cwd when the harness gives no session id) and, if one
   exists, prints the harness's "continue the session" JSON with the claim
   token. Honors any stop-loop flags the harness provides.
 - See `src/cli/hook.ts` for the implementation pattern and
@@ -144,9 +145,9 @@ normally touches:
 | Method | Purpose |
 | --- | --- |
 | `acquire {pool?, agentId, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue (idempotent per agent+opKey; `created: true` when this call made the request); labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client) |
-| `claim {offerToken}` | offer → permit (before starting heavy work) |
+| `claim {offerToken, agentId?}` | offer → permit (before starting heavy work); send the `agentId` given to `acquire`: another one is refused with `denied` |
 | `release {permitToken, outcome?}` | idempotent |
-| `cancel {requestId}` / `rejoin {requestId}` / `decline {offerToken}` | queue hygiene |
+| `cancel {requestId, agentId?, admin?}` / `rejoin {requestId, agentId?}` / `decline {offerToken}` | queue hygiene; `agentId` as for `claim`, `admin` skips that check and force-releases a held permit |
 | `pending {agentId}` | the caller's offers/queue/holds (attach to every tool result) |
 | `status {pool?}` / `inspect` / `get_config` / `configure {expectedVersion, changes, reason, author}` | state + versioned CAS config |
 | `permit_info {permitToken}` | read-only `{held, startable, requestId?, phase?}`: whether `start_job` would accept the permit |
@@ -154,7 +155,7 @@ normally touches:
 | `mark_started {permitToken}` | untracked lease fallback |
 | `heartbeat {agentId}` | keep untracked leases alive |
 | `watch {agentId\|*}` / `events {sinceEventId, epoch?, agentId?, limit?}` | push/pull event streams (see below) |
-| `offers_for_cwd {cwd}` | for hook scripts without session identity |
+| `offers_for_cwd {cwd}` | the offers of any agent whose request has this cwd, for hook scripts without session identity |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
 
 Event ids increase from 1 in each daemon. `hello`, `events` and the

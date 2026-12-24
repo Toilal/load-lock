@@ -269,7 +269,7 @@ async function main(): Promise<void> {
 
     case "claim": {
       const token = S("offer") || fail("claim: --offer <token> required");
-      const r = await withClient((c) => c.request("claim", { offerToken: token }));
+      const r = await withClient((c) => c.request("claim", { offerToken: token, agentId: S("agent", defaultAgent()) }));
       out(r);
       return;
     }
@@ -283,7 +283,7 @@ async function main(): Promise<void> {
 
     case "cancel": {
       const id = S("id") || fail("cancel: --id <request-id> required");
-      const r = await withClient((c) => c.request("cancel", { requestId: id, admin: B("admin") }));
+      const r = await withClient((c) => c.request("cancel", { requestId: id, agentId: S("agent", defaultAgent()), admin: B("admin") }));
       out(r);
       return;
     }
@@ -299,7 +299,7 @@ async function main(): Promise<void> {
 
     case "rejoin": {
       const id = S("id") || fail("rejoin: --id <request-id> required");
-      out(await withClient((c) => c.request("rejoin", { requestId: id })));
+      out(await withClient((c) => c.request("rejoin", { requestId: id, agentId: S("agent", defaultAgent()) })));
       return;
     }
 
@@ -718,7 +718,7 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
         fail(
           left === "nothing left"
             ? `run: pool "${request.pool}" is busy; the command was not started and its request was cancelled. Give it an --op-key <key> to keep its place in the queue and be told how to wait for its turn`
-            : `${notGranted(entry)}\n  or cancel it: load-lock cancel --id ${entry.requestId}`,
+            : `${notGranted(entry)}\n  or cancel it: load-lock cancel --id ${entry.requestId}${sameFlag("agent")}`,
           68,
         );
       }
@@ -787,7 +787,7 @@ async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: 
       if (!entry) return "nothing left";
       if (entry.state !== "held") {
         if (named) return entry;
-        await client.request("cancel", { requestId: entry.requestId });
+        await client.request("cancel", { requestId: entry.requestId, agentId });
       } else if (entry.phase === "claimed" && entry.since >= at) {
         await client.request("release", { permitToken: entry.permitToken, outcome: "failure" });
       }
@@ -814,7 +814,7 @@ function notGranted(entry: OwnerEntrySnapshot): string {
     paused
       ? `request ${id} is paused: its offer expired or was declined; the command was not started. Put it back in the queue, then sleep until its turn:`
       : `queued at position ${entry.position ?? "?"} (request ${id}); the command was not started. Sleep until its turn, then run the command under the permit it prints:`,
-    ...(paused ? [`  load-lock rejoin --id ${id}`] : []),
+    ...(paused ? [`  load-lock rejoin --id ${id}${sameFlag("agent")}`] : []),
     `  load-lock wait --id ${id}${sameFlag("agent")}`,
     `  load-lock run --permit <permit_token>${sameFlag("cwd")} -- <cmd>`,
   ].join("\n");

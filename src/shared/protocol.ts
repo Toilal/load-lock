@@ -36,7 +36,7 @@ export type ErrorCode =
   | "offer_expired" // offer window elapsed; capacity was passed on
   | "wrong_state" // e.g. cancel on a held permit, claim on a non-offer
   | "version_conflict" // configure() expected_version mismatch
-  | "denied" // subscribe_if_busy=false and pool is full, or duplicate daemon
+  | "denied" // subscribe_if_busy=false and pool is full, duplicate daemon, or the request belongs to another agent
   | "unavailable" // daemon not reachable
   | "internal";
 
@@ -172,7 +172,7 @@ export interface EntrySnapshot {
   startedAt?: number;
 }
 
-/** Owner-scoped snapshot: includes tokens. Never returned to non-owners. */
+/** Snapshot with tokens: for the owner, and for hooks that match offers by cwd. */
 export interface OwnerEntrySnapshot extends EntrySnapshot {
   offerToken?: string;
   permitToken?: string;
@@ -343,7 +343,7 @@ export interface MachineEvent {
   /** Target agent for routing; "*" for broadcasts (config changes). */
   targetAgent?: string;
   entry?: EntrySnapshot;
-  /** Present on `offered` events delivered to the owner: the claim token. */
+  /** The claim token, on `offered` events pushed to the owner or to a "*" watcher. */
   offerToken?: string;
   detail?: string;
 }
@@ -383,6 +383,8 @@ export type AcquireResult =
 
 export interface ClaimParams {
   offerToken: string;
+  /** The caller, refused unless it owns the request. Copies up to 1.7.4 send none and are not checked. */
+  agentId?: string;
 }
 export interface ClaimResult {
   entry: OwnerEntrySnapshot;
@@ -400,7 +402,10 @@ export interface ReleaseResult {
 
 export interface CancelParams {
   requestId: string;
-  admin?: boolean; // CLI recovery only
+  /** See ClaimParams.agentId. */
+  agentId?: string;
+  /** Skips the owner check and force-releases a held permit. Declared by the caller, not a protection. */
+  admin?: boolean;
 }
 export interface CancelResult {
   entry: EntrySnapshot;
@@ -412,6 +417,8 @@ export interface DeclineParams {
 
 export interface RejoinParams {
   requestId: string;
+  /** See ClaimParams.agentId. */
+  agentId?: string;
 }
 
 /** Start job: associate a claimed permit with a real process. Atomic wrt reclamation. */

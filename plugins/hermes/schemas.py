@@ -104,7 +104,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
         "description": CLAIM_DESC,
         "parameters": {
             "type": "object",
-            "properties": {"offer_token": _str_param("Token from your offer")},
+            "properties": {"offer_token": _str_param("Token from your offer"), "agent_id": _str_param("The agent_id given to acquire, if any")},
             "required": ["offer_token"],
         },
     },
@@ -126,7 +126,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
         "description": CANCEL_DESC,
         "parameters": {
             "type": "object",
-            "properties": {"request_id": _str_param("Request to cancel")},
+            "properties": {"request_id": _str_param("Request to cancel"), "agent_id": _str_param("The agent_id given to acquire, if any")},
             "required": ["request_id"],
         },
     },
@@ -144,7 +144,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
         "description": REJOIN_DESC,
         "parameters": {
             "type": "object",
-            "properties": {"request_id": _str_param("Paused request to requeue")},
+            "properties": {"request_id": _str_param("Paused request to requeue"), "agent_id": _str_param("The agent_id given to acquire, if any")},
             "required": ["request_id"],
         },
     },

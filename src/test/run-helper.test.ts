@@ -144,14 +144,42 @@ test("decline: CLI declines an offer and capacity passes on; heartbeat renews a 
     await c.request("release", { permitToken: cPermit });
 
     // B rejoins and cleans up its paused request.
-    await runCli(d, ["rejoin", "--id", bReqId, "--json"]);
+    await runCli(d, ["rejoin", "--id", bReqId, "--agent", "agentB", "--json"]);
     const dec2 = (await c.request("pending", { agentId: "agentB" })) as any;
     const newOffer = dec2.offers[0]?.offerToken;
     assert.ok(newOffer, "B is offered again after rejoin");
-    await runCli(d, ["claim", "--offer", newOffer, "--json"]);
+    await runCli(d, ["claim", "--offer", newOffer, "--agent", "agentB", "--json"]);
+    assert.equal(((await c.request("pending", { agentId: "agentB" })) as any).held.length, 1);
   } finally {
     await d.stop();
   }
+});
+
+test("claim, cancel, rejoin: the CLI acts as its own agent, and cancel --admin on any request", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const session = (id: string) => ({ env: { ...d.env, CLAUDE_CODE_SESSION_ID: id } });
+  const permit = await fill(c);
+  const { entry } = await c.request("acquire", { agentId: "claude-code:owner", opKey: "K", reason: "test" });
+  const id = entry.requestId;
+  const refused = async (args: string[]) => {
+    const r = await runCli(session("other"), args);
+    assert.equal(r.code, 65, r.stdout);
+    assert.match(r.stderr, /belongs to another agent, not to "claude-code:other"/);
+  };
+
+  await refused(["cancel", "--id", id]);
+  await c.request("release", { permitToken: permit });
+  const [offer] = (await c.request("pending", { agentId: "claude-code:owner" })).offers;
+  await refused(["claim", "--offer", offer.offerToken]);
+  await c.request("decline", { offerToken: offer.offerToken });
+  await refused(["rejoin", "--id", id]);
+
+  const rejoined = await runCli(session("owner"), ["rejoin", "--id", id]);
+  assert.equal(rejoined.code, 0, rejoined.stderr);
+  assert.equal((await runCli(session("owner"), ["claim", "--offer", JSON.parse(rejoined.stdout).entry.offerToken])).code, 0);
+  assert.equal((await runCli(session("other"), ["cancel", "--id", id, "--admin"])).code, 0);
+  assert.equal((await poolOf(c)).used, 0);
 });
 
 test("wait: bounded blocking offer-watcher for scriptable flows", async (t) => {
@@ -219,11 +247,11 @@ test("run: a request paused by a missed offer is not run, and the output names r
   const again = await runCli(d, run);
   assert.equal(again.code, 68, again.stderr);
   assert.equal(again.stdout, "");
-  assert.ok(again.stderr.includes(`load-lock rejoin --id ${id}\n`), again.stderr);
+  assert.ok(again.stderr.includes(`load-lock rejoin --id ${id} --agent 'me'\n`), again.stderr);
   assert.ok(again.stderr.includes(`load-lock wait --id ${id} --agent 'me'\n`), again.stderr);
   assert.equal(existsSync(ran), false);
 
-  assert.equal((await runCli(d, ["rejoin", "--id", id])).code, 0);
+  assert.equal((await runCli(d, ["rejoin", "--id", id, "--agent", "me"])).code, 0);
   const turn = await runCli(d, ["wait", "--id", id, "--agent", "me"]);
   const token = JSON.parse(turn.stdout).permit_token;
   assert.equal((await runCli(d, ["run", "--permit", token, "--", `echo x > '${ran}'`])).code, 0);

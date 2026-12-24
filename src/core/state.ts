@@ -22,8 +22,12 @@
  *  - Queue admission is strict FIFO per pool.
  *  - Offers reserve capacity; an expired/declined offer passes capacity to
  *    the next waiter and the request becomes `paused` (never auto-recycled).
- *  - Tokens (offer/permit) are opaque and single-use; only owners ever see
- *    them; terminal states invalidate them (kept briefly for idempotency).
+ *  - Tokens (offer/permit) are opaque and single-use; terminal states
+ *    invalidate them (kept briefly for idempotency). Permit tokens go to
+ *    their owner; offer tokens also to whoever watches "*" or matches offers
+ *    by cwd.
+ *  - claim, cancel and rejoin are refused to a caller that names itself and
+ *    is not the owner; one that sends no agentId is not checked.
  *  - acquire() is idempotent per (agentId, opKey) while a request is live.
  *  - A forgotten release cannot permanently block the queue: every held
  *    permit has an automatic exit (start deadline, tracked process death, or
@@ -419,7 +423,7 @@ export class Machine {
 
   // ------------------------------------------------------------------- claim
 
-  claim(offerToken: string): ClaimResult {
+  claim(offerToken: string, agentId?: string): ClaimResult {
     const id = this.offerTokens.get(offerToken);
     if (!id) {
       // A recently expired/declined offer gives the precise error instead of
@@ -430,6 +434,7 @@ export class Machine {
       throw new ProtocolError("stale_token", "unknown offer token (it may have expired, been claimed, or the daemon restarted)");
     }
     const e = this.entries.get(id)!;
+    this.checkOwner(e, agentId);
     if (e.state !== "offered") throw new ProtocolError("wrong_state", `request is ${e.state}, not offered`);
     if (this.now() >= e.offerExpiresAt!) {
       // Deterministic even if the expiry timer has not fired yet.
@@ -443,6 +448,11 @@ export class Machine {
     this.newPermit(e);
     this.emit("claimed", e);
     return { entry: this.ownerSnapshot(e) };
+  }
+
+  private checkOwner(e: Entry, agentId: string | undefined): void {
+    if (agentId === undefined || agentId === e.agentId) return;
+    throw new ProtocolError("denied", `request ${e.id} belongs to another agent, not to "${agentId}"; if it is yours, give the agent id it was acquired with`);
   }
 
   /** Daemon-side claim by request id (used for bounded waits). */
@@ -654,6 +664,7 @@ export class Machine {
   rejoin(p: RejoinParams): OwnerEntrySnapshot {
     const e = this.entries.get(p.requestId);
     if (!e) throw new ProtocolError("not_found", "unknown request id");
+    this.checkOwner(e, p.agentId);
     if (e.state !== "paused") throw new ProtocolError("wrong_state", `request is ${e.state}; only paused requests can rejoin`);
     e.state = "queued";
     e.since = this.now();
@@ -670,12 +681,13 @@ export class Machine {
   cancel(p: CancelParams): CancelResult {
     const e = this.entries.get(p.requestId);
     if (!e) throw new ProtocolError("not_found", "unknown request id");
+    if (!p.admin) this.checkOwner(e, p.agentId);
     if (e.state === "held") {
       if (p.admin) {
-        this.finish(e, "reclaimed", "admin force-release");
+        this.adminRelease(e.id);
         return { entry: this.snapshot(e) };
       }
-      throw new ProtocolError("wrong_state", "request holds a permit; release it (or admin_release via CLI) instead of cancelling");
+      throw new ProtocolError("wrong_state", "request holds a permit; release it instead of cancelling (or force-release it: load-lock recover force-release)");
     }
     if (e.state === "released" || e.state === "cancelled") {
       return { entry: this.snapshot(e) }; // idempotent

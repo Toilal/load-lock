@@ -27,7 +27,7 @@ import { DaemonLock } from "./daemon-lock.js";
 import { openLog } from "./log.js";
 import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
 import { inspectMachine } from "./sysinfo.js";
-import { AcquireParams, EventsParams, MAX_LINE_BYTES, MachineEvent, OwnerEntrySnapshot, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
+import { AcquireParams, CancelParams, ClaimParams, EventsParams, MAX_LINE_BYTES, MachineEvent, OwnerEntrySnapshot, ProtocolError, RejoinParams, WaitForCompletionResult } from "../shared/protocol.js";
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
 import { checkRpcParams, isJsonObject } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
@@ -668,7 +668,7 @@ export class Daemon {
       }
 
       case "claim": {
-        const res = m.claim(String(p.offerToken));
+        const res = m.claim(String(p.offerToken), (p as unknown as ClaimParams).agentId);
         return [res, res.entry.agentId];
       }
 
@@ -683,12 +683,12 @@ export class Daemon {
       }
 
       case "cancel": {
-        const res = m.cancel(p as { requestId: string; admin?: boolean });
+        const res = m.cancel(p as unknown as CancelParams);
         return [res, res.entry.agentId];
       }
 
       case "rejoin": {
-        const snap = m.rejoin({ requestId: String(p.requestId) });
+        const snap = m.rejoin(p as unknown as RejoinParams);
         return [{ state: snap.state, entry: snap }, snap.agentId];
       }
 
@@ -778,10 +778,8 @@ export class Daemon {
       }
 
       case "offers_for_cwd": {
-        // Used by Claude Code / Codex hook scripts, which lack the MCP
-        // process's agent identity: match offers by the cwd recorded at
-        // acquire time. Claiming still requires the opaque token, so a
-        // match can wake a session but can never authorize work by itself.
+        // For hooks without a session identity: match offers by the cwd
+        // recorded at acquire time, whoever owns them.
         const cwd = String(p.cwd);
         return [{ offers: m.allOffers().filter((e) => e.cwd === cwd) }, undefined];
       }

@@ -210,7 +210,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       }
       if (signal?.aborted) throw new WaitAbortedError();
       try {
-        const claimed = (await client.request("claim", { offerToken: entry.offerToken })) as { entry: OwnerEntrySnapshot };
+        const claimed = (await client.request("claim", { offerToken: entry.offerToken, agentId })) as { entry: OwnerEntrySnapshot };
         return outcome("granted", "Permit claimed for you — start the heavy work now (mark_started / attach_pid, release when done).", {
           autoClaimed: true,
           entry: claimed.entry,
