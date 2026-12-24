@@ -3,7 +3,7 @@
  * way Claude Code / Codex invoke hooks (harness JSON on stdin), against a real
  * daemon with real offers outstanding.
  */
-import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, onCleanup, runNode, startDaemon, tempDir } from "./testutil.js";
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, onCleanup, runNode, startDaemon, tempDir, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Socket } from "node:net";
@@ -262,8 +262,10 @@ test("dedupe: duplicate await-offer watchers -> one live watcher; key freed when
     // the winner exited -> its connection closed -> the key is free again
     const next = await runHook(d, ["claude-code", "await-offer"], { session_id: "dup-w", cwd: "/nowhere" }, { LOAD_LOCK_AWAIT_MS: "600" });
     assert.equal(next.code, 0);
-    const r = (await c.request("hook_once", { harness: "claude-code", sessionId: "dup-w", event: "await-offer", hold: true })) as any;
-    assert.equal(r.first, true, "no stale hold after the watchers are gone");
+    await until("the watchers' hold is released", async () => {
+      const r = (await c.request("hook_once", { harness: "claude-code", sessionId: "dup-w", event: "await-offer", hold: true })) as any;
+      return r.first === true;
+    });
     c.close();
   } finally {
     await d.stop();
