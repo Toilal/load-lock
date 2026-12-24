@@ -10,7 +10,7 @@
  * surface server-initiated *messages*, but most harnesses do not inject them
  * into the model's context. load-lock therefore relies on:
  *   (a) tool-boundary delivery — every tool result carries the agent's
- *       outstanding offers (`offers`), except the text of agent_guide;
+ *       outstanding offers (`offers`), except errors and agent_guide's text;
  *   (b) bounded blocking wait in acquire (waitMs) and wait_for_turn
  *       (the "sleep until it is my turn" tool);
  *   (c) harness-specific idle wakeup (hooks/plugins) where verified.
