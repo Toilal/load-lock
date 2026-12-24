@@ -8,6 +8,8 @@ const CONTROL = /[\x00-\x1f\x7f-\x9f]/g;
 
 export const MAX_REASON = 500;
 export const MAX_LABEL = 100;
+/** `prefix:label`, as a request with a label prefix stores it. */
+export const MAX_PREFIXED_LABEL = 2 * MAX_LABEL + 1;
 export const MAX_OP_KEY = 200;
 export const MAX_CWD = 4096;
 
@@ -42,13 +44,13 @@ export function boundedOpKey(opKey: string): string {
 }
 
 /** The free text of a request, as the daemon stores it. */
-export function boundedRequestText<T extends { opKey: string; reason: string; agentLabel?: string; cwd?: string }>(request: T): T {
+export function boundedRequestText<T extends { opKey: string; reason: string; agentLabel?: string; cwd?: string }>(request: T, maxLabel = MAX_LABEL): T {
   const { opKey, reason, agentLabel, cwd } = request;
   return {
     ...request,
     opKey: boundedOpKey(opKey),
     reason: boundedText(reason, MAX_REASON),
-    ...(agentLabel === undefined ? {} : { agentLabel: boundedText(agentLabel, MAX_LABEL) }),
+    ...(agentLabel === undefined ? {} : { agentLabel: boundedText(agentLabel, maxLabel) }),
     ...(cwd === undefined ? {} : { cwd: boundedText(cwd, MAX_CWD) }),
   };
 }

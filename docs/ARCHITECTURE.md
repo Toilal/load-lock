@@ -140,7 +140,7 @@ agent are supported.
 
 **Free text of a request (issue #12).** The daemon bounds and cleans what
 agents write before storing it, and does the same to the journal entries it
-restores: reason 500 characters, label and label prefix 100 each, op key 200,
+restores: reason 500 characters, label and label prefix 100 each (201 for the two restored together), op key 200,
 cwd 4096, each control character (C0, DEL, C1) replaced by a space. Nothing is
 refused for it. An op key over its bound keeps its start, followed by a hash of
 the whole, so that two long keys stay two requests. `status`, `recover list`

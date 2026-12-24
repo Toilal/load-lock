@@ -9,7 +9,7 @@
  * lost setting.
  */
 import { ConfigChange, JournalEntry, MachineConfig, MAX_WAIT_MS, ProtocolError } from "./protocol.js";
-import { boundedRequestText } from "./text.js";
+import { MAX_PREFIXED_LABEL, boundedRequestText } from "./text.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -262,7 +262,7 @@ export function readJournalEntry(value: unknown): JournalEntry | null {
   if (!Object.entries(JOURNAL_ENTRY.required).every(([name, kind]) => kind.accepts(value[name]))) return null;
   const entry: JsonObject = { ...value, reason: text.accepts(reason) ? reason : "" };
   for (const [name, kind] of Object.entries(JOURNAL_ENTRY.optional)) if (!kind.accepts(entry[name])) delete entry[name];
-  return boundedRequestText(entry as unknown as JournalEntry);
+  return boundedRequestText(entry as unknown as JournalEntry, MAX_PREFIXED_LABEL);
 }
 
 /** Assigning the key `__proto__` sets a prototype instead of adding an entry. */

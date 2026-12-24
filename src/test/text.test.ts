@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { Machine } from "../core/state.js";
 import { eventText } from "../dashboard/view.js";
-import { boundedOpKey, boundedText, MAX_CWD, MAX_LABEL, MAX_OP_KEY, MAX_REASON } from "../shared/text.js";
+import { boundedOpKey, boundedText, MAX_CWD, MAX_LABEL, MAX_OP_KEY, MAX_PREFIXED_LABEL, MAX_REASON } from "../shared/text.js";
 
 const CONTROL = /[\x00-\x1f\x7f-\x9f]/;
 /** Every C0 and C1 control character, and DEL. */
@@ -70,9 +70,18 @@ test("journal entries of an earlier version are cleaned as they are restored", (
   for (const [requestId, agentId] of [["held", "h"], ["queued", "q"]]) {
     const { opKey, reason, agentLabel, cwd } = fields(m.entryById(requestId));
     for (const text of [opKey, reason, agentLabel, cwd]) assert.doesNotMatch(text, CONTROL);
-    assert.deepEqual([opKey.length, reason.length, agentLabel.length], [MAX_OP_KEY, 300 + 11, MAX_LABEL]);
+    assert.deepEqual([opKey.length, reason.length, agentLabel.length], [MAX_OP_KEY, 300 + 11, MAX_PREFIXED_LABEL]);
     assert.equal(m.acquire({ agentId, opKey: `${COLOR}${key}`, reason: "r" }).entry!.requestId, requestId, "its key still finds it");
   }
+});
+
+test("a restart keeps the text of a request as stored", () => {
+  const m = new Machine();
+  const long = "x".repeat(5_000);
+  const { entry } = m.acquire({ agentId: "a", ...all(long), labelPrefix: long });
+  const restarted = new Machine();
+  restarted.restore(m.journalEntries(), () => null);
+  assert.deepEqual(fields(restarted.entryById(entry!.requestId)), fields(entry!));
 });
 
 test("offers_for_cwd finds a request by the cwd given to acquire", async (t) => {
