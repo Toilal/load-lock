@@ -17,7 +17,7 @@ import { waitForTrackedJob } from "../shared/wait-completion.js";
 import { stateDir } from "../core/persist.js";
 import { loadRuntimes, readDaemonInfo } from "../shared/runtimes.js";
 import { isWindows, probeTransport, killProcessGroup } from "../shared/transport.js";
-import { packageVersion, compareVersions, DAEMON_SKEW_HINT } from "../shared/version.js";
+import { packageVersion, compareVersions, skewHint } from "../shared/version.js";
 import { findInstalledCopies } from "./copies.js";
 import { installCommand, uninstallCommand } from "./install.js";
 import { hookCommand } from "./hook.js";
@@ -215,7 +215,7 @@ async function main(): Promise<void> {
         const dv = (r as any).daemon?.daemonVersion;
         if (typeof dv === "string" && compareVersions(dv, packageVersion()) < 0) {
           lines.push(
-            `note: daemon v${dv} is older than this CLI v${packageVersion()} — ${DAEMON_SKEW_HINT}`,
+            `note: daemon v${dv} is older than this CLI v${packageVersion()} — ${skewHint((r as any).daemon.sandbox)}`,
           );
         }
         return lines.join("\n");
@@ -475,7 +475,7 @@ async function main(): Promise<void> {
             line += `, daemon v${r.daemonVersion}`;
             const installed = packageVersion();
             if (compareVersions(r.daemonVersion, installed) < 0) {
-              line += ` — older than this CLI v${installed}; ${DAEMON_SKEW_HINT}`;
+              line += ` — older than this CLI v${installed}; ${skewHint(r.sandbox)}`;
             }
           } else {
             line += ` — pre-handshake daemon (no version report); \`load-lock service stop\` then any command restarts it on current code`;
@@ -535,13 +535,13 @@ async function main(): Promise<void> {
           const installed = packageVersion();
           if (compareVersions(dv, installed) < 0) {
             warnings.push(
-              `daemon v${dv} is older than this CLI v${installed}; ${DAEMON_SKEW_HINT}`,
+              `daemon v${dv} is older than this CLI v${installed}; ${skewHint((hello as any).sandbox)}`,
             );
-            const up = await awaitDaemonUpgraded(sock, 5000, installed);
+            const up = (hello as any).sandbox ? undefined : await awaitDaemonUpgraded(sock, 5000, installed);
             if (up) {
               report.daemonUpgradedTo = up.daemonVersion;
               warnings.push(`daemon self-restarted to v${up.daemonVersion} (pid ${up.pid}) — now up to date`);
-            } else {
+            } else if (up === null) {
               warnings.push(
                 `daemon still runs v${dv}: neither its own copy nor the PATH install is v${installed} or newer — ` +
                   `run \`load-lock service restart\` from this copy (see docs/OPERATIONS.md "Update lifecycle")`,

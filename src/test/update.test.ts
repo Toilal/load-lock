@@ -351,25 +351,25 @@ test("service stop: graceful stop verified socket-free, daemon.json cleaned", as
 
 /**
  * A fake daemon that ignores SIGTERM. `answers`: it replies to `hello` with
- * its own pid; otherwise it accepts connections and stays silent. daemon.json
+ * `givenPid` (default: its own pid); otherwise it accepts connections and stays silent. daemon.json
  * names `namedPid` (default: its own pid).
  */
-async function startFakeDaemon(opts: { answers: boolean; namedPid?: number }) {
+async function startFakeDaemon(opts: { answers: boolean; namedPid?: number; givenPid?: number }) {
   const dir = mkdtempSync(join(TMP_BASE, "ll-fake-"));
   const sock = join(dir, "daemon.sock");
   const script = `
     const net = require("net");
-    const [dir, sock, answers, namedPid] = process.argv.slice(1);
+    const [dir, sock, answers, namedPid, givenPid] = process.argv.slice(1);
     require("fs").writeFileSync(require("path").join(dir, "daemon.json"),
       JSON.stringify({ pid: Number(namedPid) || process.pid, startedAt: Date.now(), socket: sock }));
     process.on("SIGTERM", () => {});
     net.createServer((s) => {
       s.on("error", () => {});
-      s.on("data", () => { if (answers === "1") s.write(JSON.stringify({ id: 1, ok: true, result: { pid: process.pid } }) + "\\n"); });
+      s.on("data", () => { if (answers === "1") s.write(JSON.stringify({ id: 1, ok: true, result: { pid: Number(givenPid) || process.pid } }) + "\\n"); });
     }).listen(sock);
   `;
   const env = { ...process.env, LOAD_LOCK_STATE_DIR: dir, LOAD_LOCK_SOCKET: sock } as Record<string, string>;
-  const child = spawn(process.execPath, ["-e", script, dir, sock, opts.answers ? "1" : "0", String(opts.namedPid ?? 0)], { stdio: "ignore", env });
+  const child = spawn(process.execPath, ["-e", script, dir, sock, opts.answers ? "1" : "0", String(opts.namedPid ?? 0), String(opts.givenPid ?? 0)], { stdio: "ignore", env });
   await until("fake daemon listens", () => probe(sock));
   return {
     dir,
@@ -411,6 +411,21 @@ test("service stop: signals the answering daemon, not the pid daemon.json names"
   } finally {
     f.cleanup();
     bystander.kill("SIGKILL");
+  }
+});
+
+test("service stop: a daemon whose pid does not exist here is reported and its files are kept", async () => {
+  const gone = spawn("true", { stdio: "ignore" });
+  await new Promise((r) => gone.once("exit", r));
+  const f = await startFakeDaemon({ answers: true, givenPid: gone.pid! });
+  try {
+    const r = await runCliEnv(f.env, ["service", "stop", "--timeout", "300"]);
+    assert.equal(r.code, 70, `stdout: ${r.stdout} stderr: ${r.stderr}`);
+    assert.match(r.stderr, /does not exist here, so nothing was signalled/);
+    assert.ok(await probe(f.sock), "socket kept");
+    assert.ok(existsSync(join(f.dir, "daemon.json")), "daemon.json kept");
+  } finally {
+    f.cleanup();
   }
 });
 

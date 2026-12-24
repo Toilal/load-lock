@@ -21,7 +21,7 @@ import { LLClient } from "../shared/client.js";
 import { packageVersion, packageRoot } from "../shared/version.js";
 import { loadRuntimes, saveRuntimes } from "../shared/runtimes.js";
 import { Daemon, restartTarget } from "../core/daemon.js";
-import { startDaemon, plantRuntime, setCopyVersion, cliMainPath, probe, delay, until } from "./testutil.js";
+import { startDaemon, plantRuntime, setCopyVersion, cliMainPath, runCli, probe, delay, until } from "./testutil.js";
 
 const TMP_BASE = process.env.LL_TEST_TMP ?? join(tmpdir(), "opencode");
 mkdirSync(TMP_BASE, { recursive: true });
@@ -355,6 +355,41 @@ test("self-restart moves the daemon onto a newer PATH install; state and journal
     assert.equal((await helloRaw(sock)).pid, h.pid);
   } finally {
     sleeper.kill("SIGKILL");
+    killFromJson(dir);
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("sandbox socket: with an older daemon, the CLI sends the user to the host and leaves the daemon alone", { skip: process.platform === "win32" }, async () => {
+  const base = mkdtempSync(join(TMP_BASE, "ll-sb-"));
+  const dir = join(base, "s");
+  mkdirSync(dir);
+  try {
+    const own = plantRuntime(base, "own", "0.1.0");
+    const { sock, pid } = await startCopyDaemon(own, dir, pathWith(base));
+    const boxed = join(dir, "sandbox", "daemon.sock");
+    await until("sandbox socket up", () => probe(boxed));
+    const cli = (args: string[], env: Record<string, string> = {}) =>
+      runCli({ env: { ...process.env, LOAD_LOCK_STATE_DIR: dir, LOAD_LOCK_SOCKET: boxed, ...env } } as any, args);
+
+    const warnings = JSON.parse((await cli(["doctor", "--json"])).stdout).warnings.filter((w: string) => w.includes("v0.1.0") && w.startsWith("daemon"));
+    assert.equal(warnings.length, 1, warnings.join("\n"));
+    for (const text of [warnings[0], (await cli(["status"])).stdout, (await cli(["service", "status"])).stdout, (await cli(["service", "start"])).stdout]) {
+      assert.match(text, /service restart` on the host/);
+      assert.doesNotMatch(text, /PATH install/);
+    }
+    for (const sub of ["stop", "restart"]) {
+      const r = await cli(["service", sub]);
+      assert.equal(r.code, 70, r.stdout);
+      assert.match(r.stderr, /nothing was signalled.* on the host/);
+    }
+    const refused = await cli(["service", "restart"], { LOAD_LOCK_SOCKET: sock, LOAD_LOCK_NO_SPAWN: "1" });
+    assert.equal(refused.code, 70, refused.stdout);
+    assert.match(refused.stderr, /client-only .*on the host/);
+    assert.equal((await helloRaw(sock))?.pid, pid, "main socket still served");
+    assert.equal((await helloRaw(boxed))?.pid, pid, "sandbox socket still served");
+    assert.equal((await helloRaw(sock)).sandbox, undefined);
+  } finally {
     killFromJson(dir);
     rmSync(base, { recursive: true, force: true });
   }

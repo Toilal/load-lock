@@ -15,10 +15,17 @@ import { fileURLToPath } from "node:url";
 
 let cached: string | undefined;
 
-/** What to tell a user whose daemon is older than the running copy. */
-export const DAEMON_SKEW_HINT =
-  "it restarts by itself only onto its own updated copy or the PATH install, when one is new enough; " +
-  "otherwise run `load-lock service restart` from the newer copy";
+/**
+ * What to tell a user whose daemon is older than the running copy.
+ * `sandbox`: the daemon answered on its sandbox socket, where it ignores
+ * the client's version.
+ */
+export function skewHint(sandbox?: boolean): string {
+  return sandbox
+    ? "a sandboxed client cannot restart it: run `load-lock service restart` on the host"
+    : "it restarts by itself only onto its own updated copy or the PATH install, when one is new enough; " +
+        "otherwise run `load-lock service restart` from the newer copy";
+}
 
 /**
  * Package root of THIS copy (the directory holding its package.json):

@@ -23,7 +23,8 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { answeringSocket, noSpawnReason, withClient } from "../shared/client.js";
 import { isWindows, probeTransport } from "../shared/transport.js";
-import { compareVersions, packageVersion } from "../shared/version.js";
+import { compareVersions, packageVersion, skewHint } from "../shared/version.js";
+import type { HelloResult } from "../shared/protocol.js";
 import { stateDir } from "../core/persist.js";
 
 /** A service-phase failure with the exit code the CLI should use. */
@@ -48,7 +49,7 @@ export function readDaemonInfo(dir: string): { pid?: number; startedAt?: number;
  * to self-restart (used by `service stop` and post-restart confirmation).
  * Best-effort: resolves null on any failure.
  */
-export function rawHello(sockPath: string, timeoutMs = 2000): Promise<{ pid?: number; daemonVersion?: string; protocolVersion?: number } | null> {
+export function rawHello(sockPath: string, timeoutMs = 2000): Promise<Partial<HelloResult> | null> {
   return new Promise((resolve) => {
     let settled = false;
     let buf = "";
@@ -141,7 +142,11 @@ export async function serviceStop(timeoutMs: number): Promise<string> {
   }
   // Only the pid the answering daemon gives is signalled. The hello carries
   // no version: stopping must not make the daemon look for newer code.
-  const pid = (await rawHello(sock, Math.max(1500, timeoutMs)))?.pid;
+  const hello = await rawHello(sock, Math.max(1500, timeoutMs));
+  if (hello?.sandbox) {
+    throw new ServiceError(`${sock} is the daemon's sandbox socket, so nothing was signalled — stop or restart the daemon on the host`);
+  }
+  const pid = hello?.pid;
   if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
     const named = readDaemonInfo(dir)?.pid;
     throw new ServiceError(
@@ -155,8 +160,14 @@ export async function serviceStop(timeoutMs: number): Promise<string> {
   try {
     process.kill(pid, "SIGTERM");
   } catch (e: any) {
-    if (e?.code === "ESRCH") stopped = true; // already gone
-    else throw new ServiceError(`cannot signal daemon pid ${pid}: ${e?.message ?? e}`);
+    if (e?.code !== "ESRCH") throw new ServiceError(`cannot signal daemon pid ${pid}: ${e?.message ?? e}`);
+    stopped = await waitSocketFree(sock, timeoutMs);
+    if (!stopped) {
+      throw new ServiceError(
+        `the daemon on ${sock} gives pid ${pid}, which does not exist here, so nothing was signalled — ` +
+          `it runs in another PID namespace: stop or restart it there`,
+      );
+    }
   }
   if (!stopped) stopped = await waitSocketFree(sock, timeoutMs);
   if (!stopped) {
@@ -198,6 +209,7 @@ export async function serviceStart(timeoutMs: number): Promise<string> {
     sock = await answeringSocket();
     const dv = typeof r.daemonVersion === "string" ? r.daemonVersion : undefined;
     if (dv && compareVersions(dv, installed) < 0) {
+      if (r.sandbox) return `daemon running on pid ${r.pid} (${sock}), daemon v${dv} — older than this CLI v${installed}; ${skewHint(true)}`;
       // The handshake lets this old daemon self-restart if it finds newer
       // code; see whether it does.
       const up = await awaitDaemonUpgraded(sock, 8000, installed);
@@ -239,6 +251,10 @@ export async function serviceStart(timeoutMs: number): Promise<string> {
  * nothing runs is fine: the start phase simply spawns a fresh daemon.
  */
 export async function serviceRestart(stopTimeoutMs = 5000, startTimeoutMs = 10_000): Promise<{ stop: string; start: string }> {
+  const clientOnly = noSpawnReason();
+  if (clientOnly) {
+    throw new ServiceError(`restart refused, nothing was stopped: this client is client-only (${clientOnly}) and could not start the daemon again — run it on the host`);
+  }
   let stop: string;
   try {
     stop = await serviceStop(stopTimeoutMs);

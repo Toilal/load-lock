@@ -228,6 +228,8 @@ export interface HelloResult {
   startedAt: number;
   configVersion: number;
   daemonVersion?: string;
+  /** Set when the request came through the sandbox socket. */
+  sandbox?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -255,6 +257,8 @@ export interface StatusResult {
      * warn rather than fail.
      */
     daemonVersion?: string;
+    /** Set when the request came through the sandbox socket. */
+    sandbox?: true;
   };
   config: {
     version: number;

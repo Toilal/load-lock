@@ -309,7 +309,7 @@ export class Daemon {
     let result: unknown;
     let agentId: string | undefined;
     try {
-      const [res, agent] = await this.dispatch(sock, msg.method, msg.params ?? {});
+      const [res, agent] = await this.dispatch(sock, msg.method, msg.params ?? {}, trusted);
       result = res;
       agentId = agent;
       this.afterOp();
@@ -420,12 +420,20 @@ export class Daemon {
     sock: Socket,
     method: string,
     p: Record<string, unknown>,
+    trusted: boolean,
   ): Promise<[unknown, string | undefined]> {
     const m = this.machine;
     switch (method) {
       case "hello":
         return [
-          { protocolVersion: 1, pid: process.pid, startedAt: m.startedAt, configVersion: m.config.version, daemonVersion: DAEMON_VERSION },
+          {
+            protocolVersion: 1,
+            pid: process.pid,
+            startedAt: m.startedAt,
+            configVersion: m.config.version,
+            daemonVersion: DAEMON_VERSION,
+            ...(trusted ? {} : { sandbox: true }),
+          },
           undefined,
         ];
 
@@ -503,6 +511,7 @@ export class Daemon {
       case "status": {
         const res = m.status(p.pool ? String(p.pool) : undefined);
         res.daemon.daemonVersion = DAEMON_VERSION;
+        if (!trusted) res.daemon.sandbox = true;
         return [res, undefined];
       }
 

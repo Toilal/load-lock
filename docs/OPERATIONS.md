@@ -956,6 +956,10 @@ sandbox: OMAC_FACADE_TOKEN is set)`). `LOAD_LOCK_NO_SPAWN=0` is the explicit
 override and re-enables spawning in both cases. See the omac section below
 for why these two variables mark the sandbox but not a sidecar.
 
+The daemon is started, stopped and restarted **on the host**: from a sandbox,
+`service stop` and `service restart` refuse and signal nothing, and with an
+older daemon `doctor` sends you to the host.
+
 Use this mode inside every sandbox: it turns "mysteriously isolated budget"
 into a loud, documented failure, and it is what the tests in
 `src/test/sandbox.test.ts` enforce (no state dir is ever created, and the
