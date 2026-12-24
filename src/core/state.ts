@@ -269,6 +269,7 @@ export class Machine {
     const s = this.snapshot(e) as OwnerEntrySnapshot;
     if (e.state === "offered" && e.offerToken) s.offerToken = e.offerToken;
     if (e.state === "held" && e.permitToken) s.permitToken = e.permitToken;
+    if (e.harness) s.harness = e.harness;
     return s;
   }
 

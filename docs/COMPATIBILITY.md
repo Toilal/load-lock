@@ -251,7 +251,8 @@ install of the tarball contains no devDependencies.
   requests of the session, never a held permit. It runs on exit, `/clear` and
   interactive `/resume`, within the 1.5 s that all `SessionEnd` hooks share by
   default. Requests acquired under an explicit agent id (`LOAD_LOCK_AGENT`,
-  `--agent`, `agent_id`) are left: another session may use the same one.
+  `--agent`, `agent_id`) are left: another session may use the same one. So
+  are those that another harness process acquired under the same session id.
 
 **Tool names depend on the wiring.** A loose install (`load-lock install`)
 registers the MCP server as `load-lock`, so Claude Code exposes

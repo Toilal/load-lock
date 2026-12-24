@@ -325,6 +325,20 @@ test("hooks: claude-code session-end cancels what the MCP server of its process 
   assert.deepEqual((await c.request("status")).pools[0].queue.map((e: any) => e.agentId), ["shared"]);
 });
 
+test("hooks: claude-code session-end leaves what another harness process waits for under the same session id", async (t) => {
+  if (processAgent === "no-harness-process") return;
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const acquire = (opKey: string, harness?: string) => c.request("acquire", { agentId: "claude-code:s1", harness, opKey, reason: "test" });
+  await c.request("acquire", { agentId: "holder", opKey: "h", reason: "test" });
+  await acquire("here", processAgent);
+  await acquire("elsewhere", "proc:1:1");
+  await acquire("unknown");
+  await endSession(d, "s1");
+  assert.deepEqual((await c.request("status")).pools[0].queue.map((e: any) => e.opKey), ["elsewhere"]);
+});
+
 test("hooks: claude-code session-end without a session id or a daemon does nothing, starts none, and exits 0", async (t) => {
   const d = await startDaemon(t);
   const noId = await runHook(d, ["claude-code", "session-end"], { cwd: "/tmp" });

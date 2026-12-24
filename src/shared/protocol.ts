@@ -190,6 +190,8 @@ export interface EntrySnapshot {
 export interface OwnerEntrySnapshot extends EntrySnapshot {
   offerToken?: string;
   permitToken?: string;
+  /** See AcquireParams.harness. */
+  harness?: string;
 }
 
 // ---------------------------------------------------------------------------
