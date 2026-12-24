@@ -197,7 +197,7 @@ for (const [harness, rel] of Object.entries(SECTION_FILES)) {
     const text = readFileSync(file, "utf8").replace(MARKER_END + "\n", "") + USER_AFTER;
     writeFileSync(file, text);
     const out = await cli("uninstall");
-    assert.match(out, /left the load-lock section in .*end marker .* is missing/);
+    assert.match(out, /left the load-lock section in .*file unchanged.* line 5 has no end marker/);
     assert.doesNotMatch(out, /removed .*section/);
     assert.equal(readFileSync(file, "utf8"), text);
     rmSync(home, { recursive: true, force: true });
@@ -236,7 +236,7 @@ test("removeMdSection: exact bytes around one or several sections", () => {
   const home = tempHome();
   const file = join(home, "f.md");
   const S = `${MARKER_BEGIN}\npolicy\n${MARKER_END}`;
-  const cases: [name: string, text: string, outcome: string, result: string][] = [
+  const cases: [name: string, text: string, outcome: string, result: string, line?: number][] = [
     ["section alone", `${S}\n`, "removed", ""],
     ["section first", `${S}\nafter\n`, "removed", "after\n"],
     ["no newline at the end of the file", `before\n\n${S}`, "removed", "before\n"],
@@ -246,20 +246,20 @@ test("removeMdSection: exact bytes around one or several sections", () => {
     ["several sections", `a\n\n${S}\nb\n\n${S}\nc\n`, "removed", "a\nb\nc\n"],
     ["CRLF", `a\r\n\r\n${S}\r\nb\r\n`, "removed", "a\r\nb\r\n"],
     ["end marker only", `a\n${MARKER_END}\nb\n`, "absent", `a\n${MARKER_END}\nb\n`],
-    ["end marker before the begin one", `${MARKER_END}\n${MARKER_BEGIN}\nb\n`, "left", `${MARKER_END}\n${MARKER_BEGIN}\nb\n`],
+    ["end marker before the begin one", `${MARKER_END}\n${MARKER_BEGIN}\nb\n`, "left", `${MARKER_END}\n${MARKER_BEGIN}\nb\n`, 2],
     ["markers quoted in prose", `between \`${MARKER_BEGIN}\` and \`${MARKER_END}\`\n`, "absent", `between \`${MARKER_BEGIN}\` and \`${MARKER_END}\`\n`],
     ["begin marker quoted above a section", `see \`${MARKER_BEGIN}\`\n\n${S}\nafter\n`, "removed", `see \`${MARKER_BEGIN}\`\nafter\n`],
     ["markers quoted inside a section", `${MARKER_BEGIN}\nsee ${MARKER_END} and ${MARKER_BEGIN}\n${MARKER_END}\nafter\n`, "removed", "after\n"],
     ["spaces after the markers", `before\n\n${MARKER_BEGIN} \npolicy\n${MARKER_END}\t\nafter\n`, "removed", "before\nafter\n"],
-    ["unterminated then complete", `${MARKER_BEGIN}\nuser\n${S}\nb\n`, "left", `${MARKER_BEGIN}\nuser\n${S}\nb\n`],
-    ["complete then unterminated", `${S}\nuser\n${MARKER_BEGIN}\nb\n`, "left", `${S}\nuser\n${MARKER_BEGIN}\nb\n`],
+    ["unterminated then complete", `${MARKER_BEGIN}\nuser\n${S}\nb\n`, "left", `${MARKER_BEGIN}\nuser\n${S}\nb\n`, 1],
+    ["complete then unterminated", `${S}\nuser\n${MARKER_BEGIN}\nb\n`, "left", `${S}\nuser\n${MARKER_BEGIN}\nb\n`, 5],
   ];
-  for (const [name, text, outcome, result] of cases) {
+  for (const [name, text, outcome, result, line] of cases) {
     writeFileSync(file, text);
-    assert.equal(removeMdSection(file), outcome, name);
+    assert.deepEqual(removeMdSection(file), line === undefined ? { outcome } : { outcome, line }, name);
     assert.equal(readFileSync(file, "utf8"), result, name);
   }
-  assert.equal(removeMdSection(join(home, "missing.md")), "absent");
+  assert.deepEqual(removeMdSection(join(home, "missing.md")), { outcome: "absent" });
   assert.ok(!existsSync(join(home, "missing.md")));
   rmSync(home, { recursive: true, force: true });
 });
@@ -867,7 +867,7 @@ test("claude-code: the plugin migration keeps text around the section, and leave
   const unterminated = installed.replace(MARKER_END + "\n", "") + USER_AFTER;
   writeFileSync(claudeMd, unterminated);
   let r = await runCli(home, ["install", "--harness", "claude-code"]);
-  assert.match(r.stdout, /left the load-lock section in .*end marker .* is missing/);
+  assert.match(r.stdout, /left the load-lock section in .*file unchanged.* line 5 has no end marker/);
   assert.equal(readFileSync(claudeMd, "utf8"), unterminated);
 
   writeFileSync(claudeMd, installed + USER_AFTER);
