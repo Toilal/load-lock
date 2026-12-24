@@ -1964,3 +1964,24 @@ test("claude-code: with the plugin enabled, a read-only file the cleanup leaves 
   assert.equal(r.code, 0, r.stderr);
   rmSync(home, { recursive: true, force: true });
 });
+
+test("goose: a read-only config.yaml is refused with the entry; hints that are not UTF-8 don't fail an uninstall (#2)", notRoot, async () => {
+  const home = tempHome();
+  const env = configEnv(home);
+  const dir = join(home, ".config", "goose");
+  mkdirSync(dir, { recursive: true });
+  const hints = Buffer.from("caf\u00e9\n", "latin1");
+  writeFileSync(join(dir, ".goosehints"), hints);
+  writeFileSync(join(dir, "config.yaml"), "mine: 1\n");
+  chmodSync(join(dir, "config.yaml"), 0o444);
+  let r = await runCli(home, ["install", "--harness", "goose"], env);
+  assert.equal(r.code, 65, r.stdout + r.stderr);
+  assert.match(r.stderr, /is read-only[^]*extensions:[^]*load-lock:/);
+  chmodSync(join(dir, "config.yaml"), 0o644);
+  for (const cmd of ["install", "uninstall"]) {
+    r = await runCli(home, [cmd, "--harness", "goose"], env);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+  }
+  assert.deepEqual(readFileSync(join(dir, ".goosehints")), hints);
+  rmSync(home, { recursive: true, force: true });
+});

@@ -1114,9 +1114,15 @@ function gooseRemoveExtension(text: string): string {
 function installGoose(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): string[] {
   const actions: string[] = [];
   const cfgFile = gooseConfigFile();
-  const prev = readForInstall(() => readConfigText(cfgFile), () => ["extensions:", ...gooseBlockLines(P)].join("\n"));
-  const next = gooseUpsertExtension(prev, P);
-  if (next !== prev) checkReplaceable(cfgFile);
+  const [prev, next] = readForInstall(
+    () => {
+      const text = readConfigText(cfgFile);
+      const merged = gooseUpsertExtension(text, P);
+      if (merged !== text) checkReplaceable(cfgFile);
+      return [text, merged];
+    },
+    () => ["extensions:", ...gooseBlockLines(P)].join("\n"),
+  );
   const hints = path.join(configHome(), "goose", ".goosehints");
   checkMdSection(hints);
   if (opts.check) return actions;
@@ -1152,7 +1158,7 @@ function uninstallGoose(left: string[]): string[] {
   const hints = path.join(configHome(), "goose", ".goosehints");
   actions.push(...removeSection(hints, "removed hints section", left));
   attempt(left, () => {
-    if (fs.existsSync(hints) && readConfigText(hints).trim() === "" && dropEmptiedConfig(hints, "")) {
+    if (fs.existsSync(hints) && readBytes(hints).toString("latin1").trim() === "" && dropEmptiedConfig(hints, "")) {
       actions.push(`removed ${hints} (nothing else was in it)`);
     }
   });
