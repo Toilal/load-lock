@@ -112,6 +112,14 @@ class Heartbeat:
                 if holder == session:
                     self._held[permit] = (session, owner, False)
 
+    def move_session(self, old: str, new: str) -> None:
+        with self._lock:
+            if old in self._seen:
+                self._seen[new] = max(self._seen[old], self._seen.get(new, 0.0))
+            for permit, (holder, owner, in_turn) in self._held.items():
+                if holder == old:
+                    self._held[permit] = (new, owner, in_turn)
+
     def renewed(self) -> List[str]:
         now = time.monotonic()
         with self._lock:
@@ -910,8 +918,15 @@ def post_compaction(**kwargs):
     Hermes 0.23+ calls this hook after compaction; clearing the session's
     inject state makes the next pre_llm_call re-inject the brief (the
     length-shrink heuristic in pre_llm_call covers older Hermes builds).
+    A compaction may move the conversation to a new session, whose
+    on_session_end then ends the turn: its permits go with it.
     """
     try:
+        old_session = kwargs.get("old_session_id")
+        if old_session:
+            HEARTBEAT.move_session(
+                agent_id({"session_id": old_session}), agent_id(kwargs)
+            )
         session_id = str(
             kwargs.get("session_id") or kwargs.get("old_session_id") or ""
         )

@@ -93,7 +93,7 @@ test("hermes plugin: run_with_permit recognizes what `load-lock run` says", () =
   }
 });
 
-/** Runs h_* calls, one [name, args] per line on stdin, one JSON answer per line on stdout. */
+/** Runs h_* calls, one [name, args, context] per line on stdin, one JSON answer per line on stdout. */
 const DRIVER = `
 import json, sys, types
 root, node, cli = sys.argv[1:4]
@@ -111,22 +111,23 @@ def start_heartbeat(args):
     tools.HEARTBEAT.start()
 tools.start_heartbeat = start_heartbeat
 tools.end_session = lambda args: tools.on_session_end(**args)
+tools.compact = lambda args: tools.post_compaction(**args)
 for line in sys.stdin:
-    name, args = json.loads(line)
-    print(json.dumps(getattr(tools, name)(args)), flush=True)
+    name, args, *context = json.loads(line)
+    print(json.dumps(getattr(tools, name)(args, **(context[0] if context else {}))), flush=True)
 `;
 
 const noPython = spawnSync("python3", ["--version"]).status !== 0 && "python3 is not installed";
 
 /** Calls the plugin's handlers, in one Python process, against the daemon. */
-function hermesTools(d: DaemonHandle, t: CleanupScope): (name: string, args: unknown) => Promise<any> {
+function hermesTools(d: DaemonHandle, t: CleanupScope): (name: string, args: unknown, context?: Record<string, string>) => Promise<any> {
   const python = trackChild(
     spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cliMainPath], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: "1" }, stdio: ["pipe", "pipe", "inherit"] }),
     t,
   );
   const lines = createInterface({ input: python.stdout! })[Symbol.asyncIterator]();
-  return async (name, args) => {
-    python.stdin!.write(JSON.stringify([name, args]) + "\n");
+  return async (name, args, context = {}) => {
+    python.stdin!.write(JSON.stringify([name, args, context]) + "\n");
     return JSON.parse((await lines.next()).value as string);
   };
 }
@@ -250,6 +251,25 @@ test("hermes plugin: after its turn, a permit taken as another agent is renewed 
 
   await call("start_heartbeat", { window_s: 0 });
   await until("the lease is renewed no more once the session is", async () => !(await leaseMoves(lease)), 8_000, 0);
+});
+
+test("hermes plugin: a permit follows its session through a compaction, to the end of the turn (#20)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const lease = async () => (await c.request("status")).pools[0].holders[0]?.leaseDeadline;
+
+  await call("start_heartbeat", { window_s: 0 });
+  const { permit_token } = await call("h_acquire", { reason: "test", op_key: "k" }, { session_id: "A" });
+  await call("h_mark_started", { permit_token }, { session_id: "A" });
+  await call("compact", { old_session_id: "A", session_id: "B" });
+  await delay(1_000); // a beat from before the compaction may be under way
+  const compacted = await lease();
+  await until("the lease is renewed after the compaction", async () => (await lease())! > compacted!);
+
+  await call("end_session", { session_id: "B" });
+  await until("the lease is renewed no more after the turn", async () => !(await leaseMoves(lease)), 8_000, 0);
 });
 
 test("hermes plugin: an untracked permit outlives its lease until its release or the end of the session (#20)", { skip: noPython }, async (t) => {
