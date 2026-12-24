@@ -495,9 +495,12 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         job.requestId = res.entry?.requestId;
       } catch (err) {
         killProcessGroup(child.pid!, "SIGKILL");
-        return json({
-          error: `permit no longer startable (${(err as Error).message}); job killed before doing work; acquire again`,
-        });
+        return {
+          ...json({
+            error: `permit no longer startable (${(err as Error).message}); job killed before doing work; acquire again`,
+          }),
+          isError: true,
+        };
       }
       jobs.set(job.id, job);
       const note = `Background job started under permit. Do NOT release the permit manually — it auto-releases when the job exits. Sleep through the execution with wait_for_completion(job_id); job_status(job_id) for a quick check; job_stop(job_id) to terminate.`;

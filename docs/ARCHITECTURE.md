@@ -310,7 +310,7 @@ any error means the hook acts exactly as before.
 | Agent process crashes | Tracked permit auto-releases on confirmed process death; untracked reclaims after lease expiry |
 | Background job outlives the tool call | pgid tracking retains the permit until the whole group exits |
 | Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens |
-| Daemon unreachable when an MCP session opens | The MCP server starts anyway; tool calls return an error naming the cause, and connect by themselves once the daemon is up |
+| Daemon unreachable when an MCP session opens | The MCP server starts anyway; tool calls that need the daemon return an error naming the cause, and connect by themselves once the daemon is up |
 | Stale/forged token | Opaque tokens; wrong-owner claim/release rejected; expired offers rejected with a precise error |
 | Forgotten release | start deadline (claimed), process death (tracked), lease expiry (untracked), plus human `recover force-release` |
 | PID reuse | `/proc` start-time comparison |

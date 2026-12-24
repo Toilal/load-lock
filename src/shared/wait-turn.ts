@@ -25,6 +25,7 @@ import {
   MachineEvent,
   OwnerEntrySnapshot,
   PendingResult,
+  ProtocolError,
   StatusResult,
   WaitForTurnResult,
 } from "./protocol.js";
@@ -79,7 +80,8 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
  * Resolves with a STRUCTURED result on every path — granted (with the
  * permit auto-claimed), still_queued (timeout: position + holders), paused,
  * cancelled, or not_found (e.g. daemon restarted) — never with an opaque
- * error where a result is expressible.
+ * error where a result is expressible. Only a daemon unreachable when the
+ * wait starts rejects; an outage during the wait is ridden out.
  */
 export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnResult> {
   const client = opts.client;
@@ -122,7 +124,8 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       budget = cap;
       clamped = true;
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof ProtocolError && err.code === "unavailable") throw err;
     /* config unreadable right now — proceed with the caller's budget */
   }
   const deadline = budget > 0 ? start + budget : 0; // budget 0 = check-only

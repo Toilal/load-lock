@@ -4,7 +4,7 @@
  * including the run_with_permit lifecycle.
  */
 import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, mcpMainPath, onCleanup, spawnSleep, startDaemon, tempDir } from "./testutil.js";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -67,15 +67,29 @@ test("mcp: initialize reports this package's version from package.json (#97)", a
   }
 });
 
-test("mcp: the server outlives an unreachable daemon and reaches it once it is up (#27)", async (t) => {
+test("mcp: the server outlives an unreachable daemon and reaches it once it is up (#27)", async (t: TestContext) => {
   const dir = tempDir("ll-mcp-late-", t);
   const c = await connectMcp(t, { env: daemonEnv(dir) }, { LOAD_LOCK_NO_SPAWN: "1" });
   assert.ok((await c.listTools()).tools.some((tool) => tool.name === "acquire"), "tools are listed without a daemon");
 
-  const failed = await c.callTool({ name: "status", arguments: {} });
-  assert.equal(failed.isError, true);
-  const message = (failed.content as any)[0].text;
-  assert.ok(message.includes(`daemon is not reachable at ${join(dir, "daemon.sock")}`), message);
+  const calls: [string, Record<string, unknown>][] = [
+    ["status", {}],
+    ["acquire", { reason: "build", op_key: "late" }],
+    ["run_with_permit", { permit_token: "prm_x", command: "true" }],
+    ["wait_for_turn", { timeout_ms: 1_000 }],
+    ["wait_for_turn", { request_id: "req_x", timeout_ms: 1_000 }],
+    ["wait_for_turn", { request_id: "req_x", timeout_ms: 0 }],
+    ["wait_for_completion", { request_id: "req_x", timeout_ms: 1_000 }],
+    ["wait_for_completion", { request_id: "req_x", timeout_ms: 0 }],
+  ];
+  for (const [name, args] of calls) {
+    await t.test(`${name} ${JSON.stringify(args)}`, async () => {
+      const failed = await c.callTool({ name, arguments: args }, undefined, { timeout: 5_000 });
+      const message = (failed.content as any)[0].text;
+      assert.equal(failed.isError, true, message);
+      assert.ok(message.includes(`daemon is not reachable at ${join(dir, "daemon.sock")}`), message);
+    });
+  }
 
   await startDaemon(t, dir);
   assert.equal((await callJson(c, "status", {})).pools[0].pool, "heavy");
