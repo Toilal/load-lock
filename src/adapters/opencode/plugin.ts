@@ -19,6 +19,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LLClient } from "../../shared/client.js";
+import { acquireNextAction } from "../../shared/next-action.js";
 import { requestWithOffers, standingOffer, withOffers } from "../../shared/offers.js";
 import type { MachineEvent, PendingResult } from "../../shared/protocol.js";
 import { POLICY_BRIEF } from "../../policy/text.js";
@@ -107,11 +108,12 @@ export default Plugin.define({
 
       add(
         "acquire",
-        "Acquire a machine-wide permit before resource-intensive local work (full builds, test suites). Returns granted (start heavy work now), or queued (do light work meanwhile; you'll get an offer). Idempotent per op_key. After a grant you MUST start execution within the start deadline via run_with_permit / attach_pid / mark_started.",
+        "Acquire a machine-wide permit before resource-intensive local work (full builds, test suites). Returns granted (start heavy work now), queued (do light work meanwhile; you'll get an offer), or, with subscribe_if_busy: false, denied (no capacity and not queued: no offer will come). Idempotent per op_key. After a grant you MUST start execution within the start deadline via run_with_permit / attach_pid / mark_started.",
         {
           reason: { type: "string", description: "Why you need the machine (shown to other agents)" },
           op_key: { type: "string", description: "Stable key for the pending operation (idempotency)" },
           wait_ms: { type: "number", description: "Bounded blocking wait for capacity (optional)" },
+          subscribe_if_busy: { type: "boolean", description: "false = fail fast instead of queueing (default true)" },
           pool: { type: "string", description: "Resource pool (default 'heavy')" },
         },
         async (input, context) => {
@@ -123,6 +125,7 @@ export default Plugin.define({
             opKey: input.op_key,
             reason: input.reason,
             waitMs: input.wait_ms,
+            subscribeIfBusy: input.subscribe_if_busy,
           });
           return answer(context, {
             state: res.state,
@@ -132,14 +135,7 @@ export default Plugin.define({
             offer_expires_at: res.entry?.offerExpiresAt,
             permit_token: res.entry?.permitToken,
             start_deadline: res.entry?.startDeadline,
-            next_action:
-              res.state === "granted"
-                ? "You hold the permit. Start heavy work now via run_with_permit (best), attach_pid, or mark_started."
-                : res.state === "offered"
-                  ? "You have a reserved offer: call claim(offer_token) NOW before it expires."
-                  : res.state === "queued"
-                    ? "Continue light work; you'll be offered capacity in FIFO order."
-                    : "Paused; call rejoin(request_id) when ready.",
+            next_action: acquireNextAction(res.state),
             entry: res.entry,
             pending: res.pending,
           });

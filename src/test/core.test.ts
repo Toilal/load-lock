@@ -66,6 +66,15 @@ test("idempotent acquire returns the same live request (tokens included)", () =>
   assert.equal(other.state, "queued");
 });
 
+test("subscribeIfBusy: false is denied on a busy pool, granted on a free one", () => {
+  const { m } = mk();
+  const ask = (agentId: string) => m.acquire({ agentId, opKey: "op", reason: "test", subscribeIfBusy: false });
+  assert.equal(ask(A).state, "granted");
+  assert.deepEqual(ask(B), { state: "denied", entry: null });
+  const { offers, queue, paused, held } = m.pending(B);
+  assert.deepEqual([offers, queue, paused, held], [[], [], [], []], "nothing is left of a denied request");
+});
+
 test("strict FIFO offers on release; claim converts offer to permit", () => {
   const { m } = mk();
   const a = grant(m, A, "op1");

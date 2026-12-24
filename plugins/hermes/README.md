@@ -101,7 +101,7 @@ plus `load_lock_agent_guide` (the full playbook as text).
 The core flow agents actually use:
 
 ```
-acquire(reason, op_key)      → granted | queued(position) | paused
+acquire(reason, op_key)      → granted | queued(position) | paused | denied
   ↳ queued: keep doing light work; claim promptly when offered
 run_with_permit(permit, cmd) → runs the heavy job, auto-releases on exit
 release(permit)              → done (or never — the job exit releases)

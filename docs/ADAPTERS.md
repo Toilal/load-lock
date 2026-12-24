@@ -98,7 +98,7 @@ What it registers:
 - 19 `load_lock_*` tools (full MCP surface minus `agent_guide`, which ships
   as the bundled `load-lock:agent-guide` skill), wrapping the CLI with
   `--agent hermes:<session_id>` derived from handler kwargs. CLI exit codes
-  (68 queued / 69 wait-resolution) map into structured JSON results — tools
+  (68 not granted / 69 wait-resolution) map into structured JSON results — tools
   never raise.
 - A local Python job registry for `run_with_permit` mirroring the MCP
   server's semantics: spawn via `load-lock run --permit ... -- <cmd>`,
@@ -145,7 +145,7 @@ normally touches:
 
 | Method | Purpose |
 | --- | --- |
-| `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue (idempotent per agent+opKey; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client) |
+| `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity (idempotent per agent+opKey; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client) |
 | `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work); send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
 | `release {permitToken, outcome?}` | idempotent |
 | `cancel {requestId, agentId?, harness?, admin?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
