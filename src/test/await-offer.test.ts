@@ -56,16 +56,16 @@ async function sessionOn(t: CleanupScope) {
       return { requestId: entry.requestId as string, offer: () => c.request("release", { permitToken: holder.entry.permitToken }) };
     },
     offered: async () => (await c.request("pending", { agentId: AGENT })).offers[0],
-    /** Resolves once a watcher is live. */
+    /** Resolves once a watcher is live. A probe that comes first takes its key, and ends it. */
     watching: () =>
-      until("a watcher is live", async () => {
+      delay(700).then(() => until("a watcher is live", async () => {
         const probe = d.client();
         try {
           return !(await probe.request("hook_once", { harness: "claude-code", sessionId: KEY, event: "await-offer", hold: true })).first;
         } finally {
           probe.close();
         }
-      }),
+      })),
     async claimAndRelease() {
       const { entry } = await c.request("claim", { offerToken: (await this.offered()).offerToken, agentId: AGENT });
       await c.request("release", { permitToken: entry.permitToken });

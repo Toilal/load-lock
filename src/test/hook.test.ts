@@ -244,8 +244,10 @@ test("hooks: of two sessions sharing a cwd, only the one offered capacity is wok
   const cwd = tempDir("ll-hook-wt-", t);
   const holder = await c.request("acquire", { agentId: "holder", opKey: "h", reason: "holding" });
   await c.request("acquire", { agentId: "claude-code:mine", opKey: "w", reason: "waiting", cwd });
-  const watch = (session_id: string, ms: string) => runHook(d, ["claude-code", "await-offer"], { session_id, cwd }, { LOAD_LOCK_AWAIT_MS: ms });
-  const watching = Promise.all([watch("mine", "8000"), watch("other", "2500")]);
+  const argv = [cliMainPath, "hook", "claude-code", "await-offer"];
+  const watch = (session_id: string, args: string[]) =>
+    runNode(args, { env: { ...d.env, LOAD_LOCK_AWAIT_MS: "8000" }, input: JSON.stringify({ session_id, cwd }) });
+  const watching = Promise.all([watch("mine", argv), watch("other", inOtherHarness(argv))]);
   await delay(1_000);
   await c.request("release", { permitToken: holder.entry.permitToken });
   const [mine, other] = await watching;
