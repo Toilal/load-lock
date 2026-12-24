@@ -1072,7 +1072,7 @@ function uninstallGoose(): string[] {
     if (next.trim() === "") {
       fs.rmSync(cfgFile);
       actions.push(`removed ${cfgFile} (nothing else was in it)`);
-    } else {
+    } else if (next !== prev) {
       actions.push(`removed extensions.load-lock from ${cfgFile}`);
     }
   }
