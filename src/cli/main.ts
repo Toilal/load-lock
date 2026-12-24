@@ -15,6 +15,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { LLClient, answeringSocket, withClient } from "../shared/client.js";
 import { cursorAt } from "../shared/event-cursor.js";
 import { type AcquireResult, type EventsResult, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type StatusResult } from "../shared/protocol.js";
+import { boundedOpKey, printableJson, printableLines } from "../shared/text.js";
 import { waitForTurn } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
@@ -48,8 +49,7 @@ function fail(msg: string, code = 64): never {
 }
 
 function out(v: unknown, human?: () => string): void {
-  if (B("json")) process.stdout.write(JSON.stringify(v, null, 2) + "\n");
-  else process.stdout.write((human ? human() : JSON.stringify(v, null, 2)) + "\n");
+  process.stdout.write((human && !B("json") ? printableLines(human()) : printableJson(v, 2)) + "\n");
 }
 
 // Session-derived default identity (issue #49): one id per harness session,
@@ -243,7 +243,7 @@ async function main(): Promise<void> {
         c.request("events", { sinceEventId: N("since") ?? 0, epoch: N("epoch"), agentId });
       if (B("follow")) {
         const c = new LLClient();
-        const print = (ev: object): void => void process.stdout.write(JSON.stringify({ ...ev, event: true }) + "\n");
+        const print = (ev: object): void => void process.stdout.write(printableJson({ ...ev, event: true }) + "\n");
         c.onDisconnect(() => process.stderr.write("load-lock: daemon connection lost, reconnecting\n"));
         const backlog = await pull(c);
         if (backlog.truncated) process.stderr.write("load-lock: older events were left out\n");
@@ -707,7 +707,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
     if (!permitToken) {
       const request = acquireParams({
         agentLabel: S("label") || "load-lock run",
-        opKey: S("op-key") || `run/${described}/${Date.now()}-${process.pid}`,
+        opKey: boundedOpKey(S("op-key") || `run/${described}/${Date.now()}-${process.pid}`),
         reason: S("reason") || described,
         waitMs: B("no-queue") ? 0 : (N("wait-ms") ?? 5_000),
       });

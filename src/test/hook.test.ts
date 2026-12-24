@@ -73,7 +73,7 @@ test("hooks: claude-code stop with a matching offer -> decision block carrying t
     assert.equal(out.decision, "block", "Stop hook continues the session");
     assert.ok(out.reason.includes(offer.offerToken), "reason tells the agent which offer_token to claim");
     assert.ok(out.reason.includes("claim"), "reason instructs claiming");
-    assert.ok(out.reason.includes(offer.opKey));
+    assert.ok(out.reason.includes(offer.requestId));
     // issue #55: tool names differ per wiring (loose MCP vs plugin-bundled)
     assert.ok(out.reason.includes("load-lock claim tool"), "reason names the claim tool neutrally");
     assert.ok(!out.reason.includes("mcp__"), "reason hard-codes no MCP tool prefix");
@@ -123,7 +123,7 @@ test("hooks: cursor stop with a matching offer -> followup_message carrying the 
     assert.equal(typeof out.followup_message, "string", "Cursor Stop continues via followup_message");
     assert.ok(out.followup_message.includes(offer.offerToken), "message tells the agent which offer_token to claim");
     assert.ok(out.followup_message.includes("claim"), "message instructs claiming");
-    assert.ok(out.followup_message.includes(offer.opKey));
+    assert.ok(out.followup_message.includes(offer.requestId));
     assert.ok(!out.followup_message.includes("mcp__"), "message hard-codes no MCP tool prefix");
     assert.equal(out.decision, undefined, "Cursor does not use the Claude/Codex decision shape");
 
@@ -176,6 +176,31 @@ test("hooks: claude-code await-offer wakes (exit 2 + stderr, no token leak) on o
     assert.equal(idle.stderr, "");
   } finally {
     await d.stop();
+  }
+});
+
+test("hooks: a wakeup message carries no text of the request, only the ids the daemon gave it", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const cwd = tempDir("ll-hook-wt-", t);
+  const { config } = await c.request("get_config", {});
+  await c.request("configure", { expectedVersion: config.version, changes: { pools: { "pool-text": { capacity: 1 } } }, reason: "test", author: "test" });
+  const holder = await c.request("acquire", { pool: "pool-text", agentId: "holder", opKey: "h", reason: "holding" });
+  const texts = { opKey: "op-key-text", reason: "reason-text", agentLabel: "label-text" };
+  const { entry } = await c.request("acquire", { pool: "pool-text", agentId: "someone", cwd, ...texts });
+
+  const watching = runHook(d, ["claude-code", "await-offer"], { cwd }, { LOAD_LOCK_AWAIT_MS: "8000" });
+  await delay(1_000);
+  await c.request("release", { permitToken: holder.entry.permitToken });
+  const messages = [(await watching).stderr];
+  for (const harness of ["claude-code", "codex", "cursor"]) {
+    const { reason, followup_message } = JSON.parse((await runHook(d, [harness, "stop"], stopInput(harness, undefined, cwd))).stdout);
+    messages.push(reason ?? followup_message);
+  }
+  for (const message of messages) {
+    assert.ok(message.includes(entry.requestId), message);
+    for (const text of ["pool-text", ...Object.values(texts)]) assert.ok(!message.includes(text), message);
   }
 });
 

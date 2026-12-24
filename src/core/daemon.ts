@@ -29,6 +29,7 @@ import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJ
 import { inspectMachine } from "./sysinfo.js";
 import { AcquireParams, AcquireResult, CancelParams, ClaimParams, EventsParams, MAX_LINE_BYTES, MachineEvent, ProtocolError, RejoinParams, WaitForCompletionResult } from "../shared/protocol.js";
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
+import { MAX_CWD, boundedText } from "../shared/text.js";
 import { checkRpcParams, isJsonObject } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
 import { createStateDir, restrictStateDir, setMode, socketDirMode, sandboxSocketMode, PRIVATE_FILE_MODE } from "../shared/permissions.js";
@@ -822,7 +823,7 @@ export class Daemon {
       case "offers_for_cwd": {
         // For hooks without a session identity: match offers by the cwd
         // recorded at acquire time, whoever owns them.
-        const cwd = String(p.cwd);
+        const cwd = boundedText(String(p.cwd), MAX_CWD);
         return [{ offers: m.allOffers().filter((e) => e.cwd === cwd) }, undefined];
       }
 

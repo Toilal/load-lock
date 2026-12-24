@@ -108,6 +108,10 @@ Notes on the details:
   the same op already exists, `acquire` returns it instead of a second one.
   Use a stable key per distinct operation (e.g. `build/auth-module`), and
   different keys for different operations.
+- The daemon keeps 500 characters of a `reason` and 200 of an `op_key` (a
+  longer key ends with a hash, and still finds its request), on one line. A
+  wakeup message names your request by its id: `pending` shows its `op_key`
+  and `reason`.
 - Offers have a **claim window** (default 30s). If it lapses, the request
   becomes **paused** — capacity moves on and your request waits until you
   explicitly `rejoin(request_id)`. If you know you can't start in time,

@@ -1,0 +1,54 @@
+/**
+ * Free text given by agents: what the daemon stores of it, and what goes to a
+ * terminal. Cleaned, never refused, so that no caller fails over its wording.
+ */
+import { createHash } from "node:crypto";
+
+const CONTROL = /[\x00-\x1f\x7f-\x9f]/g;
+
+export const MAX_REASON = 500;
+export const MAX_LABEL = 100;
+export const MAX_OP_KEY = 200;
+export const MAX_CWD = 4096;
+
+const KEY_HASH_LENGTH = 16;
+
+/** On one line, without control characters. */
+export const printable = (value: string): string => value.replace(CONTROL, " ");
+
+/** The same for a text of several lines, which it keeps. */
+export const printableLines = (value: string): string => value.split("\n").map(printable).join("\n");
+
+/** JSON for a terminal: `JSON.stringify` leaves DEL and the C1 controls as they are. */
+export const printableJson = (value: unknown, indent?: number): string =>
+  JSON.stringify(value, null, indent).replace(/[\x7f-\x9f]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+/** The first `max` UTF-16 units, without half of a surrogate pair at the end. */
+const cut = (value: string, max: number): string => value.slice(0, max).replace(/[\ud800-\udbff]$/, "");
+
+export const boundedText = (value: string, max: number): string => {
+  const clean = printable(value);
+  return clean.length > max ? cut(clean, max) : clean;
+};
+
+/**
+ * An op key as stored. One over the bound ends with a hash of the whole, so
+ * that two long keys stay distinct. Stable: a stored key gives itself.
+ */
+export function boundedOpKey(opKey: string): string {
+  if (opKey.length <= MAX_OP_KEY) return printable(opKey);
+  const hash = createHash("sha256").update(opKey).digest("hex").slice(0, KEY_HASH_LENGTH);
+  return `${cut(printable(opKey), MAX_OP_KEY - KEY_HASH_LENGTH - 1)}#${hash}`;
+}
+
+/** The free text of a request, as the daemon stores it. */
+export function boundedRequestText<T extends { opKey: string; reason: string; agentLabel?: string; cwd?: string }>(request: T): T {
+  const { opKey, reason, agentLabel, cwd } = request;
+  return {
+    ...request,
+    opKey: boundedOpKey(opKey),
+    reason: boundedText(reason, MAX_REASON),
+    ...(agentLabel === undefined ? {} : { agentLabel: boundedText(agentLabel, MAX_LABEL) }),
+    ...(cwd === undefined ? {} : { cwd: boundedText(cwd, MAX_CWD) }),
+  };
+}

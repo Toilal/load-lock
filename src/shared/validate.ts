@@ -9,6 +9,7 @@
  * lost setting.
  */
 import { ConfigChange, JournalEntry, MachineConfig, MAX_WAIT_MS, ProtocolError } from "./protocol.js";
+import { boundedRequestText } from "./text.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -250,7 +251,8 @@ const JOURNAL_ENTRY = {
  * A stored journal entry fit to restore, or null when its state is unknown or
  * a field that capacity or ownership rests on is missing or mistyped. Its
  * other fields are left out when mistyped: dropping the permit of a running
- * job for one of them would free capacity in use.
+ * job for one of them would free capacity in use. Its free text is bounded as
+ * that of a new request.
  */
 export function readJournalEntry(value: unknown): JournalEntry | null {
   if (!isJsonObject(value)) return null;
@@ -260,7 +262,7 @@ export function readJournalEntry(value: unknown): JournalEntry | null {
   if (!Object.entries(JOURNAL_ENTRY.required).every(([name, kind]) => kind.accepts(value[name]))) return null;
   const entry: JsonObject = { ...value, reason: text.accepts(reason) ? reason : "" };
   for (const [name, kind] of Object.entries(JOURNAL_ENTRY.optional)) if (!kind.accepts(entry[name])) delete entry[name];
-  return entry as unknown as JournalEntry;
+  return boundedRequestText(entry as unknown as JournalEntry);
 }
 
 /** Assigning the key `__proto__` sets a prototype instead of adding an entry. */
