@@ -419,6 +419,10 @@ test("hermes plugin: the dashboard pushes the changes, not the events before the
   assert.equal((await lines.next()).value, "queued");
 });
 
+test("hermes plugin: both dashboards show the outcome of a release (#36)", () => {
+  for (const rel of ["dashboard/dist/index.js", "desktop/plugin.js"]) assert.match(read(rel), /ev\.outcome, ev\.detail\]/, rel);
+});
+
 test("hermes plugin: dashboard surface is coherent", () => {
   const dashboard = JSON.parse(read("dashboard/manifest.json"));
   assert.equal(dashboard.name, "load-lock");
