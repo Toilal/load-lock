@@ -221,11 +221,11 @@ export function processGroup(pid: number, platform: NodeJS.Platform = process.pl
   }
 }
 
-/** Process group of the harness this process runs under; undefined when either cannot be found. */
-export function harnessGroup(): number | undefined {
+/** Process group of the harness this process runs under, init's when there is none; undefined when it cannot be read. */
+export function harnessGroup(startPid = process.ppid): number | undefined {
   const reader = processReader();
-  const harness = reader && harnessAncestor(process.ppid, reader);
-  return harness ? processGroup(harness.pid) : undefined;
+  const harness = reader && firstNonWrapper(startPid, reader);
+  return harness ? processGroup(harness === "init" ? 1 : harness.pid) : undefined;
 }
 
 export function readProc(pid: number, procRoot = "/proc"): ProcInfo | null {
@@ -257,9 +257,14 @@ function isWrapper(p: ProcInfo, reader: ProcReader): boolean {
  * share an identity with. `source` is a /proc root or a ProcReader.
  */
 export function harnessAncestor(startPid: number, source: string | ProcReader = "/proc"): ProcInfo | null {
-  const reader = typeof source === "string" ? procfsReader(source) : source;
+  const found = firstNonWrapper(startPid, typeof source === "string" ? procfsReader(source) : source);
+  return found === "init" ? null : found;
+}
+
+function firstNonWrapper(startPid: number, reader: ProcReader): ProcInfo | "init" | null {
   let pid = startPid;
-  for (let depth = 0; depth < 32 && pid > 1; depth++) {
+  for (let depth = 0; depth < 32; depth++) {
+    if (pid <= 1) return "init";
     const p = reader.stat(pid);
     if (!p) return null;
     if (!isWrapper(p, reader)) return p;

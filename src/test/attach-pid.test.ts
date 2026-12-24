@@ -10,7 +10,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { attachPid } from "../shared/attach-pid.js";
 import type { LLClient } from "../shared/client.js";
-import { processGroup } from "../shared/identity.js";
+import { harnessGroup, processGroup } from "../shared/identity.js";
 
 const posix = { skip: process.platform === "win32" ? "POSIX process groups" : false };
 /** Several sweeps of a test daemon (250 ms each). */
@@ -161,6 +161,13 @@ test("attach_pid: an older daemon is reported as tracking the pid alone", async 
   const res = await attachPid(older, "permit", 1234, [1]);
   assert.equal(res.tracks, "pid");
   assert.match(res.note!, /older version/);
+});
+
+test("harnessGroup: the group of init when the walk ends there, as in a container whose harness is pid 1", posix, async () => {
+  const [gone] = await deadPids(1);
+  assert.equal(harnessGroup(1), processGroup(1));
+  assert.equal(harnessGroup(process.pid), processGroup(process.pid));
+  assert.equal(harnessGroup(gone), undefined);
 });
 
 test("processGroup: read from the ps table on macOS, unknown on Windows", () => {
