@@ -273,7 +273,9 @@ test("run: a queued request stays only when --op-key names it, its id and the ne
   assert.equal(queue.length, 1);
   const id = queue[0].requestId;
   assert.match(named.stderr, new RegExp(`queued at position 1 \\(request ${id}\\)`));
-  assert.ok(named.stderr.includes(`load-lock wait --id ${id}\n`), named.stderr);
+  assert.ok(named.stderr.includes(`load-lock wait --id ${id} --agent '${queue[0].agentId}'\n`), named.stderr);
+  const elsewhere = { env: { ...d.env, CLAUDE_CODE_SESSION_ID: "another" } };
+  assert.equal((await runCli(elsewhere, ["cancel", "--id", id, "--agent", queue[0].agentId])).code, 0, "accepted from another session");
   assert.match(named.stderr, /load-lock run --permit <permit_token> -- <cmd>/);
   assert.equal(anonymous.stdout + named.stdout, "");
 });

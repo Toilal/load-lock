@@ -718,7 +718,7 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
         fail(
           left === "nothing left"
             ? `run: pool "${request.pool}" is busy; the command was not started and its request was cancelled. Give it an --op-key <key> to keep its place in the queue and be told how to wait for its turn`
-            : `${notGranted(entry)}\n  or cancel it: load-lock cancel --id ${entry.requestId}${sameFlag("agent")}`,
+            : `${notGranted(entry)}\n  or cancel it: load-lock cancel --id ${entry.requestId}${agentFlag(entry)}`,
           68,
         );
       }
@@ -799,12 +799,13 @@ async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: 
   return "unknown";
 }
 
-/** A flag given to this command, for the commands its output suggests. */
-function sameFlag(name: "agent" | "cwd"): string {
-  if (!S(name)) return "";
-  const value = name === "cwd" ? resolve(S(name)) : S(name);
-  return ` --${name} '${value.replaceAll("'", `'\\''`)}'`;
-}
+const quoted = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+/** Names the owner of the request: a command run from another process may derive another id. */
+const agentFlag = (entry: OwnerEntrySnapshot) => ` --agent ${quoted(entry.agentId)}`;
+
+/** The `--cwd` given to this command, for the commands its output suggests. */
+const cwdFlag = () => (S("cwd") ? ` --cwd ${quoted(resolve(S("cwd")))}` : "");
 
 /** What to do about a request that waits for its turn, or missed it. */
 function notGranted(entry: OwnerEntrySnapshot): string {
@@ -814,9 +815,9 @@ function notGranted(entry: OwnerEntrySnapshot): string {
     paused
       ? `request ${id} is paused: its offer expired or was declined; the command was not started. Put it back in the queue, then sleep until its turn:`
       : `queued at position ${entry.position ?? "?"} (request ${id}); the command was not started. Sleep until its turn, then run the command under the permit it prints:`,
-    ...(paused ? [`  load-lock rejoin --id ${id}${sameFlag("agent")}`] : []),
-    `  load-lock wait --id ${id}${sameFlag("agent")}`,
-    `  load-lock run --permit <permit_token>${sameFlag("cwd")} -- <cmd>`,
+    ...(paused ? [`  load-lock rejoin --id ${id}${agentFlag(entry)}`] : []),
+    `  load-lock wait --id ${id}${agentFlag(entry)}`,
+    `  load-lock run --permit <permit_token>${cwdFlag()} -- <cmd>`,
   ].join("\n");
 }
 
@@ -825,7 +826,7 @@ function alreadyRunning(entry: OwnerEntrySnapshot): string {
   const next =
     entry.phase === "running_tracked"
       ? `sleep until it finishes: load-lock wait --job ${entry.requestId}`
-      : `release it once its work is done: load-lock pending${sameFlag("agent")} shows its permit token`;
+      : `release it once its work is done: load-lock pending${agentFlag(entry)} shows its permit token`;
   return `permit already in use: request ${entry.requestId} has the same --op-key and is ${entry.phase}; the command was not started; ${next}`;
 }
 
