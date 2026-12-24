@@ -443,7 +443,7 @@ Returns a STRUCTURED result on every path — never an error for a normal resolu
 - aborted: this wait call was aborted/cancelled (harness tool timeout, AbortSignal) — the job is UNTOUCHED; call again;
 - job_unknown: no such job/request, or the permit was reclaimed/expired meanwhile;
 - stopped_by_request: the job was stopped by job_stop (cause "stopped"), or its permit was force-released by an admin (cause "admin").
-cause says how the job or its permit ended: job_ended, released, stopped, admin, start_deadline or lease_expired.
+cause says how the job or its permit ended: job_ended, released, stopped, admin, start_deadline or lease_expired. With job_unknown, daemon_stopping means that the daemon stopped during the wait and the job is untouched: call again.
 Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs cap for daemon-tracked waits; 0 = check-only). The wait itself holds NO permit and NO capacity. A daemon restart mid-wait is handled transparently (tracked permits survive restarts via the journal); worst case it resolves with job_unknown + re-check instructions.`,
     params: {
       job_id: text("A run_with_permit job_id (adapter-parented; exact exit wake)"),

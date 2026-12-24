@@ -64,7 +64,7 @@ Returns a STRUCTURED result on every path — never an error for a normal resolu
 - still_running: timed out mid-execution — a checkpoint; call again (long jobs = a handful of long sleeps, not a poll loop);
 - job_unknown: no such job/request, or the permit was reclaimed/expired meanwhile;
 - stopped_by_request: the job was stopped by load_lock_job_stop (cause "stopped"), or its permit was force-released by an admin (cause "admin").
-cause says how the job or its permit ended: job_ended, released, stopped, admin, start_deadline or lease_expired.
+cause says how the job or its permit ended: job_ended, released, stopped, admin, start_deadline or lease_expired. With job_unknown, daemon_stopping means that the daemon stopped during the wait and the job is untouched: call again.
 Input: job_id OR request_id (one of them), timeout_ms (default 600000; 0 = check-only). The wait itself holds NO permit and NO capacity. A daemon restart mid-wait is handled transparently; worst case it resolves with job_unknown + re-check instructions."""
 
 AGENT_GUIDE_DESC = "The detailed load-lock playbook (same text as `load-lock agent-guide`): heavy-vs-light heuristics, offer claiming, background jobs, configuration and recovery. Read it when the short policy is not enough. No daemon call."

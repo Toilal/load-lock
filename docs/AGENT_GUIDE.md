@@ -216,8 +216,9 @@ Every resolution is a structured result, never an opaque error:
   "admin"`); re-acquire before running more heavy work.
 
 `cause` says how the job or its permit ended: `job_ended`, `released`,
-`stopped`, `admin`, `start_deadline` or `lease_expired`. It is absent when
-nothing ended. The end of a job that finished while the daemon was down is
+`stopped`, `admin`, `start_deadline` or `lease_expired`. With `job_unknown`,
+`daemon_stopping` means that the daemon stopped during the wait and the job is
+untouched: call again. It is absent when nothing ended. The end of a job that finished while the daemon was down is
 seen when the daemon is back: its duration then counts until that moment.
 
 The sleep is bounded and safe by construction: it holds no permit and no
