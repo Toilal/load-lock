@@ -3,7 +3,7 @@
  * server (the way harnesses launch it) and exercise the tool round trips,
  * including the run_with_permit lifecycle.
  */
-import { type CleanupScope, cliMainPath, type DaemonHandle, delay, mcpMainPath, onCleanup, spawnSleep, startDaemon } from "./testutil.js";
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, mcpMainPath, onCleanup, spawnSleep, startDaemon, tempDir } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -12,7 +12,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-async function connectMcp(t: CleanupScope, d: DaemonHandle, extraEnv: Record<string, string> = {}, args = [mcpMainPath]): Promise<Client> {
+async function connectMcp(t: CleanupScope, d: Pick<DaemonHandle, "env">, extraEnv: Record<string, string> = {}, args = [mcpMainPath]): Promise<Client> {
   const client = new Client({ name: "load-lock-test", version: "0.1.0" }, { capabilities: {} });
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -65,6 +65,20 @@ test("mcp: initialize reports this package's version from package.json (#97)", a
     await viaBin.close();
     await d.stop();
   }
+});
+
+test("mcp: the server outlives an unreachable daemon and reaches it once it is up (#27)", async (t) => {
+  const dir = tempDir("ll-mcp-late-", t);
+  const c = await connectMcp(t, { env: daemonEnv(dir) }, { LOAD_LOCK_NO_SPAWN: "1" });
+  assert.ok((await c.listTools()).tools.some((tool) => tool.name === "acquire"), "tools are listed without a daemon");
+
+  const failed = await c.callTool({ name: "status", arguments: {} });
+  assert.equal(failed.isError, true);
+  const message = (failed.content as any)[0].text;
+  assert.ok(message.includes(`daemon is not reachable at ${join(dir, "daemon.sock")}`), message);
+
+  await startDaemon(t, dir);
+  assert.equal((await callJson(c, "status", {})).pools[0].pool, "heavy");
 });
 
 test("mcp: tool listing + acquire/release/configure round trip", async (t) => {

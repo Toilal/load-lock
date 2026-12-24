@@ -660,7 +660,8 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
 
 export async function runStdioMcp(opts: { agentId?: string } = {}): Promise<void> {
   const client = new LLClient();
-  await client.connect();
+  // Starts the daemon early; a failure surfaces in the tool calls, which connect by themselves.
+  void client.connect().catch(() => {});
   // Keep a watch subscription so the connection persists and the daemon sees
   // liveness; offers are surfaced via tool results (tool-boundary delivery).
   const server = buildServer({ client, agentId: opts.agentId });

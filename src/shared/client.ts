@@ -50,6 +50,7 @@ export class LLClient {
   /** Optional disconnect notifications (dashboard feeds and other watchers). */
   private disconnectCbs: Array<() => void> = [];
   private buf = "";
+  private connecting: Promise<void> | null = null;
   private opts: Required<Omit<ClientOptions, "stateDir">> & { stateDir?: string };
 
   constructor(opts: ClientOptions = {}) {
@@ -64,7 +65,15 @@ export class LLClient {
     return this.opts.stateDir || defaultStateDir();
   }
 
-  async connect(): Promise<void> {
+  /** Connect, spawning the daemon if allowed. Concurrent callers share one attempt. */
+  connect(): Promise<void> {
+    this.connecting ??= this.establish().finally(() => {
+      this.connecting = null;
+    });
+    return this.connecting;
+  }
+
+  private async establish(): Promise<void> {
     try {
       await this.tryConnect();
       return;
