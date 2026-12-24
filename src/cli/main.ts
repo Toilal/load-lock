@@ -817,7 +817,7 @@ async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: 
         if (named) return entry;
         await client.request("cancel", { requestId: entry.requestId, agentId });
       } else if (entry.phase === "claimed" && entry.since >= at) {
-        await client.request("release", { permitToken: entry.permitToken, outcome: "failure" });
+        await client.request("release", { permitToken: entry.permitToken, reason: "given back: no command started under it" });
       }
       return "nothing left";
     } catch {
