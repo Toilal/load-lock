@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { PKG_NAME } from "../../shared/pkginfo.js";
 import { thisCopy } from "../copies.js";
-import { readJsonConfig } from "../md-section.js";
+import { checkReplaceable, readJsonConfig } from "../md-section.js";
 import { isObject, mcpServersIn, readJson, sameFile, skillsIn } from "./entries.js";
 import { inPrunableCache, type Package } from "./package.js";
 import { arrayAt, prepareJson, removeOwn, writeJsonWithout } from "./parts.js";
@@ -162,7 +162,12 @@ function unreadPart(c: Ctx, dir: string): Part {
       (isRead() ? [] : pluginsOf(file, "user"))
         .filter((i) => i.owner === "installer")
         .map((i) => ({ ...i, detail: `${i.detail} (not read: XDG_CONFIG_HOME is set)`, legacy: true })),
-    prepare: () => () => (isRead() || !isObject(readJson(file)) ? [] : removeEntries(dir)),
+    prepare() {
+      const plugins = isRead() ? undefined : readJson(file)?.plugins;
+      if (!Array.isArray(plugins) || !plugins.some((p) => isInstallerEntry(p, dir))) return () => [];
+      checkReplaceable(file);
+      return () => (isRead() ? [] : removeEntries(dir));
+    },
     remove: () => removeEntries(dir),
   };
 }

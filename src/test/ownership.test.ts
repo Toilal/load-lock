@@ -6,7 +6,7 @@ import { type CleanupScope, cliMainPath, type CliResult, homeEnv, runNode, tempD
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 const DIST = resolve(dirname(cliMainPath), "..");
@@ -259,4 +259,23 @@ test("setup lists a local-scope server of ~/.claude.json only for the project th
     assert.deepEqual(await servers(projects), ["mcpServers.load-lock"], JSON.stringify(projects));
   }
   assert.deepEqual(await servers({ [home]: { mcpServers: { "load-lock": NPX } } }), ["mcpServers.load-lock", `projects["${home}"].mcpServers.load-lock`]);
+});
+
+test("opencode: a read-only config at ~/.config stops the install before it writes, when it has our entry", { skip: process.getuid?.() === 0 }, async (t) => {
+  const xdg = join(tempDir("ll-own-xdg-", t), "cfg");
+  const { home, run, ok, write } = sandbox(t, { XDG_CONFIG_HOME: xdg });
+  const old = ".config/opencode/opencode.json";
+  for (const plugins of [["mine"], ["mine", "@aron98/load-lock"]]) {
+    chmodSync(write(old, { plugins }), 0o444);
+    if (plugins.length === 1) {
+      await ok(["install", "--harness", "opencode"]);
+      await ok(["uninstall", "--harness", "opencode"]);
+    } else {
+      const r = await run(["install", "--harness", "opencode"]);
+      assert.equal(r.code, 65, r.stdout + r.stderr);
+      assert.ok(r.stderr.includes(`${join(home, old)} is read-only`), r.stderr);
+      assert.ok(!existsSync(xdg) || readdirSync(xdg).length === 0, "nothing written");
+    }
+    chmodSync(join(home, old), 0o644);
+  }
 });
