@@ -638,7 +638,7 @@ server, hook) made the call. The default identity of the CLI (issue #49) and
 of the MCP server (issue #50) comes from the shared resolver in
 `src/shared/identity.ts`, first match wins:
 
-1. explicit override: `--agent` (CLI), `agent_id` (MCP tools), or
+1. explicit override: `--agent` (CLI), `agent_id` (MCP and OpenCode tools), or
    `LOAD_LOCK_AGENT`;
 2. a harness session env var exported to the processes the harness spawns:
    `CLAUDE_CODE_SESSION_ID` → `claude-code:<session_id>` (the same value hooks
