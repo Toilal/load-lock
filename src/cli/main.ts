@@ -8,6 +8,7 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { constants } from "node:os";
 import { join } from "node:path";
 
 import { LLClient, answeringSocket, withClient } from "../shared/client.js";
@@ -733,18 +734,24 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
       permitToken = acq.entry.permitToken;
     }
     // A single argument is a shell command line; several are an argv, executed as is so quoting survives.
+    let pid: number | undefined;
+    const forward = (signal: "SIGTERM" | "SIGINT") => {
+      if (pid === undefined) process.exit(128 + constants.signals[signal]);
+      killProcessGroup(pid, signal);
+    };
+    process.on("SIGTERM", forward);
+    process.on("SIGINT", forward);
     let job: PermitJob;
     try {
       job = await startJobUnderPermit(client, permitToken!, jobArgv.length === 1 ? jobArgv[0] : jobArgv, {
         cwd: S("cwd", process.cwd()),
         stdio: "inherit",
+        onSpawn: (started) => (pid = started),
       });
     } catch (err) {
       if (err instanceof JobStartError) fail(err.message, err.reason === "cannot_start" ? 65 : 69);
       throw err;
     }
-    process.on("SIGTERM", () => killProcessGroup(job.pid, "SIGTERM"));
-    process.on("SIGINT", () => killProcessGroup(job.pid, "SIGINT"));
     const code = await job.exitPromise;
     await job.releasePromise;
     if (job.signal) process.stderr.write(`load-lock: command killed by ${job.signal}\n`);

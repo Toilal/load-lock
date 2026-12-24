@@ -2,10 +2,13 @@
  * Commands run under a permit: the same contract on the MCP server, the
  * OpenCode plugin and the CLI, against a real daemon and real processes.
  */
-import { type CleanupScope, type DaemonHandle, delay, isRunning, onCleanup, runCli, startDaemon, tempDir, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, type DaemonHandle, delay, isRunning, onCleanup, runCli, startDaemon, tempDir, trackChild, until } from "./testutil.js";
 import { connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { connect, createServer } from "node:net";
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LLClient } from "../shared/client.js";
@@ -156,6 +159,33 @@ test("run: a command that cannot start exits 65 with the permit released", async
   assert.equal(binary.code, 65, binary.stderr);
   assert.match(binary.stderr, /cannot start command: .*ENOENT/);
   assert.deepEqual(await holders(c), []);
+});
+
+test("run: a signal received before the permit is associated reaches the command", posix, async (t) => {
+  const d = await startDaemon(t);
+  const slow = join(d.dir, "slow.sock");
+  const proxy = createServer((from) => {
+    const to = connect(d.sock);
+    to.pipe(from);
+    from.on("data", (data) => void delay(String(data).includes("start_job") ? 1_500 : 0).then(() => to.write(data)));
+    from.on("close", () => to.destroy());
+    for (const s of [from, to]) s.on("error", () => {});
+  });
+  onCleanup(t, () => proxy.close());
+  await once(proxy.listen(slow), "listening");
+
+  const file = join(d.dir, "pid");
+  const run = trackChild(
+    spawn(process.execPath, [cliMainPath, "run", "--", `echo $$ > '${file}'; exec sleep 60`], { env: { ...d.env, LOAD_LOCK_SOCKET: slow }, stdio: "ignore" }),
+    t,
+  );
+  await until("the command runs", () => existsSync(file) && readFileSync(file, "utf8").endsWith("\n"), 10_000, 20);
+  const pid = Number(readFileSync(file, "utf8"));
+  run.kill("SIGTERM");
+  const [code] = await once(run, "exit");
+  assert.equal(code, 143);
+  assert.equal(isRunning(pid), false);
+  assert.deepEqual(await holders(await connected(t, d)), []);
 });
 
 test("run-job: a working directory that cannot be entered releases the permit", { skip: !process.getuid?.() && "root enters every directory" }, async (t) => {

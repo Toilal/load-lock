@@ -30,6 +30,8 @@ export interface StartJobOpts {
   cwd?: string;
   /** "capture" keeps the end of the output in `job.output`; "inherit" passes the caller's stdio on. */
   stdio?: "capture" | "inherit";
+  /** Called as soon as the command runs, before its permit is associated. */
+  onSpawn?: (pid: number) => void;
 }
 
 /** The command does not run under the permit; the message says why and what to do next. */
@@ -78,6 +80,7 @@ export async function startJobUnderPermit(
   }
 
   const pid = child.pid!;
+  opts.onSpawn?.(pid);
   const job: PermitJob = {
     id: `job_${pid}_${Math.random().toString(36).slice(2, 8)}`,
     pid,
