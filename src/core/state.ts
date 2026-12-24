@@ -960,8 +960,8 @@ export class Machine {
   /**
    * Restore state after a daemon restart (conservative reconciliation):
    *  - queued (incl. previously offered): re-queued FIFO by original enqueue
-   *    time, same requestIds so idempotent re-acquire still works; pools no
-   *    longer in the config are dropped. Offered entries restart as queued
+   *    time, same requestIds so idempotent re-acquire still works; requests
+   *    of pools no longer in the config are dropped and counted. Offered entries restart as queued
    *    and get a fresh offer (old offer tokens are invalid after restart).
    *  - tracked: re-check liveness via the supplied probe; dead => release,
    *    alive => keep (same token, so a late explicit release still works).
@@ -980,6 +980,8 @@ export class Machine {
     releasedDead: number;
     queued: number;
     skipped: number;
+    /** Waiting requests of pools the config does not have. */
+    dropped: number;
   } {
     let kept = 0;
     let releasedDead = 0;
@@ -1041,8 +1043,12 @@ export class Machine {
     // Re-queue queued requests, oldest first, preserving FIFO fairness.
     queuedEntries.sort((a, b) => a.at - b.at);
     let queued = 0;
+    let dropped = 0;
     for (const { j } of queuedEntries) {
-      if (!Object.hasOwn(this.config.pools, j.pool)) continue; // pool removed while down
+      if (!Object.hasOwn(this.config.pools, j.pool)) {
+        dropped++;
+        continue;
+      }
       const e: Entry = {
         id: j.requestId,
         pool: j.pool,
@@ -1072,6 +1078,6 @@ export class Machine {
         `restored ${kept} held permit(s) from journal (${releasedDead} confirmed dead and released); re-queued ${queued} waiting request(s)` +
         (skipped ? `; skipped ${skipped} unrecognized journal entr${skipped === 1 ? "y" : "ies"} (newer format?)` : ""),
     });
-    return { kept, releasedDead, queued, skipped };
+    return { kept, releasedDead, queued, skipped, dropped };
   }
 }

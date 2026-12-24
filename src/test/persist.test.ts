@@ -262,3 +262,38 @@ test("a daemon that finds the socket taken leaves the state files alone", async 
   assert.equal(code, 0);
   assert.equal(readFileSync(config, "utf8"), "{");
 });
+
+test("waiting requests of a pool lost with config.json are reported and kept aside; the others survive", async (t) => {
+  const dir = tempDir("ll-persist-", t);
+  const journal = join(dir, "journal.json");
+  const waiting = (id: string, pool: string) => held(id, { pool, state: "queued", permitToken: undefined, phase: undefined });
+  const content = JSON.stringify([
+    held("running", { pool: "gpu" }),
+    held("holder"),
+    waiting("lost1", "gpu"),
+    waiting("lost2", "constructor"),
+    waiting("kept", "heavy"),
+  ]);
+  writeFileSync(join(dir, "config.json"), "{");
+  writeFileSync(journal, content);
+  const c = await connected(await startDaemon(t, dir));
+
+  const st = await status(c);
+  assert.deepEqual(st.pools[0].queue.map((q) => q.requestId), ["kept"]);
+  assert.equal(
+    st.warnings![1],
+    `${journal}: dropped 2 waiting requests of pools that are not configured; the file as it was is kept as ${journal}.corrupt`,
+  );
+  assert.equal(readFileSync(`${journal}.corrupt`, "utf8"), content);
+  assert.equal((await c.request("release", { permitToken: "prm_running" })).releasedNow, true);
+  c.close();
+});
+
+test("a sound journal is neither reported nor copied", async (t) => {
+  const dir = tempDir("ll-persist-", t);
+  writeFileSync(join(dir, "journal.json"), JSON.stringify([held("good")]));
+  const c = await connected(await startDaemon(t, dir));
+  assert.deepEqual((await status(c)).warnings, []);
+  assert.equal(existsSync(join(dir, "journal.json.corrupt")), false);
+  c.close();
+});

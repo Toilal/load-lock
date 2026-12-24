@@ -134,10 +134,13 @@ export class Daemon {
     if (!this.recover) return;
     const { entries, problems } = loadJournal(this.stateDirPath);
     this.reportRecovery(problems);
-    const { skipped } = this.machine.restore(entries, byEntry(livenessChecker()));
-    if (skipped > 0) {
-      const lost = `skipped ${skipped} entr${skipped === 1 ? "y" : "ies"} malformed or of an unknown kind`;
-      this.reportRecovery([`${journalPath(this.stateDirPath)}: ${lost}; ${copyJournalAside(this.stateDirPath)}`]);
+    const { skipped, dropped } = this.machine.restore(entries, byEntry(livenessChecker()));
+    const lost = [
+      ...(skipped > 0 ? [`skipped ${skipped} entr${skipped === 1 ? "y" : "ies"} malformed or of an unknown kind`] : []),
+      ...(dropped > 0 ? [`dropped ${dropped} waiting request${dropped === 1 ? "" : "s"} of pools that are not configured`] : []),
+    ];
+    if (lost.length > 0) {
+      this.reportRecovery([`${journalPath(this.stateDirPath)}: ${lost.join(", ")}; ${copyJournalAside(this.stateDirPath)}`]);
     }
   }
 
