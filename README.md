@@ -143,6 +143,7 @@ lifecycle — live in docs/OPERATIONS.md → "Sandboxes".
 
 ```
 src/core/       daemon + state machine + persistence + machine inspection
+src/tools/      the agent tools, shared by the MCP server and the OpenCode plugin
 src/mcp/        MCP stdio server (universal adapter)
 src/adapters/   OpenCode native plugin
 src/cli/        CLI incl. installer, hook handlers, run/wait helpers
