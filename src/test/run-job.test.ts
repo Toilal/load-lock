@@ -10,7 +10,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LLClient } from "../shared/client.js";
 import { ProtocolError } from "../shared/protocol.js";
-import { JobStartError, jobStatusResult, startJobUnderPermit, stopJob } from "../shared/run-job.js";
+import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJob } from "../shared/run-job.js";
 
 const posix = { skip: process.platform === "win32" ? "POSIX process groups" : false };
 
@@ -287,4 +287,22 @@ test("run-job: an exited job's group is signalled only while the daemon holds it
   await c.request("release", { permitToken: permit });
   assert.equal(await stopJob(job), false);
   assert.equal(isRunning(bg.pid()), true);
+});
+
+test("run-job: a failed start leaves the permit to a job started meanwhile under the same token", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const permit = await acquire(c, "shared");
+  const checked = Object.create(c) as LLClient;
+  let running: PermitJob | undefined;
+  checked.request = (async (method: string, params: Record<string, unknown>) => {
+    const res = await c.request(method, params);
+    if (method === "permit_info" && !running) {
+      running = await startJobUnderPermit(c, permit, "sleep 30");
+      onCleanup(t, () => stopJob(running!));
+    }
+    return res;
+  }) as LLClient["request"];
+  await assert.rejects(startJobUnderPermit(checked, permit, "true", { cwd: join(d.dir, "missing") }), /cannot start command/);
+  assert.equal((await holders(c))[0]?.pid, running!.pid);
 });

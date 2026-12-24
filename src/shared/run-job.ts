@@ -68,6 +68,8 @@ export async function startJobUnderPermit(
   } catch (err) {
     const cause = `cannot start command: ${spawnFailure(err as NodeJS.ErrnoException, opts.cwd)}`;
     if (!info) throw new JobStartError("cannot_start", `${cause}; fix it and run again with the same permit, or release it`);
+    // Another call may have started a job under the same token meanwhile: its permit stays.
+    if (!(await permitInfo(client, permitToken).catch(() => info))?.startable) throw new JobStartError("cannot_start", cause);
     const releaseError = await release(client, permitToken, "failure");
     throw new JobStartError(
       "cannot_start",
