@@ -147,7 +147,8 @@ to a node that path no longer exists for, re-run `load-lock install`.
   `load-lock 1.7.2 @aron98/load-lock@1.7.2`. OpenCode 1.x used the
   `plugin` key and was not checked.
 - **claude-code** — adds `mcpServers.load-lock` to `~/.claude.json`; hooks
-  (`SessionStart`, `Stop`, `SessionEnd`, async `await-offer`) to `~/.claude/settings.json`;
+  (`SessionStart`, `Stop`, `SessionEnd`, and the async `await-offer` on the first
+  two and on `PostToolUse`) to `~/.claude/settings.json`;
   a marked section to `~/.claude/CLAUDE.md`; copies the skill to
   `~/.claude/skills/load-lock/`. A skill dir it didn't write (an ACE
   install with an `.ace.json` stamp, or a symlink) is left alone by both
@@ -290,10 +291,12 @@ in `plugins/claude-code/`:
 - **MCP server** `load-lock`, declared inline in `plugin.json` and started
   through the launcher (`--bin load-lock-mcp`). Tools are named
   `mcp__plugin_load-lock-plugin_load-lock__<tool>`.
-- **Hooks** in `hooks/hooks.json`, the same four as the loose install:
-  `SessionStart` (policy + machine summary), `Stop` (offer continuation),
-  `SessionEnd` (cancels what the session still waits for)
-  and the `async` + `asyncRewake` `await-offer` watcher. Each runs in shell
+- **Hooks** in `hooks/hooks.json`, the same as the loose install, timeouts
+  included: `SessionStart` (policy + machine summary), `Stop` (offer
+  continuation), `SessionEnd` (cancels what the session still waits for) and, on
+  the first two and after `acquire` and `rejoin` (`PostToolUse`), the `async` +
+  `asyncRewake` `await-offer` watcher ([its lifetime](#claude-code-idle-wakeup)).
+  Each runs in shell
   form, one command string `node "${CLAUDE_PLUGIN_ROOT}/scripts/load-lock.mjs"
   hook claude-code <event>` with the root quoted (#63). Shell form is the
   long-documented hook shape; exec form (`command` + `args`) has no
@@ -512,6 +515,29 @@ file cache, daemon running), median over 20 runs:
 So the launcher adds about 20 ms (one extra Node start plus PATH/package.json
 lookups). A warm npx (`--offline`) run adds about 0.2 s; a cold one fails in
 about 0.2 s.
+
+## Claude Code idle wakeup
+
+The `await-offer` watcher wakes an idle Claude Code session when its offer
+arrives. `SessionStart`, the tools `acquire` and `rejoin`, and `Stop` start one
+unless one already runs for that Claude Code process. It ends:
+
+- at once when the session has nothing queued or offered, when the daemon
+  cannot be reached, or in a `claude -p` run of one prompt, which it could not
+  wake;
+- when it has told the session of an offer (each is told once, by the watcher
+  or by the `Stop` hook);
+- once what the session waited for is claimed, cancelled or paused;
+- `LOAD_LOCK_AWAIT_MS` milliseconds after it started, 4 hours (14400000) by default. The
+  hooks have a `timeout` one minute above that default (14460 s), at which
+  Claude Code stops the watcher: a higher `LOAD_LOCK_AWAIT_MS` has no effect
+  past it. A value that is not a positive number means the default.
+
+An offer that comes after that wakes nobody: the session finds it, or its paused
+request, at its next load-lock call.
+
+After an update of a loose install, `load-lock setup --yes` adds the hooks it
+lacks; the plugin brings its own.
 
 ## Update lifecycle
 
@@ -868,7 +894,7 @@ Recovery policy summary:
 | Codex hooks never fire | Run `/hooks` in Codex and trust the load-lock entries; check `[features] hooks` is not disabled. |
 | Settings are back to defaults, or permits vanished after a restart | A state file was damaged. `load-lock status` and `load-lock doctor` name it (`warnings`), `daemon.log` in the state dir keeps the trace. A `journal.json` with entries the daemon had to leave out is copied to `journal.json.corrupt`. Repair `config.json.corrupt`, stop the daemon, put it back as `config.json`; or set the values again with `load-lock configure`. |
 | `status` warns that `journal.json` cannot be written | Disk full or state dir not writable. Permits still work, but a daemon that stops cannot start again until the state dir can be written, and restores the last journal written. The warning goes at the first write that succeeds. |
-| Claude Code doesn't wake when idle | The async `await-offer` hook must be in `~/.claude/settings.json` with `async: true, asyncRewake: true` — verify with `load-lock doctor` / inspect the file. |
+| Claude Code doesn't wake when idle | The async `await-offer` hook must be in `~/.claude/settings.json` under `SessionStart`, `PostToolUse` and `Stop`, with `async: true, asyncRewake: true` — `load-lock setup` lists the hooks, `load-lock setup --yes` adds those missing. It also stops waiting after 4 hours: see [Claude Code idle wakeup](#claude-code-idle-wakeup). |
 | Config change lost | Configuration is CAS-versioned: fetch `get_config`, retry with the fresh `version` on `version_conflict`. |
 | After OS reboot | Nothing to do: state dir persists config; daemon respawns on first use; journal reconciliation releases permits whose processes died. |
 
