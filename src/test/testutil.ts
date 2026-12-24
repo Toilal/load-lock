@@ -11,7 +11,7 @@
  */
 import { after } from "node:test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { connect } from "node:net";
@@ -100,12 +100,30 @@ export function tempDir(prefix: string, scope: CleanupScope = fileScope): string
  */
 export function daemonsIn(dirs: string[]): number[] {
   if (process.platform === "win32") return [];
+  return listProcesses()
+    .filter(([, args]) => args.includes("daemon-main.js") && dirs.some((dir) => args.includes(`--state-dir ${dir}`)))
+    .map(([pid]) => pid);
+}
+
+/** Every process as [pid, command line]: from /proc on Linux, whose containers may have no `ps`. */
+function listProcesses(): [number, string][] {
+  if (process.platform === "linux") {
+    return readdirSync("/proc")
+      .filter((name) => /^\d+$/.test(name))
+      .map((pid) => [Number(pid), readProcFile(pid, "cmdline").replaceAll("\0", " ")]);
+  }
   const ps = spawnSync("ps", ["-A", "-ww", "-o", "pid=,args="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (ps.status !== 0) throw new Error(`cannot list processes: ${ps.error ?? ps.stderr}`);
-  return ps.stdout
-    .split("\n")
-    .filter((line) => line.includes("daemon-main.js") && dirs.some((dir) => line.includes(`--state-dir ${dir}`)))
-    .map((line) => parseInt(line, 10));
+  return ps.stdout.split("\n").map((line) => [parseInt(line, 10), line]);
+}
+
+/** Empty once the process is gone. */
+function readProcFile(pid: number | string, name: string): string {
+  try {
+    return readFileSync(`/proc/${pid}/${name}`, "utf8");
+  } catch {
+    return "";
+  }
 }
 
 function killDaemonsIn(dirs: string[]): number[] {

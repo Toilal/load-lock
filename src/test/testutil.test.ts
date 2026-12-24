@@ -102,6 +102,15 @@ test("a test file killed on its time bound leaves no process and no directory", 
   await assertNothingLeft(tmp, report);
 });
 
+test("directories are removed on a Linux machine without ps", { skip: process.platform !== "linux" }, async (t) => {
+  const dir = tempDir("ll-harness-", t);
+  const tmp = nestedTmp(t);
+  const file = writeFixture(dir, `test("creates", (t) => { util.tempDir("ll-x-", t); });`);
+  const r = await runNode(["--test", file], { env: testEnv({ LL_TEST_TMP: tmp, PATH: dir }) });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.deepEqual(readdirSync(tmp), []);
+});
+
 test("the sockets of a fixture fit in the 104 bytes macOS allows", (t) => {
   const macTmp = `/var/folders/xx/${"x".repeat(30)}/T/opencode`;
   assert.ok(join(macTmp, basename(nestedTmp(t)), "ll-daemon-XXXXXX", "daemon.sock").length < 104);
