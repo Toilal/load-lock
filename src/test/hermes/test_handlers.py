@@ -211,6 +211,14 @@ class Jobs(FakeCli):
                 self.assertEqual(self.released(job_id)["state"], "finished")
                 self.assertFalse(tools.h_job_stop({"job_id": job_id})["stopping"])
 
+    def test_stop_ends_the_command_of_a_killed_run(self):
+        job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
+        self.wait_for("ready")
+        tools.JOBS.get(job_id).proc.kill()
+        self.assertEqual(self.end(job_id)["permit_released"], False)
+        self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
+        self.released(job_id)
+
     def test_stop_asks_again_once_the_run_is_over(self):
         job_id = self.start(f"(trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done) & wait")
         self.wait_for("ready")

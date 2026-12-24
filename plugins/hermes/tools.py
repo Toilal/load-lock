@@ -145,7 +145,7 @@ _KILL_ATTEMPTS = 60
 
 class Job:
     __slots__ = (
-        "id", "proc", "command", "permit_token", "agent", "spawned_ms", "children", "started_at",
+        "id", "proc", "command", "permit_token", "agent", "spawned_ms", "ended_ms", "started_at",
         "exited_at", "exit_code", "output", "lock", "done", "stop_requested",
         "permit_held",
     )
@@ -157,7 +157,7 @@ class Job:
         self.permit_token = permit_token
         self.agent = agent
         self.spawned_ms = spawned_ms  # epoch, as the daemon's times
-        self.children: set = set()  # the processes seen under the CLI run
+        self.ended_ms = float("inf")
         self.started_at = time.monotonic()
         self.exited_at: Optional[float] = None
         self.exit_code: Optional[int] = None
@@ -220,46 +220,6 @@ def _held_entry(token: str) -> Optional[Dict[str, Any]]:
     holders = {h["agent_id"] for pool in _ask(["status"])["pools"] for h in pool["holders"]}
     held = [e for agent in sorted(holders) for e in _ask(["pending", "--agent", agent])["held"]]
     return next((e for e in held if e["permit_token"] == token), None)
-
-
-def _descendants(pid: int) -> set:
-    """The processes under `pid`, none when `ps` cannot tell."""
-    try:
-        listed = subprocess.run(
-            ["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=10, env=runtime.child_env(),
-        ).stdout
-    except (OSError, subprocess.SubprocessError):
-        return set()
-    children: Dict[int, List[int]] = {}
-    for line in listed.splitlines():
-        child, parent = map(int, line.split())
-        children.setdefault(parent, []).append(child)
-    found: set = set()
-    left = [pid]
-    while left:
-        new = [c for c in children.get(left.pop(), []) if c not in found]
-        found.update(new)
-        left += new
-    return found
-
-
-def _own_group(job: Job) -> Optional[int]:
-    """The process group of a job that still runs. Raises when the daemon cannot be asked.
-
-    Another run may have the permit. The group is this job's when its leader
-    was seen under this run, or when this run went to its end: a permit covers
-    one command, so the others were refused.
-    """
-    if job.running:
-        job.children |= _descendants(job.proc.pid)
-    entry = _held_entry(job.permit_token)
-    pgid = entry and entry.get("pgid")
-    if not pgid:
-        return None
-    if pgid in job.children:
-        return pgid
-    ran = not (job.running or job.stop_requested or job.refusal) and job.proc.returncode >= 0
-    return pgid if ran and (entry.get("started_at") or 0) >= job.spawned_ms else None
 
 
 def _signal_group(pgid: int, signum: int) -> None:
@@ -373,6 +333,7 @@ class JobManager:
     def _reap(proc: subprocess.Popen, job: Job, err_pump: threading.Thread) -> None:
         code = proc.wait()  # the CLI run exits with the job's exit code
         job.exited_at = time.monotonic()
+        job.ended_ms = time.time() * 1000
         # Background processes keep the pipe open, so its end may never come.
         err_pump.join(0.2)
         job.permit_held = _permit_holder(job.permit_token)
@@ -383,13 +344,35 @@ class JobManager:
         with self._lock:
             return self._jobs.get(job_id)
 
+    def _own_group(self, job: Job) -> Optional[int]:
+        """The process group of a job that still runs. Raises when it cannot be told.
+
+        A permit covers one command and refuses the others, so its group is
+        that of the one run which may have started it. A run that SIGTERM ended
+        had most likely not started its command: it would have forwarded it.
+        """
+        entry = _held_entry(job.permit_token)
+        if not entry or not entry.get("pgid"):
+            return None
+        with self._lock:
+            runs = [
+                j for j in self._jobs.values()
+                if j.permit_token == job.permit_token and not j.refusal
+                and j.spawned_ms <= (entry.get("started_at") or 0) <= j.ended_ms
+            ]
+        runs = [j for j in runs if j.proc.poll() != -signal.SIGTERM] or runs
+        if job not in runs:
+            return None
+        if len(runs) > 1:
+            raise LookupError("several runs may have started it")
+        return entry["pgid"]
+
     def stop(self, job: Job) -> bool:
         """SIGTERM what the job runs, then SIGKILL after _KILL_AFTER_S what is
         left of it. False when there is nothing new to stop."""
         if job.proc.poll() is None:
             if job.stop_requested:
                 return False
-            job.children |= _descendants(job.proc.pid)  # before the run can end
             job.stop_requested = True
             try:
                 job.proc.terminate()  # the CLI run forwards it to the job's process group
@@ -401,7 +384,7 @@ class JobManager:
             if not job.permit_held:
                 return False
             try:
-                group = _own_group(job)
+                group = self._own_group(job)
             except Exception:
                 return False
             if group is None:
@@ -413,8 +396,7 @@ class JobManager:
         ).start()
         return True
 
-    @staticmethod
-    def _escalate(job: Job) -> None:
+    def _escalate(self, job: Job) -> None:
         """SIGKILL what is left of a job.
 
         Its process group outlives the CLI run, so the run is killed only when
@@ -425,7 +407,7 @@ class JobManager:
             if job.permit_released:
                 return
             try:
-                group = _own_group(job)
+                group = self._own_group(job)
             except Exception:
                 continue
             if group is not None:
