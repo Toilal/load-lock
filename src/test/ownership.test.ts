@@ -307,3 +307,32 @@ test("a hook of ours the user edited is theirs: kept, and reported by setup and 
   assert.match(await ok(["uninstall", "--harness", "claude-code"]), /kept Stop:stop in .*settings\.json: not written by load-lock install/);
   assert.ok(read(rel).includes(edited));
 });
+
+test("codex: install never declares the server twice, however the config spells it", async (t) => {
+  const { run, ok, write, read } = sandbox(t);
+  const rel = ".codex/config.toml";
+  const server = 'command = "npx"\nargs = ["-y", "@aron98/load-lock"]\n';
+  for (const theirs of [
+    `[mcp_servers.load-lock]\n${server}`,
+    `[mcp_servers."load-lock"]\n${server}`,
+    `[mcp_servers.'load-lock'] # mine\n${server}`,
+    `  [ mcp_servers . load-lock ]\n${server}`,
+    '[mcp_servers]\nload-lock = { command = "npx" }\n',
+    '[mcp_servers]\nload-lock.command = "npx"\n',
+    'mcp_servers.load-lock.command = "npx"\n',
+  ]) {
+    write(rel, theirs);
+    assert.match(await ok(["install", "--harness", "codex"]), /kept \[mcp_servers\.load-lock\]/, theirs);
+    assert.equal(read(rel), theirs);
+  }
+  for (const theirs of ['[mcp_servers.load-lock.env]\nA = "1"\n', '# [mcp_servers.load-lock]\n[other]\nload-lock = 1\n']) {
+    write(rel, theirs);
+    await ok(["install", "--harness", "codex"]);
+    assert.ok(read(rel).startsWith(theirs) && read(rel).includes("\n[mcp_servers.load-lock]\ncommand"), theirs);
+  }
+  const inline = 'mcp_servers = { other = { command = "x" } }\n';
+  write(rel, inline);
+  const r = await run(["install", "--harness", "codex"]);
+  assert.equal(r.code, 65, r.stdout + r.stderr);
+  assert.equal(read(rel), inline);
+});
