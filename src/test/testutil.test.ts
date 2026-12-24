@@ -7,6 +7,7 @@ import { type CleanupScope, daemonsIn, isRunning, runNode, tempDir, testEnv, tra
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -53,7 +54,6 @@ function writeFixture(dir: string, body: string): string {
 async function assertNothingLeft(tmp: string, report: string): Promise<void> {
   const pids = JSON.parse(readFileSync(report, "utf8")) as number[];
   assert.equal(pids.length, 2);
-  // A killed orphan answers signal 0 until init reaps it.
   await until("no process is left", () => !pids.some(isRunning), 5_000, 20);
   assert.deepEqual(daemonsIn([tmp]), [], "no daemon is left");
   assert.deepEqual(readdirSync(tmp), [], "no directory is left");
@@ -109,6 +109,15 @@ test("directories are removed on a Linux machine without ps", { skip: process.pl
   const r = await runNode(["--test", file], { env: testEnv({ LL_TEST_TMP: tmp, PATH: dir }) });
   assert.equal(r.code, 0, r.stdout + r.stderr);
   assert.deepEqual(readdirSync(tmp), []);
+});
+
+test("a zombie nobody reaps does not count as running", { skip: process.platform !== "linux" }, async (t) => {
+  const parent = trackChild(spawn("sh", ["-c", "sleep 0.2 & echo $!; exec sleep 60"], { stdio: ["ignore", "pipe", "ignore"] }), t);
+  const [line] = (await once(parent.stdout!, "data")) as [Buffer];
+  const pid = Number(line);
+  assert.ok(isRunning(parent.pid!));
+  await until("the child is a zombie", () => /\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8")), 5_000, 20);
+  assert.equal(isRunning(pid), false);
 });
 
 test("the sockets of a fixture fit in the 104 bytes macOS allows", (t) => {

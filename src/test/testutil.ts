@@ -87,9 +87,12 @@ export function tempDir(prefix: string, scope: CleanupScope = fileScope): string
     for (const [child, env] of liveRuns) {
       if (Object.values(env).some((value) => value.includes(dir))) await terminate(child, "SIGKILL");
     }
-    const pids = killDaemonsIn([dir]);
-    await until(`daemons of ${dir} are gone`, () => !pids.some(isRunning), 5_000, 20);
-    removeDir(dir);
+    try {
+      const pids = killDaemonsIn([dir]);
+      await until(`daemons of ${dir} are gone`, () => !pids.some(isRunning), 5_000, 20);
+    } finally {
+      removeDir(dir);
+    }
   });
   return dir;
 }
@@ -138,13 +141,14 @@ function killDaemonsIn(dirs: string[]): number[] {
   return pids;
 }
 
+/** False for a zombie too: a container's init may never reap the orphans it inherits. */
 export function isRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
   }
+  return process.platform !== "linux" || !/^\d+ \(.*\) [ZX] /s.test(readProcFile(pid, "stat"));
 }
 
 /** Kill `child` when the scope ends, if it still runs. */
