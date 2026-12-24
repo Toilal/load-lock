@@ -836,7 +836,7 @@ Recovery policy summary:
 - A request paused for 1 hour is cancelled, and its op key is free again. The
   requests that a session waits for are cancelled earlier when it ends, where
   the harness tells: Claude Code (`SessionEnd` hook), OpenCode (session
-  deleted), Hermes (`on_session_end`). Held permits are left to the rules above.
+  deleted). Hermes does it at the end of each turn (`on_session_end`). Held permits are left to the rules above.
 
 ## Troubleshooting
 

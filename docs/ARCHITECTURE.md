@@ -427,7 +427,7 @@ any error means the hook acts exactly as before.
 | Agent process crashes | Tracked permit auto-releases on confirmed process death; untracked reclaims after lease expiry |
 | Background job outlives the tool call | pgid tracking retains the permit until the whole group exits |
 | Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens; paused ones stay paused |
-| Session over with requests waiting | Cancelled at once where the harness tells (Claude Code, OpenCode, Hermes); elsewhere the offer expires and the paused request is cancelled after 1 hour |
+| Session over with requests waiting | Cancelled at once where the harness tells (Claude Code, OpenCode; Hermes tells at the end of each turn); elsewhere the offer expires and the paused request is cancelled after 1 hour |
 | Damaged `config.json` / `journal.json` | Kept as `<file>.corrupt`; the daemon starts on defaults / without the lost entries, and says so in `status`, `doctor` and `daemon.log` |
 | Several daemons started at once, or over what a crash left | `daemon.lock` lets one serve; the others exit without touching the sockets or the state files |
 | State dir not writable, disk full | No daemon can start, and the client says why at once. A running one keeps serving from memory; `status` reports the failed write until one succeeds; `configure` fails and changes nothing |
