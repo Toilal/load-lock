@@ -662,7 +662,9 @@ from the same harness process. The second covers a Claude Code session after
 `/clear`, whose MCP server keeps the session id it was started with, and an MCP
 server that is not given every variable the hooks get. The session ids of Codex
 and Cursor appear in none of their other processes, so only `LOAD_LOCK_AGENT`
-and the harness process count there. Sessions that share one `LOAD_LOCK_AGENT`
+and the harness process count there, and since that process may serve several
+projects, their hooks keep only the offers whose cwd is the workspace of the
+hook, a folder of it or a parent. Sessions that share one `LOAD_LOCK_AGENT`
 are one agent. Offers are
 matched by cwd only when the hook gets no session id, or when the platform
 gives no harness ancestor. Not verified in a live Cursor: that its hooks and

@@ -22,6 +22,7 @@
  *    (idle wakeup). loop_count > 0 guards against followup loops. Verified
  *    against the official docs only (contract-tested, not live-verified).
  */
+import { isAbsolute, relative, sep } from "node:path";
 import { LLClient } from "../shared/client.js";
 import { HARNESS_SESSION_ENV, harnessProcess, sessionIdentity } from "../shared/identity.js";
 import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
@@ -114,7 +115,9 @@ function claimInstruction(offer: any, seconds: number): string {
  * server derived, which may not be the one a hook derives: an MCP server keeps
  * the session id it was started with, and may be given fewer environment
  * variables. They also carry the harness process, an ancestor of the hook too.
- * Without a session id, or anything to go by, offers are matched by cwd.
+ * That process may serve conversations in several projects, but for Claude
+ * Code: only the offers of the workspace of the hook are kept then. Without a
+ * session id, or anything to go by, offers are matched by cwd.
  */
 async function sessionOffers(c: LLClient, harness: string, sessionId: string | undefined, cwd: string): Promise<OwnerEntrySnapshot[]> {
   const exported = HARNESS_SESSION_ENV.find((h) => h.harness === harness);
@@ -123,7 +126,13 @@ async function sessionOffers(c: LLClient, harness: string, sessionId: string | u
   const { offers } = (await (agentId
     ? c.request("pending", { agentId, harness: harnessProcess()?.id })
     : c.request("offers_for_cwd", { cwd }))) as Pick<PendingResult, "offers">;
-  return offers;
+  return !agentId || exported?.oneSessionPerProcess ? offers : offers.filter((o) => !o.cwd || sameWorkspace(o.cwd, cwd));
+}
+
+/** One is the other, or a folder of it. */
+function sameWorkspace(a: string, b: string): boolean {
+  const inside = (path: string) => path.split(sep)[0] !== ".." && !isAbsolute(path);
+  return inside(relative(a, b)) || inside(relative(b, a));
 }
 
 /** Continues a stopping session with its oldest offer, if it has one. */

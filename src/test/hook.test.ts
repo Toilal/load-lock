@@ -256,6 +256,22 @@ test("hooks: a session whose MCP server has another agent id is told of its offe
   }
 });
 
+test("hooks: codex and cursor, one process for several projects: only the offers of the hook's workspace are told", async (t) => {
+  const base = tempDir("ll-hook-wt-", t);
+  const repo = join(base, "repo");
+  for (const harness of ["codex", "cursor"]) {
+    const d = await startDaemon(t);
+    const offer = await outstandingOffer(d, repo, processAgent);
+    const stop = async (cwd: string) => (await runHook(d, [harness, "stop"], stopInput(harness, "s1", cwd))).stdout;
+    for (const elsewhere of [join(base, "repo-b"), join(base, "..repo")]) assert.equal(await stop(elsewhere), "", `${harness}: ${elsewhere}`);
+    if (processAgent !== "no-harness-process") assert.ok((await stop(join(repo, "packages", "api"))).includes(offer.offerToken), `${harness}: a folder of it`);
+  }
+  const d = await startDaemon(t);
+  const offer = await outstandingOffer(d, repo, "claude-code:s1");
+  const claude = await runHook(d, ["claude-code", "stop"], stopInput("claude-code", "s1", join(base, "repo-b")));
+  assert.ok(claude.stdout.includes(offer.offerToken), "a Claude Code process has one session, wherever it works");
+});
+
 test("hooks: without a session id, offers are matched by cwd", async (t) => {
   const cwd = tempDir("ll-hook-wt-", t);
   const elsewhere = tempDir("ll-hook-wt-", t);
