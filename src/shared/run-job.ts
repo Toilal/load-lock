@@ -12,7 +12,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 
 import type { LLClient } from "./client.js";
-import { type PermitInfoResult, ProtocolError, type StatusResult } from "./protocol.js";
+import { isUnknownMethod, type PermitInfoResult, ProtocolError, type StatusResult } from "./protocol.js";
 import { killProcessGroup, processGroupAlive } from "./transport.js";
 import type { WaitableAdapterJob } from "./wait-completion.js";
 
@@ -194,7 +194,7 @@ async function permitInfo(client: LLClient, permitToken: string): Promise<Permit
   try {
     return await client.request<PermitInfoResult>("permit_info", { permitToken });
   } catch (err) {
-    if (err instanceof ProtocolError && err.code === "invalid" && err.message.includes("unknown method")) return undefined;
+    if (isUnknownMethod(err)) return undefined;
     throw err;
   }
 }

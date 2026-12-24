@@ -16,6 +16,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { CLAUDE_HOOKS } from "./claude-hooks.js";
 import { findInstalledCopies, npxCacheRoot, opencodeCacheDir, thisCopy, type InstalledCopy } from "./copies.js";
 import { ConfigFileError, checkMdRemoval, checkReplaceable, describeMdRemoval, dropEmptiedJson, hasMdSection, readConfigText, readJsonConfig, writeFileAtomic, writeJsonConfig } from "./md-section.js";
 import { loadRuntimes, readDaemonInfo, type RuntimeCopy } from "../shared/runtimes.js";
@@ -849,7 +850,7 @@ const EXPECTED: Record<Harness, IntegrationKind[]> = {
 
 /** Every hook `install` writes, as `<event>:<sub>`. */
 export const INSTALLED_HOOKS: Partial<Record<Harness, string[]>> = {
-  "claude-code": ["SessionStart:session-start", "SessionStart:await-offer", "Stop:stop", "SessionEnd:session-end"],
+  "claude-code": CLAUDE_HOOKS,
   codex: ["SessionStart:session-start", "SubagentStart:subagent-start", "Stop:stop"],
   cursor: ["stop:stop"],
 };
@@ -1146,7 +1147,7 @@ export async function applyPlan(inv: Inventory, plan: Plan, opts: ApplyOptions):
       if (step.action === "remove-loose") {
         done.push(...removeClaudeLoose(h).map((d) => `${h.harness}: ${d}`));
       } else if (step.action === "install") {
-        const install = { harness: h.harness, project: opts.project, json: true, global: true, binDir: opts.binDir };
+        const install = { harness: h.harness, project: opts.project, json: true, binDir: opts.binDir };
         const hookFiles = new Set(installerOwned(h.integrations, "hooks").map((i) => i.file));
         const staleTomls = h.harness === "codex" ? installerOwned(h.integrations, "mcp").filter((i) => i.stale).map((i) => i.file) : [];
         // A refusal must come before the old hooks are removed.

@@ -16,13 +16,13 @@ import { LLClient, answeringSocket, withClient } from "../shared/client.js";
 import { cursorAt } from "../shared/event-cursor.js";
 import { type AcquireResult, type EventsResult, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type StatusResult } from "../shared/protocol.js";
 import { MAX_REASON, boundedOpKey, printable, printableJson, printableLines } from "../shared/text.js";
-import { waitForTurn } from "../shared/wait-turn.js";
+import { waitForTurn, waitForTurnAnswer } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
 import { stateDir, stateFileProblems } from "../core/persist.js";
 import { loadRuntimes, readDaemonInfo } from "../shared/runtimes.js";
 import { isWindows, probeTransport, killProcessGroup } from "../shared/transport.js";
-import { packageVersion, compareVersions, skewHint } from "../shared/version.js";
+import { packageVersion, compareVersions, protocolNote, skewHint } from "../shared/version.js";
 import { type BooleanFlag, COMMAND_GROUPS, type Command, type NumberFlag, type StringFlag, describe, findCommand, parseArgs } from "./args.js";
 import { findInstalledCopies } from "./copies.js";
 import { installCommand, uninstallCommand } from "./install.js";
@@ -160,7 +160,10 @@ async function main(): Promise<void> {
             );
           }
           for (const o of p.offers) lines.push(`  offer: ${holderText(o)} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)`);
-          p.queue.forEach((q: any, i: number) => lines.push(`  queued #${i + 1}: ${holderText(q)}`));
+          p.queue.forEach((q: any, i: number) => {
+            const tooHeavy = q.weight > Math.max(1, p.capacity) ? ` (weight ${q.weight}: not admitted before the capacity is raised)` : "";
+            lines.push(`  queued #${i + 1}: ${holderText(q)}${tooHeavy}`);
+          });
         }
         for (const w of (r as StatusResult).warnings ?? []) lines.push(`warning: ${w}`);
         const dv = (r as any).daemon?.daemonVersion;
@@ -216,12 +219,16 @@ async function main(): Promise<void> {
     case "configure": {
       const reason = S("reason") || fail("configure: --reason is required (changes are persisted with rationale)");
       const author = S("author", defaultAgent());
+      const capacity = N("capacity");
+      if (B("remove") && !S("pool")) fail("configure: --remove needs the --pool to remove");
+      if (B("remove") && (capacity !== undefined || B("create"))) fail("configure: --remove goes with neither --capacity nor --create");
+      if (B("create") && !(S("pool") && capacity !== undefined)) fail("configure: --create needs the --pool to create and its --capacity");
       await withClient(async (c) => {
         let expected = N("expected-version") ?? -1;
         if (expected < 0) expected = ((await c.request("get_config", {})) as any).config.version;
         const changes: Record<string, unknown> = {};
-        const capacity = N("capacity");
-        if (capacity !== undefined) changes.pools = { [S("pool", "heavy")]: { capacity } };
+        if (capacity !== undefined) changes.pools = { [S("pool", "heavy")]: { capacity, ...(B("create") ? { create: true } : {}) } };
+        if (B("remove")) changes.pools = { [S("pool")]: { remove: true } };
         const settings = {
           offerTimeoutMs: N("offer-timeout-ms"),
           maxWaitMs: N("max-wait-ms"),
@@ -231,7 +238,7 @@ async function main(): Promise<void> {
         };
         for (const [key, value] of Object.entries(settings)) if (value !== undefined) changes[key] = value;
         if (S("heavy-work-heuristic")) changes.guidance = { heavyWorkHeuristic: S("heavy-work-heuristic") };
-        if (!Object.keys(changes).length) fail("configure: no changes given (--capacity, --offer-timeout-ms, --max-wait-ms, --max-turn-wait-ms, --start-timeout-ms, --untracked-lease-ms, --heavy-work-heuristic)");
+        if (!Object.keys(changes).length) fail("configure: no changes given (--capacity, --remove, --offer-timeout-ms, --max-wait-ms, --max-turn-wait-ms, --start-timeout-ms, --untracked-lease-ms, --heavy-work-heuristic)");
         out(await c.request("configure", { expectedVersion: expected, changes, reason, author }));
       });
       return;
@@ -282,13 +289,13 @@ async function main(): Promise<void> {
     case "claim": {
       const token = S("offer") || fail("claim: --offer <token> required");
       const r = await withClient((c) => c.request("claim", { offerToken: token, ...caller() }));
-      out(r);
+      out({ state: "granted", ...r });
       return;
     }
 
     case "release": {
       const token = S("permit") || fail("release: --permit <token> required");
-      const r = await withClient((c) => c.request("release", { permitToken: token, outcome: S("outcome") || undefined }));
+      const r = await withClient((c) => c.request("release", { permitToken: token, outcome: S("outcome") || undefined, reason: S("reason") || undefined }));
       out({ ...r, note: releaseNote(r) });
       return;
     }
@@ -358,6 +365,7 @@ async function main(): Promise<void> {
           const r = await waitForTrackedJob({ client: c, requestId: job, timeoutMs });
           out({
             state: r.state,
+            cause: r.cause,
             request_id: r.requestId ?? job,
             exit_code: r.exitCode,
             duration_ms: r.durationMs,
@@ -365,6 +373,7 @@ async function main(): Promise<void> {
             waited_ms: r.waitedMs,
             effective_wait_ms: r.effectiveWaitMs,
             started_at: r.startedAt,
+            next_action: r.nextAction,
             detail: r.detail ?? r.nextAction,
           });
           if (r.state === "finished") return;
@@ -373,11 +382,9 @@ async function main(): Promise<void> {
         }
         const id = S("id") || fail("wait: --id <request-id> (queue wait) or --job <request-id> (job wait) required");
         const r = await waitForTurn({ client: c, ...caller(), requestId: id, timeoutMs });
-        if (r.state === "granted" && r.entry?.permitToken) {
-          out({ permit_token: r.entry.permitToken, state: r.state, request_id: r.requestId, auto_claimed: r.autoClaimed ?? false });
-          return;
-        }
-        out({ state: r.state, request_id: r.requestId, detail: r.detail ?? r.nextAction });
+        // Hermes plugins up to 1.7.4 look for the advice in `detail`.
+        out({ ...waitForTurnAnswer(r), detail: r.detail ?? r.nextAction });
+        if (r.state === "granted" && r.entry?.permitToken) return;
         if (r.state === "still_queued") fail(`wait: still queued (position ${r.queuePosition ?? "?"}) after ${r.waitedMs}ms`, 68);
         fail(`wait: request is ${r.state.replace("_", " ")} — ${r.nextAction}`, 69);
       } finally {
@@ -436,7 +443,8 @@ async function main(): Promise<void> {
           } else {
             line += ` — pre-handshake daemon (no version report); \`load-lock service stop\` then any command restarts it on current code`;
           }
-          return line;
+          const protocol = protocolNote(r.protocolVersion);
+          return protocol ? `${line}\nnote: ${protocol}` : line;
         });
         return;
       }
@@ -490,6 +498,7 @@ async function main(): Promise<void> {
         report.pressure = (insp as any).pressure.note;
         report.procs = (insp as any).cpu.cgroupVersion;
         const dv = (hello as any).daemonVersion;
+        let protocolVersion = (hello as any).protocolVersion;
         if (typeof dv === "string") {
           const installed = packageVersion();
           if (compareVersions(dv, installed) < 0) {
@@ -499,6 +508,7 @@ async function main(): Promise<void> {
             const up = (hello as any).sandbox ? undefined : await awaitDaemonUpgraded(sock, 5000, installed);
             if (up) {
               report.daemonUpgradedTo = up.daemonVersion;
+              protocolVersion = up.protocolVersion;
               warnings.push(`daemon self-restarted to v${up.daemonVersion} (pid ${up.pid}) — now up to date`);
             } else if (up === null) {
               warnings.push(
@@ -512,6 +522,8 @@ async function main(): Promise<void> {
             `pre-handshake daemon (no version in hello): restart it onto current code — \`load-lock service stop\`, then any load-lock command`,
           );
         }
+        const protocol = protocolNote(protocolVersion);
+        if (protocol) warnings.push(protocol);
       } catch (e) {
         report.daemon = `unreachable: ${(e as Error).message}`;
       }
@@ -596,7 +608,6 @@ async function main(): Promise<void> {
         harness: S("harness"),
         project: S("project", process.cwd()),
         json: B("json"),
-        global: true,
         binDir: import.meta.dirname ? join(import.meta.dirname, "..") : undefined,
         legacy: B("legacy"),
         pin: S("pin") || undefined,
@@ -805,7 +816,7 @@ async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: 
         if (named) return entry;
         await client.request("cancel", { requestId: entry.requestId, agentId });
       } else if (entry.phase === "claimed" && entry.since >= at) {
-        await client.request("release", { permitToken: entry.permitToken, outcome: "failure" });
+        await client.request("release", { permitToken: entry.permitToken, reason: "given back: no command started under it" });
       }
       return "nothing left";
     } catch {

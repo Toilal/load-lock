@@ -33,7 +33,7 @@ This plugin brings that budget into Hermes:
   queue and paused lists, and an incremental activity feed.
 - **Desktop pane + status chip** — on Hermes Desktop (0.23+), the same live
   view docks as a tiling pane on the workspace's right edge, a `LL 2/3`
-  chip in the status bar (colored by pressure, click to open the pane),
+  chip in the status bar (red over capacity, click to open the pane),
   and an "Open Load Lock" command-palette row.
 - **Approval parity** — `load_lock_run_with_permit` goes through the same
   dangerous-command approval gate as Hermes's `terminal` tool.
@@ -84,7 +84,7 @@ config (renders as a settings form on newer Hermes versions):
 | --- | --- | --- |
 | `load_lock_command` | *(empty)* | Explicit argv prefix for the `load-lock` CLI, e.g. `node /path/to/dist/cli/main.js`. Overrides PATH lookup. |
 | `auto_install` | `false` | Last-resort fallback: run `npx --yes --package=@aron98/load-lock@<pinned>` when no local runtime is found. **Makes a network call to npm; off by default.** |
-| `pool` | `heavy` | Default pool for permits (e.g. `heavy`, `gpu-heavy`). |
+| `pool` | `heavy` | Pool of a `load_lock_acquire` that names none (e.g. `gpu-heavy`). |
 | `heartbeat` | `true` | Keep untracked permits alive automatically (see above). |
 | `inject_policy` | `true` | Inject the budget brief into the session's first turn / after compaction. |
 | `env_passthrough` | *(empty)* | Extra variable names (space/comma separated) passed to `load_lock_run_with_permit` jobs on top of the built-in allowlist. Provider API keys are never passed unless listed here. |
@@ -129,8 +129,8 @@ plugin also contributes:
 - a **Load Lock pane** on the workspace's right edge — live pools, holders,
   offers and recent activity. Drag it anywhere; it's a first-class tiling
   pane.
-- a status-bar chip — `LL 2/3`, a colored pressure dot, and queue counts in
-  the tooltip. Click it to reveal the pane.
+- a status-bar chip — `LL 2/3`, red when a pool is over its capacity, with queue counts
+  in the tooltip. Click it to reveal the pane.
 - an **Open Load Lock** row in the command palette.
 
 Desktop halves load **disabled** by default: flip the switch once under
@@ -172,7 +172,7 @@ dashboard tab) cover the same jobs.
   events (0.23+), the dashboard-serving process also runs one idle
   `load-lock events --follow` tail to push state changes to an attached
   Desktop (started lazily on first dashboard request, fire-and-forget,
-  restarted with backoff if it dies).
+  restarted with backoff if it dies, ended with the process that started it).
 - **Approvals**: `load_lock_run_with_permit` spawns the command the agent
   passes, so a `pre_tool_call` hook runs it past Hermes's own
   dangerous-command detector and escalates anything flagged to the same

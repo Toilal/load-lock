@@ -97,7 +97,7 @@ test("opencode: the session that acquired under another agent_id is woken for it
   assert.match(message, /and the agent_id you gave to acquire/);
   assert.doesNotMatch(message, /worker-name/);
   const offer_token = message.match(/offer_token "([^"]+)"/)![1];
-  assert.equal((await call("claim", { offer_token, agent_id: "worker-name" })).state, "held");
+  assert.equal((await call("claim", { offer_token, agent_id: "worker-name" })).state, "granted");
 });
 
 test("opencode: of two sessions acting under one agent_id, the one whose request it is gets woken (#19)", async (t) => {
@@ -175,13 +175,13 @@ test("opencode: claim, cancel and rejoin act as the session", async (t) => {
   const [offer] = (await c.request("pending", { agentId: "other" })).offers;
   await assert.rejects(call("claim", { offer_token: offer.offerToken }), denied);
   const named = await call("claim", { offer_token: offer.offerToken, agent_id: "other" });
-  assert.equal(named.state, "held", "acquired under an id the agent gives");
+  assert.equal(named.state, "granted", "acquired under an id the agent gives");
   await call("release", { permit_token: named.permit_token });
 
   const [mine] = (await call("pending")).offers;
   await c.request("decline", { offerToken: mine.offerToken });
   const rejoined = await call("rejoin", { request_id: own.request_id });
-  assert.equal((await call("claim", { offer_token: rejoined.entry.offerToken })).state, "held");
+  assert.equal((await call("claim", { offer_token: rejoined.entry.offerToken })).state, "granted");
   const queued = await call("acquire", { reason: "test", op_key: "k2" });
   assert.equal((await call("cancel", { request_id: queued.request_id })).entry.state, "cancelled");
 });

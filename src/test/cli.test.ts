@@ -8,10 +8,14 @@
  * real CLI against a real daemon (piped stdout, so `--once` behavior is
  * exercised both explicitly and via the non-TTY auto-once fallback).
  */
-import { type DaemonHandle, runCli, startDaemon } from "./testutil.js";
+import { daemonEnv, type DaemonHandle, onCleanup, runCli, startDaemon, tempDir } from "./testutil.js";
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:net";
+import { createInterface } from "node:readline";
 import { COMMAND_GROUPS, parseArgs } from "../cli/args.js";
+import { DAEMON_PROTOCOL_VERSION } from "../shared/protocol.js";
+import { packageVersion } from "../shared/version.js";
 
 let d: DaemonHandle;
 
@@ -94,7 +98,7 @@ test("load-lock dashboard --once renders one frame and exits clean", async () =>
   assert.equal(r.code, 0);
   assert.ok(r.stdout.includes("load-lock dashboard"), "banner present");
   assert.ok(r.stdout.includes("POOL heavy"), "pool line present");
-  assert.ok(r.stdout.includes("never acquires a permit"), "read-only note present");
+  assert.doesNotMatch(r.stdout, /q quit|r resync/, "no key hints");
 });
 
 test("load-lock dashboard auto-once when stdout is not a TTY", async () => {
@@ -103,6 +107,7 @@ test("load-lock dashboard auto-once when stdout is not a TTY", async () => {
   assert.equal(r.code, 0);
   assert.ok(r.stdout.includes("load-lock dashboard"), "frame rendered");
   assert.ok(!r.stdout.includes("\x1b[?1049h"), "no alt-screen escape in a pipe");
+  assert.doesNotMatch(r.stdout, /q quit|r resync/, "no key hints");
 });
 
 test("top stays a working compat alias for dashboard", async () => {
@@ -251,4 +256,87 @@ test("flags may come before the command", () => {
 test("a hook is never refused for its flags", async () => {
   const r = await runCli(d, ["hook", "--later-flag", "no-harness", "no-event", "--timeout"], "{}");
   assert.equal(r.code, 0, r.stderr);
+});
+
+test("configure: --create makes a pool, --remove takes it away, and a mistyped name does neither", async (t) => {
+  const own = await startDaemon(t);
+  const configure = (...flags: string[]) => runCli(own, ["configure", "--reason", "r", ...flags]);
+  const pools = async () => JSON.parse((await runCli(own, ["config"])).stdout).config.pools;
+
+  const typo = await configure("--pool", "hevy", "--capacity", "2");
+  assert.notEqual(typo.code, 0);
+  assert.match(typo.stderr, /unknown pool "hevy"; the pools are: heavy.*--create/);
+  assert.deepEqual(await pools(), { heavy: { capacity: 1 } });
+
+  assert.equal((await configure("--pool", "gpu", "--capacity", "2", "--create")).code, 0);
+  assert.deepEqual(await pools(), { heavy: { capacity: 1 }, gpu: { capacity: 2 } });
+  assert.match((await runCli(own, ["inspect"])).stdout, /Lock capacity per pool, each a budget of its own: heavy 1, gpu 2\./);
+
+  for (const [flags, message] of [
+    [["--remove"], /--remove needs the --pool/],
+    [["--pool", "gpu", "--remove", "--capacity", "1"], /--remove goes with neither/],
+    [["--pool", "gpu", "--create"], /--create needs the --pool to create and its --capacity/],
+  ] as const) {
+    const refused = await configure(...flags);
+    assert.equal(refused.code, 64);
+    assert.match(refused.stderr, message);
+  }
+  assert.equal((await configure("--pool", "gpu", "--remove")).code, 0);
+  assert.deepEqual(await pools(), { heavy: { capacity: 1 } });
+});
+
+test("status says which queued request the capacity no longer lets in", async (t) => {
+  const own = await startDaemon(t);
+  const c = own.client();
+  await c.request("configure", { expectedVersion: 1, changes: { pools: { heavy: { capacity: 2 } } }, reason: "r", author: "t" });
+  await c.request("acquire", { agentId: "A", opKey: "k", reason: "holding" });
+  await c.request("acquire", { agentId: "B", opKey: "k", reason: "big", weight: 2 });
+  await c.request("acquire", { agentId: "C", opKey: "k", reason: "small" });
+  await c.request("configure", { expectedVersion: 2, changes: { pools: { heavy: { capacity: 1 } } }, reason: "r", author: "t" });
+  c.close();
+  const { stdout } = await runCli(own, ["status"]);
+  assert.match(stdout, /queued #1: .*big.*\(weight 2: not admitted before the capacity is raised\)\n  queued #2: .*small[^(\n]*(\n|$)/);
+});
+
+test("doctor and service status show a daemon of another protocol version", async (t) => {
+  const env = daemonEnv(tempDir("ll-protocol-", t));
+  let protocolVersion = DAEMON_PROTOCOL_VERSION;
+  const answers: Record<string, () => unknown> = {
+    hello: () => ({ protocolVersion, pid: 1, configVersion: 1, daemonVersion: packageVersion() }),
+    inspect: () => ({ cpu: {}, pressure: {} }),
+    status: () => ({}),
+  };
+  const server = createServer((s) => {
+    s.on("error", () => s.destroy());
+    createInterface({ input: s }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      s.write(JSON.stringify({ id, ok: true, result: answers[method]() }) + "\n");
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(env.LOAD_LOCK_SOCKET, resolve));
+  onCleanup(t, () => server.close());
+  const shown = async () => [
+    JSON.parse((await runCli({ env }, ["doctor", "--json"])).stdout).warnings.filter((w: string) => w.includes("protocol")).length,
+    /speaks protocol/.test((await runCli({ env }, ["service", "status"])).stdout),
+  ];
+  assert.deepEqual(await shown(), [0, false]);
+  protocolVersion++;
+  assert.deepEqual(await shown(), [1, true]);
+});
+
+test("claim, acquire and wait name a permit just obtained the same", async (t) => {
+  const d = await startDaemon(t);
+  const json = async (...args: string[]) => JSON.parse((await runCli(d, args)).stdout);
+  const ask = (agent: string) => json("acquire", "--reason", "test", "--op-key", "k", "--agent", agent);
+  const first = await ask("a");
+  const second = await ask("b");
+  await ask("c");
+  await json("release", "--permit", first.entry.permitToken);
+  const [offer] = (await json("pending", "--agent", "b")).offers;
+  const claimed = await json("claim", "--offer", offer.offerToken, "--agent", "b");
+  assert.equal(claimed.entry.requestId, second.entry.requestId);
+  await json("release", "--permit", claimed.entry.permitToken);
+  const [waiting] = (await json("pending", "--agent", "c")).offers;
+  const waited = await json("wait", "--id", waiting.requestId, "--agent", "c");
+  assert.deepEqual([first.state, claimed.state, waited.state], ["granted", "granted", "granted"]);
 });

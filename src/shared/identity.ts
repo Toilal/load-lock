@@ -111,6 +111,13 @@ export function harnessProcess(opts: Omit<ResolveOptions, "fallback"> = {}): { i
   return anc ? { id: `proc:${anc.pid}:${anc.startTime}`, label: `${anc.comm}:${anc.pid}` } : undefined;
 }
 
+/** The command line of the harness the caller runs in; empty when it cannot be read. */
+export function harnessArgv(): string[] {
+  const reader = processReader();
+  const harness = reader && harnessAncestor(process.ppid, reader);
+  return harness ? reader.argv(harness.pid) : [];
+}
+
 export interface ProcInfo {
   pid: number;
   ppid: number;

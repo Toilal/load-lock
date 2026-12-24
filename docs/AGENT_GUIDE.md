@@ -75,8 +75,8 @@ acquire(reason, op_key)
   │             no light work left? wait_for_turn() = "sleep until it
   │             is my turn" (bounded; auto-claims the offer for you)
   ├─ paused   → you missed the offer → rejoin(request_id) when ready
-  └─ denied   → only with subscribe_if_busy: false: no capacity, and you
-                are not queued → retry later, or acquire to queue
+  └─ denied   → only with subscribe_if_busy: false: no capacity, or others
+                wait for it, and you are not queued → retry later, or acquire to queue
 offer arrives (token, expiry) → claim(token) BEFORE the window closes
 claim → held → start the heavy work, within the start deadline
   best:  run_with_permit(permit_token, command)   # daemon tracks the process
@@ -122,7 +122,8 @@ Rules, in order of importance:
 Notes on the details:
 
 - `op_key` makes duplicate acquires idempotent: if your pending request for
-  the same op already exists, `acquire` returns it instead of a second one.
+  the same op already exists, `acquire` returns it instead of a second one;
+  name the same pool again, another one is refused.
   Use a stable key per distinct operation (e.g. `build/auth-module`), and
   different keys for different operations.
 - `wait_ms` makes `acquire` wait for capacity: default 0, capped at the
@@ -163,6 +164,8 @@ Every resolution is a structured result, never an opaque error:
   acquire again.
 - `not_found` — the daemon does not know the request: it ended; acquire
   again.
+- `aborted` — this wait call was aborted/cancelled; the request keeps its
+  queue position. Call again.
 
 The sleep is bounded and **safe by construction**: it holds no permit and
 no capacity, cancelling the tool call just stops the local sleep (nothing
@@ -172,7 +175,7 @@ while offer tokens do not. `timeout_ms`
 defaults to 600000 (10 minutes) and is clamped to the machine's
 `maxTurnWaitMs` cap (`get_config` shows it; `configure` can set it, valid
 range 1000–3600000 ms). `timeout_ms: 0` means check-only. The CLI form is
-`load-lock wait --id <request-id> --timeout <ms>`.
+`load-lock wait --id <request-id> --timeout <ms>`, which prints the same result.
 
 ### Sleeping through execution (`wait_for_completion`)
 
@@ -203,13 +206,20 @@ Every resolution is a structured result, never an opaque error:
 - `still_running` — the bound expired mid-execution; this is a **checkpoint**,
   not a failure. Call again; a long job is a handful of long sleeps, not a
   poll loop.
-- `timeout` — this wait call was aborted/cancelled (harness tool timeout,
+- `aborted` — this wait call was aborted/cancelled (harness tool timeout,
   AbortSignal). The job is untouched; call again.
 - `job_unknown` — no such job/request, or the permit was reclaimed/expired
   meanwhile (e.g. the daemon or adapter restarted); re-check before
   proceeding.
-- `stopped_by_request` — the job or permit was stopped by an explicit
-  (admin) action; re-acquire before running more heavy work.
+- `stopped_by_request` — the job was stopped by `job_stop` (`cause:
+  "stopped"`), or its permit was force-released by an admin (`cause:
+  "admin"`); re-acquire before running more heavy work.
+
+`cause` says how the job or its permit ended: `job_ended`, `released`,
+`stopped`, `admin`, `start_deadline` or `lease_expired`. With `job_unknown`,
+`daemon_stopping` means that the daemon stopped during the wait and the job is
+untouched: call again. It is absent when nothing ended. The end of a job that finished while the daemon was down is
+seen when the daemon is back: its duration then counts until that moment.
 
 The sleep is bounded and safe by construction: it holds no permit and no
 capacity itself, and for daemon-tracked waits `timeout_ms` is clamped to the
@@ -282,7 +292,8 @@ or a malformed value exits 64, names the flag and does nothing else;
 - `inspect_machine()` — cores/memory incl. cgroup limits, pressure.
 - `get_config()` / `configure(expected_version, changes, reason, author)` —
   versioned CAS budget changes; every change is recorded with author and
-  rationale. On `version_conflict`, re-read and retry with the fresh
+  rationale. A new pool needs `create: true` beside its capacity; `remove: true`
+  removes one without live requests. On `version_conflict`, re-read and retry with the fresh
   version.
 - `load-lock events` (CLI only, no tool): the event log. Event ids increase
   from 1 in each daemon. After a reconnect or a restart, run

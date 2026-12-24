@@ -86,7 +86,7 @@ test("concurrent burst: exactly one grant, FIFO queue, no missed wakeup", async 
     assert.ok(starEv.offerToken, 'watch push for a "*" multiplexer carries the claim token');
 
     const claimed = await clients[headIdx].request("claim", { offerToken: p.offers[0].offerToken });
-    assert.equal((claimed as any).entry.state, "held");
+    assert.deepEqual([(claimed as any).state, (claimed as any).entry.state], ["granted", "held"]);
 
     // capacity again: claim consumed the offer, no double admission
     const st2 = (await c.request("status", {})) as any;
@@ -548,6 +548,7 @@ test("RPC params of the wrong type are refused with the field's name, unknown on
     ["configure", { expectedVersion: 1, changes: { offerTimeoutMs: "30000" }, reason: "r", author: "t" }, /offerTimeoutMs/],
     ["configure", { expectedVersion: 1, changes: { offerTimeoutMs: NaN }, reason: "r", author: "t" }, /offerTimeoutMs/],
   ];
+  await assert.rejects(c.request("no_such_method", {}), { code: "unknown_method" });
   const before = await c.request("get_config", {});
   for (const [method, params, message] of bad) {
     await assert.rejects(c.request(method, params), (e: any) => e.code === "invalid" && message.test(e.message), `${method} ${message}`);
@@ -645,4 +646,37 @@ test("watch: the confirmation carries the epoch", async (t) => {
   assert.equal(pushed[0].type, "watch_started");
   assert.equal(typeof pushed[0].epoch, "number");
   assert.equal(pushed[0].epoch, (await c.request("hello")).epoch);
+});
+
+test("a release tells how the work ended in its event, cleaned and bounded (#36)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const releasedAfter = async (how: object) => {
+    const { entry } = await c.request("acquire", ACQ("A", "op"));
+    await c.request("release", { permitToken: entry.permitToken, ...how });
+    const again = await c.request("release", { permitToken: entry.permitToken, outcome: "late" });
+    assert.equal(again.releasedNow, false);
+    const { events } = await c.request("events", { agentId: "A" });
+    const released = events.filter((e: any) => e.type === "released" && e.entry.requestId === entry.requestId);
+    assert.equal(released.length, 1);
+    return [released[0].outcome, released[0].detail];
+  };
+  assert.deepEqual(await releasedAfter({ outcome: "success", reason: "tests passed" }), ["success", "tests passed"]);
+  for (const nothing of [{}, { outcome: "", reason: "" }, { outcome: " ", reason: "\u0000\n" }]) {
+    assert.deepEqual(await releasedAfter(nothing), [undefined, undefined]);
+  }
+  assert.deepEqual(await releasedAfter({ outcome: "a\u001b[2J" + "x".repeat(200), reason: "l1\nl2" + "y".repeat(600) }), [
+    "a [2J" + "x".repeat(95),
+    "l1 l2" + "y".repeat(495),
+  ]);
+  await assert.rejects(c.request("release", { permitToken: "prm", reason: 1 }), { code: "invalid" });
+});
+
+test("a pid sent to acquire, as older adapters may, changes nothing (#36)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const { state, entry } = await c.request("acquire", ACQ("A", "op", { pid: process.pid, pidStartTime: "1" }));
+  assert.deepEqual([state, entry.phase, entry.pid], ["granted", "claimed", undefined]);
 });

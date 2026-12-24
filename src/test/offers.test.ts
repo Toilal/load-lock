@@ -46,6 +46,17 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     assert.equal((await call("claim", { offer_token: released.offers[0].offerToken })).request_id, queued.request_id);
   });
 
+  test(`${name}: release records its outcome and its reason (#36)`, async (t) => {
+    const d = await startDaemon(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    const { call } = await connect(t, d);
+    const { permit_token } = await call("acquire", { reason: "r", op_key: "op" });
+    await call("release", { permit_token, outcome: "failure", reason: "3 tests failed" });
+    const released = (await c.request("events")).events.find((e: any) => e.type === "released");
+    assert.deepEqual([released.outcome, released.detail], ["failure", "3 tests failed"]);
+  });
+
   test(`${name}: releasing a permit taken back at the start deadline says so (#17)`, async (t) => {
     const d = await startDaemon(t);
     const c = d.client();

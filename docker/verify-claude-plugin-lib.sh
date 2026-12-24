@@ -207,7 +207,7 @@ phase_s3() {
   plan='{"steps":['"$ts"',
     {"tool":"'"${TOOL_NS}"'acquire","input":{"reason":"plugin+loose wakeup","op_key":"verify/s3"}},
     {"tool":"Bash","input":{"command":"sleep 15","description":"light work while queued"}},
-    {"tool":"'"${TOOL_NS}"'pending","input":{},"await":"reserved for you \\(request|was just reserved for a request from this directory"},
+    {"tool":"'"${TOOL_NS}"'pending","input":{},"await":"reserved for you \\(request|was just reserved for your request"},
     {"tool":"'"${TOOL_NS}"'claim","input":{"offer_token":"{{offer_token}}"}},
     {"tool":"'"${TOOL_NS}"'release","input":{"permit_token":"{{permit_token}}"}}]}'
   stub_session s3 "$plan" || { kill "$rel" 2>/dev/null; echo "FAIL: s3 session exited non-zero"; exit 65; }
@@ -223,7 +223,7 @@ phase_s3() {
   # reminder and a "Stop hook blocking error from command ..." entry), so
   # count deliveries by the latter: one entry per hook run that woke it.
   stopw=$(grep -E "blocking error from command.*is now reserved for you \(request" <<<"$last" | wc -l)
-  asyncw=$(grep -E "blocking error from command.*was just reserved for a request from this directory" <<<"$last" | wc -l)
+  asyncw=$(grep -E "blocking error from command.*was just reserved for your request" <<<"$last" | wc -l)
   result "s3: SessionStart machine briefs in context: $briefs (two SessionStart hooks wired)"
   result "s3: wakeups delivered: Stop continuation x$stopw, async await-offer x$asyncw"
   result "s3: SessionStart hooks run: $(grep -c 'Hooks: SessionStart:startup \[.*session-start\]' "$ART/stub-s3.debug.txt"), Stop hooks run: $(grep -c 'Hooks: Stop \[' "$ART/stub-s3.debug.txt")"

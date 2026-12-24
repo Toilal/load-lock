@@ -26,6 +26,10 @@
  * Watch push: {"event": true, ...event fields...}
  */
 
+/**
+ * Raised only for a change that is not additive: new methods, fields and codes
+ * show by themselves, and copies of different versions share one daemon.
+ */
 export const DAEMON_PROTOCOL_VERSION = 1;
 /** Longest line a client may send, its newline excluded. */
 export const MAX_LINE_BYTES = 1024 * 1024;
@@ -37,11 +41,12 @@ export type ErrorCode =
   | "invalid" // malformed params
   | "not_found" // unknown request/token id
   | "stale_token" // token not recognized (e.g. reclaimed, or daemon restarted without a journal entry)
-  | "offer_expired" // offer window elapsed; capacity was passed on
+  | "offer_expired" // offer window elapsed, or offer declined; capacity was passed on
   | "wrong_state" // e.g. cancel on a held permit, claim on a non-offer
   | "version_conflict" // configure() expected_version mismatch
   | "denied" // another daemon already serves this state dir or socket, or the request belongs to another agent
   | "unavailable" // daemon not reachable
+  | "unknown_method" // the daemon has no such method; daemons up to 1.7.4 answer "invalid"
   | "internal";
 
 export class ProtocolError extends Error {
@@ -52,6 +57,12 @@ export class ProtocolError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+/** Whether the daemon has no such method. Daemons up to 1.7.4 say it in the text only. */
+export function isUnknownMethod(err: unknown): boolean {
+  if (!(err instanceof ProtocolError)) return false;
+  return err.code === "unknown_method" || (err.code === "invalid" && err.message.includes("unknown method"));
 }
 
 // ---------------------------------------------------------------------------
@@ -71,8 +82,8 @@ export interface MachineConfig {
   /** Upper bound for bounded blocking waits in acquire (advisory). */
   maxWaitMs: number;
   /**
-   * Upper bound for ONE wait_for_turn call ("sleep until it is my turn",
-   * issue #11), in milliseconds. Callers' timeout_ms is clamped to this —
+   * Upper bound for ONE wait_for_turn call, or wait_for_completion call on a
+   * request_id, in milliseconds. A wait on a job_id is not clamped. Callers' timeout_ms is clamped to this —
    * operators tune how long an agent may block in a single tool call.
    */
   maxTurnWaitMs: number;
@@ -100,8 +111,18 @@ export interface MachineConfig {
   };
 }
 
+/** A change of one pool: its capacity, or its removal. */
+export interface PoolChange {
+  /** Required unless `remove`. */
+  capacity?: number;
+  /** Makes the pool when it does not exist; without it, an unknown pool is refused. Daemons up to 1.7.4 ignore it. */
+  create?: boolean;
+  /** Refused for a pool with live requests and for the last one. */
+  remove?: boolean;
+}
+
 export interface ConfigChange {
-  pools?: Record<string, PoolConfig>;
+  pools?: Record<string, PoolChange>;
   offerTimeoutMs?: number;
   maxWaitMs?: number;
   maxTurnWaitMs?: number;
@@ -110,7 +131,8 @@ export interface ConfigChange {
   guidance?: {
     heavyWorkHeuristic?: string;
     notes?: string;
-    agent?: { id: string; parallelism?: string; note?: string };
+    /** One agent's entry; the 50 most recently updated are kept. */
+    agent?: { id: string; parallelism?: string; note?: string; remove?: boolean };
   };
 }
 
@@ -157,6 +179,12 @@ export type EndCause =
   | "lease_expired" // untracked, no heartbeat
   | "admin"; // force-released
 
+/** How a job waited on ended, or why its wait did. */
+export type CompletionCause =
+  | EndCause
+  | "stopped" // by job_stop
+  | "daemon_stopping"; // the wait ended with its daemon; the job is untouched
+
 export interface EntrySnapshot {
   requestId: string;
   pool: string;
@@ -167,16 +195,20 @@ export interface EntrySnapshot {
   reason: string;
   weight: number;
   state: EntryState;
-  /** Present when state === "held". */
+  /** Present when state === "held", as heldFor and lastSeen. */
   phase?: PermitPhase;
   since: number; // when the request entered its current state (epoch ms)
   /** 1-based FIFO position, only for queued entries. */
   position?: number;
+  /** pid, pgid and pidStartTime: only in phase running_tracked. */
   pid?: number;
   pgid?: number;
   pidStartTime?: string;
+  /** Only while offered. */
   offerExpiresAt?: number;
+  /** Only in phase claimed. */
   startDeadline?: number;
+  /** Only in phase running_untracked. */
   leaseDeadline?: number;
   lastSeen?: number;
   heldFor?: number;
@@ -218,8 +250,9 @@ export interface JournalEntry {
   pidStartTime?: string;
   /** When the permit was claimed (held) / the request entered its state (queued, paused). */
   claimedAt: number;
+  /** Claimed permits only. Absent from journals of daemons up to 1.7.4: claimedAt plus the configured timeout. */
+  startDeadline?: number;
   startedAt?: number;
-  leaseDeadline?: number;
   /**
    * Journaled lifecycle state (issue #34): "held" (permit — liveness is
    * reconciled on restore) or "queued" (FIFO position preserved across
@@ -229,7 +262,7 @@ export interface JournalEntry {
    * written before the update story => "held" (the original format).
    */
   state?: "held" | "queued" | "paused";
-  /** Queue insertion time (queued and paused only) — restores FIFO order. */
+  /** When the request last entered the queue (queued and paused only) — restores FIFO order. */
   enqueuedAt?: number;
 }
 
@@ -332,7 +365,9 @@ export interface InspectResult {
 }
 
 // ---------------------------------------------------------------------------
-// Events (pull- or push-delivered; their ids increase from 1 in each daemon)
+// Events (pull- or push-delivered; their ids increase from 1 in each daemon).
+// A push of type `watch_started` opens each `watch`: it is not an event, has no
+// id, and `events` never returns it.
 
 export type EventType =
   | "daemon_started"
@@ -363,6 +398,8 @@ export interface MachineEvent {
   entry?: EntrySnapshot;
   /** The claim token, on `offered` events pushed to the owner or to a "*" watcher. */
   offerToken?: string;
+  /** On `released` events: ReleaseParams.outcome. Its `reason` is the `detail`. */
+  outcome?: string;
   detail?: string;
 }
 
@@ -386,11 +423,9 @@ export interface AcquireParams {
   cwd?: string;
   opKey: string; // idempotency key: identifies the pending operation
   reason: string;
-  weight?: number; // default 1
+  weight?: number; // default 1; at most the pool's capacity, or 1 in a pool of capacity 0
   subscribeIfBusy?: boolean; // default true
   waitMs?: number; // bounded blocking wait, clamped to config.maxWaitMs
-  pid?: number; // deprecated shorthand: associate immediately (running_tracked)
-  pidStartTime?: string;
 }
 
 /** The highest `maxWaitMs` a daemon accepts. */
@@ -399,10 +434,9 @@ export const MAX_WAIT_MS = 600_000;
 /** `created`: the request is this call's, not a live one it found. Older daemons never say. */
 export type AcquireResult =
   | { state: "granted"; entry: OwnerEntrySnapshot; created?: true }
-  | { state: "offered"; entry: OwnerEntrySnapshot } // queued earlier; an offer is waiting for claim()
   | { state: "queued"; entry: OwnerEntrySnapshot; created?: true }
   | { state: "paused"; entry: OwnerEntrySnapshot }
-  | { state: "denied"; entry: null }; // subscribeIfBusy: false and no capacity; nothing was queued
+  | { state: "denied"; entry: null }; // subscribeIfBusy: false and no capacity, or others wait for it; nothing was queued
 
 export interface ClaimParams {
   offerToken: string;
@@ -414,12 +448,17 @@ export interface ClaimParams {
   harness?: string;
 }
 export interface ClaimResult {
+  /** Absent from daemons up to 1.7.4. */
+  state?: "granted";
   entry: OwnerEntrySnapshot;
 }
 
 export interface ReleaseParams {
   permitToken: string;
-  outcome?: "success" | "failure" | "terminated" | "done";
+  /** How the work ended, usually "success" or "failure"; any text is accepted. */
+  outcome?: string;
+  /** More about how it ended, e.g. "tests passed". Daemons up to 1.7.4 ignore both. */
+  reason?: string;
 }
 export interface ReleaseResult {
   entry: EntrySnapshot;
@@ -439,6 +478,11 @@ export interface CancelResult {
   entry: EntrySnapshot;
 }
 
+/** The answer of a method that has nothing to say. */
+export interface DoneResult {
+  ok: true;
+}
+
 export interface DeclineParams {
   offerToken: string;
 }
@@ -449,12 +493,20 @@ export interface RejoinParams {
   agentId?: string;
   harness?: string;
 }
+export interface RejoinResult {
+  state: EntryState;
+  entry: OwnerEntrySnapshot;
+}
 
 /** Start job: associate a claimed permit with a real process. Atomic wrt reclamation. */
 export interface StartJobParams {
   permitToken: string;
   pid: number;
   pgid?: number; // process group of the job (covers subprocesses/background jobs)
+}
+/** Of `start_job` and `mark_started`. */
+export interface StartedResult {
+  entry: OwnerEntrySnapshot;
 }
 
 /** Associate a process that already runs with a claimed permit. */
@@ -476,7 +528,7 @@ export interface AttachPidResult {
   note?: string;
 }
 
-/** Read-only: may a command be started under this permit? Daemons without it answer `unknown method`. */
+/** Read-only: may a command be started under this permit? Older daemons refuse it: see isUnknownMethod. */
 export interface PermitInfoParams {
   permitToken: string;
 }
@@ -530,6 +582,17 @@ export interface ConfigureParams {
 export interface ConfigureResult {
   config: MachineConfig;
   history: ConfigHistoryEntry[];
+}
+
+export interface WatchParams {
+  agentId?: string; // whose events are pushed; omitted or "*" = all
+}
+
+export interface OffersForCwdParams {
+  cwd: string;
+}
+export interface OffersForCwdResult {
+  offers: OwnerEntrySnapshot[];
 }
 
 export interface EventsParams {
@@ -608,9 +671,9 @@ export interface WaitForTurnResult {
 export type WaitForCompletionState =
   | "finished" // job done; permit released; exit_code/output_tail when adapter-parented
   | "still_running" // timed out but job alive — a checkpoint; call again to keep sleeping
-  | "timeout" // caller aborted (AbortSignal) — job untouched; call again when ready
+  | "aborted" // caller aborted (AbortSignal) — job untouched; call again when ready. Never sent by the daemon
   | "job_unknown" // no observable job (never started, untracked, reclaimed, pruned, daemon restart lost it)
-  | "stopped_by_request"; // permit was force-released by an admin while you were waiting
+  | "stopped_by_request"; // stopped by job_stop, or permit force-released by an admin: see cause
 
 export interface WaitForCompletionParams {
   /** Request id whose tracked job to wait for. */
@@ -621,6 +684,8 @@ export interface WaitForCompletionParams {
 
 export interface WaitForCompletionResult {
   state: WaitForCompletionState;
+  /** Absent when nothing ended, for a cancelled request, and from daemons up to 1.7.4. */
+  cause?: CompletionCause;
   /** The job id (adapter-parented run_with_permit job). */
   jobId?: string;
   /** The request/permit id whose job was waited on. */
@@ -631,7 +696,7 @@ export interface WaitForCompletionResult {
   signal?: string;
   /** Adapter-parented jobs only: last lines of combined output. */
   outputTail?: string;
-  /** Wall time from execution start to job end (ms). */
+  /** Wall time from execution start to job end (ms). For a tracked job, its end is when the daemon saw it, after its restart if it was down. */
   durationMs?: number;
   /** True when the daemon confirms the permit is no longer held. */
   permitReleased?: boolean;
@@ -651,11 +716,20 @@ export interface HolderDiag {
   diagnostics: {
     tracked: boolean;
     processAlive?: boolean | null; // null = unknown (macOS fallback)
+    /** How long the permit has been held, whatever its phase. */
     phaseAgeMs: number;
     lastSeenAgeMs?: number;
     longHold: boolean; // heldFor exceeds 30 min
     note: string; // human explanation incl. which cleanup applies
   };
+}
+export interface AdminListResult {
+  holders: HolderDiag[];
+  latestEventId: number;
+}
+
+export interface AdminReleaseParams {
+  requestId: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -666,7 +740,7 @@ export interface HolderDiag {
 // rest exit 0 silently. Keys are in-memory only (never persisted, gone on
 // daemon restart) and expire after ttlMs — or, with hold, live exactly as
 // long as the calling connection (long-running await-offer watchers).
-// Daemons without the method answer `unknown method`; callers then act as
+// Older daemons refuse the method (see isUnknownMethod); callers then act as
 // before (no dedupe).
 
 export const HOOK_ONCE_DEFAULT_TTL_MS = 60_000;
@@ -688,3 +762,44 @@ export interface HookOnceResult {
   /** True when the caller is the first for this key and should act. */
   first: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Methods
+
+type NoParams = {};
+
+/**
+ * Every method, with its params and its result. The daemon's validator and its
+ * handlers are typed by this map: a method, or a param, missing from either
+ * does not compile.
+ */
+export interface RpcMethods {
+  hello: { params: NoParams; result: HelloResult };
+  acquire: { params: AcquireParams; result: AcquireResult };
+  claim: { params: ClaimParams; result: ClaimResult };
+  release: { params: ReleaseParams; result: ReleaseResult };
+  decline: { params: DeclineParams; result: DoneResult };
+  cancel: { params: CancelParams; result: CancelResult };
+  rejoin: { params: RejoinParams; result: RejoinResult };
+  permit_info: { params: PermitInfoParams; result: PermitInfoResult };
+  start_job: { params: StartJobParams; result: StartedResult };
+  mark_started: { params: MarkStartedParams; result: StartedResult };
+  attach_pid: { params: AttachPidParams; result: AttachPidResult };
+  heartbeat: { params: HeartbeatParams; result: DoneResult };
+  pending: { params: PendingParams; result: PendingResult };
+  status: { params: StatusParams; result: StatusResult };
+  get_config: { params: NoParams; result: GetConfigResult };
+  configure: { params: ConfigureParams; result: ConfigureResult };
+  inspect: { params: NoParams; result: InspectResult };
+  events: { params: EventsParams; result: EventsResult };
+  watch: { params: WatchParams; result: DoneResult };
+  offers_for_cwd: { params: OffersForCwdParams; result: OffersForCwdResult };
+  hook_once: { params: HookOnceParams; result: HookOnceResult };
+  admin_list: { params: NoParams; result: AdminListResult };
+  admin_release: { params: AdminReleaseParams; result: DoneResult };
+  wait_for_completion: { params: WaitForCompletionParams; result: WaitForCompletionResult };
+}
+
+export type RpcMethod = keyof RpcMethods;
+export type RpcParams<M extends RpcMethod> = RpcMethods[M]["params"];
+export type RpcResult<M extends RpcMethod> = RpcMethods[M]["result"];

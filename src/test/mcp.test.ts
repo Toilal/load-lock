@@ -96,6 +96,8 @@ test("mcp: tool listing + acquire/release/configure round trip", async (t) => {
     for (const expected of ["acquire", "claim", "release", "cancel", "rejoin", "pending", "wait_for_turn", "status", "inspect_machine", "get_config", "configure", "run_with_permit", "job_status", "job_stop", "attach_pid", "mark_started", "wait_for_completion", "agent_guide"]) {
       assert.ok(names.includes(expected), `tool ${expected} registered`);
     }
+    assert.doesNotMatch(JSON.stringify(tools.tools), /"propertyNames"/, "a keyword some model APIs refuse");
+    assert.deepEqual(tools.tools.filter((tool) => tool.inputSchema.additionalProperties !== false).map((tool) => tool.name), [], "a misspelled argument shows in the schema");
 
     // agent_guide (issue #61): the same text `load-lock agent-guide` prints.
     const guide = await c.callTool({ name: "agent_guide", arguments: {} });
@@ -139,7 +141,7 @@ test("mcp: tool listing + acquire/release/configure round trip", async (t) => {
     assert.equal(stolen.isError, true, "the server's own identity does not own the offer");
     assert.match((stolen.content as any)[0].text, /belongs to another agent/);
     const claimed = await callJson(c, "claim", { offer_token: pend.offers[0].offerToken, agent_id: "mcpAgentB" });
-    assert.equal(claimed.state, "held");
+    assert.equal(claimed.state, "granted");
     assert.ok(claimed.permit_token);
 
     const acqC = await callJson(c, "acquire", { reason: "lint", op_key: "mcp-c", agent_id: "mcpAgentC" });
@@ -331,7 +333,7 @@ test("mcp: wait_for_completion checkpoints on still_running and job_stop resolve
     // Stopping the job wakes any waiter as stopped_by_request.
     await callJson(c, "job_stop", { job_id: job.job_id });
     const res = await callJson(c, "wait_for_completion", { job_id: job.job_id, timeout_ms: 20_000 });
-    assert.equal(res.state, "stopped_by_request");
+    assert.deepEqual([res.state, res.cause], ["stopped_by_request", "stopped"]);
     assert.match(res.next_action ?? "", /job_stop|re-run/i);
     const st = await callJson(c, "status", {});
     assert.equal(st.pools[0].holders.length, 0, "stopping the job released the permit");
@@ -387,7 +389,7 @@ test("mcp: multiple server processes share one machine-wide budget", async (t) =
     const pend = await callJson(c2, "pending", {});
     assert.equal(pend.offers.length, 1);
     const claimed = await callJson(c2, "claim", { offer_token: pend.offers[0].offerToken });
-    assert.equal(claimed.state, "held");
+    assert.equal(claimed.state, "granted");
     await callJson(c2, "release", { permit_token: claimed.permit_token });
   } finally {
     await c1.close();
@@ -429,7 +431,7 @@ test("mcp: two server processes from one harness session share an identity (issu
     const p1 = await callJson(c1, "pending", {});
     assert.equal(p1.offers.length, 1);
     const claimed = await callJson(c2, "claim", { offer_token: p1.offers[0].offerToken });
-    assert.equal(claimed.state, "held");
+    assert.equal(claimed.state, "granted");
     await callJson(c1, "release", { permit_token: claimed.permit_token });
   } finally {
     await c1.close();
@@ -472,12 +474,27 @@ test("mcp: every configure field reaches the config, and the history holds the d
     guidance: { heavyWorkHeuristic: "builds", notes: "n", agent: { id: "a1", parallelism: "2", note: "x" } },
   });
 
+  const added = await change({ pools: { gpu: { capacity: 2, create: true } }, guidance: { agent: { id: "a1", remove: true } } });
+  assert.deepEqual([added.config.pools.gpu, added.config.guidance.agents], [{ capacity: 2 }, {}]);
+  const removed = await change({ pools: { gpu: { remove: true } } });
+  assert.deepEqual(removed.config.pools, { heavy: { capacity: 3 } });
+
   const refused = (await c.callTool({
     name: "configure",
-    arguments: { expected_version: config.version, changes: { max_wait_ms: 1, capacity: 2 }, reason: "typo", author: "mcp test" },
+    arguments: { expected_version: removed.config.version, changes: { max_wait_ms: 1, capacity: 2 }, reason: "typo", author: "mcp test" },
   })) as any;
   assert.equal(refused.isError, true);
   assert.match(refused.content[0].text, /unknown key "capacity"; valid keys: pools/);
+});
+
+test("mcp: an integer has only the bounds of the tool table (#28)", async (t) => {
+  const c = await connectMcp(t, { env: daemonEnv(tempDir("ll-mcp-int-", t)) }, { LOAD_LOCK_NO_SPAWN: "1" });
+  assert.doesNotMatch(JSON.stringify((await c.listTools()).tools), new RegExp(String(Number.MAX_SAFE_INTEGER)));
+  const refused = async (name: string, args: Record<string, unknown>) => /validation/i.test(JSON.stringify(await c.callTool({ name, arguments: args })));
+  const timeout = (timeout_ms: unknown) => refused("wait_for_completion", { request_id: "req_x", timeout_ms });
+  assert.deepEqual([await timeout(0), await timeout(1e18), await timeout(1.5), await timeout("1")], [false, false, true, true]);
+  const pid = (value: number) => refused("attach_pid", { permit_token: "prm_x", pid: value });
+  assert.deepEqual([await pid(1), await pid(0)], [false, true]);
 });
 
 test("mcp: acquire with subscribe_if_busy: false on a busy pool is denied, without advice to rejoin", async (t) => {

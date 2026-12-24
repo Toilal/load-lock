@@ -13,7 +13,7 @@ import { requestWithOffers, withOffers } from "../shared/offers.js";
 import type { AcquireResult, EntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJobResult, unknownJobResult } from "../shared/run-job.js";
 import { waitForLocalJob, waitForTrackedJob } from "../shared/wait-completion.js";
-import { waitForTurn, WaitAbortedError } from "../shared/wait-turn.js";
+import { waitForTurn, waitForTurnAnswer, WaitAbortedError } from "../shared/wait-turn.js";
 import { defineTool, type Tool, type ToolHost, ToolRefusedError } from "./tool.js";
 
 const text = (description: string) => ({ type: "string", description }) as const;
@@ -70,7 +70,7 @@ export const TOOLS: readonly Tool[] = [
     title: "Acquire heavy-work permit",
     description: `Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
 
-Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.`,
+Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key and pool return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.`,
     params: {
       reason: requiredText("Why you need the machine (shown to other agents, e.g. 'cargo test --all in worktree feat-x')"),
       op_key: requiredText("Stable key for the pending operation (idempotency; e.g. 'wt-feat-x/cargo-test')"),
@@ -100,8 +100,6 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
         request_id: e.requestId,
         pool: e.pool ?? input.pool ?? "heavy",
         queue_position: e.position,
-        offer_token: e.offerToken,
-        offer_expires_at: e.offerExpiresAt,
         permit_token: e.permitToken,
         start_deadline: e.startDeadline,
         reason: e.reason,
@@ -127,7 +125,7 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
         input,
         host,
         {
-          state: "held",
+          state: "granted",
           request_id: e.requestId,
           permit_token: e.permitToken,
           phase: e.phase,
@@ -147,13 +145,13 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
       "Release a held permit immediately after the heavy work finishes — success, failure, or termination (idempotent: releasing twice is fine). A permit survives the tool call and session that acquired it; automatic cleanup releases it when a tracked job exits or, for untracked permits, when your adapter stops heartbeating — but do not rely on that: release as soon as the work is done. When the permit had been taken back before (start deadline, lease, force-release), the note says so.",
     params: {
       permit_token: PERMIT_TOKEN,
-      outcome: text("Optional outcome note: 'success' or 'failure'"),
-      reason: text("Optional outcome note (e.g. 'tests passed')"),
+      outcome: text("How the work ended: 'success' or 'failure', shown in the event log"),
+      reason: text("More about how it ended, shown in the event log (e.g. 'tests passed')"),
       agent_id: SHOW_OFFERS_OF,
     },
     required: ["permit_token"],
     async run(input, host) {
-      const res = await request(input, host, "release", { permitToken: input.permit_token, outcome: input.outcome });
+      const res = await request(input, host, "release", { permitToken: input.permit_token, outcome: input.outcome, reason: input.reason });
       return answer(
         input,
         host,
@@ -222,7 +220,8 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
 - paused: the offer expired or was declined meanwhile; next_action has rejoin instructions;
 - cancelled: the request was cancelled meanwhile;
 - reclaimed: the permit was claimed elsewhere, then reclaimed meanwhile; acquire again;
-- not_found: the daemon does not know the request — it ended; acquire again.
+- not_found: the daemon does not know the request — it ended; acquire again;
+- aborted: this wait call was aborted/cancelled (harness tool timeout, AbortSignal) — the request keeps its queue position; call again.
 Input: request_id (default: your oldest offered, then front-most queued, then oldest paused request), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs config — get_config shows the cap). timeout_ms 0 = check-only. The wait holds NO permit and NO capacity (it is light work); cancelling this call is safe and never strands anything — you simply stop sleeping and the request keeps its queue position. A daemon restart mid-wait is handled transparently: the request survives it under the same request_id; offer tokens do not.`,
     params: {
       request_id: text("Request to watch (default: your oldest offered/front-most queued/oldest paused request)"),
@@ -239,20 +238,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
           signal: host.signal,
         });
         if (r.state === "granted") keepAlive(host, r.entry);
-        return await answer(input, host, {
-          state: r.state,
-          request_id: r.requestId,
-          auto_claimed: r.autoClaimed,
-          permit_token: r.state === "granted" ? r.entry?.permitToken : undefined,
-          waited_ms: r.waitedMs,
-          effective_wait_ms: r.effectiveWaitMs,
-          entry: r.entry,
-          queue_position: r.queuePosition,
-          queue_length: r.queueLength,
-          holders: r.holders,
-          next_action: r.nextAction,
-          detail: r.detail,
-        });
+        return await answer(input, host, waitForTurnAnswer(r));
       } catch (err) {
         if (!(err instanceof WaitAbortedError)) throw err;
         return answer(input, host, { state: "aborted", detail: "wait cancelled by the harness/caller; the request keeps its queue position" });
@@ -388,6 +374,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         ...started,
         command: job.command,
         state: r.state,
+        cause: r.cause,
         exit_code: r.exitCode,
         signal: r.signal,
         output_tail: r.outputTail,
@@ -435,9 +422,10 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
 Returns a STRUCTURED result on every path — never an error for a normal resolution:
 - finished: exit_code, output_tail, duration_ms, permit_released — the command is done, the permit is (being) freed; permit_released false with background processes still running: next_action says how to wait for them;
 - still_running: timed out mid-execution — a checkpoint; call wait_for_completion again (long jobs = a handful of long sleeps, not a poll loop);
-- timeout: this wait call was aborted/cancelled (harness tool timeout, AbortSignal) — the job is UNTOUCHED; call again;
+- aborted: this wait call was aborted/cancelled (harness tool timeout, AbortSignal) — the job is UNTOUCHED; call again;
 - job_unknown: no such job/request, or the permit was reclaimed/expired meanwhile;
-- stopped_by_request: the job/permit was stopped by an explicit admin action.
+- stopped_by_request: the job was stopped by job_stop (cause "stopped"), or its permit was force-released by an admin (cause "admin").
+cause says how the job or its permit ended: job_ended, released, stopped, admin, start_deadline or lease_expired. With job_unknown, daemon_stopping means that the daemon stopped during the wait and the job is untouched: call again.
 Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs cap for daemon-tracked waits; 0 = check-only). The wait itself holds NO permit and NO capacity. A daemon restart mid-wait is handled transparently (tracked permits survive restarts via the journal); worst case it resolves with job_unknown + re-check instructions.`,
     params: {
       job_id: text("A run_with_permit job_id (adapter-parented; exact exit wake)"),
@@ -451,6 +439,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
         const r = await waitForLocalJob(job, { timeoutMs: input.timeout_ms, signal: host.signal });
         return answer(input, host, {
           state: r.state,
+          cause: r.cause,
           job_id: job.id,
           request_id: job.requestId,
           exit_code: r.exitCode,
@@ -477,6 +466,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
       const r = await waitForTrackedJob({ client: host.client, requestId, timeoutMs: input.timeout_ms, signal: host.signal });
       return answer(input, host, {
         state: r.state,
+        cause: r.cause,
         request_id: r.requestId ?? requestId,
         exit_code: r.exitCode,
         signal: r.signal,

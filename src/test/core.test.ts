@@ -370,6 +370,206 @@ test("weighted requests: the FIFO head blocks lighter requests behind it", () =>
   assert.equal(m.used("heavy"), 2);
 });
 
+/** A machine whose pools have these capacities. */
+function withPools(capacities: Record<string, number>) {
+  const pools = Object.fromEntries(Object.entries(capacities).map(([name, capacity]) => [name, { capacity }]));
+  return mk({ ...defaultConfig(), pools });
+}
+
+const ask = (m: Machine, agentId: string, extra: Record<string, unknown> = {}) => m.acquire({ agentId, opKey: "op", reason: "test", ...extra });
+const configure = (m: Machine, changes: ConfigChange) => m.configure({ expectedVersion: m.config.version, changes, reason: "r", author: "t" });
+const queueOf = (m: Machine) => m.status("heavy").pools[0].queue.map((e) => e.agentId);
+
+/** The machine a daemon started now would restore from the journal of this one. */
+function restarted({ m, now }: ReturnType<typeof mk>) {
+  const next = mk(m.config);
+  next.advance(now() - next.now());
+  next.m.restore(JSON.parse(JSON.stringify(m.journalEntries())), () => null);
+  return next;
+}
+
+test("a weight above the pool's capacity is refused, even when nothing is queued", () => {
+  const { m } = withPools({ heavy: 2 });
+  assert.throws(() => ask(m, A, { weight: 3 }), { code: "invalid", message: 'weight 3 can never be admitted: pool "heavy" takes 2 at most' });
+  assert.equal(ask(m, A, { weight: 2 }).state, "granted");
+});
+
+test("a pool of capacity 0 queues requests of weight 1 and refuses heavier ones", () => {
+  const { m } = withPools({ heavy: 0 });
+  assert.equal(ask(m, A).state, "queued");
+  assert.throws(() => ask(m, B, { weight: 2 }), { code: "invalid" });
+  configure(m, { pools: { heavy: { capacity: 1 } } });
+  assert.equal(m.pending(A).offers.length, 1);
+});
+
+test("a queued request that a capacity decrease makes too heavy stays queued, and its agent finds it again", () => {
+  const { m } = withPools({ heavy: 3 });
+  const held = grant(m, A);
+  const { requestId } = ask(m, B, { weight: 3 }).entry!;
+  configure(m, { pools: { heavy: { capacity: 2 } } });
+  m.release(held.permitToken!);
+  assert.deepEqual(m.status().pools[0].queue.map((e) => [e.requestId, e.weight]), [[requestId, 3]]);
+  assert.equal(ask(m, B, { weight: 3 }).entry!.requestId, requestId);
+});
+
+test("a request that fits queues behind a head that does not", () => {
+  const { m } = withPools({ heavy: 3 });
+  ask(m, A, { weight: 2 });
+  assert.equal(ask(m, B, { weight: 2 }).state, "queued");
+  assert.equal(ask(m, "D", { subscribeIfBusy: false }).state, "denied");
+  assert.equal(ask(m, C).state, "queued");
+  assert.deepEqual(queueOf(m), [B, C]);
+  assert.equal(m.used("heavy"), 2);
+});
+
+test("acquire for an op key that has a live request in another pool is refused, naming that pool", () => {
+  const { m } = withPools({ heavy: 1, gpu: 1 });
+  const { requestId } = ask(m, A, { pool: "gpu" }).entry!;
+  for (const extra of [{}, { pool: "heavy" }]) assert.throws(() => ask(m, A, extra), { code: "invalid", message: new RegExp(`${requestId} in pool "gpu"`) });
+  assert.equal(ask(m, A, { pool: "gpu" }).entry!.requestId, requestId);
+});
+
+for (const elapsed of [0, 1_000, -1_000]) {
+  test(`journal: a request that rejoined stays behind those queued before it, ${elapsed} ms apart`, () => {
+    const machine = mk();
+    const { m, advance } = machine;
+    const first = grant(m, "first");
+    ask(m, A);
+    advance(elapsed);
+    m.release(first.permitToken!);
+    ask(m, B);
+    advance(elapsed);
+    const offer = offerOf(m, A);
+    m.decline(offer);
+    ask(m, C);
+    advance(elapsed);
+    m.rejoin({ requestId: m.pending(A).paused[0].requestId });
+    assert.deepEqual(queueOf(m), [C, A]);
+    const next = restarted(machine);
+    assert.deepEqual([next.m.pending(B).offers.length, queueOf(next.m)], [1, [C, A]]);
+    next.advance(elapsed);
+    ask(next.m, "last");
+    assert.deepEqual(queueOf(restarted(next).m), [C, A, "last"]);
+  });
+}
+
+test("a claimed permit keeps its start deadline over a configure and a restart, and diagnose tells the same", () => {
+  const machine = mk();
+  const { m, advance, now } = machine;
+  const { requestId, startDeadline } = grant(m);
+  assert.equal(startDeadline, now() + 120_000);
+  configure(m, { startTimeoutMs: 600_000 });
+  advance(20_000);
+  const next = restarted(machine);
+  for (const at of [m, next.m]) {
+    const [{ entry, diagnostics }] = at.diagnose(() => null);
+    assert.equal(entry.startDeadline, startDeadline);
+    assert.match(diagnostics.note, /must start within 100s/);
+  }
+  next.advance(100_000);
+  next.m.tick(next.now());
+  assert.equal(stateOf(next.m, requestId), "released");
+});
+
+test("journal: a claimed permit without a start deadline, as daemons up to 1.7.4 write, gets the configured timeout", () => {
+  const { m, now } = mk();
+  grant(m);
+  const [{ startDeadline: _, ...entry }] = m.journalEntries();
+  const next = mk({ ...defaultConfig(), startTimeoutMs: 60_000 });
+  next.m.restore([entry], () => null);
+  assert.equal(next.m.heldEntries()[0].startDeadline, now() + 60_000);
+});
+
+test("a snapshot carries the lifecycle fields of its state only", () => {
+  const { m } = withPools({ heavy: 2 });
+  const lifecycle = ["phase", "heldFor", "lastSeen", "pid", "pgid", "pidStartTime", "startDeadline", "leaseDeadline"] as const;
+  const fieldsOf = (id: string) => {
+    const snapshot = JSON.parse(JSON.stringify(m.ownerSnapshotById(id)));
+    return lifecycle.filter((name) => name in snapshot);
+  };
+  const tracked = grant(m, A);
+  const untracked = grant(m, B);
+  assert.deepEqual(fieldsOf(tracked.requestId), ["phase", "heldFor", "startDeadline"]);
+  m.startJob(tracked.permitToken!, 11, 12, "13");
+  m.markStarted(untracked.permitToken!);
+  assert.deepEqual(fieldsOf(tracked.requestId), ["phase", "heldFor", "pid", "pgid", "pidStartTime"]);
+  assert.deepEqual(fieldsOf(untracked.requestId), ["phase", "heldFor", "lastSeen", "leaseDeadline"]);
+  for (const { requestId, permitToken } of [tracked, untracked]) {
+    m.release(permitToken!);
+    assert.deepEqual(fieldsOf(requestId), []);
+  }
+});
+
+test("claim and decline of an offer that ended say how, and what became of the request", () => {
+  /** A's request, offered. */
+  const offered = () => {
+    const machine = mk();
+    const holder = grant(machine.m, "holder");
+    const { requestId } = ask(machine.m, A).entry!;
+    machine.m.release(holder.permitToken!);
+    return { ...machine, requestId, token: offerOf(machine.m, A) };
+  };
+  const both = (m: Machine, token: string, code: string, message: RegExp, cause?: string) => {
+    const details = cause && { cause };
+    assert.throws(() => m.claim(token), { code, message, details });
+    assert.throws(() => m.decline(token), { code, message, details });
+  };
+
+  const cancelled = offered();
+  cancelled.m.cancel({ requestId: cancelled.requestId });
+  both(cancelled.m, cancelled.token, "wrong_state", /the request was cancelled; acquire again/, "cancelled");
+
+  const declined = offered();
+  declined.m.decline(declined.token);
+  both(declined.m, declined.token, "offer_expired", /the offer was declined; the request is now paused — rejoin/, "declined");
+
+  const expired = offered();
+  expired.advance(30_000);
+  expired.m.tick(expired.now());
+  both(expired.m, expired.token, "offer_expired", /claim window elapsed; the request is now paused — rejoin/, "expired");
+  expired.m.rejoin({ requestId: expired.requestId });
+  both(expired.m, expired.token, "offer_expired", /claim window elapsed; the request is now offered/, "expired");
+  expired.m.cancel({ requestId: expired.requestId });
+  both(expired.m, expired.token, "wrong_state", /the request was cancelled/, "cancelled");
+
+  both(expired.m, "off_unknown", "stale_token", /unknown offer token/);
+});
+
+test("configure creates a pool only when asked to, and removes one without live requests", () => {
+  const { m } = mk();
+  const created = configure(m, { pools: { gpu: { capacity: 1, create: true } } });
+  assert.deepEqual(created.config.pools, { heavy: { capacity: 1 }, gpu: { capacity: 1 } });
+  const { permitToken, requestId } = grant(m, A, "op", { pool: "gpu" });
+  ask(m, B, { pool: "gpu" });
+
+  const before = m.getConfig();
+  assert.throws(() => configure(m, { pools: { gpu: { remove: true } } }), { code: "invalid", message: /it has 2 live requests/ });
+  assert.deepEqual(m.getConfig(), before);
+  m.cancel({ requestId: m.pending(B).queue[0].requestId });
+  m.release(permitToken!);
+  assert.deepEqual(configure(m, { pools: { gpu: { remove: true } } }).config.pools, { heavy: { capacity: 1 } });
+  assert.throws(() => ask(m, A, { pool: "gpu" }), /unknown pool "gpu"; the pools are: heavy$/);
+  assert.equal(m.release(permitToken!).entry.requestId, requestId, "a late release is still answered");
+});
+
+test("guidance per agent: an entry can be removed, and the 50 last updated are kept", () => {
+  const { m, advance } = mk();
+  const ids = () => Object.keys(m.config.guidance.agents!);
+  for (let i = 0; i < 50; i++) {
+    configure(m, { guidance: { agent: { id: `a${i}`, note: "n" } } });
+    advance(1);
+  }
+  configure(m, { guidance: { agent: { id: "a0", parallelism: "2" } } });
+  assert.equal(ids().length, 50);
+  configure(m, { guidance: { agent: { id: "new", note: "n" } } });
+  assert.equal(ids().length, 50);
+  assert.ok(!ids().includes("a1"), "the oldest entry went");
+  assert.equal(m.config.guidance.agents!.a0.note, "n");
+  configure(m, { guidance: { agent: { id: "a0", remove: true } } });
+  assert.equal(ids().length, 49);
+  assert.ok(!ids().includes("a0"));
+});
+
 const badChanges: [string, unknown, RegExp][] = [
   ["a string duration", { offerTimeoutMs: "30000" }, /offerTimeoutMs must be an integer/],
   ["NaN", { startTimeoutMs: NaN }, /startTimeoutMs must be an integer/],
@@ -386,6 +586,15 @@ const badChanges: [string, unknown, RegExp][] = [
   ["a pool that is not an object", { pools: { heavy: 2 } }, /pool "heavy" must be an object/],
   ["a string capacity", { pools: { heavy: { capacity: "2" } } }, /capacity must be a non-negative integer/],
   ["an unknown pool key", { pools: { heavy: { capacity: 2, size: 3 } } }, /unknown key "size"; valid keys: capacity/],
+  ["a pool that does not exist", { pools: { hevy: { capacity: 2 } } }, /unknown pool "hevy"; the pools are: heavy\. .*create: true/],
+  ["the removal of a pool that does not exist", { pools: { hevy: { remove: true } } }, /unknown pool "hevy"; the pools are: heavy$/],
+  ["the removal of the last pool", { pools: { heavy: { remove: true } } }, /last pool cannot be removed/],
+  ["a removal with a capacity", { pools: { heavy: { capacity: 1, remove: true } } }, /remove goes with neither capacity nor create/],
+  ["a new pool without a capacity", { pools: { gpu: { create: true } } }, /capacity must be a non-negative integer/],
+  ["a create that is not a boolean", { pools: { gpu: { capacity: 1, create: "yes" } } }, /create must be a boolean/],
+  ["the removal of guidance that does not exist", { guidance: { agent: { id: "a", remove: true } } }, /no guidance for agent "a"/],
+  ["the removal of guidance for an id that names an Object.prototype member", { guidance: { agent: { id: "constructor", remove: true } } }, /no guidance for agent "constructor"/],
+  ["a removal of guidance that also says something", { guidance: { agent: { id: "a", note: "x", remove: true } } }, /remove goes with neither/],
   ["a pool named __proto__", { pools: JSON.parse('{"__proto__":{"capacity":2}}') }, /pool name cannot be/],
   ["empty guidance", { guidance: {} }, /guidance is empty; valid keys: heavyWorkHeuristic, notes, agent/],
   ["guidance that is not text", { guidance: { notes: 5 } }, /guidance\.notes must be a string/],
@@ -395,12 +604,12 @@ const badChanges: [string, unknown, RegExp][] = [
 for (const [what, changes, message] of badChanges) {
   test(`configure: ${what} is refused and changes nothing`, () => {
     const { m } = mk();
-    const before = m.get_config();
+    const before = m.getConfig();
     assert.throws(
       () => m.configure({ expectedVersion: 1, changes: changes as ConfigChange, reason: "r", author: "t" }),
       (e: any) => e instanceof ProtocolError && e.code === "invalid" && message.test(e.message),
     );
-    assert.deepEqual(m.get_config(), before);
+    assert.deepEqual(m.getConfig(), before);
   });
 }
 
@@ -446,7 +655,7 @@ test("configure: CAS versioning, capacity up admits, down never revokes", () => 
   m.configure({ expectedVersion: 2, changes: { pools: { heavy: { capacity: 1 } } }, reason: "less", author: "t" });
   assert.equal(stateOf(m, a.requestId), "held");
   // history persisted with author + reason
-  const hist = m.get_config().history;
+  const hist = m.getConfig().history;
   assert.equal(hist.length, 2);
   assert.equal(hist[1].author, "t");
   assert.equal(hist[1].reason, "less");
@@ -493,6 +702,8 @@ test("journal: tracked-alive kept, tracked-dead released, claimed keeps deadline
   });
   assert.equal(res.kept, 3);
   assert.equal(res.releasedDead, 1);
+  const ended = m2.eventsSince(0).filter((e) => e.type === "auto_released");
+  assert.deepEqual(ended.map((e) => [e.entry?.requestId, e.entry?.state, e.entry?.endCause]), [[b.requestId, "released", "job_ended"]]);
   // the restored permit keeps its token: a late explicit release works
   const rel = m2.release(a.permitToken!);
   assert.equal(rel.releasedNow, true);

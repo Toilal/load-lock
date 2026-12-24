@@ -85,7 +85,9 @@ it and creates an offer for the head of the queue: an opaque claim token with
 an expiry (default 30s). The offer is delivered to the agent (see
 notifications below); heavy work starts only after a successful `claim`,
 which atomically converts the offer into a permit. Outstanding offers consume
-capacity, so an unclaimed offer cannot admit a second agent over budget. If
+capacity, so an unclaimed offer cannot admit a second agent over budget. A
+request is granted at once only when nobody waits in its pool: a light one never
+passes a heavier one that does not fit yet. If
 the offer expires, capacity passes to the next waiter and the expired request
 becomes **paused** — it will not be re-offered until the agent explicitly
 `rejoin`s. This prevents endless recycling of offers to absent agents. A
@@ -122,7 +124,8 @@ request paused for 1 hour is cancelled, with a `cancelled` event saying why.
 Explicit `release` always remains available and is idempotent (a duplicate or
 late release is a no-op, not an error). A permit keeps how it ended
 (`endCause`), so releasing one that was reclaimed says so, for an hour and
-until the daemon restarts; later its token is unknown. `admin release` /
+until the daemon restarts; later its token is unknown. A tracked job found dead
+at restart ends its permit the same way, with its event. `admin release` /
 `recover force-release` exists for humans with holder/job diagnostics.
 
 **Association is atomic.** `run_with_permit` and `load-lock run` share one
@@ -191,10 +194,10 @@ process of the same user that means to cheat. The budget is cooperative.
 **Restart behavior.** Config is persisted (atomic write + rename). Held
 permits are journaled: on daemon restart, tracked permits are reconciled
 against real process liveness (dead ⇒ released, alive ⇒ kept, same tokens
-still valid), claimed permits keep their original start deadline, untracked
+still valid), claimed permits keep the start deadline they were given, untracked
 permits get a fresh lease window, and a release arriving late for an entry
 that was reconciled is idempotent. Queued *and offered* requests are journaled
-too (issue #34): they are re-queued FIFO by original enqueue time with the
+too (issue #34): they are re-queued FIFO by the time they last entered the queue, with the
 same request ids (idempotent re-acquire keeps working), entries offered at
 crash time restart as queued and are re-offered with fresh tokens — so a
 restart no longer silently drops a queue position. Paused requests stay paused,
@@ -211,8 +214,9 @@ default configuration, or without the lost permits and requests. A bad value in
 a valid `config.json` gives way to its default, and a journal entry whose
 id, owner, weight, token or time is missing or mistyped is skipped: a permit
 without a numeric weight would disable the capacity limit. Its other fields are
-left out when mistyped, and the permit is kept. A waiting request whose pool is
-no longer configured is dropped. When entries are skipped or dropped, the
+left out when mistyped, and the permit is kept. A permit held in a pool that is
+no longer configured brings that pool back with capacity 0, saved in the config unless that file has a bad value to repair, so that `status`
+shows it and requests can wait in it; a waiting request whose pool does not exist is dropped. When entries are skipped or dropped, the
 journal as it was is copied to `journal.json.corrupt`. The files are read once
 the lock and the socket are owned, so a daemon that loses the start race does not touch them. Each of these is a `state_recovered` event, a line
 in `daemon.log` and an entry of `warnings` in `status`, which `doctor` prints. A
@@ -291,7 +295,10 @@ different versions talk to one daemon and one state dir:
 - newer client features degrade against an older daemon instead of
   failing: hooks without `hook_once` act as before, `wait_for_completion`
   falls back to an events-based poll, and without `permit_info` a job is
-  spawned first and killed if `start_job` refuses the permit.
+  spawned first and killed if `start_job` refuses the permit;
+- what one side decides on is a code (`endCause`, `cause`, the error codes),
+  never the wording of a text, except for the daemons that send no code
+  ([ADAPTERS.md](ADAPTERS.md#protocol-quick-reference)).
 
 The **install ladder** built on top of this (skill → MCP server → harness
 plugin, plus `npm i -g` + `load-lock install`) is described in
@@ -319,7 +326,7 @@ mechanisms, and labels exactly which apply per harness:
    plugin's `load_lock_wait_for_turn` tool: it polls light
    events+pending pulls on the local socket, auto-claims inside the
    offer window, returns structured results on every path (granted /
-   still_queued with position / paused / cancelled / reclaimed / not_found), is
+   still_queued with position / paused / cancelled / reclaimed / not_found / aborted), is
    bounded by `timeout_ms` (capped by the `maxTurnWaitMs` config), and —
    being purely client-side — holds no permit, consumes no capacity, and
    can never orphan a daemon-side waiter when the harness cancels the
@@ -334,7 +341,7 @@ mechanisms, and labels exactly which apply per harness:
    daemon-tracked permits (`attach_pid`) the daemon holds the wait
    server-side and wakes it when the liveness sweep observes the pid
    gone — mirroring `wait_for_turn`'s bounded-sleep shape (checkpoint
-   results on every path: finished / still_running / timeout /
+   results on every path: finished / still_running / aborted /
    job_unknown / stopped_by_request). Ordering guarantee: the permit is
    released (capacity freed) *before* waiters are woken, except a permit
    that background processes of an adapter-parented job still hold
@@ -350,7 +357,8 @@ mechanisms, and labels exactly which apply per harness:
    - Claude Code (live-verified in Docker with the loose install, and for
      the plugin in a host session, #63): a `Stop` hook checks for the
      session's offers and continues the session with a claim instruction; an async
-     `await-offer` watcher with `asyncRewake: true` wakes idle sessions.
+     `await-offer` watcher with `asyncRewake: true`, armed at session start,
+     after `acquire` and `rejoin`, and at every `Stop`, wakes idle sessions.
      A `SessionEnd` hook cancels the requests the session still waits for.
    - Codex CLI (live-verified in Docker): `Stop` hook with `decision: "block"`
      continuation. Note: Codex async background hooks do **not** start a new
@@ -412,10 +420,13 @@ drops duplicates: each hook handler first calls `hook_once` with the key
 rest exit 0 silently. The occurrence separates legitimate repeats:
 SessionStart uses its `source` (a later `compact` re-injects the policy),
 Stop hooks (Claude Code, Codex, Cursor) use the offer token being delivered
-(each offer becomes at most one continuation per session). Keys expire on
+(each offer becomes at most one continuation per session, and the Claude Code
+watcher marks the one it tells of with the same key). Keys expire on
 their own (default 60s) and are never persisted; the `await-offer` watcher
 instead *holds* its key for its connection's lifetime, so a session has at
-most one live watcher and the key frees when the watcher exits. Hooks fail
+most one live watcher and the key frees when the watcher exits. A Claude Code
+process has one session, whose id changes on `/clear`: the watcher and the Stop
+hook use the process instead of `session_id` when it is known. Hooks fail
 open: no session id, a daemon without `hook_once` (`unknown method`), or
 any error means the hook acts exactly as before.
 
@@ -508,10 +519,12 @@ recipe uses its named pipe.
 ## Extension points
 
 The protocol already carries weights (a request may ask for >1 units of
-capacity; admission is FIFO with head-of-line blocking) and multiple pools;
-the machine currently uses one pool by default but accepts arbitrary pool
-names through the same code paths. Adding a second budget (e.g. `network`)
-is configuration, not code.
+capacity; admission is FIFO with head-of-line blocking; a weight above the
+pool's capacity is refused, except 1 in a pool of capacity 0, which queues) and
+multiple pools, each a budget of its own; the machine uses one pool by default.
+Adding a second budget (e.g. `network`) is configuration, not code: `configure`
+with `create: true`. An op key names one request of an agent, whatever the pool:
+`acquire` for another pool while it is live is `invalid`.
 
 The read-only status surface also extends without protocol changes: the
 `status` + `events` (cursor and epoch) + `watch` + `inspect` methods are enough

@@ -83,12 +83,12 @@ import {
   writeJsonConfig,
 } from "./md-section.js";
 import { activePlugin, inventoryHarness, isInstallerOpenCodeEntry, refuseUneditableLoose, removeClaudeLoose, skillDirOwner, type Integration } from "./setup.js";
+import { claudeHooks } from "./claude-hooks.js";
 
 export interface InstallOptions {
   harness: string;
   project: string;
   json?: boolean;
-  global?: boolean;
   binDir?: string; // dist/cli — lets us locate package root
   /** claude-code: install the loose wiring even when the plugin is enabled (#62). */
   legacy?: boolean;
@@ -379,19 +379,6 @@ function uninstallOpenCode(left: string[]): string[] {
 
 // -------------------------------------------------------------- claude-code
 
-function hookEntry(P: ReturnType<typeof pkgPaths>, event: string, extra?: Record<string, unknown>) {
-  const cmd = `${P.node} ${JSON.stringify(P.cli)} hook claude-code`;
-  return {
-    hooks: [
-      {
-        type: "command",
-        command: `${cmd} ${event}`,
-        ...extra,
-      },
-    ],
-  };
-}
-
 function claudeSkillDir(): string {
   return path.join(HOME, ".claude", "skills", "load-lock");
 }
@@ -434,15 +421,11 @@ function installClaudeCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
   const settingsFile = path.join(HOME, ".claude", "settings.json");
   const writeSettings = prepareJson(settingsFile, (s) => {
     const hooks = objectAt(settingsFile, s, "hooks");
-    const cc = (event: string, entries: any[]) => {
+    const ours = claudeHooks((sub) => `${P.node} ${JSON.stringify(P.cli)} hook claude-code ${sub}`);
+    for (const [event, entries] of Object.entries(ours)) {
       const kept = arrayAt(settingsFile, hooks, event).filter((e: any) => !isOurHook(e, P.cli, "claude-code"));
       hooks[event] = [...kept, ...entries];
-    };
-    cc("SessionStart", [hookEntry(P, "session-start")]);
-    cc("Stop", [hookEntry(P, "stop")]);
-    cc("SessionEnd", [hookEntry(P, "session-end")]);
-    // background watcher: async + asyncRewake wakes Claude (exit 2 + stderr)
-    hooks.SessionStart.push(hookEntry(P, "await-offer", { async: true, asyncRewake: true }));
+    }
   });
   const md = path.join(HOME, ".claude", "CLAUDE.md");
   checkMdSection(md);

@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -14,8 +17,8 @@ jobs:
       matrix:
         node: [20, 24]
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: ${{ matrix.node }}
       - run: npm ci
@@ -29,8 +32,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24
       - run: npm ci
@@ -38,11 +41,21 @@ jobs:
       - name: Test (full suite)
         run: node --test --test-timeout=120000 dist/test/*.test.js
 
+  hermes-plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: The Python of the plugin compiles
+        run: python3 -m compileall -q plugins/hermes src/test/hermes
+      - name: Test (handlers against a fake CLI)
+        run: python3 -m unittest discover -s src/test/hermes
+
   pins:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24
       - name: Version pins match package.json (fix with npm run check-pins -- --write)
@@ -51,8 +64,8 @@ jobs:
   install-from-tarball:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 22
       - run: npm ci
@@ -68,7 +81,7 @@ jobs:
           # local tarball's shrinkwrap; --check above asserts the shipped one
           # lists no dev-only packages, which covers registry installs.)
           root="$(npm root -g)/@aron98/load-lock/node_modules"
-          for dev in typescript solid-js @opentui/core @opentui/solid @opencode/theme; do
+          for dev in typescript @opencode solid-js @opentui/core @opentui/solid; do
             if [ -e "$root/$dev" ]; then echo "devDependency $dev installed from tarball"; exit 1; fi
           done
       - name: Smoke test installed CLI

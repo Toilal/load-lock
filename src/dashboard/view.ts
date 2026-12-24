@@ -82,6 +82,8 @@ export interface PoolView {
   heldWeight: number;
   offeredWeight: number;
   free: number;
+  /** Weight above the capacity: holders keep their permit when it decreases. */
+  overBy: number;
   utilization: number; // used/capacity, 0..1 (1 when capacity 0)
   holders: HolderCard[];
   offers: OfferCard[];
@@ -129,6 +131,15 @@ export interface DaemonView {
 export interface DashboardView {
   now: number;
   state: FeedState;
+  /** Why the daemon was not reached, unless `state` is "live". */
+  problem?: string;
+  /** False when no daemon has answered yet: `pools` says nothing. */
+  hasStatus: boolean;
+  /**
+   * Age of the data once the connection is lost. Its durations are those of the last
+   * update.
+   */
+  staleMs?: number;
   /** False right after a daemon restart was detected (history was reset). */
   daemonRestartNote?: string;
   /** Set when the running daemon is older than the installed copy. */
@@ -232,7 +243,7 @@ function eventSentence(ev: P.MachineEvent): string {
     case "started":
       return `started${w}: ${ev.detail ?? "execution began"}`;
     case "released":
-      return `released ${ev.pool ?? ""}${w}${reason}${detail}`;
+      return `released ${ev.pool ?? ""}${w}${reason}${ev.outcome ? ` — ${ev.outcome}` : ""}${detail}`;
     case "auto_released":
       return `auto-released ${ev.pool ?? ""}${w}${detail}${reason}`;
     case "reclaimed":
@@ -263,6 +274,7 @@ export interface DashboardInputs {
   events: P.MachineEvent[];
   latestEventId: number;
   state: FeedState;
+  problem?: string;
   lastSyncAt: number;
   daemonRestartNote?: string;
   /** Running-copy vs PATH-install drift probe result (null = unknown). */
@@ -292,7 +304,8 @@ function holderCard(e: P.EntrySnapshot, now: number): HolderCard {
 }
 
 export function buildDashboardView(inps: DashboardInputs): DashboardView {
-  const now = inps.now;
+  const stale = inps.status !== null && (inps.state === "reconnecting" || inps.state === "down");
+  const now = stale ? inps.lastSyncAt : inps.now;
   const pools: PoolView[] = [];
   for (const p of inps.status?.pools ?? []) {
     const heldWeight = p.holders.reduce((a, h) => a + h.weight, 0);
@@ -304,6 +317,7 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
       heldWeight,
       offeredWeight,
       free: Math.max(0, p.capacity - p.used),
+      overBy: Math.max(0, p.used - p.capacity),
       utilization: p.capacity > 0 ? Math.min(1, p.used / p.capacity) : 1,
       holders: p.holders.map((h) => holderCard(h, now)),
       offers: p.offers.map((o) => ({
@@ -375,8 +389,11 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
   }
 
   return {
-    now,
+    now: inps.now,
     state: inps.state,
+    problem: inps.problem === undefined ? undefined : printable(inps.problem),
+    hasStatus: inps.status !== null,
+    staleMs: stale ? Math.max(0, inps.now - inps.lastSyncAt) : undefined,
     daemonRestartNote: inps.daemonRestartNote,
     installDriftNote,
     versionSkewNote:
@@ -397,7 +414,7 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
     events: evs.map((e) => ({
       id: e.id,
       ts: e.ts,
-      agoMs: now - e.ts,
+      agoMs: inps.now - e.ts,
       type: e.type,
       pool: e.pool,
       text: eventText(e),

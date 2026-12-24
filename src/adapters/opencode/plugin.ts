@@ -12,7 +12,7 @@
  *    the OpenCode service lives; the model never has to remember)
  *  - a registered skill with the detailed agent guide
  */
-import { Plugin } from "@opencode/plugin";
+import type { Plugin } from "@opencode/plugin";
 import { setImmediate } from "node:timers/promises";
 import { LLClient } from "../../shared/client.js";
 import { standingOffer } from "../../shared/offers.js";
@@ -79,7 +79,7 @@ async function runTool(tool: Tool, input: any, context: any, cwd: string): Promi
   }
 }
 
-export default Plugin.define({
+const plugin: Plugin.Plugin = {
   id: "load-lock",
   setup(ctx) {
     // Drift notice (issue #38): when this adapter copy is NEWER than the
@@ -183,4 +183,6 @@ export default Plugin.define({
       client.close();
     };
   },
-});
+};
+
+export default plugin;

@@ -12,8 +12,8 @@ from __future__ import annotations
 from typing import Any, Dict
 
 ACQUIRE_DESC = """Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
-Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.
-exit_code 68 means not granted: read state. On "denied" (subscribe_if_busy: false and no capacity) you are not queued and no offer will come. On "queued" keep working on light tasks; offers arrive in the "pending" section of the results that act on a request or a permit, and in load_lock_pending: call it between light tasks and claim promptly, they expire."""
+Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key and pool return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.
+exit_code 68 means not granted: read state. On "denied" (subscribe_if_busy: false, and no capacity or others waiting for it) you are not queued and no offer will come. On "queued" keep working on light tasks; offers arrive in the "pending" section of the results that act on a request or a permit, and in load_lock_pending: call it between light tasks and claim promptly, they expire."""
 
 CLAIM_DESC = """Claim an offered permit within its claim window (offers expire, default 30s, then capacity passes to the next waiter and your request pauses until you rejoin). Only a successful claim authorizes heavy work. After claiming you MUST begin execution within the start deadline (default 120s) — via load_lock_run_with_permit (best: full process tracking incl. background jobs), load_lock_attach_pid, or load_lock_mark_started — or the permit is reclaimed automatically."""
 
@@ -54,7 +54,7 @@ Set wait to true to sleep through execution in this one call (bounded by wait_ti
 
 JOB_STATUS_DESC = "Quick check of a job started with load_lock_run_with_permit (to wait for its end, use load_lock_wait_for_completion): running/exited, exit code, recent output. The permit auto-releases when the job and its background processes have ended."
 
-JOB_STOP_DESC = "Terminate a job started with load_lock_run_with_permit (SIGTERM to its process group, escalating to SIGKILL). The permit auto-releases once it exits."
+JOB_STOP_DESC = "Terminate a job started with load_lock_run_with_permit (SIGTERM to its process group, SIGKILL after 5 s to what is left of it), or the background processes a finished one left. The permit auto-releases once it exits: load_lock_wait_for_completion(job_id) then says stopped_by_request and permit_released."
 
 WAIT_FOR_COMPLETION_DESC = """Bounded blocking sleep for the EXECUTION phase — "sleep honestly until my heavy job finishes", replacing sleep-and-poll cycles. Two mechanisms, selected by identifier:
 - job_id of a load_lock_run_with_permit job: resolves on the job's exact exit event — prompt wake, exact exit code + output tail;
@@ -63,7 +63,8 @@ Returns a STRUCTURED result on every path — never an error for a normal resolu
 - finished: exit_code, output_tail, duration_ms, permit_released — the work is done, the permit is (being) freed;
 - still_running: timed out mid-execution — a checkpoint; call again (long jobs = a handful of long sleeps, not a poll loop);
 - job_unknown: no such job/request, or the permit was reclaimed/expired meanwhile;
-- stopped_by_request: the job/permit was stopped by an explicit admin action.
+- stopped_by_request: the job was stopped by load_lock_job_stop (cause "stopped"), or its permit was force-released by an admin (cause "admin").
+cause says how the job or its permit ended: job_ended, released, stopped, admin, start_deadline or lease_expired. With job_unknown, daemon_stopping means that the daemon stopped during the wait and the job is untouched: call again.
 Input: job_id OR request_id (one of them), timeout_ms (default 600000; 0 = check-only). The wait itself holds NO permit and NO capacity. A daemon restart mid-wait is handled transparently; worst case it resolves with job_unknown + re-check instructions."""
 
 AGENT_GUIDE_DESC = "The detailed load-lock playbook (same text as `load-lock agent-guide`): heavy-vs-light heuristics, offer claiming, background jobs, configuration and recovery. Read it when the short policy is not enough. No daemon call."
@@ -94,7 +95,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                 "label_prefix": _str_param("Prefix prepended to your holder label so sandboxed clients are identifiable"),
                 "wait_ms": _int_param("Bounded blocking wait for capacity, clamped by config (default 0)"),
                 "subscribe_if_busy": _bool_param("false = fail fast instead of queueing (default true)"),
-                "pool": _str_param("Resource pool (default 'heavy')"),
+                "pool": _str_param("Resource pool (default: the pool setting of the plugin, 'heavy' unless the user changed it)"),
             },
             "required": ["reason", "op_key"],
         },
@@ -115,8 +116,8 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
             "type": "object",
             "properties": {
                 "permit_token": _str_param("Token from acquire/claim"),
-                "outcome": _str_param("Optional outcome note: 'success' or 'failure'"),
-                "reason": _str_param("Optional outcome note (e.g. 'tests passed')"),
+                "outcome": _str_param("How the work ended: 'success' or 'failure', shown in the event log"),
+                "reason": _str_param("More about how it ended, shown in the event log (e.g. 'tests passed')"),
             },
             "required": ["permit_token"],
         },
@@ -202,11 +203,14 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                     "properties": {
                         "pools": {
                             "type": "object",
-                            "description": "At most one entry: {\"<pool>\": {\"capacity\": <int>}}",
+                            "description": "At most one entry: {\"<pool>\": {\"capacity\": <int>}}, with \"create\": true for a pool that does not exist yet, or {\"<pool>\": {\"remove\": true}}",
                             "additionalProperties": {
                                 "type": "object",
-                                "properties": {"capacity": _int_param("New capacity (maximum concurrent weight)")},
-                                "required": ["capacity"],
+                                "properties": {
+                                    "capacity": _int_param("New capacity (maximum concurrent weight)"),
+                                    "create": {"type": "boolean", "description": "Create the pool if it does not exist"},
+                                    "remove": {"type": "boolean", "description": "Remove the pool, once it has no live request"},
+                                },
                             },
                         },
                         "offer_timeout_ms": _int_param("Claim window for offers"),
@@ -303,7 +307,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                 "job_id": _str_param("A load_lock_run_with_permit job_id (exact exit wake)"),
                 "request_id": _str_param("A daemon-tracked permit's request_id (attach_pid etc.; liveness-sweep wake)"),
                 "timeout_ms": _int_param("Bounded sleep (ms); default 600000. 0 = check-only. still_running on timeout — re-call."),
-                "agent_id": _str_param("Override agent identity (rarely needed)"),
+                "agent_id": _str_param("The agent_id given to acquire, if any: the result shows the offers of that agent"),
             },
             "required": [],
         },

@@ -7,6 +7,7 @@ import { createHash } from "node:crypto";
 const CONTROL = /[\x00-\x1f\x7f-\x9f]/g;
 
 export const MAX_REASON = 500;
+export const MAX_OUTCOME = 100;
 export const MAX_LABEL = 100;
 /** `prefix:label`, as a request with a label prefix stores it. */
 export const MAX_PREFIXED_LABEL = 2 * MAX_LABEL + 1;

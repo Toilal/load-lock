@@ -92,7 +92,7 @@ def register(ctx) -> None:
             "load-lock",
             tools.slash_load_lock,
             description="load-lock snapshot: status, pending, machine, config, or the full guide",
-            args_hint="[status|pending|machine|config|guide]",
+            args_hint="[" + "|".join(tools.SLASH_SUBCOMMANDS) + "]",
         )
     except Exception:
         logger.exception("load-lock: failed to register /load-lock command")

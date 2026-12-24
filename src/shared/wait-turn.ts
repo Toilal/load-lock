@@ -13,8 +13,8 @@
 //     under the same ids, so the wait carries on within its budget.
 //
 // No-missed-wakeup registration: we capture the events cursor BEFORE the
-// first `pending` snapshot. Every machine transition emits exactly one
-// event, so any state change visible in the snapshot is either already in
+// first `pending` snapshot. Every machine transition emits at least one
+// event (a request paused by an expired offer emits two), so any state change visible in the snapshot is either already in
 // the cursor's past or will be delivered by a subsequent events pull — the
 // poll loop can never sleep through its own turn.
 
@@ -79,6 +79,22 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     }
   });
 }
+
+/** What `load-lock wait --id` and the wait_for_turn tools answer. */
+export const waitForTurnAnswer = (r: WaitForTurnResult) => ({
+  state: r.state,
+  request_id: r.requestId,
+  auto_claimed: r.autoClaimed,
+  permit_token: r.state === "granted" ? r.entry?.permitToken : undefined,
+  waited_ms: r.waitedMs,
+  effective_wait_ms: r.effectiveWaitMs,
+  entry: r.entry,
+  queue_position: r.queuePosition,
+  queue_length: r.queueLength,
+  holders: r.holders,
+  next_action: r.nextAction,
+  detail: r.detail,
+});
 
 /**
  * Bounded blocking wait for a queued request to reach this caller's turn.

@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { POLICY_BRIEF } from "../policy/text.js";
+import { AWAIT_OFFER_MS, claudeHooks } from "../cli/claude-hooks.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
@@ -60,14 +61,17 @@ test("plugin.json: name, version pin, MCP server through the launcher, no secret
   assert.equal(mcp.headers, undefined);
 });
 
-test("hooks.json: SessionStart policy + async await-offer watcher, Stop wakeup, SessionEnd cleanup, shell form via the launcher", () => {
+test("hooks.json: SessionStart policy, Stop wakeup, async await-offer watcher, SessionEnd cleanup, shell form via the launcher", () => {
   const got = handlers().map(([ev, h]) => [ev, HOOK_COMMAND.exec(h.command)?.[1], Boolean(h.async), Boolean(h.asyncRewake)]);
   assert.deepEqual(got, [
     ["SessionStart", "session-start", false, false],
     ["SessionStart", "await-offer", true, true],
+    ["PostToolUse", "await-offer", true, true],
     ["Stop", "stop", false, false],
+    ["Stop", "await-offer", true, true],
     ["SessionEnd", "session-end", false, false],
   ]);
+  assert.deepEqual(hooksFile.hooks, claudeHooks((sub) => `node "${LAUNCHER_ARG}" hook claude-code ${sub}`), "the hooks of the loose install");
   for (const [, h] of handlers()) {
     assert.equal(h.type, "command");
     // Shell form (#63): one command string, no exec-form `args`; the root is quoted for paths with spaces.
@@ -76,9 +80,13 @@ test("hooks.json: SessionStart policy + async await-offer watcher, Stop wakeup, 
     assert.doesNotMatch(h.command, ACE_UNSAFE);
     assert.ok(Number.isInteger(h.timeout) && h.timeout > 0);
   }
-  // asyncRewake hooks keep their timeout: leave room for the watcher's own 10 min bound.
-  const watcher = handlers().find(([, h]) => h.asyncRewake)![1];
-  assert.ok(watcher.timeout * 1000 > 10 * 60_000);
+  // Claude Code stops an asyncRewake hook at its timeout: the watcher ends before.
+  const queueing = new RegExp(hooksFile.hooks.PostToolUse[0].matcher);
+  for (const prefix of ["mcp__load-lock__", `mcp__plugin_${manifest.name}_load-lock__`]) {
+    assert.ok(["acquire", "rejoin"].every((tool) => queueing.test(prefix + tool)), prefix);
+    assert.ok(!queueing.test(prefix + "release"), prefix);
+  }
+  for (const [, h] of handlers()) if (h.asyncRewake) assert.equal(h.timeout * 1000, AWAIT_OFFER_MS + 60_000);
 });
 
 test("plugin folder: paths resolve inside it, ACE layout only, no SKILL.md or package.json", () => {
