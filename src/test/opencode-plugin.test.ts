@@ -100,6 +100,30 @@ test("opencode: the session that acquired under another agent_id is woken for it
   assert.equal((await call("claim", { offer_token, agent_id: "worker-name" })).state, "held");
 });
 
+test("opencode: of two sessions acting under one agent_id, the one whose request it is gets woken (#19)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = await openCodeTools(t, d);
+  const as = (session: string, name: string, input: object) => call.from(session, name, { ...input, agent_id: "worker" });
+  const held = await c.request("acquire", { agentId: "other", opKey: "h", reason: "test" });
+  const { request_id } = await as("ses_a", "acquire", { reason: "test", op_key: "a" });
+  assert.equal((await as("ses_b", "acquire", { reason: "test", op_key: "b", subscribe_if_busy: false })).state, "denied");
+  await as("ses_b", "acquire", { reason: "test", op_key: "c" });
+  await c.request("release", { permitToken: held.entry.permitToken });
+  await until("a session is woken", () => call.woken.length > 0);
+  assert.equal(call.woken[0], "ses_a");
+
+  const [offer] = (await c.request("pending", { agentId: "worker" })).offers;
+  await c.request("decline", { offerToken: offer.offerToken });
+  await until("the next request wakes its own session", () => call.woken.length > 1);
+  assert.equal(call.woken[1], "ses_b");
+  await as("ses_b", "cancel", { request_id: (await c.request("pending", { agentId: "worker" })).offers[0].requestId });
+  await as("ses_c", "rejoin", { request_id });
+  await until("the session that rejoined is woken", () => call.woken.length > 2);
+  assert.equal(call.woken[2], "ses_c");
+});
+
 test("opencode: configure maps snake_case changes as MCP does", async (t) => {
   const d = await startDaemon(t);
   const call = await openCodeTools(t, d);

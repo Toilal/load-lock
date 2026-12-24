@@ -13,6 +13,7 @@
  *  - a registered skill with the detailed agent guide
  */
 import { Plugin } from "@opencode/plugin";
+import { setImmediate } from "node:timers/promises";
 import { LLClient } from "../../shared/client.js";
 import { standingOffer } from "../../shared/offers.js";
 import type { MachineEvent } from "../../shared/protocol.js";
@@ -28,8 +29,8 @@ import { type Tool, ToolRefusedError, type ToolResult } from "../../tools/tool.j
 
 const client = new LLClient();
 const knownSessions = new Set<string>();
-/** The session that queues a request under another agent id, by that id: it gets the wakeups. */
-const sessionActingAs = new Map<string, string>();
+/** The session that queued a request under another agent id, by request id: it gets the wakeup. */
+const sessionOfRequest = new Map<string, string>();
 const jobs = new Map<string, PermitJob>();
 
 async function statusBrief(): Promise<string> {
@@ -52,10 +53,8 @@ async function runTool(tool: Tool, input: any, context: any, cwd: string): Promi
   const sessionID: string = context.sessionID;
   knownSessions.add(sessionID);
   checkInput(tool.input, input, tool.name);
-  const actingAs = input.agent_id?.trim();
-  if (actingAs && (tool.name === "acquire" || tool.name === "rejoin")) sessionActingAs.set(actingAs, sessionID);
   try {
-    return await tool.run(input, {
+    const result: any = await tool.run(input, {
       client,
       agentId: sessionID,
       agentLabel: "opencode:" + (context.agent?.name ?? "agent"),
@@ -64,6 +63,11 @@ async function runTool(tool: Tool, input: any, context: any, cwd: string): Promi
       outlivingGroups: () => [processGroup(process.pid)],
       signal: context.signal,
     });
+    if (tool.name === "acquire" || tool.name === "rejoin") {
+      const { requestId, agentId } = result.entry ?? {};
+      if (requestId && agentId !== sessionID) sessionOfRequest.set(requestId, sessionID);
+    }
+    return result;
   } catch (err) {
     if (err instanceof ToolRefusedError) return err.result;
     throw err;
@@ -114,12 +118,14 @@ export default Plugin.define({
       .watch("*", async (raw) => {
         const ev = raw as unknown as MachineEvent;
         if (ev.type !== "offered" || !ev.targetAgent) return;
-        const own = knownSessions.has(ev.targetAgent);
-        const sessionID = own ? ev.targetAgent : sessionActingAs.get(ev.targetAgent);
-        if (!sessionID) return; // not an OpenCode session we serve
         try {
-          const offer = await standingOffer(client, ev);
-          if (!offer) return;
+          const own = knownSessions.has(ev.targetAgent);
+          // The event of an offer made by a rejoin precedes the answer to it: once the
+          // daemon has answered a later call, sessionOfRequest knows who rejoined.
+          const offer = await standingOffer(client, own ? ev : { ...ev, offerToken: undefined });
+          if (!own) await setImmediate();
+          const sessionID = own ? ev.targetAgent : sessionOfRequest.get(ev.entry?.requestId ?? "");
+          if (!offer || !sessionID) return;
           const seconds = Math.max(0, Math.round(((offer.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
           await ctx.session.synthetic({
             sessionID: sessionID as any,

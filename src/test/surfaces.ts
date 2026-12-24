@@ -31,6 +31,10 @@ export interface OpenCodePlugin {
   /** The text a tool answers with. */
   text: (name: string, input?: unknown) => Promise<string>;
   wakeups: string[];
+  /** The sessions woken, in the order of `wakeups`. */
+  woken: string[];
+  /** Calls a tool from a session of its own. */
+  from: (sessionID: string, name: string, input: unknown) => Promise<any>;
   skills: { path: string; content: string }[];
   /** What the plugin adds to the system context of a model call. */
   context: () => Promise<string>;
@@ -50,23 +54,26 @@ export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<C
   const skills: OpenCodePlugin["skills"] = [];
   let onContext: (event: { system: { text: string }[] }) => Promise<void>;
   const wakeups: string[] = [];
+  const woken: string[] = [];
   const ctx = {
     location: { directory: d.dir },
     tool: {
       transform: (edit: (editor: unknown) => void) =>
         edit({ namespace: () => {}, add: (tool: RegisteredTool) => tools.set(tool.name, tool) }),
     },
-    session: { hook: async (_name: string, hook: typeof onContext) => void (onContext = hook), synthetic: async ({ text }: { text: string }) => void wakeups.push(text) },
+    session: { hook: async (_name: string, hook: typeof onContext) => void (onContext = hook), synthetic: async ({ sessionID, text }: { sessionID: string; text: string }) => void (wakeups.push(text), woken.push(sessionID)) },
     skill: { transform: (edit: (editor: unknown) => void) => edit({ add: (skill: OpenCodePlugin["skills"][number]) => skills.push(skill) }) },
   };
   const dispose = await (plugin as any).setup(ctx);
   onCleanup(t, () => dispose());
-  const text: OpenCodePlugin["text"] = async (name, input = {}) => (await tools.get(name)!.execute(input, { sessionID: "ses_1" })).content[0].text;
+  const textFor = async (sessionID: string, name: string, input: unknown) => (await tools.get(name)!.execute(input, { sessionID })).content[0].text;
+  const text: OpenCodePlugin["text"] = (name, input = {}) => textFor("ses_1", name, input);
+  const from: OpenCodePlugin["from"] = async (sessionID, name, input) => JSON.parse(await textFor(sessionID, name, input));
   const call: CallTool = async (name, input) => JSON.parse(await text(name, input));
   const context = async () => {
     const system: { text: string }[] = [];
     await onContext({ system });
     return system.map((part) => part.text).join("\n");
   };
-  return Object.assign(call, { names: [...tools.keys()], registered: [...tools.values()], text, wakeups, skills, context, tmp });
+  return Object.assign(call, { names: [...tools.keys()], registered: [...tools.values()], text, from, wakeups, woken, skills, context, tmp });
 }
