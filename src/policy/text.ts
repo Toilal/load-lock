@@ -93,7 +93,7 @@ Detailed guide: ${guide}`;
 export const POLICY_BRIEF = policyBrief({
   tool: (name) => name,
   cli: true,
-  offers: 'in the "offers" of a load-lock tool result, or in a wakeup message',
+  offers: 'in the "offers" of a load-lock tool result, or in a wakeup message where the harness has one; else call `pending` between light tasks',
   guide: 'the `agent_guide` tool (MCP), else the "load-lock" skill or `load-lock agent-guide` (CLI) where installed.',
 });
 
@@ -103,7 +103,7 @@ export function shortPolicy(note = ""): string {
   return `Before resource-intensive local work (full builds, big test suites), coordinate with the other agents on this machine through the load-lock tools:
 
 1. Call \`acquire\` (reason + op_key): it grants a permit or queues you. Pass wait_ms for a bounded blocking wait.
-2. While queued, keep doing light work, or sleep with \`wait_for_turn\`. Offers reach you in the "offers" of load-lock tool results. ${rules.claim}
+2. While queued, keep doing light work, or sleep with \`wait_for_turn\`. Offers reach you in the "offers" of load-lock tool results: when you make no other call, check \`pending\` between light tasks. ${rules.claim}
 3. Start heavy work only after \`acquire\` or \`claim\` succeeds. ${rules.start}
 4. ${rules.sleep}
 5. ${rules.release} Drop queued requests you no longer need with \`cancel\`.

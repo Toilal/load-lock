@@ -28,7 +28,7 @@ test("policy: every tool the brief and the installed sections name is a register
   for (const text of [POLICY_BRIEF, shortPolicy()]) {
     const named = toolsIn(text);
     assert.deepEqual(named.filter((name) => !registered.includes(name)), []);
-    for (const name of [...STARTERS, "inspect_machine", "wait_for_completion"]) assert.ok(named.includes(name), `${name} is not named`);
+    for (const name of [...STARTERS, "inspect_machine", "wait_for_completion", "pending"]) assert.ok(named.includes(name), `${name} is not named`);
   }
 });
 
