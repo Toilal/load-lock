@@ -56,6 +56,7 @@ import {
   ReleaseResult,
   StatusResult,
 } from "../shared/protocol.js";
+import { checkConfigChanges } from "../shared/validate.js";
 
 import { randomBytes } from "node:crypto";
 
@@ -836,6 +837,8 @@ export class Machine {
   }
 
   configure(p: ConfigureParams): ConfigureResult {
+    const c = p.changes;
+    checkConfigChanges(c);
     if (p.expectedVersion !== this.config.version) {
       throw new ProtocolError(
         "version_conflict",
@@ -843,30 +846,6 @@ export class Machine {
         { currentVersion: this.config.version },
       );
     }
-    const c = p.changes;
-    if (c.pools) {
-      for (const [name, pc] of Object.entries(c.pools)) {
-        if (!Number.isInteger(pc.capacity) || pc.capacity < 0) {
-          throw new ProtocolError("invalid", `pool "${name}": capacity must be a non-negative integer`);
-        }
-      }
-    }
-    if (c.offerTimeoutMs !== undefined && (c.offerTimeoutMs < 1000 || c.offerTimeoutMs > 600_000)) {
-      throw new ProtocolError("invalid", "offerTimeoutMs must be within [1000, 600000]");
-    }
-    if (c.maxWaitMs !== undefined && (c.maxWaitMs < 0 || c.maxWaitMs > 600_000)) {
-      throw new ProtocolError("invalid", "maxWaitMs must be within [0, 600000]");
-    }
-    if (c.maxTurnWaitMs !== undefined && (c.maxTurnWaitMs < 1000 || c.maxTurnWaitMs > 3_600_000)) {
-      throw new ProtocolError("invalid", "maxTurnWaitMs must be within [1000, 3600000]");
-    }
-    if (c.startTimeoutMs !== undefined && (c.startTimeoutMs < 1000 || c.startTimeoutMs > 3_600_000)) {
-      throw new ProtocolError("invalid", "startTimeoutMs must be within [1000, 3600000]");
-    }
-    if (c.untrackedLeaseMs !== undefined && (c.untrackedLeaseMs < 10_000 || c.untrackedLeaseMs > 24 * 3_600_000)) {
-      throw new ProtocolError("invalid", "untrackedLeaseMs must be within [10000, 86400000]");
-    }
-
     this.config.version += 1;
     if (c.pools) {
       // Spread the previous pool config so fields from a newer format survive (issue #51).

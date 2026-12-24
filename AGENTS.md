@@ -53,9 +53,10 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   machine (`state.ts`), journal/persistence (`persist.ts`), machine
   inspection (`sysinfo.ts`). The daemon is a long-lived process,
   auto-spawned by clients on first use, communicating over a Unix socket.
-- `src/shared/` — `protocol.ts` (wire types, zod) and `client.ts` (client +
-  daemon spawn logic). All adapters and the CLI talk through this; protocol
-  changes ripple everywhere.
+- `src/shared/` — `protocol.ts` (wire types), `validate.ts` (daemon-side
+  checks of RPC params, dependency-free) and `client.ts` (client + daemon
+  spawn logic). All adapters and the CLI talk through this; protocol changes
+  ripple everywhere.
 - `src/mcp/` — universal MCP stdio server (`main.ts` entry) for harnesses
   without a native adapter.
 - `src/adapters/opencode/` — native OpenCode plugin (`plugin.ts`) and TUI

@@ -610,6 +610,9 @@ turn-wait cap (`maxTurnWaitMs`, bounds `wait_for_turn`, `wait_for_completion`
 and `load-lock wait --id/--job`) 10min ·
 start deadline 120s · untracked lease 15min. Valid ranges:
 offer window 1s–10min, wait 0–10min, turn-wait cap 1s–1h, start deadline 1s–1h, lease 10s–24h.
+Durations are integers in milliseconds. A change with a wrong type, an unknown
+key or nothing in it gets an `invalid` error naming the field or the valid
+keys, and changes nothing.
 
 Semantics of changes:
 

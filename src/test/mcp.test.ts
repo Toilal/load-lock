@@ -11,6 +11,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { CONFIGURE_CHANGES_SCHEMA } from "../shared/configure.js";
 
 async function connectMcp(t: CleanupScope, d: DaemonHandle, extraEnv: Record<string, string> = {}, args = [mcpMainPath]): Promise<Client> {
   const client = new Client({ name: "load-lock-test", version: "0.1.0" }, { capabilities: {} });
@@ -406,4 +407,59 @@ test("mcp: two server processes from one harness session share an identity (issu
     await other.close();
     await d.stop();
   }
+});
+
+test("mcp: every configure field reaches the config, and the history holds the daemon's keys only", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connectMcp(t, d);
+  const change = async (changes: Record<string, unknown>) => {
+    const { config } = await callJson(c, "get_config", {});
+    await callJson(c, "configure", { expected_version: config.version, changes, reason: "round trip", author: "mcp test" });
+    return callJson(c, "get_config", {});
+  };
+  const cases: [Record<string, unknown>, Record<string, unknown>][] = [
+    [{ pools: { heavy: { capacity: 3 } } }, { pools: { heavy: { capacity: 3 } } }],
+    [{ offer_timeout_ms: 41_000 }, { offerTimeoutMs: 41_000 }],
+    [{ max_wait_ms: 1_234 }, { maxWaitMs: 1_234 }],
+    [{ max_turn_wait_ms: 61_000 }, { maxTurnWaitMs: 61_000 }],
+    [{ start_timeout_ms: 91_000 }, { startTimeoutMs: 91_000 }],
+    [{ untracked_lease_ms: 71_000 }, { untrackedLeaseMs: 71_000 }],
+  ];
+  for (const [sent, stored] of cases) {
+    const { config, history } = await change(sent);
+    assert.deepEqual({ ...config, ...stored }, config, `${JSON.stringify(sent)} is in the config`);
+    assert.deepEqual(history.at(-1).changes, stored);
+  }
+
+  const { config, history } = await change({
+    guidance: { heavy_work_heuristic: "builds", notes: "n", agent: { id: "a1", parallelism: "2", note: "x" } },
+  });
+  assert.equal(config.guidance.heavyWorkHeuristic, "builds");
+  assert.equal(config.guidance.notes, "n");
+  assert.equal(config.guidance.agents.a1.parallelism, "2");
+  assert.equal(config.guidance.agents.a1.note, "x");
+  assert.deepEqual(history.at(-1).changes, {
+    guidance: { heavyWorkHeuristic: "builds", notes: "n", agent: { id: "a1", parallelism: "2", note: "x" } },
+  });
+
+  const refused = (await c.callTool({
+    name: "configure",
+    arguments: { expected_version: config.version, changes: { max_wait_ms: 1, capacity: 2 }, reason: "typo", author: "mcp test" },
+  })) as any;
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /unknown key "capacity"; valid keys: pools/);
+});
+
+test("mcp: configure takes the changes the OpenCode tool declares", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connectMcp(t, d);
+  const tool = (await c.listTools()).tools.find((x) => x.name === "configure")!;
+  /** Property names, types and required keys, without what each generator adds. */
+  const shape = (s: any): unknown => ({
+    type: s.type,
+    required: s.required ?? [],
+    properties: Object.fromEntries(Object.entries(s.properties ?? {}).map(([k, v]) => [k, shape(v)])),
+    values: typeof s.additionalProperties === "object" && s.additionalProperties.type ? shape(s.additionalProperties) : null,
+  });
+  assert.deepEqual(shape((tool.inputSchema.properties as any).changes), shape(CONFIGURE_CHANGES_SCHEMA));
 });
