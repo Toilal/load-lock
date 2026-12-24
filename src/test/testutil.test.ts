@@ -89,18 +89,21 @@ test("a failed assertion leaves no process and no directory", async (t) => {
   await assertNothingLeft(tmp, report);
 });
 
-test("a test file killed on its time bound leaves no process and no directory", async (t) => {
-  const dir = tempDir("ll-harness-", t);
-  const tmp = nestedTmp(t);
-  const report = join(dir, "pids.json");
-  const file = writeFixture(dir, `test("hangs", async (t) => {${busyTest(report)} await new Promise(() => {}); });`);
-  const child = trackChild(spawn(process.execPath, [file], { env: testEnv({ LL_TEST_TMP: tmp }), stdio: "ignore" }), t);
-  const exited = new Promise((r) => child.once("exit", r));
-  await until("the fixture is busy", () => existsSync(report), 30_000);
-  child.kill("SIGTERM");
-  await exited;
-  await assertNothingLeft(tmp, report);
-});
+// SIGTERM is how the runner ends a file on its time bound, SIGHUP a closed terminal.
+for (const signal of ["SIGTERM", "SIGHUP"] as const) {
+  test(`a test file ended by ${signal} leaves no process and no directory`, async (t) => {
+    const dir = tempDir("ll-harness-", t);
+    const tmp = nestedTmp(t);
+    const report = join(dir, "pids.json");
+    const file = writeFixture(dir, `test("hangs", async (t) => {${busyTest(report)} await new Promise(() => {}); });`);
+    const child = trackChild(spawn(process.execPath, [file], { env: testEnv({ LL_TEST_TMP: tmp }), stdio: "ignore" }), t);
+    const exited = new Promise((r) => child.once("exit", r));
+    await until("the fixture is busy", () => existsSync(report), 30_000);
+    child.kill(signal);
+    await exited;
+    await assertNothingLeft(tmp, report);
+  });
+}
 
 test("directories are removed on a Linux machine without ps", { skip: process.platform !== "linux" }, async (t) => {
   const dir = tempDir("ll-harness-", t);

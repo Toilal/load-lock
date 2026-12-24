@@ -62,7 +62,7 @@ export function onCleanup(scope: CleanupScope, fn: () => unknown): void {
 }
 
 // Scopes do not end when the runner kills a file that exceeds its time bound,
-// or on Ctrl-C: what is still live then goes on process exit.
+// on Ctrl-C or when the terminal closes: what is still live then goes on process exit.
 const liveChildren = new Set<ChildProcess>();
 /** runNode() children still running, with their environment. */
 const liveRuns = new Map<ChildProcess, Record<string, string>>();
@@ -74,6 +74,7 @@ process.on("exit", () => {
 });
 process.once("SIGTERM", () => process.exit(143));
 process.once("SIGINT", () => process.exit(130));
+process.once("SIGHUP", () => process.exit(129));
 
 function removeDir(dir: string): void {
   rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
