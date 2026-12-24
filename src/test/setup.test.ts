@@ -331,7 +331,7 @@ test("setup converge: remove-loose keeps text around the CLAUDE.md section, and 
   const unterminated = installed.replace("<!-- load-lock:end -->\n", "") + "\n# Added later\n";
   writeFileSync(claudeMd, unterminated);
   let out = await setupYes(sb);
-  assert.ok(out.applied.some((a: string) => /left the load-lock section in .*end marker .* is missing/.test(a)), out.applied.join("\n"));
+  assert.ok(out.applied.some((a: string) => /left the load-lock section in .*file unchanged.* line 3 has no end marker/.test(a)), out.applied.join("\n"));
   assert.equal(readFileSync(claudeMd, "utf8"), unterminated);
 
   writeFileSync(claudeMd, installed + "\n# Added later\n");
