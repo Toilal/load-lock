@@ -101,20 +101,26 @@ function webPage(answer: (url: string) => any) {
 
 let loads = 0;
 
-/** What the desktop plugin contributes, by id, with `query` as the state of its snapshot. */
-async function desktop(query: Record<string, any>, events: any[] = []): Promise<Record<string, any>> {
+/** What the desktop plugin contributes, by id, once its backend has answered `snap` (undefined: not yet) after what `query` still holds. */
+async function desktop(snap: any, events: any[] = [], query: Record<string, any> = {}): Promise<Record<string, any>> {
   const stubs = `
     const PALETTE_AREA = "palette", PANES_AREA = "panes", STATUSBAR_AREAS = { right: "right" };
     const host = {}, icons = {}, queryClient = {}, StatusDot = "status-dot", Tip = "tip";
     const { useQuery, useEffect, useState, jsx, jsxs } = globalThis.__hermesDesktop;
   `;
+  let fetched: Promise<any> | undefined;
   const jsx = (type: any, props: any): Element => ({ type, props });
   (globalThis as any).__hermesDesktop = {
     jsx,
     jsxs: jsx,
     useEffect() {},
     useState: (initial: any) => [typeof initial === "function" ? initial() : initial, () => {}],
-    useQuery: ({ queryKey }: { queryKey: string[] }) => (queryKey[1] === "snapshot" ? query : queryKey[1] === "events" ? { data: { ok: true, events } } : {}),
+    useQuery: ({ queryKey, queryFn }: { queryKey: string[]; queryFn: () => Promise<any> }) => {
+      if (queryKey[1] === "events") return { data: { ok: true, events } };
+      if (queryKey[1] !== "snapshot") return {};
+      fetched ??= queryFn();
+      return query;
+    },
   };
   const source = stubs + read("desktop/plugin.js").replace(/^import [\s\S]*? from .*$/gm, "");
   // A module is evaluated once per URL.
@@ -122,10 +128,20 @@ async function desktop(query: Record<string, any>, events: any[] = []): Promise<
   const contributed: Record<string, any> = {};
   (globalThis as any).document = { createElement: () => ({}), head: { append() {} } };
   try {
-    plugin.register({ onDispose() {}, registerMany: (list: any[]) => list.forEach((c) => (contributed[c.id] = c)) });
+    const rest = async () => {
+      if (snap instanceof Error) throw snap;
+      return snap ?? new Promise(() => {});
+    };
+    plugin.register({ rest, onDispose() {}, registerMany: (list: any[]) => list.forEach((c) => (contributed[c.id] = c)) });
   } finally {
     delete (globalThis as any).document;
   }
+  text(contributed.pane.render());
+  const settled = fetched!.then(
+    (data) => (query = { data, dataUpdatedAt: 1 }),
+    (error) => (query = { ...query, isError: true, error }),
+  );
+  if (snap !== undefined) await settled;
   return contributed;
 }
 
@@ -138,7 +154,7 @@ async function surfaces(snap: any, events: any[] = []): Promise<[string, any][]>
   const page = webPage((url) => (url === "/snapshot" ? snap : url === "/machine" ? { ok: false } : { ok: true, events, latest_event_id: events.at(-1)?.id ?? 0 }));
   return [
     ["web", await page.open()],
-    ["desktop", (await desktop({ data: snap, dataUpdatedAt: 1 }, events)).pane.render()],
+    ["desktop", (await desktop(snap, events)).pane.render()],
   ];
 }
 
@@ -169,7 +185,7 @@ test("hermes dashboards: a full pool is normal, one over its capacity is not (#2
       const [fill] = withClass(tree, `${prefix}-bar-fill`);
       assert.equal(name === "web" ? fill.props.className : fill.props["data-tone"], name === "web" ? `ll-bar-fill ll-fill-${tone}` : tone, name);
     }
-    const chip = (await desktop({ data: snap })).chip.render();
+    const chip = (await desktop(snap)).chip.render();
     assert.equal(find(chip, (p) => p.tone !== undefined).props.tone, tone);
   }
 });
@@ -199,11 +215,16 @@ test("hermes dashboards: an error is shown whole, without advice it does not cal
   for (const [name, tree] of await surfaces({ ok: false, error })) {
     assert.equal(text(find(tree, (p) => p.role === "alert")), error, name);
   }
-  const chip = (await desktop({ data: { ok: false, error } })).chip.render();
+  const chip = (await desktop({ ok: false, error })).chip.render();
   assert.equal(text(chip).trim(), "LL offline");
   assert.match(find(chip, (p) => p["aria-label"]).props["aria-label"], /state dir is not usable/);
-  assert.equal(text((await desktop({})).chip.render()).trim(), "LL …");
-  assert.equal(text((await desktop({ isError: true, error: new Error("502"), data: snapshot() })).chip.render()).trim(), "LL offline");
+  assert.equal(text((await desktop(undefined)).chip.render()).trim(), "LL …");
+
+  const kept = await desktop({ ok: false, error }, [], { data: snapshot({ holders: [entry("h")] }), dataUpdatedAt: 5 });
+  assert.match(text(kept.pane.render()), /offline .* 3 \/ 3 in use .* label h/, "the last known state stays");
+  const unanswered = await desktop(new Error("502"));
+  assert.equal(text(unanswered.chip.render()).trim(), "LL offline");
+  assert.match(text(find(unanswered.pane.render(), (p) => p.role === "alert")), /backend did not answer: 502/);
 });
 
 test("hermes dashboards: the live toggle says whether it is on (#21)", async () => {

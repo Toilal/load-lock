@@ -103,15 +103,13 @@ const CSS = `
  * helpers                                                             *
  * ------------------------------------------------------------------ */
 
-/** Why the last snapshot failed, or null. */
-function snapshotError(query) {
-  if (query.isError) {
-    const err = query.error
-    return 'the Hermes dashboard backend did not answer: ' + String((err && err.message) || err)
-  }
-  const snap = query.data
-  if (!snap || snap.ok !== false) return null
-  return String(snap.error || 'load-lock is not available').replace(/^load-lock: /, '')
+/** The state of the machine; rejects with the reason when load-lock could not tell it. */
+async function fetchSnapshot(ctx) {
+  const snap = await ctx.rest('/snapshot').catch(err => {
+    throw new Error('the Hermes dashboard backend did not answer: ' + String((err && err.message) || err))
+  })
+  if (!snap || !snap.ok) throw new Error(String((snap && snap.error) || 'load-lock is not available').replace(/^load-lock: /, ''))
+  return snap
 }
 
 function fmtAge(ms) {
@@ -226,7 +224,7 @@ const EVENT_TONE = {
 function useSnapshot(ctx) {
   return useQuery({
     queryKey: [ID, 'snapshot'],
-    queryFn: () => ctx.rest('/snapshot'),
+    queryFn: () => fetchSnapshot(ctx),
     refetchInterval: SNAPSHOT_POLL_MS,
     staleTime: SNAPSHOT_POLL_MS - 250,
     retry: 1
@@ -399,7 +397,7 @@ function EventRow({ event: ev }) {
 
 function LoadLockChip({ ctx }) {
   const query = useSnapshot(ctx)
-  const error = snapshotError(query)
+  const error = query.isError ? query.error.message : null
   const pools = query.data && Array.isArray(query.data.pools) ? query.data.pools : null
   const { used, cap } = sumTotals(pools || [])
   const text = error ? 'LL offline' : pools ? `LL ${used}/${cap}` : 'LL …'
@@ -443,7 +441,7 @@ function LoadLockPane({ ctx }) {
   const eventsQuery = useEvents(ctx)
   const snap = snapQuery.data
 
-  const error = snapshotError(snapQuery)
+  const error = snapQuery.isError ? snapQuery.error.message : null
   const pools = snap && Array.isArray(snap.pools) ? snap.pools : []
   const events = eventsQuery.data && Array.isArray(eventsQuery.data.events) ? eventsQuery.data.events : []
   const machine = machineQuery.data && machineQuery.data.ok ? machineQuery.data : null
