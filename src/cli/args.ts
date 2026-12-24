@@ -110,7 +110,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
   {
     title: "service & diagnostics",
     items: [
-      { names: ["service"], desc: "daemon lifecycle: start | stop | restart | status (--timeout is for the stop phase)", optional: ["timeout", "json"] },
+      { names: ["service"], desc: "daemon lifecycle: start | stop | restart | status (--timeout bounds the stop phase of stop and restart, the answer of the daemon for start)", optional: ["timeout", "json"] },
       { names: ["update"], desc: "check npm for a newer version, install it via the detected package manager, then `service restart` (--check is a dry run; refuses repo checkouts / opencode-managed copies)", optional: ["check", "json"] },
       { names: ["doctor"], desc: "health report: state dir, socket, daemon, versions + copies, machine", optional: ["json"] },
       { names: ["recover"], desc: "list held permits with diagnostics; recover force-release releases the one of --id", optional: ["id", "json"] },
