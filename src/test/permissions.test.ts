@@ -85,25 +85,25 @@ test("a state dir the user chose keeps its mode, its files and sockets are still
   for (const name of [...STATE_FILES, "daemon.sock"]) assert.equal(modeOf(join(dir, name)), "0600", name);
 });
 
-test("LOAD_LOCK_SOCKET_MODE=0660 lets the group reach the sockets, not the files", { skip }, async (t) => {
+test("LOAD_LOCK_SOCKET_MODE=0660 lets the group reach the sandbox socket, not the main one nor the files", { skip }, async (t) => {
   const home = tempDir("ll-perm-", t);
   const state = join(home, ".local", "state", "load-lock");
   mkdirSync(state, { recursive: true });
   chmodSync(state, 0o2755);
   const { dir } = await startAtHome(t, home, "077", { LOAD_LOCK_SOCKET_MODE: "0660" });
-  assert.equal(modeOf(dir), "02710", "the setgid bit, which gives the sockets their group, is kept");
+  assert.equal(modeOf(dir), "02710", "the setgid bit, which gives what is in it its group, is kept");
   const { sandbox, "daemon.sock": main, "sandbox/daemon.sock": sandboxed, ...files } = modesIn(dir);
   assert.equal(parseInt(sandbox, 8) & 0o777, 0o710);
-  assert.deepEqual([main, sandboxed], ["0660", "0660"]);
+  assert.deepEqual([main, sandboxed], ["0600", "0660"]);
   assert.deepEqual([...new Set(Object.values(files))], ["0600"], JSON.stringify(files));
 });
 
-test("any other LOAD_LOCK_SOCKET_MODE leaves the sockets 0600, and status says so", { skip }, async (t) => {
+test("any other LOAD_LOCK_SOCKET_MODE leaves the sandbox socket 0600, and status says so", { skip }, async (t) => {
   const { dir, env } = await startAtHome(t, tempDir("ll-perm-", t), "022", { LOAD_LOCK_SOCKET_MODE: "0666" });
-  assert.equal(modeOf(join(dir, "daemon.sock")), "0600");
+  assert.equal(modeOf(join(dir, "sandbox", "daemon.sock")), "0600");
   assert.equal(modeOf(dir), "0700");
   const { warnings } = JSON.parse((await runCli({ env }, ["status", "--json"])).stdout);
-  assert.deepEqual(warnings, ['LOAD_LOCK_SOCKET_MODE is "0666", neither 0600 nor 0660; the sockets are 0600']);
+  assert.deepEqual(warnings, ['LOAD_LOCK_SOCKET_MODE is "0666", neither 0600 nor 0660; the sandbox socket is 0600']);
 });
 
 test("the sockets have their mode from their creation, no chmod goes through their paths, and the umask is put back", { skip }, async (t) => {

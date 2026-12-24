@@ -31,7 +31,7 @@ import { AcquireParams, EventsParams, MAX_LINE_BYTES, MachineEvent, OwnerEntrySn
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
 import { checkRpcParams, isJsonObject } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
-import { createStateDir, restrictStateDir, setMode, socketDirMode, socketMode } from "../shared/permissions.js";
+import { createStateDir, restrictStateDir, setMode, socketDirMode, sandboxSocketMode, PRIVATE_FILE_MODE } from "../shared/permissions.js";
 import { hostInstalls } from "../shared/installs.js";
 import { psProcessTable, psReader, runPs, type ProcRow, type PsRunner } from "../shared/identity.js";
 import { packageVersion, packageRoot, compareVersions } from "../shared/version.js";
@@ -249,7 +249,7 @@ export class Daemon {
     }
     try {
       await this.claimSocket(this.socketPath);
-      this.reportAccess(socketMode().problem, ...restrictStateDir(this.stateDirPath));
+      this.reportAccess(sandboxSocketMode().problem, ...restrictStateDir(this.stateDirPath));
       await this.openMainSocket();
     } catch (err) {
       this.lock.release();
@@ -347,7 +347,7 @@ export class Daemon {
       server.on("error", reject);
       // listen() binds before it returns. The umask gives the socket its mode: a
       // chmod would follow whatever a sandbox puts in place of the socket.
-      const umask = process.umask(0o777 & ~socketMode().mode);
+      const umask = process.umask(0o777 & ~(trusted ? PRIVATE_FILE_MODE : sandboxSocketMode().mode));
       try {
         server.listen(path, () => resolve(server));
       } finally {

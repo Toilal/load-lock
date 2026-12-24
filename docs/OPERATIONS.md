@@ -383,7 +383,8 @@ counting it as an active plugin.
   `0600`. What cannot be set is listed in the warnings of `status`.
 - `LOAD_LOCK_SOCKET_MODE`: `0600` (default) or `0660`, to
   [share the daemon with a group](#sharing-the-daemon-with-a-group). Any other
-  value counts as `0600`, with a warning in `status`.
+  value counts as `0600`, with a warning in `status`. It applies to the
+  sandbox socket only.
 - **Auto-spawns** on first client connection; no service unit needed. Set
   `LOAD_LOCK_NO_SPAWN` to any non-empty value except `0` to forbid
   spawning (client-only mode for sandboxes — see
@@ -438,14 +439,14 @@ fresh daemon.
 
 By default only the user who runs the daemon reaches it. To let the members of
 a group share its budget, set `LOAD_LOCK_SOCKET_MODE=0660` where every client
-that may start the daemon sees it, then `load-lock service restart`. The sockets
-become `0660` and the directories that lead to them `0710`; the state files stay
-`0600`. A group member then points `LOAD_LOCK_SOCKET` at
+that may start the daemon sees it, then `load-lock service restart`. The
+sandbox socket becomes `0660` and the directories that lead to it `0710`; the
+main socket and the state files stay `0600`. A group member then points `LOAD_LOCK_SOCKET` at
 `<state dir>/sandbox/daemon.sock`, with `LOAD_LOCK_NO_SPAWN=1`, and can do all
 that the CLI does, `configure` included.
 
-The sockets take the primary group of the user, or the group of their directory
-when it has the setgid bit, which the daemon keeps:
+The socket takes the primary group of the user, or the group of its directory
+when that has the setgid bit, which the daemon keeps:
 
 ```sh
 STATE=~/.local/state/load-lock
