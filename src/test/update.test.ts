@@ -2,12 +2,14 @@
  * Integration tests for the update story (issue #34):
  *  - version handshake: hello/status carry daemonVersion; clients stamp
  *    their envelope with clientVersion
- *  - daemon self-restart: a NEWER client orders the daemon to persist
- *    state, drain, and respawn with the same argv (state survives)
+ *  - daemon self-restart: when the daemon's own copy was updated in place,
+ *    a NEWER client makes it persist state, drain, and respawn with the
+ *    same argv (state survives)
  *  - same/older clients never restart it; no restart loops per version
  *  - offered entries restart as queued and are re-offered with fresh tokens
  *  - `service stop` waits bounded, escalates to SIGKILL, verifies the
- *    socket is free, and reports honestly
+ *    socket is free, reports honestly, and signals only the pid the
+ *    answering daemon gives
  *  - `service start` refusals name the conflicting pid
  *  - `doctor` reports installed copies (incl. npx-cache, #57) and warns on drift
  *
@@ -15,12 +17,16 @@
  * state dirs (never the user's real dir).
  */
 import {
+  type CleanupScope,
   daemonEnv,
   type DaemonHandle,
+  deadPids,
   delay,
   isRunning,
+  plantRuntime,
   probe,
   runCli,
+  setCopyVersion,
   spawnSleep,
   startDaemon,
   tempDir,
@@ -96,6 +102,13 @@ async function waitRespawned(d: DaemonHandle, oldPid: number, timeoutMs = 15_000
   return pid;
 }
 
+/** A daemon running from its own planted copy, which `update()` moves to 999.0.0 in place. */
+async function startUpdatableDaemon(t: CleanupScope): Promise<{ d: DaemonHandle; update: () => void }> {
+  const copy = plantRuntime(tempDir("ll-own-", t), "own", packageVersion());
+  const d = await startDaemon(t, undefined, join(copy, "dist", "core", "daemon-main.js"));
+  return { d, update: () => setCopyVersion(copy, "999.0.0") };
+}
+
 // ------------------------------------------------------------------ tests
 
 test("handshake: hello/status carry daemonVersion; client envelope carries clientVersion", async (t) => {
@@ -152,7 +165,7 @@ test("handshake: hello/status carry daemonVersion; client envelope carries clien
 });
 
 test("self-restart: newer client respawns the daemon; held permits and queued requests survive", async (t) => {
-  const d = await startDaemon(t);
+  const { d, update } = await startUpdatableDaemon(t);
   try {
     const pid1 = d.child.pid!;
     const c = d.client();
@@ -169,6 +182,7 @@ test("self-restart: newer client respawns the daemon; held permits and queued re
     c.close();
 
     // A NEWER client shows up -> the daemon answers first, then restarts.
+    update();
     const r = await rawRequest(d.sock, helloFrom("999.0.0"));
     assert.ok(r.ok, "hello response still delivered before the restart");
     const pid2 = await waitRespawned(d, pid1);
@@ -178,7 +192,7 @@ test("self-restart: newer client respawns the daemon; held permits and queued re
     const c2 = d.client();
     await c2.connect();
     const st = (await c2.request("status", {})) as any;
-    assert.equal(st.daemon.daemonVersion, packageVersion());
+    assert.equal(st.daemon.daemonVersion, "999.0.0");
     assert.equal(st.pools[0].holders.length, 1, "held permit survives the self-restart");
     assert.equal(st.pools[0].holders[0].phase, "running_tracked");
     assert.equal(st.pools[0].holders[0].pid, sleeper.pid);
@@ -201,7 +215,7 @@ test("self-restart: newer client respawns the daemon; held permits and queued re
 });
 
 test("no restart for same/older clients, and no restart loop after a respawn", async (t) => {
-  const d = await startDaemon(t);
+  const { d, update } = await startUpdatableDaemon(t);
   try {
     const pid1 = d.child.pid!;
     // Same version: no restart.
@@ -221,6 +235,7 @@ test("no restart for same/older clients, and no restart loop after a respawn", a
     assert.equal(s3.result.pid, pid1);
 
     // Now restart for 999.0.0 ...
+    update();
     await rawRequest(d.sock, helloFrom("999.0.0"));
     const pid2 = await waitRespawned(d, pid1);
     // ... and confirm neither 999.0.0 again nor an older version restarts
@@ -237,7 +252,7 @@ test("no restart for same/older clients, and no restart loop after a respawn", a
 });
 
 test("offered entry restarts as queued and is re-offered with a fresh token", async (t) => {
-  const d = await startDaemon(t);
+  const { d, update } = await startUpdatableDaemon(t);
   try {
     const pid1 = d.child.pid!;
     const cA = d.client();
@@ -258,6 +273,7 @@ test("offered entry restarts as queued and is re-offered with a fresh token", as
     cB.close();
 
     // Self-restart while the offer is outstanding.
+    update();
     await rawRequest(d.sock, helloFrom("999.0.0"));
     await waitRespawned(d, pid1);
 
@@ -294,35 +310,72 @@ test("service stop: graceful stop verified socket-free, daemon.json cleaned", as
   }
 });
 
-test("service stop: escalates to SIGKILL for a hung daemon and cleans the stale socket", async (t) => {
-  const dir = tempDir("ll-hung-", t);
+/**
+ * A fake daemon that ignores SIGTERM. `answers`: it replies to `hello` with
+ * `givenPid` (default: its own pid); otherwise it accepts connections and
+ * stays silent. daemon.json names `namedPid` (default: its own pid).
+ */
+async function startFakeDaemon(t: CleanupScope, opts: { answers: boolean; namedPid?: number; givenPid?: number }) {
+  const dir = tempDir("ll-fake-", t);
   const sock = join(dir, "daemon.sock");
-  // A fake daemon: owns the socket, writes daemon.json, ignores SIGTERM.
   const script = `
     const net = require("net");
-    const fs = require("fs");
-    const dir = process.argv[1], sock = process.argv[2];
-    fs.writeFileSync(require("path").join(dir, "daemon.json"),
-      JSON.stringify({ pid: process.pid, startedAt: Date.now(), socket: sock }));
+    const [dir, sock, answers, namedPid, givenPid] = process.argv.slice(1);
+    require("fs").writeFileSync(require("path").join(dir, "daemon.json"),
+      JSON.stringify({ pid: Number(namedPid) || process.pid, startedAt: Date.now(), socket: sock }));
     process.on("SIGTERM", () => {});
-    const srv = net.createServer((s) => { s.on("data", () => {}); });
-    srv.listen(sock, () => { setInterval(() => {}, 1000); });
+    net.createServer((s) => {
+      s.on("error", () => {});
+      s.on("data", () => { if (answers === "1") s.write(JSON.stringify({ id: 1, ok: true, result: { pid: Number(givenPid) || process.pid } }) + "\\n"); });
+    }).listen(sock);
   `;
   const env = daemonEnv(dir);
-  const child = trackChild(spawn(process.execPath, ["-e", script, dir, sock], { stdio: "ignore", env }), t);
-  await until("fake hung daemon listens", () => probe(sock));
-  const fakePid = child.pid!;
-  try {
-    const r = await runCli({ env }, ["service", "stop", "--timeout", "700"]);
-    assert.equal(r.code, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    assert.ok(/SIGKILL/i.test(r.stdout), `reports the escalation honestly: ${r.stdout}`);
-    // The hung process is really dead and the endpoint is really free.
-    await until("hung daemon exits", () => !isRunning(fakePid));
-    assert.ok(!existsSync(sock), "stale socket file cleaned");
-    assert.ok(!existsSync(join(dir, "daemon.json")), "stale daemon.json cleaned");
-  } finally {
-    await terminate(child, "SIGKILL");
-  }
+  const args = [dir, sock, opts.answers ? "1" : "0", String(opts.namedPid ?? 0), String(opts.givenPid ?? 0)];
+  const child = trackChild(spawn(process.execPath, ["-e", script, ...args], { stdio: "ignore", env }), t);
+  await until("fake daemon listens", () => probe(sock));
+  return { dir, sock, env, pid: child.pid! };
+}
+
+test("service stop: escalates to SIGKILL for a daemon that ignores SIGTERM and cleans the stale socket", async (t) => {
+  const f = await startFakeDaemon(t, { answers: true });
+  const r = await runCli(f, ["service", "stop", "--timeout", "700"]);
+  assert.equal(r.code, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
+  assert.ok(/SIGKILL/i.test(r.stdout), `reports the escalation honestly: ${r.stdout}`);
+  await until("daemon exits", () => !isRunning(f.pid));
+  assert.ok(!existsSync(f.sock), "stale socket file cleaned");
+  assert.ok(!existsSync(join(f.dir, "daemon.json")), "stale daemon.json cleaned");
+});
+
+test("service stop: signals the answering daemon, not the pid daemon.json names", async (t) => {
+  const bystander = spawnSleep(60, t);
+  const f = await startFakeDaemon(t, { answers: true, namedPid: bystander.pid! });
+  const r = await runCli(f, ["service", "stop", "--timeout", "700"]);
+  assert.equal(r.code, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
+  assert.ok(r.stdout.includes(`pid ${f.pid}`), `names the answering daemon: ${r.stdout}`);
+  await until("daemon exits", () => !isRunning(f.pid));
+  await delay(200);
+  assert.equal(bystander.exitCode, null);
+  assert.equal(bystander.signalCode, null, "the process daemon.json names is not signalled");
+});
+
+test("service stop: a daemon whose pid does not exist here is reported and its files are kept", async (t) => {
+  const [gone] = await deadPids(1);
+  const f = await startFakeDaemon(t, { answers: true, givenPid: gone });
+  const r = await runCli(f, ["service", "stop", "--timeout", "300"]);
+  assert.equal(r.code, 70, `stdout: ${r.stdout} stderr: ${r.stderr}`);
+  assert.match(r.stderr, /does not exist here, so nothing was signalled/);
+  assert.ok(await probe(f.sock), "socket kept");
+  assert.ok(existsSync(join(f.dir, "daemon.json")), "daemon.json kept");
+});
+
+test("service stop: a daemon that does not answer is reported and nothing is signalled", async (t) => {
+  const f = await startFakeDaemon(t, { answers: false });
+  const r = await runCli(f, ["service", "stop", "--timeout", "700"]);
+  assert.equal(r.code, 70, `stdout: ${r.stdout} stderr: ${r.stderr}`);
+  assert.match(r.stderr, /nothing was signalled/);
+  assert.ok(r.stderr.includes(`daemon.json names pid ${f.pid}`), `points at the recorded pid: ${r.stderr}`);
+  assert.ok(isRunning(f.pid), "still running");
+  assert.ok(existsSync(join(f.dir, "daemon.json")), "daemon.json kept for diagnosis");
 });
 
 test("service start: refusal names the conflicting pid when the daemon hangs", async (t) => {

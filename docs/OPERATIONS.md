@@ -353,6 +353,9 @@ counting it as an active plugin.
   override `LOAD_LOCK_STATE_DIR`).
 - Socket: `<state dir>/daemon.sock` (Windows: named pipe `\\.\pipe\load-lock`;
   override `LOAD_LOCK_SOCKET`).
+- Sandbox socket: `<state dir>/sandbox/daemon.sock`, alone in its directory:
+  what [sandboxed clients](#sandboxes) are given (not on Windows). When it
+  cannot be opened, `doctor` says why and the main socket still serves.
 - **Auto-spawns** on first client connection; no service unit needed. Set
   `LOAD_LOCK_NO_SPAWN` to any non-empty value except `0` to forbid
   spawning (client-only mode for sandboxes — see
@@ -367,7 +370,8 @@ counting it as an active plugin.
   `packageRoot` and `version`), `runtimes.json` (known runtime copies, see
   below), `spawn.lock` (bootstrap race guard).
 - **Known runtime copies** (since #52): every client envelope carries its
-  package root (`clientRoot`); the daemon validates it (a package.json
+  package root (`clientRoot`); the daemon ignores it on the sandbox socket,
+  else validates it (a package.json
   naming `@aron98/load-lock`; the version is read from disk, not trusted
   from the client) and records `{path, version, lastSeen}` in
   `runtimes.json`, deduped by real path, pruning copies whose path is gone.
@@ -382,7 +386,9 @@ load-lock service stop     # SIGTERM → bounded wait → SIGKILL; verifies the 
 load-lock service restart  # stop then start; both phases reported; failures name the phase
 ```
 
-`service stop` is honest, not fire-and-forget: it signals the daemon
+`service stop` is honest, not fire-and-forget: it signals the pid the
+answering daemon gives (never the one written in `daemon.json`; a daemon that
+does not answer is reported with nothing signalled)
 (`--timeout <ms>` bounds the wait, default 5s), escalates to SIGKILL if the
 socket still answers, and only reports success once the endpoint is
 verifiably free (stale `daemon.json`/socket files are cleaned up either way).
@@ -456,16 +462,15 @@ code. The **version handshake** closes that gap (v1.3.0+):
 - Every client envelope carries `clientVersion`; `hello`/`status` replies
   carry `daemonVersion` (the package version of the code the daemon runs).
 - When a **newer** client contacts an older daemon, the daemon finishes
-  answering, then **self-restarts**: it persists state + journal, drains all
-  connections, respawns, and exits. Since #53 the respawn runs the **newer
-  client's copy** when the envelope's `clientRoot` checks out (a
-  `@aron98/load-lock` package.json whose on-disk version equals the
-  claimed `clientVersion`, plus a `dist/core/daemon-main.js`), so a daemon
-  spawned by an old global CLI moves onto e.g. a newer npx copy. Without a
-  valid hint it falls back to the same argv (`process.execPath` + original
-  arguments, so it runs whatever is now on disk at the same path). The respawn inherits a `LOAD_LOCK_RESTARTED_FOR` marker so
-  repeated contact with the same version cannot cause a restart loop — one
-  respawn attempt per version.
+  answering, then looks for code at least that new: its **own copy**, if it
+  was updated in place, else the **PATH install**. If one qualifies it
+  **self-restarts** onto it: it persists state + journal, drains all
+  connections, respawns, and exits. The respawn inherits a
+  `LOAD_LOCK_RESTARTED_FOR` marker, so it cannot loop.
+- When neither qualifies (the newer client is, say, an npx copy) the daemon
+  **keeps running**. Run `load-lock service restart` from the newer copy
+  (`npx -y @aron98/load-lock@<version> service restart`) to move it. The
+  newer client's own path is never run by the daemon.
 - Clients that were connected see a disconnect and simply reconnect to the
   fresh daemon.
 - **What survives a restart:** held permits are journaled and reconciled
@@ -475,8 +480,8 @@ code. The **version handshake** closes that gap (v1.3.0+):
   working). Offered entries restart as queued and are re-offered with fresh
   tokens — pre-restart offer tokens are invalid, exactly as for any restart.
 - Skew is visible before it heals: `load-lock status`, `service status`,
-  `doctor`, and the dashboards show "daemon vX, installed vY" and note the
-  pending self-restart; `doctor` actively waits a few seconds to confirm the
+  `doctor`, and the dashboards show "daemon vX, installed vY" and how to move
+  the daemon; `doctor` actively waits a few seconds to see whether the
   daemon came back on the new version.
 
 ### `load-lock update` (since #38)
@@ -524,21 +529,18 @@ harness itself restarts, so the notice fires from the new copy at its init
 The same check covers **npx-vs-PATH skew** (#57): an MCP server launched
 via a pinned `npx -y @aron98/load-lock@<pin>` runs from the npx cache, and
 when that copy is newer than the PATH CLI the notice names it as the npx
-copy. (The reverse — a pin older than the PATH CLI — is not flagged here;
-the daemon's version handshake already keeps the daemon on the newer code.)
+copy. (The reverse — a pin older than the PATH CLI — is not flagged here.)
 
-Limits, stated honestly: the respawn moves onto the newer client's copy
-only when that client sends a valid `clientRoot` (#52/#53). Clients older
-than #52 don't, so the respawn re-runs the **same argv** and picks up an
-updated copy only if the daemon's launching copy was updated *in place*
-(the normal `npm i -g` case); `load-lock service restart` moves it onto
+Limits, stated honestly: the daemon moves by itself only when its launching
+copy was updated *in place* (the normal `npm i -g` case) or the PATH install
+is new enough; `load-lock service restart` moves it onto
 the current CLI copy. See the multi-copy notes in
 [COMPATIBILITY.md](COMPATIBILITY.md#multiple-copies-of-load-lock-opencode).
 Pre-1.3.0 daemons do not answer the handshake and never self-restart —
 `service restart` (or `service stop` followed by any load-lock command)
 moves them onto current code. The restart behavior itself is live-verified
-on Linux by the test suite (`src/test/update.test.ts`); the in-place-update
-path beyond same-argv respawn is inspected, not live-tested. The `update`
+on Linux by the test suite (`src/test/update.test.ts`,
+`src/test/runtimes.test.ts`) with planted copies. The `update`
 command's stop→start compositing, its refusals, `--check` exit codes, and
 the adapter-init drift notice are live-verified on Linux by
 `src/test/update-command.test.ts` — with a **stubbed npm on PATH and a
@@ -912,14 +914,33 @@ core problem: the budget belongs on the *host*, but a sandbox that cannot
 see the host's daemon will happily auto-spawn its own useless local daemon
 and fragment the budget. The recipes below all use the same two mechanisms:
 
-1. **Bridge the host daemon's socket into the sandbox.** The daemon listens
-   on an AF_UNIX *path* socket. Path sockets are scoped by the **mount**
-   namespace, not the network namespace — so a bind mount of the state dir
+1. **Bridge the host daemon's sandbox socket into the sandbox.** The daemon
+   listens on `<state dir>/sandbox/daemon.sock`, an AF_UNIX *path* socket
+   alone in its directory. Path sockets are scoped by the **mount**
+   namespace, not the network namespace — so a bind mount of that directory
    survives `--unshare-net` (bubblewrap), and only needs the right
    filesystem mapping/allow rules elsewhere. Point the sandboxed client at
-   the bridged path with `LOAD_LOCK_SOCKET`.
+   the bridged path with `LOAD_LOCK_SOCKET` (automatic inside omac).
 2. **Run the client in client-only mode** so it can never auto-spawn a
    daemon inside the sandbox (see below).
+
+**Grant the `sandbox` directory, never the state dir itself.** The files next
+to the main socket (`config.json`, `daemon.json`, `runtimes.json`,
+`journal.json`) are for the host only.
+
+**If you set a sandbox up from an earlier version of these recipes, apply it
+again.** Setups that grant the whole state dir keep working through
+`<state dir>/daemon.sock`, but give the sandbox more than it needs. Restart the
+host daemon on the upgraded version (`load-lock service restart`), then change
+the mount as below, or re-run `load-lock install --harness omac`, which replaces
+the wide grant (`load-lock setup` flags it). Then, with the sandboxes on the
+wide grant closed, let the daemon list its known copies afresh:
+
+```sh
+load-lock service stop
+rm ~/.local/state/load-lock/runtimes.json
+load-lock service start
+```
 
 A third mechanism matters once the client is inside a PID namespace:
 **lease-mode (untracked) permits**, because the host daemon cannot
@@ -937,7 +958,8 @@ here:
 load-lock: load-lock daemon is not reachable at /run/load-lock/daemon.sock
 and auto-spawn is disabled (LOAD_LOCK_NO_SPAWN is set): this client is
 client-only and started no daemon. Run the daemon on the host machine
-(e.g. load-lock service start) and bridge its socket into this sandbox,
+(e.g. load-lock service start) and bridge its sandbox socket directory
+(<state dir>/sandbox) into this sandbox,
 then point LOAD_LOCK_SOCKET at the bridged path — see the "Sandboxes"
 section of docs/OPERATIONS.md for per-sandbox recipes (bubblewrap/omac,
 Docker, seatbelt, WSL2). To allow spawning a daemon here instead, set
@@ -954,6 +976,10 @@ the error says why (`auto-spawn is disabled (running inside an omac
 sandbox: OMAC_FACADE_TOKEN is set)`). `LOAD_LOCK_NO_SPAWN=0` is the explicit
 override and re-enables spawning in both cases. See the omac section below
 for why these two variables mark the sandbox but not a sidecar.
+
+The daemon is started, stopped and restarted **on the host**: from a sandbox,
+`service stop` and `service restart` refuse and signal nothing, and with an
+older daemon `doctor` sends you to the host.
 
 Use this mode inside every sandbox: it turns "mysteriously isolated budget"
 into a loud, documented failure, and it is what the tests in
@@ -1032,45 +1058,54 @@ namespaces; keep heartbeating (or release promptly) and size
 ### bubblewrap — live-verified
 
 Verified 2026-10-20 with bubblewrap 0.6.1 on Linux 6.8.0-138-generic,
-Node v22.23.2, load-lock 1.1.0 working tree (issue-29 branch). The daemon
-ran on the *host* in an isolated state dir; every client call below ran
-inside `bwrap --unshare-net --unshare-pid` and reached the **host** daemon.
+Node v22.23.2, load-lock 1.1.0, with the whole state dir bound; the mounts
+below were verified 2026-12-24 with bubblewrap 0.11.1 on Linux 7.0.0-48-generic,
+Node v26.15.1, and `src/test/sandbox.test.ts` runs them wherever `bwrap` is
+usable. The daemon ran on the *host* in an isolated state dir; every client
+call below ran inside the sandbox and reached the **host** daemon.
 
-1. Start the daemon on the host, in a state dir you will bind into the
-   sandbox (here a temp dir; for real use `~/.local/state/load-lock`):
+1. Start the daemon on the host (here in a temp state dir; for real use
+   `STATE=~/.local/state/load-lock`):
 
    ```sh
-   LOAD_LOCK_STATE_DIR=/tmp/ll-bwrap-29 node dist/cli/main.js service start
-   # load-lock: daemon running on pid 2259769 (default socket)
+   STATE=/tmp/ll-bwrap
+   LOAD_LOCK_STATE_DIR=$STATE node dist/cli/main.js service start
    ```
 
-   The socket appears at `/tmp/ll-bwrap-29/daemon.sock` with mode
-   `srwxrwxr-x` (775): connecting needs *write* on the socket inode, so a
-   sandbox running as the same user (or group) can talk to it.
+   The sandbox socket appears at `$STATE/sandbox/daemon.sock`: connecting
+   needs *write* on the socket inode, so a sandbox running as the same user
+   can talk to it.
 
-2. Run the CLI inside the sandbox, binding the state dir and pointing
-   `LOAD_LOCK_SOCKET` at it. Bind the **state dir**, not the socket file —
-   the socket inode is replaced when the daemon restarts, so a file-only
-   bind goes stale, while the dir bind follows the new socket
-   automatically. Binding to an existing path keeps this simple (see
-   caveats):
+2. Run the CLI inside the sandbox. The state dir is masked by an empty
+   tmpfs, then its `sandbox` directory alone is bound back, and
+   `LOAD_LOCK_SOCKET` points at the socket in it. Bind the **directory**, not
+   the socket file — the socket inode is replaced when the daemon restarts,
+   so a file-only bind goes stale, while the directory bind follows the new
+   socket automatically:
 
    ```sh
-   bwrap --dev-bind / / --unshare-net --unshare-pid --proc /proc \
-     --bind /tmp/ll-bwrap-29 /tmp/ll-bwrap-29 \
-     --setenv LOAD_LOCK_SOCKET /tmp/ll-bwrap-29/daemon.sock \
+   bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net --unshare-pid \
+     --bind "$PWD" "$PWD" \
+     --tmpfs "$STATE" --bind "$STATE/sandbox" "$STATE/sandbox" \
+     --setenv LOAD_LOCK_SOCKET "$STATE/sandbox/daemon.sock" \
      --setenv LOAD_LOCK_NO_SPAWN 1 \
      --setenv LOAD_LOCK_LABEL_PREFIX bwrap \
      node dist/cli/main.js status --json
    ```
 
+   Add the other writable binds your agent needs, but keep the `--tmpfs` /
+   `--bind` pair on the state dir **after** them: bwrap applies mounts in
+   order.
+
    Observed: `status --json` answered by the *host* daemon — same pid as
-   the host's `service status` (`2259769`, protocol v1, heavy pool
-   capacity 1, `untrackedLeaseMs` 900000). `--unshare-net` does not
-   interfere: the path socket is reached through the mount namespace.
+   the host's `service status`. `ls -A "$STATE"` inside shows `sandbox` only,
+   and the host's `config.json`, `daemon.json` and `runtimes.json` are neither
+   readable nor writable. After `service restart` on the host, a running
+   sandbox reaches the new daemon through the same bind. `--unshare-net` does
+   not interfere: the path socket is reached through the mount namespace.
 
 3. PID-namespace proof: inside the same sandbox,
-   `kill -0 2259769` → `No such process` — the host daemon pid is
+   `kill -0 <host daemon pid>` → `No such process` — that pid is
    invisible to the sandbox, confirming the client crossed namespaces via
    the filesystem, and that lease mode (not tracked mode) is required for
    long holds (below).
@@ -1107,9 +1142,9 @@ inside `bwrap --unshare-net --unshare-pid` and reached the **host** daemon.
 Caveats observed (verified):
 
 - `bwrap` creates missing bind destinations by mkdir-ing them, so
-  `--bind <state-dir> /run/load-lock` failed here with
-  `bwrap: Can't mkdir /run/load-lock: Permission denied` (`/run` is
-  root-owned). Either bind at an existing path (as above), pre-create the
+  `--bind "$STATE/sandbox" /run/load-lock` fails with
+  `bwrap: Can't mkdir /run/load-lock: Read-only file system` (or
+  `Permission denied` when `/` is bound writable: `/run` is root-owned). Either bind at an existing path (as above), pre-create the
   destination, or pick a parent you can write to.
 - Client-only mode matters: with `LOAD_LOCK_NO_SPAWN=1` unset, a sandbox
   whose bind/env was misconfigured would silently spawn its own daemon
@@ -1132,17 +1167,19 @@ exactly the entries it added):
 ```json
 {
   "filesystem": {
-    "allow_unix_dir": ["<load-lock state dir>"],
+    "allow_unix_dir": ["<load-lock state dir>/sandbox"],
     "read": ["<installed package tree>"]
   },
   "environment": { "allow_vars": ["LOAD_LOCK_*"] }
 }
 ```
 
-- `filesystem.allow_unix_dir` += the state dir: AF_UNIX connect to the
-  host daemon socket plus read/write on the state dir — this is the
-  sandbox→host bridge (omac has no separate "bind" step; the grant is the
-  bridge).
+- `filesystem.allow_unix_dir` += `<state dir>/sandbox`: AF_UNIX connect to
+  the sandbox socket, plus read/write on the directory that holds it and
+  nothing else — this is the sandbox→host bridge (omac has no separate
+  "bind" step; the grant is the bridge). Clients that see omac's markers use
+  this socket without any variable set. A grant on the whole state dir is
+  replaced when the installer runs again.
 - `environment.allow_vars` += `"LOAD_LOCK_*"` — one trailing-`*` prefix
   entry (verified: omac 0.11.0 accepts prefix patterns) covering all four
   client vars (`LOAD_LOCK_SOCKET`, `LOAD_LOCK_STATE_DIR`,
@@ -1150,8 +1187,13 @@ exactly the entries it added):
 - `filesystem.read` += the installed package tree — **only when
   load-lock lives outside an already-granted workdir** (see gotcha 1).
 
-The exact procedure that was verified (run it with a throwaway `HOME`
-unless you want the grants in your real profile):
+**What was verified, and what was not.** The omac runs recorded below (0.11.0
+and 0.14.0) used a grant on the whole state dir and the main socket. The grant
+on `<state dir>/sandbox` is covered by the installer's contract tests, and the
+socket itself by the bubblewrap run above; it has not been run under omac yet.
+
+The procedure (run it with a throwaway `HOME` unless you want the grants in
+your real profile):
 
 ```sh
 # 0. scratch dirs + a current daemon built from the v1.2.0+ tree.
@@ -1180,7 +1222,7 @@ HOME=/tmp/ll-32-home omac sandbox run -- true    # exit 0, no ERROR lines
 #    (`-- env VAR=... node ...`); with the LOAD_LOCK_* allow_vars entry
 #    in place they could equally be inherited from the outer shell.
 HOME=/tmp/ll-32-home omac sandbox run --workdir-access read -- \
-  env LOAD_LOCK_SOCKET=/tmp/ll-32-test/daemon.sock LOAD_LOCK_NO_SPAWN=1 \
+  env LOAD_LOCK_SOCKET=/tmp/ll-32-test/sandbox/daemon.sock LOAD_LOCK_NO_SPAWN=1 \
       LOAD_LOCK_LABEL_PREFIX=omac \
   node dist/cli/main.js acquire --op-key issue-32-live \
     --reason "issue-32 live verification build" --label "issue-32 build" --json
@@ -1263,8 +1305,15 @@ state dir. The client now treats omac's sandbox markers like
   `omac sandbox run`, set `LOAD_LOCK_NO_SPAWN=1` (or export a marker) as
   before.
 
-`LOAD_LOCK_NO_SPAWN=0` overrides the detection. Only the presence of
+`LOAD_LOCK_NO_SPAWN=0` overrides the detection. With the installer's grant a
+daemon cannot start from inside the sandbox anyway: the state dir is not
+writable there. Only the presence of
 a marker is checked; its value (a secret token) is never read or logged.
+
+The same markers select the socket: with no `LOAD_LOCK_SOCKET`, a client
+inside omac uses `<state dir>/sandbox/daemon.sock`, and falls back to
+`<state dir>/daemon.sock` when that one does not answer (a host daemon older
+than the sandbox socket, under a grant on the whole state dir).
 
 #### macOS seatbelt — live-verified with omac 0.14.0
 
@@ -1274,6 +1323,8 @@ Verified 2026-11-27 on macOS 26.2 (arm64), Homebrew omac 0.14.0
 `XDG_CONFIG_HOME`, isolated state dir `/tmp/ll109.Auqf/state` (short
 `/tmp` path: macOS caps AF_UNIX paths at 104 bytes), host daemon started
 directly with `node dist/core/daemon-main.js --state-dir … --socket …`.
+This is the record of that run, with the whole state dir granted; today's
+installer grants `$T/state/sandbox` instead.
 
 ```sh
 T=/tmp/ll109.Auqf
@@ -1324,21 +1375,22 @@ Observed:
 Not verified live: a sidecar's environment (omac's code says the markers
 are absent there; see the source citations above). No sidecar was run.
 
-### Docker — contract-inspected
+### Docker — socket live-verified
 
-Docker *was* verified for in-container daemons (see the verified Docker
-subsection above). What was **not** verified here is the thin-client shape
-below: the verification machine has a `docker` binary but the verifying
-user cannot reach `/var/run/docker.sock`, so this recipe is
-contract-inspected — ready to run, expected outcomes marked, not executed
-by us.
+Docker was verified for in-container daemons in the Docker subsection above.
+The thin-client shape below was verified 2026-12-24 with Docker Engine 29.10.2 on
+Linux: with an `ubuntu:26.04` container and this repo's build and
+`node` mounted in, `service status` gave the host daemon's pid both as root and
+with `--user`, `ls -A /run/load-lock` showed `daemon.sock` only, and an
+`acquire` showed on the host as `held: docker:<label>`. The `npm install` line
+was not run.
 
 1. Run the daemon on the host (normal install, default state dir).
 2. Run the container as a thin client of the *host* daemon:
 
    ```sh
    docker run --rm -it \
-     -v ~/.local/state/load-lock:/run/load-lock \
+     -v ~/.local/state/load-lock/sandbox:/run/load-lock \
      -e LOAD_LOCK_SOCKET=/run/load-lock/daemon.sock \
      -e LOAD_LOCK_NO_SPAWN=1 \
      -e LOAD_LOCK_LABEL_PREFIX=docker \
@@ -1350,11 +1402,13 @@ by us.
    counts, and holders created inside the container appear on the host
    dashboard as `docker:<label>`.
 
-Notes and caveats (unverified expectations):
+Notes and caveats:
 
-- Bind the **state dir**, not the socket file (the socket inode is
-  replaced on daemon restart; the dir bind follows it — same reasoning as
-  bubblewrap above).
+- Bind the **`sandbox` directory**, not the socket file (the socket inode is
+  replaced on daemon restart; the directory bind follows it — same reasoning
+  as bubblewrap above), and not the state dir around it.
+- Start the daemon before the container: when the source directory is
+  missing, Docker creates it owned by root and the daemon cannot use it.
 - Connecting to the socket needs *write* on the socket inode (mode `775`,
   user/group). Container root gets this via `CAP_DAC_OVERRIDE` when no user
   namespace remapping is in play; for non-root containers run with
@@ -1374,23 +1428,23 @@ Notes and caveats (unverified expectations):
 contract-inspected against the `sandbox-exec(5)`/seatbelt documentation,
 not executed here.
 
-On macOS the daemon listens on a Unix domain socket at
-`~/.local/state/load-lock/daemon.sock`, and connecting to a UDS is
+On macOS the sandbox socket is at
+`~/.local/state/load-lock/sandbox/daemon.sock`, and connecting to a UDS is
 mediated by seatbelt as a *file* operation, not a network one — so a
 profile needs read and write access to the socket path, e.g.:
 
 ```lisp
 (allow file-read-data
-  (literal "/Users/you/.local/state/load-lock/daemon.sock"))
+  (literal "/Users/you/.local/state/load-lock/sandbox/daemon.sock"))
 (allow file-write*
-  (literal "/Users/you/.local/state/load-lock/daemon.sock"))
+  (literal "/Users/you/.local/state/load-lock/sandbox/daemon.sock"))
 ```
 
 (no `network-outbound` rules required for the path-socket transport;
 `allow network*` forms are not the mechanism a UDS connect goes through
 under seatbelt). Since the socket inode is recreated when the daemon
-restarts, allow the containing directory too if your profile is
-path-literal strict, or re-generate the profile. Expected outcome
+restarts, allow the `sandbox` directory too (never the state dir around it)
+if your profile is path-literal strict, or re-generate the profile. Expected outcome
 (unverified): with those file rules plus the env vars
 (`LOAD_LOCK_SOCKET`, `LOAD_LOCK_NO_SPAWN=1`,
 `LOAD_LOCK_LABEL_PREFIX=…`) passed through to the agent, a seatbelt-sandboxed
@@ -1417,10 +1471,10 @@ The realistic shape: **the WSL2 Linux VM is the host.** Run the daemon
 inside the distro (`~/.local/state/load-lock`, normal install — see the
 WSL2 procedure subsection above for the unverified-but-expected resource
 reporting), and treat Windows-native agents as out of scope for now.
-Cross-distro bridging (two distros sharing one daemon via a `/mnt/wsl`
-shared directory bind-mounted as the state dir) is an *unverified
+Cross-distro bridging (two distros sharing one daemon, the first one's
+`<state dir>/sandbox` bind-mounted through the `/mnt/wsl` shared directory) is an *unverified
 expectation*: `/mnt/wsl` is shared across distros, so the same
-bind-the-state-dir recipe should apply, but nobody has run it — verify
+bind-the-`sandbox`-directory recipe should apply, but nobody has run it — verify
 and record before relying on it. Keep the state dir on the Linux
 filesystem, not `/mnt/c` (drvfs/9p is slow and lock semantics differ, as
 in the WSL2 caveats above).

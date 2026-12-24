@@ -4,13 +4,14 @@
  * copies (PATH, state dir) and a fake npx-cli.js. Light: no daemon, no
  * network; every case runs in its own temp HOME/state dir.
  */
-import { type CleanupScope, tempDir } from "./testutil.js";
+import { type CleanupScope, tempDir, testEnv } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync, symlinkSync, readFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync, symlinkSync, readFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadRuntimes } from "../shared/runtimes.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
@@ -113,14 +114,41 @@ test("state branch: a too-old PATH copy is skipped for the newest known copy >= 
   writeFileSync(
     join(sb.state, "runtimes.json"),
     JSON.stringify({
+      formatVersion: 1,
       copies: [a, tooOld, notOurs, join(sb.dir, "gone")].map((path) => ({ path, version: "x", lastSeen: 1 })),
     }),
   );
-  writeFileSync(join(sb.state, "daemon.json"), JSON.stringify({ pid: 1, startedAt: 1, socket: "s", packageRoot: b }));
+  writeFileSync(join(sb.state, "daemon.json"), JSON.stringify({ formatVersion: 1, pid: 1, startedAt: 1, socket: "s", packageRoot: b }));
   const r = run(sb, ["hook", "claude-code", "stop"]);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(r.stdout).entry, "cli@98.1.0");
   assert.match(r.stderr, /launcher: state 98\.1\.0/);
+});
+
+test("state branch: no path is taken from state files without a formatVersion", (t) => {
+  const sb = sandbox(t);
+  const root = plantPkg(join(sb.dir, "copy"), "98.0.0");
+  const hermes = (): string | null => {
+    const script = "import runtime; copy = runtime._state_copy(); print(copy[1] if copy else 'none')";
+    const r = spawnSync("python3", ["-B", "-c", script], {
+      env: testEnv({ LOAD_LOCK_STATE_DIR: sb.state, PYTHONPATH: join(REPO_ROOT, "plugins", "hermes") }),
+      encoding: "utf8",
+    });
+    return r.error ? null : r.stdout.trim() || r.stderr;
+  };
+  const runtimes = { copies: [{ path: root, version: "98.0.0", lastSeen: 1 }] };
+  for (const [file, content] of [["runtimes.json", runtimes], ["daemon.json", { packageRoot: root }]] as const) {
+    const write = (extra: object) => writeFileSync(join(sb.state, file), JSON.stringify({ ...extra, ...content }));
+    write({});
+    assert.equal(L.stateCopy(sb.env, process.platform, "dist/cli/main.js"), null, file);
+    assert.ok([null, "none"].includes(hermes()), `hermes, ${file}: ${hermes()}`);
+    if (file === "runtimes.json") assert.deepEqual(loadRuntimes(sb.state), []);
+    write({ formatVersion: 1 });
+    assert.equal(L.stateCopy(sb.env, process.platform, "dist/cli/main.js")?.version, "98.0.0", file);
+    assert.ok([null, "98.0.0"].includes(hermes()), `hermes, ${file}: ${hermes()}`);
+    if (file === "runtimes.json") assert.equal(loadRuntimes(sb.state).length, 1);
+    rmSync(join(sb.state, file));
+  }
 });
 
 test("npx branch: pinned --package, --offline only in hook mode, bin after --", (t) => {
