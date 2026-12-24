@@ -68,5 +68,9 @@ test("inspect: the memory counts against the limit of the cgroup, else against t
   for (const cgroup of [(usage: number) => v2("max 100000", "1000", String(usage)), (usage: number) => v1("-1", "1000", String(usage))]) {
     assert.deepEqual([600, 610, 850, 860].map((usage) => inspect(t, cgroup(usage)).pressure.memPressure), ["low", "moderate", "moderate", "high"]);
   }
+  const wide = v2("max 100000", String(64 * GIB), String(2 * GIB));
+  assert.equal(inspect(t, wide, { free: 2 * GIB }).pressure.memPressure, "high", "a limit above the machine's memory leaves the machine's figures");
+  const { "memory.current": _, ...noUsage } = v2("max 100000", "1000");
+  assert.equal(inspect(t, noUsage, { free: 2 * GIB }).pressure.memPressure, "high", "no usage to read");
   assert.match(inspect(t, v2("max 100000", "1000", "860")).pressure.note, /memory used ≈ 86% of effective limit \(high\)/);
 });

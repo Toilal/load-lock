@@ -91,7 +91,7 @@ export function inspectMachine(config?: MachineConfig, { root = "/sys/fs/cgroup"
   const effectiveLimitBytes = cgMemLimit !== null ? Math.min(memTotal, cgMemLimit) : memTotal;
 
   const loadPerCore = loadavg[0] / effectiveCores;
-  const memUsedFrac = cgMemUsage !== null && cgMemLimit ? cgMemUsage / cgMemLimit : 1 - memAvailable / memTotal;
+  const memUsedFrac = cgMemUsage !== null && cgMemLimit && cgMemLimit < memTotal ? cgMemUsage / cgMemLimit : 1 - memAvailable / memTotal;
   const loadPressure = loadPerCore > 1.25 ? "high" : loadPerCore > 0.6 ? "moderate" : "low";
   const memPressure = memUsedFrac > 0.85 ? "high" : memUsedFrac > 0.6 ? "moderate" : "low";
 
