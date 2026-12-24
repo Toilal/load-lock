@@ -2,7 +2,9 @@
 
 `@aron98/load-lock` — machine-wide counting semaphore coordinating heavy work
 across parallel coding agents. Single TypeScript ESM package, no monorepo.
-Node >= 20 required.
+Node >= 20 required. `npm ci` prints an `EBADENGINE` warning for
+`@opentui/core`, a devDependency that declares a newer Node: expected, and it
+never reaches users. `@types/node` stays on the lowest supported major.
 
 ## Commands
 
@@ -92,6 +94,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
 - TSX only in the OpenCode TUI adapter (`jsxImportSource: @opentui/solid`);
   the opentui/solid-js deps are optional peers — never import them from
   core/shared/cli code.
+- `@opencode/plugin` is a devDependency: import its types only (`import type`),
+  since it is not installed with load-lock.
 - Installers for every harness must be merge-only/non-destructive and
   reversible by uninstall; contract-test them via temp-HOME round-trips
   (see `src/test/install.test.ts`).

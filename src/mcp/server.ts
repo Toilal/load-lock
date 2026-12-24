@@ -118,7 +118,8 @@ function zodType(schema: InputSchema): z.ZodTypeAny {
     case "boolean":
       return z.boolean();
     case "object":
-      if (schema.additionalProperties && !schema.properties) return z.record(z.string(), toZod(schema.additionalProperties));
+      // catchall: z.record advertises `propertyNames`, which some model APIs refuse.
+      if (schema.additionalProperties && !schema.properties) return z.object({}).catchall(toZod(schema.additionalProperties));
       // passthrough: the daemon refuses unknown keys, which zod would drop in silence.
       return z.object(zodShape(schema)).passthrough();
   }

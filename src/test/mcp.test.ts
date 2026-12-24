@@ -93,6 +93,7 @@ test("mcp: tool listing + acquire/release/configure round trip", async (t) => {
     for (const expected of ["acquire", "claim", "release", "cancel", "rejoin", "pending", "wait_for_turn", "status", "inspect_machine", "get_config", "configure", "run_with_permit", "job_status", "job_stop", "attach_pid", "mark_started", "wait_for_completion", "agent_guide"]) {
       assert.ok(names.includes(expected), `tool ${expected} registered`);
     }
+    assert.doesNotMatch(JSON.stringify(tools.tools), /"propertyNames"/, "a keyword some model APIs refuse");
 
     // agent_guide (issue #61): the same text `load-lock agent-guide` prints.
     const guide = await c.callTool({ name: "agent_guide", arguments: {} });
