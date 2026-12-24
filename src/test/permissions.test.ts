@@ -45,6 +45,7 @@ async function startAtHome(t: TestContext, home: string, umask: string, extra: R
 test("under umask 002, a new state dir is 0700, its files and sockets 0600", { skip }, async (t) => {
   const { dir } = await startAtHome(t, tempDir("ll-perm-", t), "002");
   assert.equal(modeOf(dir), "0700");
+  assert.equal(modeOf(join(dir, "..")), "0775", "the parents it creates follow the umask");
   assert.deepEqual(modesIn(dir), {
     "daemon.json": "0600",
     "daemon.lock": "0600",

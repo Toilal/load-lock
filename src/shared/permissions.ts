@@ -4,7 +4,7 @@
  * LOAD_LOCK_SOCKET_MODE=0660 opens the sandbox socket, and nothing else, to the group.
  */
 import { chmodSync, lstatSync, mkdirSync, readdirSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { isWindows, resolveStateDir } from "./transport.js";
 
 export const PRIVATE_FILE_MODE = 0o600;
@@ -41,9 +41,10 @@ export function setMode(path: string, mode: number): string | undefined {
   }
 }
 
-/** Creates the state dir when missing; one that exists is left as it is. */
+/** Creates the state dir when missing; one that exists is left as it is, and its parents follow the umask. */
 export function createStateDir(dir: string): void {
   const mode = socketDirMode();
+  mkdirSync(dirname(resolve(dir)), { recursive: true });
   if (mkdirSync(dir, { recursive: true, mode }) !== undefined) setMode(dir, mode);
 }
 
