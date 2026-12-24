@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { ProtocolError } from "../shared/protocol.js";
 import { isJsonObject } from "../shared/validate.js";
-import { probeTransport } from "../shared/transport.js";
+import { rawHello } from "../shared/raw-hello.js";
 
 /** How long to retry when others create, move or remove the lock at the same time. */
 const TAKE_TIMEOUT_MS = 5_000;
@@ -20,6 +20,8 @@ const TAKE_TIMEOUT_MS = 5_000;
 const WRITE_GRACE_MS = 1_000;
 /** Without a start time to compare, a live pid proves a holder only while it may still be starting. */
 const START_GRACE_MS = 15_000;
+
+const HELLO_TIMEOUT_MS = 1_000;
 
 interface Holder {
   id: string;
@@ -75,8 +77,8 @@ function readLock(path: string): { text: string; ageMs: number } | null {
 }
 
 async function isHeldBy(holder: Holder, ageMs: number, isAlive: LockOptions["isAlive"]): Promise<boolean> {
-  // An answer also covers a holder whose pid is not visible here (another PID namespace).
-  if (await probeTransport(holder.socket)) return true;
+  // Its own answer also covers a holder whose pid is not visible here (another PID namespace).
+  if ((await rawHello(holder.socket, HELLO_TIMEOUT_MS))?.pid === holder.pid) return true;
   if (!isAlive(holder.pid, holder.startTime)) return false;
   return holder.startTime !== undefined || ageMs < START_GRACE_MS;
 }

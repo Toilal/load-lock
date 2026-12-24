@@ -18,13 +18,12 @@
  */
 import { existsSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
-import { connect } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { answeringSocket, noSpawnReason, withClient } from "../shared/client.js";
 import { isWindows, probeTransport } from "../shared/transport.js";
 import { compareVersions, packageVersion, skewHint } from "../shared/version.js";
-import type { HelloResult } from "../shared/protocol.js";
+import { rawHello } from "../shared/raw-hello.js";
 import { stateDir } from "../core/persist.js";
 
 /** A service-phase failure with the exit code the CLI should use. */
@@ -41,46 +40,6 @@ export function readDaemonInfo(dir: string): { pid?: number; startedAt?: number;
   } catch {
     return null;
   }
-}
-
-/**
- * Version-less hello over a raw socket connection: deliberately does NOT
- * send clientVersion, so asking a daemon for its identity never orders it
- * to self-restart (used by `service stop` and post-restart confirmation).
- * Best-effort: resolves null on any failure.
- */
-export function rawHello(sockPath: string, timeoutMs = 2000): Promise<Partial<HelloResult> | null> {
-  return new Promise((resolve) => {
-    let settled = false;
-    let buf = "";
-    const done = (v: unknown) => {
-      if (settled) return;
-      settled = true;
-      try {
-        sock.destroy();
-      } catch {
-        /* ignore */
-      }
-      resolve(v as any);
-    };
-    const sock = connect(sockPath, () => {
-      sock.write(JSON.stringify({ id: 1, method: "hello", params: {} }) + "\n");
-    });
-    sock.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
-      const idx = buf.indexOf("\n");
-      if (idx === -1) return;
-      try {
-        const msg = JSON.parse(buf.slice(0, idx));
-        done(msg.ok ? msg.result : null);
-      } catch {
-        done(null);
-      }
-    });
-    sock.on("error", () => done(null));
-    const timer = setTimeout(() => done(null), timeoutMs);
-    timer.unref?.();
-  });
 }
 
 /** Poll the socket until nothing answers there (bounded). */

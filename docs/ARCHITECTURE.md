@@ -55,7 +55,7 @@ via `LOAD_LOCK_STATE_DIR`).
 before it touches a socket or a state file, and removes it once it has
 stopped. The file holds its pid, its process start time and its socket. Node
 has no file locks, so a crash leaves the file behind: the lock is stale when
-its socket does not answer and its process is gone (same check as tracked
+no daemon with its pid answers on its socket and its process is gone (same check as tracked
 jobs). A stale lock is renamed, then read again, and put back if another daemon
 had taken it in between. The rest follows from the lock:
 

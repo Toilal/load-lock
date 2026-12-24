@@ -263,6 +263,17 @@ test("daemon.lock: held by a live process with its start time, stale otherwise",
   }
 });
 
+test("daemon.lock: stale although another state dir's daemon answers on its socket", async (t) => {
+  const other = await startDaemon(t);
+  const [gone] = await deadPids(1);
+  for (const [pid, held] of [[gone, false], [other.child.pid, true]] as const) {
+    const dir = tempDir("ll-lock-", t);
+    writeFileSync(lockPath(dir), JSON.stringify({ id: "o", pid, startTime: "1", socket: other.sock }));
+    if (held) await assert.rejects(take(dir), { code: "denied" });
+    else (await take(dir)).release();
+  }
+});
+
 test("daemon.lock: without a start time, a live pid no longer proves a holder after 15 s", async (t) => {
   const dir = tempDir("ll-lock-", t);
   writeFileSync(lockPath(dir), JSON.stringify({ id: "o", pid: process.pid, socket: join(dir, "none") }));
