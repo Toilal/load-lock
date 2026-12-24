@@ -102,10 +102,11 @@ becomes **paused** — it will not be re-offered until the agent explicitly
    merely because time passed. PID reuse is defended by comparing
    start times (`/proc/<pid>/stat` on Linux, `ps` on macOS). For
    `attach_pid`, the daemon resolves the group itself. A job started without
-   job control shares the group of what launched it, which may be the harness:
-   callers send the groups that outlive the job (`ignorePgids`), and a pid in
-   one of them is tracked alone, as it is on Windows, when its group cannot be
-   read, or when the caller sends no `ignorePgids`. The result says so
+   job control shares the group of what launched it, which may be the harness
+   or a shell it keeps open: callers send the groups that outlive the job
+   (`ignorePgids`), and a pid in one of them is tracked alone, as it is when
+   what started it still runs in its group, on Windows, when no group is
+   found, or when the caller sends no `ignorePgids`. The result says so
    (`tracks: "pid"` and a `note`).
 3. **Running, untracked** — `mark_started` for jobs the daemon cannot
    observe. Held under a lease (default 15 min) kept alive by heartbeats

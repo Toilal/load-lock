@@ -355,7 +355,7 @@ export default Plugin.define({
 
       add(
         "attach_pid",
-        "Associate a process you already started (e.g. a background shell task) with your claimed permit. Atomic; auto-releases once every process of its process group has exited, or when that process exits if the result says `tracks: pid` (it shares OpenCode's own group, the group cannot be read, or on Windows).",
+        "Associate a process you already started (e.g. a background shell task) with your claimed permit. Atomic; auto-releases once every process of its process group has exited, or when that process exits if the result says `tracks: pid` (its group also holds OpenCode or the shell that started it, no group is found, or on Windows).",
         { permit_token: { type: "string" }, pid: { type: "number" } },
         (input) => attachPid(client, input.permit_token, input.pid, [processGroup(process.pid)]),
       );

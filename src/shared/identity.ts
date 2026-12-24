@@ -205,6 +205,10 @@ export function psProcessTable(ps: PsRunner = runPs): Map<number, ProcRow> | nul
   return table.size > 0 ? table : null;
 }
 
+export function parentPid(pid: number): number | undefined {
+  return processReader()?.stat(pid)?.ppid;
+}
+
 /** Process group of a pid; undefined on Windows, or when it cannot be read or lies outside this pid namespace. */
 export function processGroup(pid: number, platform: NodeJS.Platform = process.platform, ps: PsRunner = runPs): number | undefined {
   if (platform === "win32") return undefined;

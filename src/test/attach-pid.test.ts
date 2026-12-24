@@ -52,8 +52,8 @@ async function heldPermit(t: CleanupScope, d: DaemonHandle): Promise<{ c: LLClie
 }
 
 /** A shell leading its group, with a background child; it exits when its stdin ends. */
-async function shellWithChild(t: CleanupScope): Promise<{ shell: ChildProcess; child: number }> {
-  const shell = trackChild(spawn("sh", ["-c", "sleep 60 >/dev/null 2>&1 & echo $!; read line"], { stdio: ["pipe", "pipe", "ignore"], detached: true }), t);
+async function shellWithChild(t: CleanupScope, script = "sleep 60 >/dev/null 2>&1 & echo $!; read line"): Promise<{ shell: ChildProcess; child: number }> {
+  const shell = trackChild(spawn("sh", ["-c", script], { stdio: ["pipe", "pipe", "ignore"], detached: true }), t);
   const child = Number(String((await once(shell.stdout!, "data"))[0]));
   onCleanup(t, () => {
     if (isRunning(child)) process.kill(child, "SIGKILL");
@@ -124,6 +124,27 @@ test("attach_pid: a shell that has already exited holds the permit until its bac
   process.kill(child, "SIGKILL");
   await until("the sweep releases the permit", async () => !(await held()));
 });
+
+const NESTED = "sh -c 'sleep 60 >/dev/null 2>&1 & echo $!; wait' &";
+const launchers: [string, string, "pid" | "process_group"][] = [
+  ["the shell that started it leads the group", "sleep 60 >/dev/null 2>&1 & echo $!; read line", "pid"],
+  ["a shell leads the group of an orphan", "(sleep 60 >/dev/null 2>&1 & echo $!); read line", "pid"],
+  ["the shell that started it is in the group, whose leader has exited", NESTED, "pid"],
+  ["what started it has exited", "(sleep 60 >/dev/null 2>&1 & echo $!)", "process_group"],
+];
+for (const [name, script, tracks] of launchers) {
+  test(`attach_pid: a job is not tied to a group that holds what started it: ${name}`, posix, async (t) => {
+    const d = await startDaemon(t);
+    const { c, permit, held } = await heldPermit(t, d);
+    const { shell, child } = await shellWithChild(t, script);
+    if (!script.endsWith("read line")) await until("the leader has exited", () => shell.exitCode !== null, 5_000, 20);
+    const res = await attachPid(c, permit, child, []);
+    assert.equal(res.tracks, tracks);
+    process.kill(child, "SIGKILL");
+    await until("the sweep releases the permit", async () => !(await held()));
+    if (script.endsWith("read line")) assert.equal(shell.exitCode, null, "the shell still runs");
+  });
+}
 
 test("attach_pid: a missing process, and a malformed list of groups", posix, async (t) => {
   const d = await startDaemon(t);

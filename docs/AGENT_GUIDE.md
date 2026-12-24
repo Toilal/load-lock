@@ -210,10 +210,10 @@ you — pick the best available:
    the daemon tracks its process group and releases once every process in it
    has exited. Works for `... &` background jobs whose parent shell exits. The
    result's `tracks` says what is watched: `process_group`, or `pid` with a
-   `note` saying why, when the process shares the group of your harness
-   (started without job control), its group cannot be read, or on Windows. With
-   `pid`, the permit is released when that one process exits, even if its
-   children still run: attach the process that does the work, not its shell.
+   `note` saying why, when the group also holds your harness or a shell still
+   open that started the process (no job control), no group is found, or on
+   Windows. With `pid`, the permit is released when that one process exits, even if its
+   children still run: attach a process that lasts as long as the work.
 3. **`mark_started(permit_token)`** — no observable process (e.g. you call
    an external service). The permit is held under a lease (default 15 min)
    that is kept alive by heartbeats from your harness integration. Honest

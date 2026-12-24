@@ -33,7 +33,7 @@ import { checkRpcParams, isJsonObject } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
 import { createStateDir, restrictStateDir, setMode, socketDirMode, sandboxSocketMode, PRIVATE_FILE_MODE } from "../shared/permissions.js";
 import { hostInstalls } from "../shared/installs.js";
-import { processGroup, psProcessTable, psReader, runPs, type ProcRow, type PsRunner } from "../shared/identity.js";
+import { parentPid, processGroup, psProcessTable, psReader, runPs, type ProcRow, type PsRunner } from "../shared/identity.js";
 import { packageVersion, packageRoot, compareVersions } from "../shared/version.js";
 import { DaemonInfo, RuntimeCopy, daemonElsewhere, inspectPackageRoot, loadRuntimes, mergeRuntime, saveDaemonInfo, saveRuntimes } from "../shared/runtimes.js";
 
@@ -1284,6 +1284,9 @@ function groupToTrack(pid: number, ignored: number[] | undefined): { pgid?: numb
   const pgid = processGroup(pid) ?? (livenessChecker()(undefined, pid) ? pid : undefined);
   if (pgid === undefined) return alone("no process group is found for it");
   if (ignored.includes(pgid)) return alone(`its process group ${pgid} is also the one of the harness or of its load-lock server, which outlives the job`);
+  if (pid !== pgid && (isProcessAlive(pgid) || processGroup(parentPid(pid) ?? 0) === pgid)) {
+    return alone(`its process group ${pgid} also holds what started it, such as a shell still open`);
+  }
   return { pgid };
 }
 
