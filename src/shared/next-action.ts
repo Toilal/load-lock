@@ -17,16 +17,22 @@ export function acquireNextAction(state: AcquireResult["state"]): string {
   return ACQUIRE[state];
 }
 
-const TAKEN_BACK: Partial<Record<EndCause, string>> = {
-  start_deadline: "it was not started within the start deadline",
-  lease_expired: "no heartbeat of its agent came in time",
-  admin: "an operator force-released it",
+const TAKEN_BACK: Partial<Record<EndCause, { why: string; next?: string }>> = {
+  start_deadline: {
+    why: "it was not started within the start deadline",
+    next: "start the work via run_with_permit, or call attach_pid right after starting a background process, or mark_started right before a command that blocks you",
+  },
+  lease_expired: {
+    why: "no heartbeat of its agent came in time",
+    next: "start the work via run_with_permit or attach_pid, which hold the permit as long as the processes run",
+  },
+  admin: { why: "it was force-released through load-lock's recovery command" },
 };
 
 /** What a `release` did. Daemons up to 1.7.4 send no `endCause`. */
 export function releaseNote({ releasedNow, entry }: ReleaseResult): string {
   if (releasedNow) return "Permit released; queued agents will be offered capacity.";
-  const why = entry?.endCause && TAKEN_BACK[entry.endCause];
-  if (!why) return "Already released (idempotent).";
-  return `This permit had already been taken back: ${why}. Other heavy work may have overlapped yours since. Next time, start the work via run_with_permit, or call attach_pid right after starting a background process, or mark_started right before a command that blocks you.`;
+  const taken = entry?.endCause && TAKEN_BACK[entry.endCause];
+  if (!taken) return "Already released (idempotent).";
+  return `This permit had already been taken back: ${taken.why}. Other heavy work may have overlapped yours since.${taken.next ? ` Next time, ${taken.next}.` : ""}`;
 }

@@ -3,6 +3,7 @@ import { type CleanupScope, type DaemonHandle, onCleanup, runCli, spawnSleep, st
 import { type CallTool, connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { EndCause, EntrySnapshot } from "../shared/protocol.js";
 import { releaseNote } from "../shared/next-action.js";
 import { withOffers } from "../shared/offers.js";
 
@@ -154,4 +155,14 @@ test("a tool result does not wait long for a daemon that does not answer (#18)",
 
 test("a daemon that does not say how a permit ended: the release is only idempotent (#17)", () => {
   assert.equal(releaseNote({ releasedNow: false, entry: {} as any }), "Already released (idempotent).");
+});
+
+test("the note of a late release advises by how the permit ended (#17)", () => {
+  const note = (endCause: EndCause) => releaseNote({ releasedNow: false, entry: { endCause } as EntrySnapshot });
+  assert.match(note("start_deadline"), /Next time.*mark_started right before/);
+  assert.match(note("lease_expired"), /Next time.*run_with_permit or attach_pid/);
+  assert.doesNotMatch(note("lease_expired"), /mark_started/);
+  assert.match(note("admin"), /force-released/);
+  assert.doesNotMatch(note("admin"), /Next time/);
+  for (const ended of ["released", "job_ended"] as const) assert.equal(note(ended), "Already released (idempotent).");
 });
