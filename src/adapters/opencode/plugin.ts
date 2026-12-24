@@ -409,7 +409,7 @@ export default Plugin.define({
           await ctx.session.synthetic({
             sessionID: ev.targetAgent,
             text:
-              `load-lock: capacity for "${ev.entry?.pool}" was reserved for your request (op "${ev.entry?.opKey}"). ` +
+              `load-lock: capacity was reserved for your request (${ev.entry?.requestId}). ` +
               `It expires in ~${seconds}s. Call load_lock_claim with offer_token "${offer.offerToken}" now, then start your heavy work.`,
             description: "load-lock permit offer",
           });

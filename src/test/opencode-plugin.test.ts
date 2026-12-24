@@ -2,7 +2,7 @@
  * The OpenCode plugin's tools, run against a real daemon through the plugin
  * API surface OpenCode gives it.
  */
-import { onCleanup, startDaemon } from "./testutil.js";
+import { onCleanup, startDaemon, until } from "./testutil.js";
 import { openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -68,4 +68,19 @@ test("opencode: claim, cancel and rejoin act as the session", async (t) => {
   assert.equal((await call("claim", { offer_token: rejoined.entry.offerToken })).state, "held");
   const queued = await call("acquire", { reason: "test", op_key: "k2" });
   assert.equal((await call("cancel", { request_id: queued.request_id })).entry.state, "cancelled");
+});
+
+test("opencode: a wakeup message carries no text of the request, only the ids the daemon gave it", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = await openCodeTools(t, d);
+  const held = await c.request("acquire", { agentId: "other", opKey: "h", reason: "test" });
+  const own = await call("acquire", { reason: "reason-text", op_key: "op-key-text" });
+  await c.request("release", { permitToken: held.entry.permitToken });
+  await until("the session is woken", () => call.wakeups.length > 0);
+  const [message] = call.wakeups;
+  assert.ok(message.includes(own.request_id), message);
+  assert.match(message, /offer_token "off_/);
+  assert.doesNotMatch(message, /reason-text|op-key-text|heavy"/);
 });

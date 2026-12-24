@@ -65,6 +65,7 @@ import {
   StatusResult,
 } from "../shared/protocol.js";
 import { withoutAdapterCopies } from "../shared/configure.js";
+import { boundedRequestText, boundedText, MAX_LABEL } from "../shared/text.js";
 import { checkConfigChanges, readJournalEntry } from "../shared/validate.js";
 
 import { randomBytes } from "node:crypto";
@@ -360,16 +361,17 @@ export class Machine {
     if (!Number.isInteger(weight) || weight < 1) throw new ProtocolError("invalid", "weight must be a positive integer");
     // Holder-label prefix (sandbox tagging): composed here so every adapter
     // gets identical behavior; falls back to agentId when no label is given.
-    let agentLabel = p.agentLabel;
+    const { opKey, reason, cwd, ...bounded } = boundedRequestText(p);
+    let agentLabel = bounded.agentLabel;
     if (p.labelPrefix !== undefined) {
-      const prefix = p.labelPrefix.trim();
-      if (!prefix) throw new ProtocolError("invalid", "labelPrefix must be a non-empty string");
-      agentLabel = `${prefix}:${p.agentLabel ?? p.agentId}`;
+      if (!p.labelPrefix.trim()) throw new ProtocolError("invalid", "labelPrefix must be a non-empty string");
+      const prefix = boundedText(p.labelPrefix.trim(), MAX_LABEL).trim();
+      if (prefix) agentLabel = `${prefix}:${agentLabel ?? boundedText(p.agentId, MAX_LABEL)}`;
     }
 
     // Idempotency: a live request for the same (agent, op) returns its state
     // (including its offer/permit token for the owner).
-    const existing = this.liveEntryByOpKey(p.agentId, p.opKey);
+    const existing = this.liveEntryByOpKey(p.agentId, opKey);
     if (existing) return this.acquireResult(existing.id);
 
     if (this.used(pool) + weight <= this.capacity(pool)) {
@@ -381,9 +383,9 @@ export class Machine {
         agentId: p.agentId,
         harness: p.harness,
         agentLabel,
-        cwd: p.cwd,
-        opKey: p.opKey,
-        reason: p.reason,
+        cwd,
+        opKey,
+        reason,
         weight,
         state: "held",
         since: this.now(),
@@ -406,9 +408,9 @@ export class Machine {
       agentId: p.agentId,
       harness: p.harness,
       agentLabel,
-      cwd: p.cwd,
-      opKey: p.opKey,
-      reason: p.reason,
+      cwd,
+      opKey,
+      reason,
       weight,
       state: "queued",
       since: this.now(),

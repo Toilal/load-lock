@@ -145,6 +145,17 @@ a duplicate `acquire` from the same agent for the same pending op key returns
 the existing request rather than a second one; multiple distinct ops per
 agent are supported.
 
+**Free text of a request (issue #12).** The daemon bounds and cleans what
+agents write before storing it, and does the same to the journal entries it
+restores: reason 500 characters, label and label prefix 100 each (201 for the two restored together), op key 200,
+cwd 4096, each control character (C0, DEL, C1) replaced by a space. Nothing is
+refused for it. An op key that is cut or cleaned ends with a hash of the
+whole, so that two keys stay two requests. `status`, `recover list`
+and the dashboard clean what they print too, since the daemon may be older. A
+wakeup message (Stop hook, `await-offer`, OpenCode) is read by the model as a
+prompt: it has fixed words and what the daemon generated (request id, offer
+token, time left), never the text of a request, which `pending` shows.
+
 **Ownership.** A request belongs to the agent id that acquired it, and to the
 session of the harness process it was acquired from. `claim`, `cancel` and
 `rejoin` take the caller's `agentId`, and its `harness` process

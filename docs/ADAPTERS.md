@@ -24,8 +24,10 @@ import { buildServer } from "@aron98/load-lock/mcp/server";
    without teaching get ignored.
 3. **Idle wakeup (if the harness allows it)** — when the daemon emits an
    `offered` event for your session, deliver it to the agent at a safe
-   point (execution boundary), including the claim token and expiry. Never
-   interrupt an in-flight tool call.
+   point (execution boundary), including the claim token and expiry, in
+   fixed words: name the request by its id, never by its reason, op key or
+   label, which another agent may have written. Never interrupt an in-flight
+   tool call.
 4. **Heartbeats** — every ~30s while the session is alive, so
    `mark_started` (untracked) permits aren't reclaimed while the agent is
    merely quiet.
@@ -145,7 +147,7 @@ normally touches:
 
 | Method | Purpose |
 | --- | --- |
-| `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity (idempotent per agent+opKey; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client) |
+| `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity (idempotent per agent+opKey; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client). Free text is stored bounded and cleaned: compare requests by `requestId`, not by the `opKey` sent |
 | `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work); send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
 | `release {permitToken, outcome?}` | idempotent |
 | `cancel {requestId, agentId?, harness?, admin?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
