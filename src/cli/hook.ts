@@ -26,6 +26,7 @@ import { isAbsolute, relative, sep } from "node:path";
 import { LLClient } from "../shared/client.js";
 import { HARNESS_SESSION_ENV, harnessProcess, sessionIdentity } from "../shared/identity.js";
 import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
+import { MAX_CWD, boundedText } from "../shared/text.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 
 interface HookInput {
@@ -101,10 +102,12 @@ async function firstHook(
   }
 }
 
-function claimInstruction(offer: any, seconds: number): string {
+/** Read by the model as a prompt: only fixed words and what the daemon generated, never the text of a request. */
+function claimInstruction(offer: OwnerEntrySnapshot, seconds: number, matchedByCwd: boolean): string {
   return (
-    `load-lock: capacity for "${offer.pool}" is now reserved for you (request ${offer.requestId}, ` +
-    `op "${offer.opKey}", reason: ${offer.reason}). Claim it NOW with the load-lock claim tool ` +
+    `load-lock: capacity is now reserved for ${matchedByCwd ? "a request from this directory" : "you"} ` +
+    `(request ${offer.requestId}; the load-lock pending tool shows its op_key and reason` +
+    `${matchedByCwd ? ", unless it is another agent's: leave it then" : ""}). Claim it NOW with the load-lock claim tool ` +
     `passing offer_token "${offer.offerToken}" — the reservation expires in ~${seconds}s and passes to the next ` +
     `agent if unused. After claiming, start your heavy work immediately (run_with_permit / attach_pid / mark_started).`
   );
@@ -131,6 +134,7 @@ async function sessionOffers(c: LLClient, harness: string, sessionId: string | u
 
 /** One is the other, or a folder of it. */
 function sameWorkspace(a: string, b: string): boolean {
+  [a, b] = [a, b].map((path) => boundedText(path, MAX_CWD));
   const inside = (path: string) => path.split(sep)[0] !== ".." && !isAbsolute(path);
   return inside(relative(a, b)) || inside(relative(b, a));
 }
@@ -150,7 +154,7 @@ async function deliverOffer(
       // Occurrence = the offer: each offer is delivered once per session.
       if (!(await firstHook(c, harness, event, sessionId, { occurrence: o.offerToken }))) continue;
       const seconds = Math.max(0, Math.round(((o.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
-      process.stdout.write(JSON.stringify(answer(claimInstruction(o, seconds))) + "\n");
+      process.stdout.write(JSON.stringify(answer(claimInstruction(o, seconds, !sessionId))) + "\n");
       return;
     }
   } catch {
@@ -249,8 +253,8 @@ export async function hookCommand(rest: string[]): Promise<void> {
             woken = true;
             const seconds = Math.max(0, Math.round(((offer.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
             process.stderr.write(
-              `load-lock: capacity for "${ev.entry.pool}" was just reserved for ${input.session_id ? "your request" : "a request from this directory"} ` +
-                `(op "${ev.entry.opKey}"). It expires in ~${seconds}s. Call the load-lock pending tool now and ` +
+              `load-lock: capacity was just reserved for ${input.session_id ? "your request" : "a request from this directory"} ` +
+                `(${offer.requestId}). It expires in ~${seconds}s. Call the load-lock pending tool now and ` +
                 `claim the offer with the load-lock claim tool (offer_token), then start your heavy work immediately.`,
             );
             finish();

@@ -130,6 +130,10 @@ Notes on the details:
 - An `acquire` with an explicit `agent_id` (`--agent` on the CLI) makes the
   request that agent's: give the same id to `claim`, `cancel`, `rejoin`,
   `pending` and `wait_for_turn`, or they refuse it or do not find it.
+- The daemon keeps 500 characters of a `reason` and 200 of an `op_key` (a
+  key it changes ends with a hash, and still finds its request), on one line. A
+  wakeup message names your request by its id: `pending` shows its `op_key`
+  and `reason`.
 - Offers have a **claim window** (default 30s). If it lapses, the request
   becomes **paused** — capacity moves on and your request waits until you
   explicitly `rejoin(request_id)`. If you know you can't start in time,

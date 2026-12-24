@@ -9,6 +9,7 @@
  * "now" is always an explicit parameter, which makes countdowns testable.
  */
 import type * as P from "../shared/protocol.js";
+import { printable } from "../shared/text.js";
 import { packageVersion, compareVersions } from "../shared/version.js";
 import type { InstallDrift } from "../shared/installs.js";
 
@@ -200,13 +201,15 @@ export function trunc(s: string, max: number): string {
 }
 
 export function agentName(e: { agentLabel?: string; agentId: string }): string {
-  return e.agentLabel || e.agentId;
+  return printable(e.agentLabel || e.agentId);
 }
 
 // -------------------------------------------------------------- event text
 
 /** One-line human sentence for a daemon event. */
-export function eventText(ev: P.MachineEvent): string {
+export const eventText = (ev: P.MachineEvent): string => printable(eventSentence(ev));
+
+function eventSentence(ev: P.MachineEvent): string {
   const who = ev.entry ? agentName(ev.entry) : ev.targetAgent && ev.targetAgent !== "*" ? ev.targetAgent : undefined;
   const reason = ev.entry?.reason ? ` (${trunc(ev.entry.reason, 48)})` : "";
   const w = who ? ` ${who}` : "";
@@ -276,7 +279,7 @@ function holderCard(e: P.EntrySnapshot, now: number): HolderCard {
     pool: e.pool,
     agent: agentName(e),
     agentId: e.agentId,
-    reason: e.reason,
+    reason: printable(e.reason),
     weight: e.weight,
     phase,
     phaseLabel: phaseLabel(phase),
@@ -295,7 +298,7 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
     const heldWeight = p.holders.reduce((a, h) => a + h.weight, 0);
     const offeredWeight = p.offers.reduce((a, o) => a + o.weight, 0);
     pools.push({
-      pool: p.pool,
+      pool: printable(p.pool),
       capacity: p.capacity,
       used: p.used,
       heldWeight,
@@ -308,7 +311,7 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
         pool: o.pool,
         agent: agentName(o),
         agentId: o.agentId,
-        reason: o.reason,
+        reason: printable(o.reason),
         weight: o.weight,
         claimInMs: (o.offerExpiresAt ?? 0) - now,
         expiresAt: o.offerExpiresAt ?? 0,
@@ -318,7 +321,7 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
         pool: q.pool,
         agent: agentName(q),
         agentId: q.agentId,
-        reason: q.reason,
+        reason: printable(q.reason),
         weight: q.weight,
         position: q.position ?? i + 1,
         waitMs: now - q.since,
@@ -328,7 +331,7 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
         pool: q.pool,
         agent: agentName(q),
         agentId: q.agentId,
-        reason: q.reason,
+        reason: printable(q.reason),
         weight: q.weight,
         pausedMs: now - q.since,
       })),

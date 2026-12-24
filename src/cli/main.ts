@@ -15,6 +15,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { LLClient, answeringSocket, withClient } from "../shared/client.js";
 import { cursorAt } from "../shared/event-cursor.js";
 import { type AcquireResult, type EventsResult, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type StatusResult } from "../shared/protocol.js";
+import { MAX_REASON, boundedOpKey, printable, printableJson, printableLines } from "../shared/text.js";
 import { waitForTurn } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
@@ -50,8 +51,7 @@ function fail(msg: string, code = 64): never {
 }
 
 function out(v: unknown, human?: () => string): void {
-  if (B("json")) process.stdout.write(JSON.stringify(v, null, 2) + "\n");
-  else process.stdout.write((human ? human() : JSON.stringify(v, null, 2)) + "\n");
+  process.stdout.write((human && !B("json") ? printableLines(human()) : printableJson(v, 2)) + "\n");
 }
 
 // Session-derived default identity (issue #49): one id per harness session,
@@ -67,6 +67,9 @@ function sessionId(): SessionIdentity {
 function defaultAgent(): string {
   return sessionId().id;
 }
+
+/** The holder and the reason of a request, on one line. */
+const holderText = (e: { agentLabel?: string; agentId: string; reason: string }) => printable(`${e.agentLabel || e.agentId} — ${e.reason}`);
 
 /** Who acts: the agent of `--agent`, else the session. */
 function caller(): { agentId: string; harness?: string } {
@@ -145,18 +148,18 @@ async function main(): Promise<void> {
         const lines: string[] = [];
         for (const p of (r as any).pools) {
           lines.push(
-            `pool "${p.pool}": ${p.used}/${p.capacity} in use (held + outstanding offers)` +
+            `pool "${printable(p.pool)}": ${p.used}/${p.capacity} in use (held + outstanding offers)` +
               (p.queue.length ? `, ${p.queue.length} queued` : "") +
               (p.paused.length ? `, ${p.paused.length} paused` : ""),
           );
           for (const h of p.holders) {
             const phase = h.phase === "running_tracked" ? ` [tracked pid ${h.pid ?? "?"}${h.pgid ? "/pgid " + h.pgid : ""}]` : h.phase === "claimed" ? " [claimed, awaiting start]" : h.phase === "running_untracked" ? " [untracked, leased]" : "";
             lines.push(
-              `  held: ${h.agentLabel || h.agentId} — ${h.reason} (${Math.round((h.heldFor ?? 0) / 1000)}s)${phase}`,
+              `  held: ${holderText(h)} (${Math.round((h.heldFor ?? 0) / 1000)}s)${phase}`,
             );
           }
-          for (const o of p.offers) lines.push(`  offer: ${o.agentLabel || o.agentId} — ${o.reason} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)`);
-          p.queue.forEach((q: any, i: number) => lines.push(`  queued #${i + 1}: ${q.agentLabel || q.agentId} — ${q.reason}`));
+          for (const o of p.offers) lines.push(`  offer: ${holderText(o)} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)`);
+          p.queue.forEach((q: any, i: number) => lines.push(`  queued #${i + 1}: ${holderText(q)}`));
         }
         for (const w of (r as StatusResult).warnings ?? []) lines.push(`warning: ${w}`);
         const dv = (r as any).daemon?.daemonVersion;
@@ -245,7 +248,7 @@ async function main(): Promise<void> {
         c.request("events", { sinceEventId: N("since") ?? 0, epoch: N("epoch"), agentId });
       if (B("follow")) {
         const c = new LLClient();
-        const print = (ev: object): void => void process.stdout.write(JSON.stringify({ ...ev, event: true }) + "\n");
+        const print = (ev: object): void => void process.stdout.write(printableJson({ ...ev, event: true }) + "\n");
         c.onDisconnect(() => process.stderr.write("load-lock: daemon connection lost, reconnecting\n"));
         const backlog = await pull(c);
         if (backlog.truncated) process.stderr.write("load-lock: older events were left out\n");
@@ -570,7 +573,7 @@ async function main(): Promise<void> {
           return (
             "load-lock: held permits (recovery diagnostics)\n" +
             hs
-              .map((h) => `  ${h.entry.requestId} [${h.entry.phase}] ${h.entry.agentLabel || h.entry.agentId} — ${h.entry.reason}\n    ${h.diagnostics.note}`)
+              .map((h) => `  ${h.entry.requestId} [${h.entry.phase}] ${holderText(h.entry)}\n    ${h.diagnostics.note}`)
               .join("\n")
           );
         });
@@ -648,9 +651,9 @@ async function main(): Promise<void> {
 
 /** The command as the daemon stores it: a long one, such as a list of files, is cut and told apart by its digest. */
 function describeCommand(command: string): string {
-  if (command.length <= 1_000) return command;
-  const digest = createHash("sha256").update(command).digest("hex").slice(0, 12);
-  return `${command.slice(0, 1_000)}… (sha256 ${digest})`;
+  if (command.length <= MAX_REASON) return command;
+  const end = `… (sha256 ${createHash("sha256").update(command).digest("hex").slice(0, 12)})`;
+  return command.slice(0, MAX_REASON - end.length) + end;
 }
 
 /** How long giving a request or a permit back may delay the exit. */
@@ -795,7 +798,7 @@ async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const { offers, queue, paused, held } = await client.request<PendingResult>("pending", { agentId });
-      const entry = [...offers, ...queue, ...paused, ...held].find((e) => e.opKey === opKey);
+      const entry = [...offers, ...queue, ...paused, ...held].find((e) => e.opKey === opKey || e.opKey === boundedOpKey(opKey));
       if (!entry) return "nothing left";
       if (entry.state !== "held") {
         if (named) return entry;
