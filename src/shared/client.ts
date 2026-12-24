@@ -31,7 +31,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { ProtocolError } from "./protocol.js";
+import { MAX_LINE_BYTES, ProtocolError } from "./protocol.js";
 import { socketPath as defaultSocket, stateDir as defaultStateDir } from "../core/persist.js";
 import { isWindows, mainSocketPath, omacSandboxMarker, probeTransport, sandboxSocketPath } from "./transport.js";
 import { packageVersion, packageRoot } from "./version.js";
@@ -187,8 +187,16 @@ export class LLClient {
       const prefix = envLabelPrefix();
       if (prefix) params = { ...params, labelPrefix: prefix };
     }
-    if (!this.sock || this.sock.destroyed) await this.connect();
     const id = this.nextId++;
+    // clientVersion: lets the daemon detect version skew and self-restart
+    // onto newer on-disk code (pre-handshake daemons ignore the field);
+    // clientRoot: this copy's location, recorded as a known runtime copy
+    // (issue #52), never as the code to restart onto.
+    const line = JSON.stringify({ id, method, params, clientVersion: packageVersion(), clientRoot: packageRoot() });
+    if (Buffer.byteLength(line) > MAX_LINE_BYTES) {
+      throw new ProtocolError("invalid", `${method}: the request is longer than ${MAX_LINE_BYTES} bytes`);
+    }
+    if (!this.sock || this.sock.destroyed) await this.connect();
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
@@ -205,11 +213,7 @@ export class LLClient {
         },
       });
       const sock = this.ensureSock();
-      // clientVersion: lets the daemon detect version skew and self-restart
-      // onto newer on-disk code (pre-handshake daemons ignore the field);
-      // clientRoot: this copy's location, recorded as a known runtime copy
-      // (issue #52), never as the code to restart onto.
-      sock.write(JSON.stringify({ id, method, params, clientVersion: packageVersion(), clientRoot: packageRoot() }) + "\n");
+      sock.write(line + "\n");
     });
   }
 

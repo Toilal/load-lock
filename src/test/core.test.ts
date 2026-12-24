@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Machine, defaultConfig } from "../core/state.js";
-import { ProtocolError } from "../shared/protocol.js";
+import { type ConfigChange, ProtocolError } from "../shared/protocol.js";
 
 function mk(config = defaultConfig()) {
   let t = 1_000_000; // fixed base for deterministic math
@@ -210,6 +210,62 @@ test("weighted requests: the FIFO head blocks lighter requests behind it", () =>
   assert.equal(m.used("heavy"), 2);
 });
 
+const badChanges: [string, unknown, RegExp][] = [
+  ["a string duration", { offerTimeoutMs: "30000" }, /offerTimeoutMs must be an integer/],
+  ["NaN", { startTimeoutMs: NaN }, /startTimeoutMs must be an integer/],
+  ["null", { untrackedLeaseMs: null }, /untrackedLeaseMs must be an integer/],
+  ["a fraction", { maxTurnWaitMs: 1000.5 }, /maxTurnWaitMs must be an integer/],
+  ["a duration out of range", { maxWaitMs: -1 }, /maxWaitMs must be an integer within \[0, 600000\]/],
+  ["a valid change beside a bad one", { maxWaitMs: 10, offerTimeoutMs: "30000" }, /offerTimeoutMs/],
+  ["an unknown key", { offer_timeout_ms: 30_000 }, /unknown key "offer_timeout_ms"; valid keys: pools, offerTimeoutMs, maxWaitMs, maxTurnWaitMs, startTimeoutMs, untrackedLeaseMs, guidance/],
+  ["an unknown key beside a valid change", { maxWaitMs: 10, capacity: 2 }, /unknown key "capacity"/],
+  ["no change", {}, /changes is empty; valid keys: pools, offerTimeoutMs/],
+  ["changes that are not an object", [], /changes must be an object/],
+  ["no pool", { pools: {} }, /names no pool/],
+  ["a pool that is not an object", { pools: { heavy: 2 } }, /pool "heavy" must be an object/],
+  ["a string capacity", { pools: { heavy: { capacity: "2" } } }, /capacity must be a non-negative integer/],
+  ["an unknown pool key", { pools: { heavy: { capacity: 2, size: 3 } } }, /unknown key "size"; valid keys: capacity/],
+  ["a pool named __proto__", { pools: JSON.parse('{"__proto__":{"capacity":2}}') }, /pool name cannot be/],
+  ["empty guidance", { guidance: {} }, /guidance is empty; valid keys: heavyWorkHeuristic, notes, agent/],
+  ["guidance that is not text", { guidance: { notes: 5 } }, /guidance\.notes must be a string/],
+  ["agent guidance without an id", { guidance: { agent: { note: "x" } } }, /guidance\.agent\.id must be a non-empty string/],
+  ["agent guidance that says nothing", { guidance: { agent: { id: "a" } } }, /give parallelism or note/],
+];
+for (const [what, changes, message] of badChanges) {
+  test(`configure: ${what} is refused and changes nothing`, () => {
+    const { m } = mk();
+    const before = m.get_config();
+    assert.throws(
+      () => m.configure({ expectedVersion: 1, changes: changes as ConfigChange, reason: "r", author: "t" }),
+      (e: any) => e instanceof ProtocolError && e.code === "invalid" && message.test(e.message),
+    );
+    assert.deepEqual(m.get_config(), before);
+  });
+}
+
+test("configure: the snake_case copies an older MCP server sends are left out", () => {
+  const { m } = mk();
+  const changes = {
+    offer_timeout_ms: 41_000,
+    offerTimeoutMs: 41_000,
+    guidance: { heavy_work_heuristic: "builds", heavyWorkHeuristic: "builds" },
+  };
+  const { config, history } = m.configure({ expectedVersion: 1, changes, reason: "r", author: "t" });
+  assert.equal(config.offerTimeoutMs, 41_000);
+  assert.deepEqual(history.at(-1)!.changes, { offerTimeoutMs: 41_000, guidance: { heavyWorkHeuristic: "builds" } });
+  const differing = { offer_timeout_ms: 42_000, offerTimeoutMs: 43_000 };
+  assert.throws(() => m.configure({ expectedVersion: 2, changes: differing, reason: "r", author: "t" }), /unknown key "offer_timeout_ms"/);
+});
+
+test("a pool named like an Object.prototype member is unknown", () => {
+  const { m } = mk();
+  for (const pool of ["constructor", "toString", "__proto__"]) {
+    assert.throws(() => m.acquire({ agentId: A, opKey: "op1", reason: "r", pool }), /unknown pool/, pool);
+    assert.throws(() => m.status(pool), /unknown pool/, pool);
+  }
+  assert.equal(grant(m).pool, "heavy");
+});
+
 test("configure: CAS versioning, capacity up admits, down never revokes", () => {
   const { m } = mk();
   const a = grant(m, A, "op1");
@@ -218,7 +274,7 @@ test("configure: CAS versioning, capacity up admits, down never revokes", () => 
   assert.equal(b.state, "queued");
   // stale expected_version -> conflict
   assert.throws(
-    () => m.configure({ expectedVersion: 99, changes: {}, reason: "stale", author: "t" }),
+    () => m.configure({ expectedVersion: 99, changes: { maxWaitMs: 0 }, reason: "stale", author: "t" }),
     (e: unknown) => e instanceof ProtocolError && e.code === "version_conflict",
   );
   // capacity increase: queued request is admitted immediately

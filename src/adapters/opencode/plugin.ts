@@ -24,6 +24,7 @@ import { POLICY_BRIEF } from "../../policy/text.js";
 import { waitForTurn, WaitAbortedError } from "../../shared/wait-turn.js";
 import { waitForLocalJob, waitForTrackedJob, type WaitableAdapterJob } from "../../shared/wait-completion.js";
 import { killProcessGroup } from "../../shared/transport.js";
+import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../../shared/configure.js";
 import { detectCliDrift } from "../../shared/drift.js";
 import { packageVersion } from "../../shared/version.js";
 
@@ -252,13 +253,13 @@ export default Plugin.define({
         "Compare-and-swap config update (capacity, offer timeout, start deadline, lease, guidance). Read get_config first; pass its version as expected_version; explain your reason.",
         {
           expected_version: { type: "number" },
-          changes: { type: "object" },
+          changes: CONFIGURE_CHANGES_SCHEMA,
           reason: { type: "string" },
         },
         (input, context) =>
           client.request("configure", {
             expectedVersion: input.expected_version,
-            changes: input.changes,
+            changes: toConfigChanges(input.changes),
             reason: input.reason,
             author: "opencode:" + context.sessionID,
           }),

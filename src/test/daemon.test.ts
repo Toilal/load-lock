@@ -3,13 +3,15 @@
  * multiple independent client connections (and separate CLI processes via
  * run-helper/mcp tests). State dirs are temp dirs, never the user's.
  */
-import { delay, spawnSleep, startDaemon, tempDir, terminate, until } from "./testutil.js";
+import { type CleanupScope, delay, onCleanup, spawnSleep, startDaemon, tempDir, terminate, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { connect } from "node:net";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LLClient } from "../shared/client.js";
+import { MAX_LINE_BYTES } from "../shared/protocol.js";
 import { isProcessAlive, processStartTime, sweepIntervalMs } from "../core/daemon.js";
 
 const ACQ = (agentId: string, opKey: string, extra: Record<string, unknown> = {}) => ({
@@ -383,4 +385,95 @@ test("offers_for_cwd returns cwd-matched offers with tokens (hook support)", asy
   } finally {
     await d.stop();
   }
+});
+
+/** A bare connection to the daemon: what it answers, and whether it was closed. */
+async function rawConnection(sock: string, t: CleanupScope) {
+  const conn = connect(sock);
+  onCleanup(t, () => conn.destroy());
+  const seen = { text: "", closed: false };
+  conn.setEncoding("utf8").on("data", (s) => (seen.text += s));
+  conn.on("close", () => (seen.closed = true));
+  conn.on("error", () => {});
+  await new Promise((resolve) => conn.once("connect", resolve));
+  const answers = () => seen.text.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  return { conn, seen, answers };
+}
+
+test("a line that is not a request object is refused and the daemon keeps running", async (t) => {
+  const d = await startDaemon(t);
+  const { conn, answers } = await rawConnection(d.sock, t);
+  for (const line of ["null", "5", '"hello"', "[]", "{"]) conn.write(line + "\n");
+  conn.write('{"id":7,"method":"hello","params":[]}\n');
+  conn.write('{"id":8,"method":"hello"}\n');
+  await until("every line is answered", () => answers().length === 7, 5_000, 20);
+  const byId = (id: number | null) => answers().filter((a) => a.id === id);
+  assert.deepEqual(byId(null).map((a) => a.error.code), Array(5).fill("invalid"));
+  assert.match(byId(7)[0].error.message, /params must be an object/);
+  assert.equal(byId(8)[0].result.pid, d.child.pid, "the same daemon still answers");
+});
+
+test("RPC params of the wrong type are refused with the field's name, unknown ones ignored", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const bad: [string, Record<string, unknown>, RegExp][] = [
+    ["acquire", { opKey: "o", reason: "r" }, /agentId is required/],
+    ["acquire", ACQ("a", "o", { waitMs: "5000" }), /waitMs must be a finite number/],
+    ["acquire", ACQ("a", "o", { waitMs: null }), /waitMs must be a finite number/],
+    ["acquire", ACQ("a", "o", { labelPrefix: 5 }), /labelPrefix must be a string/],
+    ["acquire", ACQ("a", "o", { subscribeIfBusy: "false" }), /subscribeIfBusy must be a boolean/],
+    ["claim", {}, /offerToken is required/],
+    ["start_job", { permitToken: "p", pid: "12" }, /pid must be a positive integer/],
+    ["events", { sinceEventId: "3" }, /sinceEventId must be a finite number/],
+    ["wait_for_completion", { requestId: "r", timeoutMs: -1 }, /timeoutMs must be a non-negative number/],
+    ["configure", { expectedVersion: "1", changes: { maxWaitMs: 0 }, reason: "r", author: "t" }, /expectedVersion must be an integer/],
+    ["configure", { expectedVersion: 1, changes: { maxWaitMs: 0 }, author: "t" }, /reason is required/],
+    ["configure", { expectedVersion: 1, changes: { offerTimeoutMs: "30000" }, reason: "r", author: "t" }, /offerTimeoutMs/],
+    ["configure", { expectedVersion: 1, changes: { offerTimeoutMs: NaN }, reason: "r", author: "t" }, /offerTimeoutMs/],
+  ];
+  const before = await c.request("get_config", {});
+  for (const [method, params, message] of bad) {
+    await assert.rejects(c.request(method, params), (e: any) => e.code === "invalid" && message.test(e.message), `${method} ${message}`);
+  }
+  assert.deepEqual(await c.request("get_config", {}), before, "nothing changed");
+  assert.equal(existsSync(join(d.dir, "config.json")), false, "nothing was saved");
+  const granted = (await c.request("acquire", ACQ("a", "o", { futureField: 1 }))) as any;
+  assert.equal(granted.state, "granted");
+});
+
+test("a line over 1 MiB is refused and its connection closed; the others keep working", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  await c.connect();
+
+  const atLimit = await rawConnection(d.sock, t);
+  const request = '{"id":1,"method":"hello"}';
+  atLimit.conn.write(request.padEnd(MAX_LINE_BYTES) + "\n");
+  await until("a line of 1 MiB is answered", () => atLimit.answers().length === 1, 5_000, 20);
+  assert.equal(atLimit.answers()[0].ok, true);
+
+  for (const [what, sent] of [
+    ["never terminated", "x".repeat(MAX_LINE_BYTES + 1)],
+    ["terminated", request.padEnd(MAX_LINE_BYTES + 1) + "\n"],
+    ["counted in bytes", "é".repeat(MAX_LINE_BYTES / 2 + 1)],
+    ["far beyond the limit", "x".repeat(8 * MAX_LINE_BYTES)],
+  ]) {
+    const { conn, seen, answers } = await rawConnection(d.sock, t);
+    conn.write(sent);
+    await until(`the connection is closed (${what})`, () => seen.closed, 5_000, 20);
+    assert.equal(answers().length, 1, what);
+    assert.equal(answers()[0].error.code, "invalid", what);
+    assert.match(answers()[0].error.message, /line longer than 1048576 bytes/);
+  }
+  assert.equal(((await c.request("hello", {})) as any).pid, d.child.pid, "another connection still works");
+
+  const waiting = c.request("wait_for_completion", { requestId: "none" });
+  await assert.rejects(
+    c.request("acquire", ACQ("a", "o", { reason: "x".repeat(MAX_LINE_BYTES) })),
+    (e: any) => e.code === "invalid" && /acquire: the request is longer than/.test(e.message),
+    "the shared client refuses it before sending it",
+  );
+  assert.equal(((await waiting) as any).state, "job_unknown", "its other requests are answered");
 });

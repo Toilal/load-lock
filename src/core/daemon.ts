@@ -25,8 +25,9 @@ import { spawn } from "node:child_process";
 import { Machine } from "./state.js";
 import { loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
 import { inspectMachine } from "./sysinfo.js";
-import { AcquireParams, MachineEvent, OwnerEntrySnapshot, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
+import { AcquireParams, MAX_LINE_BYTES, MachineEvent, OwnerEntrySnapshot, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
+import { checkRpcParams, isJsonObject } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
 import { hostInstalls } from "../shared/installs.js";
 import { psProcessTable, psReader, runPs, type ProcRow, type PsRunner } from "../shared/identity.js";
@@ -43,6 +44,8 @@ const DAEMON_VERSION = packageVersion();
 const RESTARTED_FOR_ENV = "LOAD_LOCK_RESTARTED_FOR";
 /** Re-persist a known copy's lastSeen at most this often (issue #52). */
 const RUNTIME_TOUCH_MS = 60_000;
+/** How long a refused client has to read the error before its connection is cut. */
+const REFUSED_CLOSE_MS = 1_000;
 
 interface Watcher {
   socket: Socket;
@@ -276,7 +279,15 @@ export class Daemon {
   private onConnection(sock: Socket, trusted: boolean): void {
     this.conns.add(sock);
     let buf = "";
+    let unterminatedBytes = 0;
     sock.on("data", (chunk) => {
+      const newline = chunk.indexOf(0x0a);
+      if (unterminatedBytes + (newline === -1 ? chunk.length : newline) > MAX_LINE_BYTES) {
+        buf = "";
+        this.refuseLongLine(sock);
+        return;
+      }
+      unterminatedBytes = newline === -1 ? unterminatedBytes + chunk.length : chunk.length - 1 - chunk.lastIndexOf(0x0a);
       buf += chunk.toString("utf8");
       let idx: number;
       while ((idx = buf.indexOf("\n")) !== -1) {
@@ -293,8 +304,17 @@ export class Daemon {
     });
   }
 
+  /** What the client still sends is read and dropped, so that it gets to read the error. */
+  private refuseLongLine(sock: Socket): void {
+    sock.removeAllListeners("data");
+    sock.resume();
+    this.send(sock, { id: null, ok: false, error: { code: "invalid", message: `line longer than ${MAX_LINE_BYTES} bytes` } });
+    sock.end();
+    setTimeout(() => sock.destroy(), REFUSED_CLOSE_MS).unref();
+  }
+
   private send(sock: Socket, obj: unknown): void {
-    if (!sock.destroyed) sock.write(JSON.stringify(obj) + "\n");
+    if (sock.writable) sock.write(JSON.stringify(obj) + "\n");
   }
 
   private async handleLine(sock: Socket, lineText: string, trusted: boolean): Promise<void> {
@@ -303,6 +323,10 @@ export class Daemon {
       msg = JSON.parse(lineText);
     } catch {
       this.send(sock, { id: null, ok: false, error: { code: "invalid", message: "malformed JSON line" } });
+      return;
+    }
+    if (!isJsonObject(msg)) {
+      this.send(sock, { id: null, ok: false, error: { code: "invalid", message: "a message must be a JSON object" } });
       return;
     }
     // Version handshake: remember the client's version for skew detection.
@@ -424,6 +448,7 @@ export class Daemon {
     p: Record<string, unknown>,
     trusted: boolean,
   ): Promise<[unknown, string | undefined]> {
+    checkRpcParams(method, p);
     const m = this.machine;
     switch (method) {
       case "hello":
@@ -568,9 +593,6 @@ export class Daemon {
         // stay silent. Keys are in-memory only and expire on their own
         // (ttlMs) or, with hold, live exactly as long as this connection.
         const params = p as unknown as HookOnceParams;
-        if (!params.harness || !params.sessionId || !params.event) {
-          throw new ProtocolError("invalid", "hook_once: harness, sessionId and event are required");
-        }
         const now = Date.now();
         for (const [k, v] of this.hookKeys) if (!v.sock && v.expiresAt <= now) this.hookKeys.delete(k);
         const key = JSON.stringify([params.harness, params.sessionId, params.event, params.occurrence ?? ""]);
@@ -592,12 +614,8 @@ export class Daemon {
       case "wait_for_completion": {
         // Bounded "sleep until the job finishes" for a daemon-tracked job
         // (issue #36) — the execution-phase counterpart of wait_for_turn.
-        const requestId = String(p.requestId ?? "");
-        if (!requestId) throw new ProtocolError("invalid", "wait_for_completion: requestId is required");
+        const requestId = String(p.requestId);
         const requested = Number(p.timeoutMs ?? 0);
-        if (!Number.isFinite(requested) || requested < 0) {
-          throw new ProtocolError("invalid", "wait_for_completion: timeoutMs must be a non-negative number of milliseconds");
-        }
         // Same bounded-sleep contract as wait_for_turn: one call is capped by
         // maxTurnWaitMs; longer waits are checkpointed (still_running) and re-issued.
         const timeoutMs = Math.min(requested, m.config.maxTurnWaitMs);

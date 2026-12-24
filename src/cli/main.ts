@@ -7,6 +7,7 @@
  * offer/claim failed; 70 internal.
  */
 import { spawn, ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -688,6 +689,13 @@ async function main(): Promise<void> {
 
 // ------------------------------------------------------------------ run helper
 
+/** The command as the daemon stores it: a long one, such as a list of files, is cut and told apart by its digest. */
+function describeCommand(command: string): string {
+  if (command.length <= 1_000) return command;
+  const digest = createHash("sha256").update(command).digest("hex").slice(0, 12);
+  return `${command.slice(0, 1_000)}… (sha256 ${digest})`;
+}
+
 /**
  * `load-lock run [--permit TOKEN | acquire flags] -- cmd...`
  *
@@ -700,7 +708,7 @@ async function main(): Promise<void> {
  * real process exit.
  */
 async function runWithPermit(jobArgv: string[]): Promise<void> {
-  const command = jobArgv.join(" ");
+  const described = describeCommand(jobArgv.join(" "));
   const client = new LLClient();
   await client.connect();
   try {
@@ -712,8 +720,8 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
         agentLabel: S("label") || "load-lock run",
         labelPrefix: S("label-prefix") || undefined,
         cwd: process.cwd(),
-        opKey: S("op-key") || `run/${command}/${Date.now()}`,
-        reason: S("reason") || command,
+        opKey: S("op-key") || `run/${described}/${Date.now()}`,
+        reason: S("reason") || described,
         waitMs: N("wait-ms", 5_000),
       })) as any;
       if (acq.state === "queued") {

@@ -150,6 +150,13 @@ normally touches:
 | `offers_for_cwd {cwd}` | for hook scripts without session identity |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
 
+The daemon checks the params of every request and answers `invalid` with the
+field's name on a missing or mistyped one: numbers sent as strings are
+refused, not converted. Unknown params are ignored, so newer clients can send
+more; unknown keys in `configure`'s `changes` are refused, since they would be
+a lost setting. A line over 1 MiB gets an `invalid` error and its connection is
+closed.
+
 ## Lifecycle contract (the part that must not be improvised)
 
 - Associate a permit with real execution **atomically**: spawn the job in
