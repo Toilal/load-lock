@@ -374,3 +374,13 @@ test("goose: the block takes the indent of the extensions already there", async 
     }
   }
 });
+
+test("install --json tells on stderr of a policy section it left as it was", async (t) => {
+  const { run, write } = sandbox(t);
+  const install = () => run(["install", "--harness", "gemini-cli", "--json"]);
+  assert.equal((await install()).stderr, "");
+  const file = write(".gemini/GEMINI.md", "<!-- load-lock:begin -->\nmine\n");
+  const r = await install();
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(r.stderr.includes(file), r.stderr);
+});
