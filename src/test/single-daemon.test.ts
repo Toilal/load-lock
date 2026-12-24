@@ -163,6 +163,9 @@ test("a daemon whose lock another one holds exits and leaves the state dir as it
 
 test("a daemon whose socket another one replaced exits and leaves that socket", { skip: !POSIX }, async (t) => {
   const d = await startDaemon(t);
+  const c = d.client();
+  await answers(c);
+  c.close();
   const other = createServer();
   await new Promise<void>((resolve) => other.listen(join(d.dir, "new.sock"), resolve));
   t.after(() => other.close());
