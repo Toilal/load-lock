@@ -68,9 +68,11 @@ test("hermes plugin: configure without the version it was read at is refused (#1
   const d = await startDaemon(t);
   const call = hermesTools(d, t);
   const input = { changes: { max_wait_ms: 1_000 }, reason: "r", author: "test" };
-  const refused = await call("h_configure", input);
-  assert.equal(refused.ok, false);
-  assert.match(refused.error, /expected_version/);
+  for (const version of [{}, { expected_version: -1 }]) {
+    const refused = await call("h_configure", { ...input, ...version });
+    assert.equal(refused.ok, false);
+    assert.match(refused.error, /expected_version/);
+  }
   assert.equal((await call("h_configure", { ...input, expected_version: 1 })).ok, true);
   const stale = await call("h_configure", { ...input, expected_version: 1 });
   assert.equal(stale.ok, false, JSON.stringify(stale));

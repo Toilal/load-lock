@@ -564,7 +564,7 @@ def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     reason = _as_str(args.get("reason"))
     author = _as_str(args.get("author"))
     expected = _as_int(args.get("expected_version"))
-    if not reason or not author or expected is None:
+    if not reason or not author or expected is None or expected < 0:
         return {
             "ok": False,
             "error": "configure requires 'expected_version' (the version load_lock_get_config shows), 'reason' and 'author'",
