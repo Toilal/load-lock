@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import signal
 import subprocess
 import threading
@@ -462,7 +463,10 @@ def h_release(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     outcome = _as_str(args.get("outcome"))
     if outcome in ("success", "failure"):
         cli += ["--outcome", outcome]
-    return _envelope(cli, kwargs, 60.0)
+    envelope = _envelope(cli, kwargs, 60.0)
+    if isinstance(envelope.get("note"), str):
+        envelope["note"] = re.sub(r"\b(run_with_permit|attach_pid|mark_started)\b", r"load_lock_\1", envelope["note"])
+    return envelope
 
 
 def h_cancel(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
