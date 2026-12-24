@@ -229,6 +229,13 @@ export async function serviceStart(timeoutMs: number): Promise<string> {
       }
       throw new ServiceError(`start refused: ${sock} is in use but nothing responsive owns it — run \`load-lock doctor\``);
     }
+    const holder = lockHolder(stateDir());
+    if (holder && holder.socket !== sock && isProcessAlive(holder.pid, holder.startTime)) {
+      throw new ServiceError(
+        `start refused: daemon pid ${holder.pid} already serves ${stateDir()} on ${holder.socket}, not on ${sock} — ` +
+          `use that socket, or another state dir (LOAD_LOCK_STATE_DIR)`,
+      );
+    }
     throw e;
   }
 }

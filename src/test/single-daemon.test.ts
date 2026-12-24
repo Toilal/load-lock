@@ -184,6 +184,14 @@ test("a deleted socket file comes back, with the same daemon", { skip: !POSIX },
   before.close();
 });
 
+test("service start: names the daemon that serves the state dir on another socket", { skip: !POSIX }, async (t) => {
+  const d = await startDaemon(t);
+  const env = { ...d.env, LOAD_LOCK_SOCKET: join(d.dir, "other.sock") };
+  const { code, stderr } = await runCli({ env }, ["service", "start"]);
+  assert.notEqual(code, 0);
+  assert.ok(stderr.includes(`daemon pid ${d.child.pid} already serves ${d.dir} on ${d.sock}`), stderr);
+});
+
 test("service stop: stops the daemon whose socket file was deleted", { skip: !POSIX }, async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
