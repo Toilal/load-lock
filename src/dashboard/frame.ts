@@ -84,7 +84,7 @@ function holderMeta(h: HolderCard): string {
 function poolLines(p: PoolView): Line[] {
   const lines: Line[] = [];
   const push = (text: string, role: Role) => lines.push([{ text, role }]);
-  const full = p.capacity > 0 && p.used >= p.capacity;
+  const full = (p.capacity > 0 && p.used >= p.capacity) || p.overBy > 0;
   const role = full ? "warn" : "accent";
   lines.push([
     { text: `POOL ${p.pool}  [${utilizationBar(p.utilization)}]  ${p.used}/${p.capacity} used`, role },

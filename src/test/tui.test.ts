@@ -95,6 +95,10 @@ test("poolGlance reports bits and health per pool state", () => {
 
   const over = poolGlance(view([poolView({ used: 5, capacity: 3, free: 0, overBy: 2, utilization: 1 })]));
   assert.deepEqual(over, { text: "5/3", health: "warn" });
+
+  const closed = { capacity: 0, free: 0, utilization: 1 };
+  assert.deepEqual(poolGlance(view([poolView({ ...closed, used: 2, overBy: 2 })])), { text: "2/0", health: "warn" });
+  assert.deepEqual(poolGlance(view([poolView({ ...closed, used: 0 })])), { text: "0/0", health: "good" });
 });
 
 test("poolGlance prefers the heavy pool and tolerates missing pools", () => {

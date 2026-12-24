@@ -128,7 +128,7 @@ export function poolGlance(v: DashboardView): PoolGlance {
     return { text: state + last, health: v.state === "connecting" ? "idle" : "down" };
   }
   if (!pool) return { text: "no pools", health: "idle" };
-  const busy = (pool.capacity > 0 && pool.used >= pool.capacity) || pool.queue.length > 0;
+  const busy = (pool.capacity > 0 && pool.used >= pool.capacity) || pool.overBy > 0 || pool.queue.length > 0;
   return { text: figures, health: busy ? "warn" : "good" };
 }
 

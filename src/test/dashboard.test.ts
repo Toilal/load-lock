@@ -363,6 +363,12 @@ test("a pool above its capacity says by how much", () => {
   assert.match(frameText({ status }), /5\/2 used · over by 3/);
   assert.equal(buildDashboardView(inputs()).pools[0]!.overBy, 0);
   assert.doesNotMatch(frameText({}), /over by/);
+
+  const role = (used: number) => {
+    Object.assign(status.pools[0]!, { capacity: 0, used });
+    return renderFrame(buildDashboardView(inputs({ status }))).find((l) => l[0]!.text.startsWith("POOL"))![0]!.role;
+  };
+  assert.deepEqual([role(2), role(0)], ["warn", "accent"]);
 });
 
 test("the machine suggestion is on the frame", () => {
