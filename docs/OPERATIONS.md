@@ -388,7 +388,8 @@ counting it as an active plugin.
 - Files: `config.json` (settings + history), `journal.json` (held permits +
   queued requests), `daemon.json` (pid, plus since #52 the daemon's
   `packageRoot` and `version`), `runtimes.json` (known runtime copies, see
-  below), `spawn.lock` (bootstrap race guard), `daemon.log` (one line per
+  below), `spawn.lock` (bootstrap race guard), `daemon.lock` (held by the running
+  daemon; one left by a crash is replaced at the next start), `daemon.log` (one line per
   start, stop, damaged file or failed write; becomes `daemon.log.1` at 1 MiB),
   `config.json.corrupt` / `journal.json.corrupt` (the latest damaged file the
   daemon set aside at start, or a copy of the journal when it left entries
@@ -412,7 +413,8 @@ load-lock service restart  # stop then start; both phases reported; failures nam
 
 `service stop` is honest, not fire-and-forget: it signals the pid the
 answering daemon gives (never the one written in `daemon.json`; a daemon that
-does not answer is reported with nothing signalled)
+does not answer is reported with nothing signalled), or, when nothing listens
+because the socket file was deleted, the live process that `daemon.lock` names
 (`--timeout <ms>` bounds the wait, default 5s), escalates to SIGKILL if the
 socket still answers, and only reports success once the endpoint is
 verifiably free (stale `daemon.json`/socket files are cleaned up either way).
@@ -803,12 +805,13 @@ Recovery policy summary:
 | Symptom | Check / fix |
 | --- | --- |
 | Tools hang | `load-lock doctor`. Daemon down? It auto-spawns; if the socket file is stale it is detected and replaced automatically. |
+| `did not come up within 10s`, and `daemon.log` says `not started on <socket>` | A daemon already serves this state dir on another socket: one state dir has one daemon. Use its socket, or give the other daemon a state dir of its own (`LOAD_LOCK_STATE_DIR`). |
 | `offer_expired` on claim | Claim window elapsed (default 30s) — the request is paused; `rejoin` it and claim promptly. Consider a longer `--offer-timeout-ms`. |
 | Agent got "undefined" wakeup / no offer | Offers match the cwd recorded at acquire time; verify with `load-lock pending`. Claude Code/Codex wakeups require cwd match between hook session and acquire call. |
 | Capacity seems stuck | `status` + `recover list`: look for untracked leases (`[untracked, leased]`), long holds, or dead holders awaiting sweep (runs every 5s). Use `force-release` with the printed request id. |
 | Codex hooks never fire | Run `/hooks` in Codex and trust the load-lock entries; check `[features] hooks` is not disabled. |
 | Settings are back to defaults, or permits vanished after a restart | A state file was damaged. `load-lock status` and `load-lock doctor` name it (`warnings`), `daemon.log` in the state dir keeps the trace. A `journal.json` with entries the daemon had to leave out is copied to `journal.json.corrupt`. Repair `config.json.corrupt`, stop the daemon, put it back as `config.json`; or set the values again with `load-lock configure`. |
-| `status` warns that `journal.json` cannot be written | Disk full or state dir not writable. Permits still work, but a restart would restore the last journal written. The warning goes at the first write that succeeds. |
+| `status` warns that `journal.json` cannot be written | Disk full or state dir not writable. Permits still work, but a daemon that stops cannot start again until the state dir can be written, and restores the last journal written. The warning goes at the first write that succeeds. |
 | Claude Code doesn't wake when idle | The async `await-offer` hook must be in `~/.claude/settings.json` with `async: true, asyncRewake: true` — verify with `load-lock doctor` / inspect the file. |
 | Config change lost | Configuration is CAS-versioned: fetch `get_config`, retry with the fresh `version` on `version_conflict`. |
 | After OS reboot | Nothing to do: state dir persists config; daemon respawns on first use; journal reconciliation releases permits whose processes died. |

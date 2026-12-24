@@ -51,6 +51,27 @@ reason). The state directory lives outside any checkout
 (`$XDG_STATE_HOME/load-lock`, default `~/.local/state/load-lock`, overridable
 via `LOAD_LOCK_STATE_DIR`).
 
+**One daemon per state dir.** The daemon creates `daemon.lock` exclusively
+before it touches a socket or a state file, and removes it once it has
+stopped. The file holds its pid, its process start time and its socket. Node
+has no file locks, so a crash leaves the file behind: the lock is stale when
+no daemon with its pid answers on its socket and its process is gone (same check as tracked
+jobs). A stale lock is renamed, then read again, and put back if another daemon
+had taken it in between. The rest follows from the lock:
+
+- a daemon that finds it held exits and touches nothing else, whichever socket
+  it was started for;
+- the holder checks it before each write and at every sweep. Once another
+  daemon has the lock or its main socket, it exits at once and leaves the
+  sockets and files to that daemon;
+- when the main socket file was deleted, both sockets are bound again at the next
+  sweep, or the daemon stops if it cannot;
+- the main socket is still probed before it is replaced, for daemons of earlier
+  versions, which take no lock.
+
+Where no process start time is available (Windows), a live pid alone proves a
+holder for 15 seconds only, since the pid may have been reused.
+
 **Single-threaded atomicity.** The daemon is one Node process; every state
 mutation happens on one event loop turn. There is no interleaving between
 "check capacity" and "grant" — acquisition is atomic by construction, and
@@ -143,7 +164,7 @@ without a numeric weight would disable the capacity limit. Its other fields are
 left out when mistyped, and the permit is kept. A waiting request whose pool is
 no longer configured is dropped. When entries are skipped or dropped, the
 journal as it was is copied to `journal.json.corrupt`. The files are read once
-the socket is owned, so a daemon that loses the start race does not touch them. Each of these is a `state_recovered` event, a line
+the lock and the socket are owned, so a daemon that loses the start race does not touch them. Each of these is a `state_recovered` event, a line
 in `daemon.log` and an entry of `warnings` in `status`, which `doctor` prints. A
 write that fails is logged once and stays in `warnings` until a write succeeds;
 `configure` saves the next config before applying it, so a failed save changes
@@ -347,7 +368,8 @@ any error means the hook acts exactly as before.
 | Background job outlives the tool call | pgid tracking retains the permit until the whole group exits |
 | Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens |
 | Damaged `config.json` / `journal.json` | Kept as `<file>.corrupt`; the daemon starts on defaults / without the lost entries, and says so in `status`, `doctor` and `daemon.log` |
-| State dir not writable, disk full | The daemon keeps serving from memory; `status` reports the failed write until one succeeds; `configure` fails and changes nothing |
+| Several daemons started at once, or over what a crash left | `daemon.lock` lets one serve; the others exit without touching the sockets or the state files |
+| State dir not writable, disk full | No daemon can start, and the client says why at once. A running one keeps serving from memory; `status` reports the failed write until one succeeds; `configure` fails and changes nothing |
 | Daemon unreachable when an MCP session opens | The MCP server starts anyway; tool calls that need the daemon return an error naming the cause, and connect by themselves once the daemon is up |
 | Stale/forged token | Opaque tokens; wrong-owner claim/release rejected; expired offers rejected with a precise error |
 | Forgotten release | start deadline (claimed), process death (tracked), lease expiry (untracked), plus human `recover force-release` |
@@ -389,6 +411,7 @@ respawned onto, keeps a restart from repeating.
 <state dir>/
   daemon.sock      main socket
   config.json  journal.json  daemon.json  runtimes.json  daemon.log
+  daemon.lock      held by the running daemon
   sandbox/
     daemon.sock    sandbox socket, alone in its directory
 ```
@@ -403,7 +426,8 @@ removes the directory, so mounts on it stay valid.
 The rule these follow: nothing sent through the sandbox socket, and nothing a
 sandbox can write, decides which file the host executes or which process it
 signals. `service stop` accordingly signals only the pid the answering daemon
-gives in `hello`; `daemon.json` is informative.
+gives in `hello` or, when the socket is gone, the process `daemon.lock` names if
+its start time matches; `daemon.json` is informative.
 
 A sandbox socket that cannot be opened (a path over the Unix-socket length
 limit, for instance) is recorded in `daemon.json`, shown by `doctor`, and
