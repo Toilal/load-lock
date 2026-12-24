@@ -99,7 +99,7 @@ async function runLive(feed: DashboardFeed, opts: TopOptions): Promise<void> {
   const onKey = (data: Buffer) => {
     const k = data.toString("utf8");
     if (k === "q" || k === "Q" || k === "\x1b" || k === "\x03") quit();
-    else if (k === "r" || k === "R") void feed.resync().catch(() => {});
+    else if (k === "r" || k === "R") void feed.reload().catch(() => {});
   };
   process.stdin.on("data", onKey);
   const onResize = () => {

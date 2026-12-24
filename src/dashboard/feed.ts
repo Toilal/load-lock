@@ -91,8 +91,8 @@ export class DashboardFeed {
   private driftTimer: NodeJS.Timeout | null = null;
   private drift: InstallDrift | null = null;
   private stopped = false;
-  /** Aborts the wait between two attempts. */
-  private ended = new AbortController();
+  /** Aborted to end the wait between two attempts. */
+  private waiting: AbortController | null = null;
   /** Whether the connection was lost since the attempt that made it. */
   private dropped = false;
   /** Failed attempts since the feed was last live. */
@@ -142,7 +142,6 @@ export class DashboardFeed {
   /** Connect, subscribe, and pull an initial full snapshot. */
   async start(): Promise<void> {
     this.stopped = false;
-    this.ended = new AbortController();
     this.unsub =
       typeof this.client.onDisconnect === "function"
         ? ((this.client.onDisconnect(() => void this.handleDisconnect()) as any) ?? undefined)
@@ -181,7 +180,7 @@ export class DashboardFeed {
 
   async stop(): Promise<void> {
     this.stopped = true;
-    this.ended.abort();
+    this.waiting?.abort();
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     if (this.slowTimer) clearInterval(this.slowTimer);
     if (this.driftTimer) clearInterval(this.driftTimer);
@@ -211,6 +210,12 @@ export class DashboardFeed {
     this.problem = e instanceof Error ? e.message : String(e);
     const down = this.failures >= FAILURES_BEFORE_DOWN || this.client.maySpawn?.() === false;
     this.setState(down ? "down" : "reconnecting");
+  }
+
+  /** What a user asks for: a full snapshot, or an attempt to reconnect at once. */
+  async reload(): Promise<void> {
+    if (this.state === "live") await this.resync();
+    else this.waiting?.abort();
   }
 
   /** Full snapshot: status + events since cursor (+ inspect if stale). One runs at a time. */
@@ -350,7 +355,10 @@ export class DashboardFeed {
       let attempt = 0;
       while (!this.stopped) {
         const wait = Math.min(this.opts.reconnectBaseMs * 2 ** Math.min(attempt, 5), 8_000);
-        if (attempt > 0) await delay(wait, undefined, { signal: this.ended.signal }).catch(() => {});
+        if (attempt > 0) {
+          this.waiting = new AbortController();
+          await delay(wait, undefined, { signal: this.waiting.signal }).catch(() => {});
+        }
         if (this.stopped) break;
         attempt++;
         try {

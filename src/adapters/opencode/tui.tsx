@@ -287,7 +287,7 @@ export default Plugin.define({
           bind: "r",
           enabled: panelOpen,
           run: () => {
-            void feed.resync().catch(() => {});
+            void feed.reload().catch(() => {});
           },
         },
         {

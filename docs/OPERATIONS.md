@@ -741,7 +741,8 @@ Both dashboards say in words when they have no live data:
 - `CONNECTING`, then `RECONNECTING` while a lost or failed connection is
   retried. After 3 failed attempts in a row, or the first one where the client
   may not start a daemon (`LOAD_LOCK_NO_SPAWN`, sandboxes), `DAEMON DOWN` with
-  the reason. The dashboard keeps retrying, and goes live by itself.
+  the reason. The dashboard keeps retrying, and goes live by itself; `r`
+  retries at once.
 - The last figures stay on screen under their age (`last update 40s ago`),
   with their durations stopped. Before a first answer, no pool is shown.
 
@@ -773,7 +774,7 @@ companion to the main plugin, which is unchanged). Inside the opencode TUI:
   mouse events. The home screen keeps its `lock 1/1·Q2` footer indicator —
   the sidebar widget only renders on session screens, so the two never
   double-render.
-- `r` resyncs; `x` opens force-release, which requires an explicit
+- `r` resyncs, or retries at once without a connection; `x` opens force-release, which requires an explicit
   select + confirm, the confirm naming the agent and its reason — the panel
   itself is read-only.
 - `Esc` closes the panel (the footer has always advertised this). It is

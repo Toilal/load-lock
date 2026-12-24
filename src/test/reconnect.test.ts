@@ -608,6 +608,22 @@ test("feed: stopping ends the wait before the next attempt", async (t) => {
   assert.equal(timers(), before);
 });
 
+test("feed: reload reconnects at once when it is not live, and pulls when it is", async (t) => {
+  const c = new MockClient("1.4.0");
+  c.refuses = "nobody answers";
+  const feed = new DashboardFeed(c, { driftCheckMs: 0, slowRefreshMs: 0, reconnectBaseMs: 60_000 });
+  onCleanup(t, () => feed.stop());
+  await assert.rejects(feed.start());
+  await new Promise((r) => setImmediate(r));
+  c.refuses = undefined;
+  await feed.reload();
+  await until("the feed is live", () => feed.currentState() === "live", 1_000, 5);
+  c.events.push({ id: 2, ts: 2_000, type: "config_changed" } as P.MachineEvent);
+  c.latestEventId = 2;
+  await feed.reload();
+  assert.equal(feed.view().latestEventId, 2);
+});
+
 test("client: close() ends the wait for a daemon that does not come up", async (t) => {
   const dir = tempDir("ll-close-spawn-", t);
   const entry = join(dir, "never-listens.mjs");
