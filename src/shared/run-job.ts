@@ -8,8 +8,8 @@
  * liveness sweep releases it once the group is gone.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { statSync } from "node:fs";
-import { constants } from "node:os";
+import { accessSync, constants, statSync } from "node:fs";
+import { constants as osConstants } from "node:os";
 
 import type { LLClient } from "./client.js";
 import { type PermitInfoResult, ProtocolError, type StatusResult } from "./protocol.js";
@@ -229,15 +229,24 @@ function spawnGroup(command: string | string[], cwd: string | undefined, capture
 }
 
 function spawnFailure(err: NodeJS.ErrnoException, cwd: string | undefined): string {
-  if (cwd !== undefined && !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
-    return `${err.code ?? err.message}, the working directory "${cwd}" does not exist or is not a directory`;
+  if (cwd !== undefined && !isUsableDirectory(cwd)) {
+    return `${err.code ?? err.message}, the working directory "${cwd}" does not exist or cannot be entered`;
   }
   return err.message;
 }
 
+function isUsableDirectory(path: string): boolean {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /** A death by signal is 128 + the signal's number, as shells report it. */
 function exitCodeOf(code: number | null, signal: NodeJS.Signals | null): number {
-  return code ?? 128 + (signal ? constants.signals[signal] : 0);
+  return code ?? 128 + (signal ? osConstants.signals[signal] : 0);
 }
 
 async function settlePermit(client: LLClient, job: PermitJob): Promise<void> {

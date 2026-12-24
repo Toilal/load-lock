@@ -6,7 +6,7 @@ import { type CleanupScope, type DaemonHandle, delay, isRunning, onCleanup, runC
 import { connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LLClient } from "../shared/client.js";
 import { ProtocolError } from "../shared/protocol.js";
@@ -152,6 +152,22 @@ test("run: a command that cannot start exits 65 with the permit released", async
   assert.equal(binary.code, 65, binary.stderr);
   assert.match(binary.stderr, /cannot start command: .*ENOENT/);
   assert.deepEqual(await holders(c), []);
+});
+
+test("run-job: a working directory that cannot be entered releases the permit", { skip: !process.getuid?.() && "root enters every directory" }, async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const locked = join(d.dir, "locked");
+  mkdirSync(join(locked, "project"), { recursive: true });
+  onCleanup(t, () => chmodSync(locked, 0o700));
+  chmodSync(locked, 0o000);
+  for (const cwd of [join(locked, "project"), locked]) {
+    await assert.rejects(startJobUnderPermit(c, await acquire(c, cwd), "true", { cwd }), (e: Error) => {
+      assert.ok(e instanceof JobStartError && e.message.includes(`"${cwd}" does not exist or cannot be entered`), e.message);
+      return true;
+    });
+    assert.deepEqual(await holders(c), []);
+  }
 });
 
 test("run: a refused permit exits 69 without starting the command", async (t) => {
