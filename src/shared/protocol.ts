@@ -457,6 +457,8 @@ export interface MarkStartedParams {
 
 export interface HeartbeatParams {
   agentId: string;
+  /** See PendingParams.harness. */
+  harness?: string;
 }
 
 export interface PendingParams {

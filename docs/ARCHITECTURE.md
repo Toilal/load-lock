@@ -147,8 +147,8 @@ process is needed because one Claude Code session can have two ids: after
 `/clear` its shells and hooks get another session id, while its MCP server
 keeps the one it was started with. The CLI and the MCP server send it unless
 the agent id was given (`--agent`, `agent_id`, `LOAD_LOCK_AGENT`), and never
-for OpenCode, whose one process serves several sessions. `pending` takes it
-too, and it is journaled with the request.
+for OpenCode, whose one process serves several sessions. `pending` and
+`heartbeat` take it too, and it is journaled with the request.
 
 The CLI, the MCP server, the OpenCode plugin and the Hermes plugin always send
 an agent id. A caller that sends none is not checked, since copies up to 1.7.4 do

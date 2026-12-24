@@ -715,7 +715,7 @@ export class Daemon {
       }
 
       case "heartbeat": {
-        m.heartbeat(String(p.agentId));
+        m.heartbeat(String(p.agentId), p.harness as string | undefined);
         return [{ ok: true }, String(p.agentId)];
       }
 

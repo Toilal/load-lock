@@ -221,7 +221,7 @@ test("claim, cancel and rejoin are refused to an agent that names itself and is 
 });
 
 test("requests acquired from one harness process belong to the session it runs, whatever their agent id", () => {
-  const { m } = mk();
+  const { m, advance } = mk();
   const harness = "proc:10:5000";
   const denied = (e: unknown) => e instanceof ProtocolError && e.code === "denied";
   const a = grant(m, A);
@@ -240,7 +240,14 @@ test("requests acquired from one harness process belong to the session it runs, 
   m.decline(offerOf(m, B));
   assert.equal(m.rejoin({ requestId: b.requestId, agentId: C, harness }).state, "queued");
   assert.equal(m.cancel({ requestId: b.requestId, agentId: C, harness }).entry.state, "cancelled");
-  assert.equal(m.claim(offerOf(m, harness), { agentId: C, harness }).entry.state, "held");
+  const held = m.claim(offerOf(m, harness), { agentId: C, harness }).entry;
+  m.markStarted(held.permitToken!);
+  const { leaseDeadline } = m.pending(harness).held[0];
+  advance(60_000);
+  m.heartbeat(C);
+  assert.equal(m.pending(harness).held[0].leaseDeadline, leaseDeadline);
+  m.heartbeat(C, harness);
+  assert.equal(m.pending(harness).held[0].leaseDeadline, leaseDeadline! + 60_000, "kept alive by the session that claimed it");
 });
 
 test("claim, cancel and rejoin without an agent id are not checked: copies up to 1.7.4 send none", () => {

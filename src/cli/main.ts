@@ -328,7 +328,7 @@ async function main(): Promise<void> {
     // call this periodically so their sessions' mark_started permits
     // survive; a dead adapter lets the lease lapse and the daemon reclaims.
     case "heartbeat": {
-      out(await withClient((c) => c.request("heartbeat", { agentId: S("agent", defaultAgent()) })));
+      out(await withClient((c) => c.request("heartbeat", caller())));
       return;
     }
 
@@ -366,8 +366,7 @@ async function main(): Promise<void> {
           fail(`wait: job is ${r.state.replace(/_/g, " ")} — ${r.nextAction}`, 69);
         }
         const id = S("id") || fail("wait: --id <request-id> (queue wait) or --job <request-id> (job wait) required");
-        const agent = S("agent", defaultAgent());
-        const r = await waitForTurn({ client: c, agentId: agent, requestId: id, timeoutMs });
+        const r = await waitForTurn({ client: c, ...caller(), requestId: id, timeoutMs });
         if (r.state === "granted" && r.entry?.permitToken) {
           out({ permit_token: r.entry.permitToken, state: r.state, request_id: r.requestId, auto_claimed: r.autoClaimed ?? false });
           return;

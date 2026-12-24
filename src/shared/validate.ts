@@ -57,7 +57,7 @@ const RPC_PARAMS = new Map<string, ParamSpec>([
   ["start_job", { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { pgid: positiveInteger } }],
   ["mark_started", { required: { permitToken: nonEmptyText } }],
   ["attach_pid", { required: { permitToken: nonEmptyText, pid: positiveInteger } }],
-  ["heartbeat", { required: { agentId: nonEmptyText } }],
+  ["heartbeat", { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } }],
   ["pending", { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } }],
   ["status", { optional: { pool: text } }],
   ["configure", { required: { expectedVersion: integer, changes: object, reason: nonEmptyText, author: nonEmptyText } }],

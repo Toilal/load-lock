@@ -530,10 +530,10 @@ export class Machine {
   }
 
   /** Adapter heartbeat: extends untracked leases and records agent liveness. */
-  heartbeat(agentId: string): void {
+  heartbeat(agentId: string, harness?: string): void {
     const now = this.now();
     for (const e of this.entries.values()) {
-      if (e.agentId !== agentId) continue;
+      if (!this.owns({ agentId, harness }, e)) continue;
       if (e.state === "held") {
         e.lastSeen = now;
         if (e.phase === "running_untracked") e.leaseDeadline = now + this.config.untrackedLeaseMs;

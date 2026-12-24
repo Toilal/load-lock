@@ -78,7 +78,6 @@ export function buildServer(opts: McpServerOptions): McpServer {
 
   const callerOf = (input: { agent_id?: string }) =>
     input.agent_id?.trim() ? { agentId: input.agent_id.trim() } : { agentId: defaultAgent, harness: session.harness };
-  const agentIdOf = (input: { agent_id?: string }) => input.agent_id?.trim() || defaultAgent;
 
   server.registerTool(
     "acquire",
@@ -242,7 +241,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
       try {
         const r = await waitForTurn({
           client,
-          agentId: agentIdOf(input),
+          ...callerOf(input),
           requestId: input.request_id,
           timeoutMs: input.timeout_ms,
           signal: extra?.signal,
@@ -552,12 +551,12 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
   );
 
   // Automatic adapter heartbeat: while this server process lives, untracked
-  // permits of this agent keep their lease; if the harness session dies, the
+  // permits of this session keep their lease; if the harness session dies, the
   // lease lapses and the daemon reclaims. The model never has to remember.
   // Servers sharing a session identity each renew the same lease; heartbeats
   // are idempotent, so that is harmless.
   const heartbeat = setInterval(() => {
-    void client.request("heartbeat", { agentId: defaultAgent }).catch(() => {
+    void client.request("heartbeat", callerOf({})).catch(() => {
       /* daemon unreachable; next tool call reconnects */
     });
   }, 30_000);

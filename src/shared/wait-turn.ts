@@ -45,6 +45,8 @@ export interface WaitForTurnOpts {
   client: LLClient;
   /** Agent identity whose requests we watch. */
   agentId: string;
+  /** Its harness process, whose requests are watched too (SessionIdentity.harness). */
+  harness?: string;
   /** Explicit request id; defaults to the caller's oldest offered, then queued, then paused request. */
   requestId?: string;
   /** Requested bound (ms). Clamped to the machine's maxTurnWaitMs config. 0 = check-only. */
@@ -87,7 +89,9 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
  */
 export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnResult> {
   const client = opts.client;
-  const agentId = opts.agentId;
+  const caller = { agentId: opts.agentId, harness: opts.harness };
+  // Events are filtered by the agent id of the request, which may not be the caller's.
+  let owner = opts.agentId;
   const signal = opts.signal;
   const pollMs = opts.pollMs ?? DEFAULT_POLL_MS;
   const start = Date.now();
@@ -97,7 +101,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   // ---- resolve the target request (before anything time-consuming) ----
   let requestId = opts.requestId;
   if (!requestId) {
-    const pending = await requestAtWaitStart<PendingResult>(client, "pending", { agentId }, signal);
+    const pending = await requestAtWaitStart<PendingResult>(client, "pending", caller, signal);
     // Priority: an outstanding offer (claim window is ticking!), then the
     // head-most queued entry, then the oldest paused entry.
     const offered = pending.offers[0];
@@ -112,6 +116,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       };
     }
     requestId = target.requestId;
+    owner = target.agentId;
   }
 
   // ---- clamp the wait budget to the machine config ----
@@ -136,7 +141,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   let cursor: EventCursor = { id: 0 };
   try {
     const head = (await client.request("events", {
-      agentId,
+      agentId: owner,
       sinceEventId: Number.MAX_SAFE_INTEGER,
     })) as EventsResult;
     cursor = cursorAt(head);
@@ -159,7 +164,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
 
   /** How the request ended, when an event since the cursor says so. */
   const endedByEvent = async (): Promise<WaitForTurnResult | undefined> => {
-    const pulled = await pullNewEvents(client, cursor, { agentId });
+    const pulled = await pullNewEvents(client, cursor, { agentId: owner });
     cursor = pulled.cursor;
     for (const ev of pulled.events) {
       if (ev.entry?.requestId !== requestId) continue;
@@ -182,7 +187,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   const resolvedByState = async (): Promise<WaitForTurnResult | undefined> => {
     // A claim that fails means the offer moved on since the snapshot: look once more.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const pending = (await client.request("pending", { agentId })) as PendingResult;
+      const pending = (await client.request("pending", caller)) as PendingResult;
       const entry = [...pending.offers, ...pending.queue, ...pending.paused, ...pending.held].find(
         (e) => e.requestId === requestId,
       );
@@ -193,6 +198,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
           detail: "the daemon does not list this request for this agent",
         });
       }
+      owner = entry.agentId;
       if (entry.state === "held") {
         return outcome("granted", "You already hold the permit — start the heavy work now (mark_started / attach_pid, release when done).", {
           autoClaimed: false,
@@ -210,7 +216,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       }
       if (signal?.aborted) throw new WaitAbortedError();
       try {
-        const claimed = (await client.request("claim", { offerToken: entry.offerToken, agentId })) as { entry: OwnerEntrySnapshot };
+        const claimed = (await client.request("claim", { offerToken: entry.offerToken, ...caller })) as { entry: OwnerEntrySnapshot };
         return outcome("granted", "Permit claimed for you — start the heavy work now (mark_started / attach_pid, release when done).", {
           autoClaimed: true,
           entry: claimed.entry,
