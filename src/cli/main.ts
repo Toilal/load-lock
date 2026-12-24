@@ -7,17 +7,18 @@
  * offer/claim failed; 70 internal.
  */
 import { spawn, ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { LLClient, withClient } from "../shared/client.js";
+import { LLClient, answeringSocket, withClient } from "../shared/client.js";
 import { ProtocolError } from "../shared/protocol.js";
 import { waitForTurn } from "../shared/wait-turn.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
-import { stateDir, socketPath } from "../core/persist.js";
+import { stateDir } from "../core/persist.js";
 import { loadRuntimes, readDaemonInfo } from "../shared/runtimes.js";
 import { isWindows, probeTransport, killProcessGroup } from "../shared/transport.js";
-import { packageVersion, compareVersions } from "../shared/version.js";
+import { packageVersion, compareVersions, skewHint } from "../shared/version.js";
 import { findInstalledCopies } from "./copies.js";
 import { installCommand, uninstallCommand } from "./install.js";
 import { ConfigFileError } from "./md-section.js";
@@ -216,7 +217,7 @@ async function main(): Promise<void> {
         const dv = (r as any).daemon?.daemonVersion;
         if (typeof dv === "string" && compareVersions(dv, packageVersion()) < 0) {
           lines.push(
-            `note: daemon v${dv} is older than this CLI v${packageVersion()} — it self-restarts on contact; run again to confirm`,
+            `note: daemon v${dv} is older than this CLI v${packageVersion()} — ${skewHint((r as any).daemon.sandbox)}`,
           );
         }
         return lines.join("\n");
@@ -476,7 +477,7 @@ async function main(): Promise<void> {
             line += `, daemon v${r.daemonVersion}`;
             const installed = packageVersion();
             if (compareVersions(r.daemonVersion, installed) < 0) {
-              line += ` — older than this CLI v${installed}; self-restarting on contact`;
+              line += ` — older than this CLI v${installed}; ${skewHint(r.sandbox)}`;
             }
           } else {
             line += ` — pre-handshake daemon (no version report); \`load-lock service stop\` then any command restarts it on current code`;
@@ -510,7 +511,7 @@ async function main(): Promise<void> {
       report.platform = process.platform;
       const dir = stateDir();
       report.stateDir = dir;
-      const sock = socketPath();
+      const sock = await answeringSocket();
       report.socket = sock;
       // Named pipes are kernel objects, not filesystem entries — probe by
       // connecting on Windows; on POSIX a file check is enough.
@@ -520,9 +521,9 @@ async function main(): Promise<void> {
       report.installedVersion = packageVersion();
       const warnings: string[] = [];
       try {
-        // One connection for hello + inspect: if the handshake orders a
-        // self-restart (daemon older than this CLI), both requests must
-        // finish before the daemon drains and exits.
+        // One connection for hello + inspect: if the handshake makes an
+        // older daemon self-restart, both requests must finish before it
+        // drains and exits.
         const { hello, insp } = await withClient(async (c) => ({
           hello: await c.request("hello", {}),
           insp: await c.request("inspect", {}),
@@ -536,16 +537,16 @@ async function main(): Promise<void> {
           const installed = packageVersion();
           if (compareVersions(dv, installed) < 0) {
             warnings.push(
-              `daemon v${dv} is older than this CLI v${installed}; the version handshake ordered it to self-restart`,
+              `daemon v${dv} is older than this CLI v${installed}; ${skewHint((hello as any).sandbox)}`,
             );
-            const up = await awaitDaemonUpgraded(sock, 5000, installed);
+            const up = (hello as any).sandbox ? undefined : await awaitDaemonUpgraded(sock, 5000, installed);
             if (up) {
               report.daemonUpgradedTo = up.daemonVersion;
               warnings.push(`daemon self-restarted to v${up.daemonVersion} (pid ${up.pid}) — now up to date`);
-            } else {
+            } else if (up === null) {
               warnings.push(
-                `daemon did not come back on v${installed} within 5s (its on-disk copy may not be updated in place — ` +
-                  `see docs/OPERATIONS.md "Update lifecycle"); the next client contact retries the restart`,
+                `daemon still runs v${dv}: neither its own copy nor the PATH install is v${installed} or newer — ` +
+                  `run \`load-lock service restart\` from this copy (see docs/OPERATIONS.md "Update lifecycle")`,
               );
             }
           }
@@ -566,6 +567,8 @@ async function main(): Promise<void> {
       const dinfo = readDaemonInfo(dir);
       if (dinfo?.packageRoot) report.daemonRuntime = { path: dinfo.packageRoot, version: dinfo.version ?? null };
       report.knownRuntimes = loadRuntimes(dir);
+      if (dinfo?.sandboxSocket) report.sandboxSocket = dinfo.sandboxSocket;
+      if (dinfo?.sandboxSocketError) warnings.push(`${dinfo.sandboxSocketError}; sandboxed clients cannot reach the daemon`);
       const versions = new Set(copies.map((c) => c.version).filter((v): v is string => v !== null));
       if (versions.size > 1) {
         warnings.push(
@@ -688,6 +691,13 @@ async function main(): Promise<void> {
 
 // ------------------------------------------------------------------ run helper
 
+/** The command as the daemon stores it: a long one, such as a list of files, is cut and told apart by its digest. */
+function describeCommand(command: string): string {
+  if (command.length <= 1_000) return command;
+  const digest = createHash("sha256").update(command).digest("hex").slice(0, 12);
+  return `${command.slice(0, 1_000)}… (sha256 ${digest})`;
+}
+
 /**
  * `load-lock run [--permit TOKEN | acquire flags] -- cmd...`
  *
@@ -700,7 +710,7 @@ async function main(): Promise<void> {
  * real process exit.
  */
 async function runWithPermit(jobArgv: string[]): Promise<void> {
-  const command = jobArgv.join(" ");
+  const described = describeCommand(jobArgv.join(" "));
   const client = new LLClient();
   await client.connect();
   try {
@@ -712,8 +722,8 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
         agentLabel: S("label") || "load-lock run",
         labelPrefix: S("label-prefix") || undefined,
         cwd: process.cwd(),
-        opKey: S("op-key") || `run/${command}/${Date.now()}`,
-        reason: S("reason") || command,
+        opKey: S("op-key") || `run/${described}/${Date.now()}`,
+        reason: S("reason") || described,
         waitMs: N("wait-ms", 5_000),
       })) as any;
       if (acq.state === "queued") {

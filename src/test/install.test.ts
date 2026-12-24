@@ -3,57 +3,38 @@
  * against a temp HOME (and temp XDG_CONFIG_HOME / CLINE_MCP_SETTINGS_PATH)
  * so real user config is never read or damaged.
  */
+import { type CleanupScope, cliMainPath, type CliResult, homeEnv, runNode, tempDir } from "./testutil.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, existsSync, cpSync, symlinkSync, lstatSync, realpathSync, chmodSync, readdirSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, cpSync, symlinkSync, lstatSync, realpathSync, chmodSync, readdirSync, statSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
 import { mdSection, readJsonConfig, removeMdSection, writeFileAtomic } from "../cli/md-section.js";
 import { inPrunableCache, openCodeEntry, stableNodePath } from "../cli/install.js";
 import { opencodeCacheDir, opencodeCacheRoot } from "../shared/pkginfo.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const cliMain = join(HERE, "..", "cli", "main.js");
 const mcpMain = resolve(HERE, "..", "mcp", "main.js");
 /** The node binary the installer writes (a stable symlink when there is one). */
 const NODE = stableNodePath();
 const MARKER_BEGIN = "<!-- load-lock:begin -->";
 const MARKER_END = "<!-- load-lock:end -->";
 
-interface CliResult {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-}
-
 /** Run the compiled CLI in a child process with HOME overridden. */
 function runCli(home: string, args: string[], extraEnv: Record<string, string> = {}): Promise<CliResult> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cliMain, ...args], {
-      env: { ...process.env, HOME: home, ...extraEnv },
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (b) => (stdout += b));
-    child.stderr.on("data", (b) => (stderr += b));
-    child.stdin.end();
-    child.once("exit", (code) => resolve({ code, stdout, stderr }));
-    child.once("error", reject);
-  });
+  return runNode([cliMainPath, ...args], { env: homeEnv(home, extraEnv) });
 }
 
-function tempHome(): string {
-  return mkdtempSync(join(tmpdir(), "ll-install-home-"));
+function tempHome(scope?: CleanupScope): string {
+  return tempDir("ll-install-home-", scope);
 }
 
 function count(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1;
 }
 
-test("gemini-cli: install/uninstall round-trip on a populated HOME", async () => {
-  const home = tempHome();
+test("gemini-cli: install/uninstall round-trip on a populated HOME", async (t) => {
+  const home = tempHome(t);
   const geminiDir = join(home, ".gemini");
   mkdirSync(geminiDir, { recursive: true });
   // pre-existing user config that must survive untouched
@@ -106,12 +87,10 @@ test("gemini-cli: install/uninstall round-trip on a populated HOME", async () =>
   assert.ok(!md2.includes(MARKER_BEGIN), "marked section removed");
   assert.ok(md2.includes("# My rules"), "user markdown untouched");
   assert.ok(!existsSync(join(geminiDir, "skills")), "no stray files");
-
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("gemini-cli: install on a bare HOME creates both files; uninstall cleans them", async () => {
-  const home = tempHome();
+test("gemini-cli: install on a bare HOME creates both files; uninstall cleans them", async (t) => {
+  const home = tempHome(t);
   const geminiDir = join(home, ".gemini");
   const settingsFile = join(geminiDir, "settings.json");
   const geminiMd = join(geminiDir, "GEMINI.md");
@@ -128,24 +107,20 @@ test("gemini-cli: install on a bare HOME creates both files; uninstall cleans th
   const s2 = JSON.parse(readFileSync(settingsFile, "utf8"));
   assert.ok(!("load-lock" in (s2.mcpServers ?? {})), "load-lock key gone");
   assert.ok(!readFileSync(geminiMd, "utf8").includes(MARKER_BEGIN), "section gone");
-
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("gemini-cli: uninstall with nothing installed is a harmless no-op", async () => {
-  const home = tempHome();
+test("gemini-cli: uninstall with nothing installed is a harmless no-op", async (t) => {
+  const home = tempHome(t);
   const r = await runCli(home, ["uninstall", "--harness", "gemini-cli"]);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!existsSync(join(home, ".gemini")), "no files created by uninstall");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("gemini-cli: aliases `gemini` map to the same installer", async () => {
-  const home = tempHome();
+test("gemini-cli: aliases `gemini` map to the same installer", async (t) => {
+  const home = tempHome(t);
   const r = await runCli(home, ["install", "--harness", "gemini"]);
   assert.equal(r.code, 0, `install failed: ${r.stderr}`);
   assert.ok(existsSync(join(home, ".gemini", "settings.json")));
-  rmSync(home, { recursive: true, force: true });
 });
 
 // ------------------------------------------- marked instructions sections
@@ -161,8 +136,8 @@ const USER_BEFORE = "# My rules\n\nBe terse.\n";
 const USER_AFTER = "\n# Added later\n\nNever push.\n";
 
 for (const [harness, rel] of Object.entries(SECTION_FILES)) {
-  const setup = () => {
-    const home = tempHome();
+  const setup = (t: CleanupScope) => {
+    const home = tempHome(t);
     const file = join(home, rel);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, USER_BEFORE);
@@ -172,29 +147,27 @@ for (const [harness, rel] of Object.entries(SECTION_FILES)) {
       assert.equal(r.code, 0, `${cmd} failed: ${r.stderr}`);
       return r.stdout;
     };
-    return { home, file, cli };
+    return { file, cli };
   };
 
-  test(`${harness}: uninstall keeps the user's text before and after the section`, async () => {
-    const { home, file, cli } = setup();
+  test(`${harness}: uninstall keeps the user's text before and after the section`, async (t) => {
+    const { file, cli } = setup(t);
     await cli("install");
     writeFileSync(file, readFileSync(file, "utf8") + USER_AFTER);
     assert.match(await cli("uninstall"), /removed .*section/);
     assert.equal(readFileSync(file, "utf8"), USER_BEFORE + USER_AFTER);
-    rmSync(home, { recursive: true, force: true });
   });
 
-  test(`${harness}: uninstall reports no section removal when there is none`, async () => {
-    const { home, file, cli } = setup();
+  test(`${harness}: uninstall reports no section removal when there is none`, async (t) => {
+    const { file, cli } = setup(t);
     const out = await cli("uninstall");
     assert.doesNotMatch(out, /section/);
     assert.match(out, /nothing to remove/);
     assert.equal(readFileSync(file, "utf8"), USER_BEFORE);
-    rmSync(home, { recursive: true, force: true });
   });
 
-  test(`${harness}: uninstall leaves a section without its end marker and says so`, async () => {
-    const { home, file, cli } = setup();
+  test(`${harness}: uninstall leaves a section without its end marker and says so`, async (t) => {
+    const { file, cli } = setup(t);
     await cli("install");
     const text = readFileSync(file, "utf8").replace(MARKER_END + "\n", "") + USER_AFTER;
     writeFileSync(file, text);
@@ -202,12 +175,11 @@ for (const [harness, rel] of Object.entries(SECTION_FILES)) {
     assert.match(out, /left the load-lock section in .*file unchanged.* line 5 has no end marker/);
     assert.doesNotMatch(out, /removed .*section/);
     assert.equal(readFileSync(file, "utf8"), text);
-    rmSync(home, { recursive: true, force: true });
   });
 }
 
-test("gemini-cli: markers quoted in the user's text neither block install nor get removed", async () => {
-  const home = tempHome();
+test("gemini-cli: markers quoted in the user's text neither block install nor get removed", async (t) => {
+  const home = tempHome(t);
   const file = join(home, ".gemini", "GEMINI.md");
   mkdirSync(dirname(file), { recursive: true });
   const quoted = `The policy sits between \`${MARKER_BEGIN}\` and \`${MARKER_END}\`.\n`;
@@ -216,11 +188,10 @@ test("gemini-cli: markers quoted in the user's text neither block install nor ge
   assert.equal(count(readFileSync(file, "utf8"), MARKER_BEGIN), 2, "the section is installed");
   await runCli(home, ["uninstall", "--harness", "gemini-cli"]);
   assert.equal(readFileSync(file, "utf8"), quoted);
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("gemini-cli: text that is not valid UTF-8 survives install and uninstall", async () => {
-  const home = tempHome();
+test("gemini-cli: text that is not valid UTF-8 survives install and uninstall", async (t) => {
+  const home = tempHome(t);
   const file = join(home, ".gemini", "GEMINI.md");
   mkdirSync(dirname(file), { recursive: true });
   const before = Buffer.concat([Buffer.from("caf\u00e9\n", "latin1"), Buffer.from("caf\u00e9 \u2713\n", "utf8")]);
@@ -231,22 +202,20 @@ test("gemini-cli: text that is not valid UTF-8 survives install and uninstall", 
   writeFileSync(file, Buffer.concat([installed, before]));
   await runCli(home, ["uninstall", "--harness", "gemini-cli"]);
   assert.deepEqual(readFileSync(file), Buffer.concat([before, before]));
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("goose: uninstall reports no extension removal when config.yaml holds none", async () => {
-  const home = tempHome();
+test("goose: uninstall reports no extension removal when config.yaml holds none", async (t) => {
+  const home = tempHome(t);
   const file = join(home, ".config", "goose", "config.yaml");
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, "GOOSE_MODE: auto\n");
   const r = await runCli(home, ["uninstall", "--harness", "goose"], { XDG_CONFIG_HOME: join(home, ".config") });
   assert.doesNotMatch(r.stdout, /removed/);
   assert.equal(readFileSync(file, "utf8"), "GOOSE_MODE: auto\n");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("removeMdSection: exact bytes around one or several sections", () => {
-  const home = tempHome();
+test("removeMdSection: exact bytes around one or several sections", (t) => {
+  const home = tempHome(t);
   const file = join(home, "f.md");
   const S = `${MARKER_BEGIN}\npolicy\n${MARKER_END}`;
   const cases: [name: string, text: string, outcome: string, result: string, line?: number][] = [
@@ -274,13 +243,12 @@ test("removeMdSection: exact bytes around one or several sections", () => {
   }
   assert.deepEqual(removeMdSection(join(home, "missing.md")), { outcome: "absent" });
   assert.ok(!existsSync(join(home, "missing.md")));
-  rmSync(home, { recursive: true, force: true });
 });
 
 // ------------------------------------------------------------- copilot-cli
 
-test("copilot-cli: install/uninstall round-trip on a populated HOME", async () => {
-  const home = tempHome();
+test("copilot-cli: install/uninstall round-trip on a populated HOME", async (t) => {
+  const home = tempHome(t);
   const copilotDir = join(home, ".copilot");
   mkdirSync(copilotDir, { recursive: true });
   // pre-existing user config that must survive untouched
@@ -325,12 +293,10 @@ test("copilot-cli: install/uninstall round-trip on a populated HOME", async () =
   const md2 = readFileSync(instructions, "utf8");
   assert.ok(!md2.includes(MARKER_BEGIN), "marked section removed");
   assert.ok(md2.includes("# My instructions"), "user instructions untouched");
-
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("copilot-cli: bare HOME install via alias `copilot`; uninstall is clean", async () => {
-  const home = tempHome();
+test("copilot-cli: bare HOME install via alias `copilot`; uninstall is clean", async (t) => {
+  const home = tempHome(t);
   let r = await runCli(home, ["install", "--harness", "copilot"]);
   assert.equal(r.code, 0, `install failed: ${r.stderr}`);
   const cfgFile = join(home, ".copilot", "mcp-config.json");
@@ -342,21 +308,19 @@ test("copilot-cli: bare HOME install via alias `copilot`; uninstall is clean", a
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!("load-lock" in JSON.parse(readFileSync(cfgFile, "utf8")).mcpServers), "our key removed");
   assert.ok(!readFileSync(instructions, "utf8").includes(MARKER_BEGIN), "section removed");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("copilot-cli: uninstall with nothing installed is a harmless no-op", async () => {
-  const home = tempHome();
+test("copilot-cli: uninstall with nothing installed is a harmless no-op", async (t) => {
+  const home = tempHome(t);
   const r = await runCli(home, ["uninstall", "--harness", "copilot-cli"]);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!existsSync(join(home, ".copilot")), "no files created by uninstall");
-  rmSync(home, { recursive: true, force: true });
 });
 
 // -------------------------------------------------------------------- cline
 
-test("cline: round-trip on the default settings path, other rules preserved", async () => {
-  const home = tempHome();
+test("cline: round-trip on the default settings path, other rules preserved", async (t) => {
+  const home = tempHome(t);
   const settingsDir = join(home, ".cline", "data", "settings");
   mkdirSync(settingsDir, { recursive: true });
   writeFileSync(
@@ -390,11 +354,10 @@ test("cline: round-trip on the default settings path, other rules preserved", as
   assert.ok(s2.mcpServers.fetch, "other MCP servers untouched");
   assert.ok(!existsSync(ruleFile), "our rule file removed");
   assert.ok(existsSync(join(home, ".cline", "rules", "user-rule.md")), "user rule preserved");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("cline: honors CLINE_MCP_SETTINGS_PATH and prunes empty dirs on uninstall", async () => {
-  const home = tempHome();
+test("cline: honors CLINE_MCP_SETTINGS_PATH and prunes empty dirs on uninstall", async (t) => {
+  const home = tempHome(t);
   const custom = join(home, "custom-mcp-settings.json");
   writeFileSync(custom, JSON.stringify({ mcpServers: {} }) + "\n");
 
@@ -408,21 +371,19 @@ test("cline: honors CLINE_MCP_SETTINGS_PATH and prunes empty dirs on uninstall",
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!("load-lock" in JSON.parse(readFileSync(custom, "utf8")).mcpServers), "our key removed from the overridden path");
   assert.ok(!existsSync(join(home, ".cline")), "empty ~/.cline tree pruned");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("cline: uninstall with nothing installed is a harmless no-op", async () => {
-  const home = tempHome();
+test("cline: uninstall with nothing installed is a harmless no-op", async (t) => {
+  const home = tempHome(t);
   const r = await runCli(home, ["uninstall", "--harness", "cline"], { CLINE_MCP_SETTINGS_PATH: "" });
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!existsSync(join(home, ".cline")), "no files created by uninstall");
-  rmSync(home, { recursive: true, force: true });
 });
 
 // ----------------------------------------------------------------- roo-code
 
-test("roo-code: project .roo/mcp.json round-trip; honest note when no global file exists", async () => {
-  const home = tempHome();
+test("roo-code: project .roo/mcp.json round-trip; honest note when no global file exists", async (t) => {
+  const home = tempHome(t);
   const proj = join(home, "proj");
   mkdirSync(proj, { recursive: true });
   const xdg = join(home, ".config");
@@ -451,11 +412,10 @@ test("roo-code: project .roo/mcp.json round-trip; honest note when no global fil
   assert.ok(!("load-lock" in s2.mcpServers), "our key removed from the project file");
   assert.ok(!existsSync(join(home, ".roo", "rules", "load-lock.md")), "our rule file removed");
   assert.ok(!existsSync(join(home, ".roo")), "empty ~/.roo tree pruned");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("roo-code: merges into an existing global mcp_settings.json (never creates one)", async () => {
-  const home = tempHome();
+test("roo-code: merges into an existing global mcp_settings.json (never creates one)", async (t) => {
+  const home = tempHome(t);
   const proj = join(home, "proj");
   mkdirSync(proj, { recursive: true });
   const xdg = join(home, ".config");
@@ -478,11 +438,10 @@ test("roo-code: merges into an existing global mcp_settings.json (never creates 
   const g2 = JSON.parse(readFileSync(globalMcp, "utf8"));
   assert.ok(!("load-lock" in g2.mcpServers), "our key removed from the global file");
   assert.ok(g2.mcpServers.fetch, "user's global server untouched");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("roo-code: aliases `roo`/`zoo-code`/`zoo` map to the same installer", async () => {
-  const home = tempHome();
+test("roo-code: aliases `roo`/`zoo-code`/`zoo` map to the same installer", async (t) => {
+  const home = tempHome(t);
   const proj = join(home, "proj");
   mkdirSync(proj, { recursive: true });
   for (const alias of ["roo", "zoo-code", "zoo"]) {
@@ -492,13 +451,12 @@ test("roo-code: aliases `roo`/`zoo-code`/`zoo` map to the same installer", async
   const r = await runCli(home, ["uninstall", "--harness", "roo", "--project", proj], { XDG_CONFIG_HOME: join(home, ".config") });
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!("load-lock" in JSON.parse(readFileSync(join(proj, ".roo", "mcp.json"), "utf8")).mcpServers), "uninstalled via alias");
-  rmSync(home, { recursive: true, force: true });
 });
 
 // -------------------------------------------------------------------- goose
 
-test("goose: install/uninstall round-trip restores config.yaml and hints exactly", async () => {
-  const home = tempHome();
+test("goose: install/uninstall round-trip restores config.yaml and hints exactly", async (t) => {
+  const home = tempHome(t);
   const xdg = join(home, ".config");
   const gooseDir = join(xdg, "goose");
   mkdirSync(gooseDir, { recursive: true });
@@ -537,12 +495,10 @@ test("goose: install/uninstall round-trip restores config.yaml and hints exactly
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.equal(readFileSync(cfgFile, "utf8"), beforeCfg, "config.yaml restored byte-for-byte");
   assert.equal(readFileSync(hints, "utf8"), beforeHints, "hints restored byte-for-byte");
-
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("goose: replaces a colliding unmarked load-lock child, preserves siblings", async () => {
-  const home = tempHome();
+test("goose: replaces a colliding unmarked load-lock child, preserves siblings", async (t) => {
+  const home = tempHome(t);
   const xdg = join(home, ".config");
   const gooseDir = join(xdg, "goose");
   mkdirSync(gooseDir, { recursive: true });
@@ -572,11 +528,10 @@ test("goose: replaces a colliding unmarked load-lock child, preserves siblings",
   const after = readFileSync(cfgFile, "utf8");
   assert.ok(after.includes("/usr/local/bin/my-server"), "sibling extension still there after uninstall");
   assert.ok(!after.includes("load-lock:begin"), "our managed block gone");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("goose: refuses flow-style extensions instead of guessing", async () => {
-  const home = tempHome();
+test("goose: refuses flow-style extensions instead of guessing", async (t) => {
+  const home = tempHome(t);
   const xdg = join(home, ".config");
   const gooseDir = join(xdg, "goose");
   mkdirSync(gooseDir, { recursive: true });
@@ -587,11 +542,10 @@ test("goose: refuses flow-style extensions instead of guessing", async () => {
   assert.notEqual(r.code, 0, "flow-style extensions must fail the install");
   assert.match(r.stderr + r.stdout, /flow|block mapping/i, "error must explain the refusal");
   assert.equal(readFileSync(join(gooseDir, "config.yaml"), "utf8"), before, "file untouched on refusal");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("goose: bare HOME install creates files; uninstall cleans them completely", async () => {
-  const home = tempHome();
+test("goose: bare HOME install creates files; uninstall cleans them completely", async (t) => {
+  const home = tempHome(t);
   const xdg = join(home, ".config");
   const gooseDir = join(xdg, "goose");
 
@@ -603,21 +557,19 @@ test("goose: bare HOME install creates files; uninstall cleans them completely",
   r = await runCli(home, ["uninstall", "--harness", "goose"], { XDG_CONFIG_HOME: xdg });
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!existsSync(gooseDir), "everything we created removed");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("goose: uninstall with nothing installed is a harmless no-op", async () => {
-  const home = tempHome();
+test("goose: uninstall with nothing installed is a harmless no-op", async (t) => {
+  const home = tempHome(t);
   const r = await runCli(home, ["uninstall", "--harness", "goose"], { XDG_CONFIG_HOME: join(home, ".config") });
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!existsSync(join(home, ".config", "goose")), "no files created by uninstall");
-  rmSync(home, { recursive: true, force: true });
 });
 
 // --------------------------------------------------------------- claude-code
 
-test("claude-code: install/uninstall round-trip on a populated HOME; re-install never duplicates hooks", async () => {
-  const home = tempHome();
+test("claude-code: install/uninstall round-trip on a populated HOME; re-install never duplicates hooks", async (t) => {
+  const home = tempHome(t);
   const claudeDir = join(home, ".claude");
   mkdirSync(claudeDir, { recursive: true });
   // pre-existing user config that must survive untouched
@@ -653,7 +605,7 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   assert.equal(s.theme, "dark", "unrelated user settings preserved");
   assert.equal(s.hooks.PreToolUse.length, 1, "unrelated event untouched");
   assert.equal(s.hooks.SessionStart.length, 2, "our policy hook + await-offer watcher");
-  assert.ok(s.hooks.SessionStart[0].hooks[0].command.includes(JSON.stringify(cliMain)), "command embeds the JSON-quoted cli path");
+  assert.ok(s.hooks.SessionStart[0].hooks[0].command.includes(JSON.stringify(cliMainPath)), "command embeds the JSON-quoted cli path");
   assert.ok(s.hooks.SessionStart[0].hooks[0].command.endsWith("hook claude-code session-start"));
   assert.equal(s.hooks.SessionStart[1].hooks[0].async, true, "await-offer watcher is async");
   assert.ok(s.hooks.SessionStart[1].hooks[0].command.endsWith("hook claude-code await-offer"));
@@ -698,12 +650,10 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   assert.ok(!md2.includes(MARKER_BEGIN), "marked section removed");
   assert.ok(md2.includes("# My rules"), "user markdown untouched");
   assert.ok(!existsSync(join(claudeDir, "skills")), "our skill removed");
-
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("claude-code: bare HOME install then uninstall removes exactly what we added", async () => {
-  const home = tempHome();
+test("claude-code: bare HOME install then uninstall removes exactly what we added", async (t) => {
+  const home = tempHome(t);
   let r = await runCli(home, ["install", "--harness", "claude-code"]);
   assert.equal(r.code, 0, `install failed: ${r.stderr}`);
   const settingsFile = join(home, ".claude", "settings.json");
@@ -715,11 +665,10 @@ test("claude-code: bare HOME install then uninstall removes exactly what we adde
   assert.ok(!existsSync(join(home, ".claude", "skills")), "our skill removed");
   const cj = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8"));
   assert.ok(!("load-lock" in cj.mcpServers), "our MCP server key removed");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("claude-code: an ACE-stamped skill survives install and uninstall byte for byte (#89)", async () => {
-  const home = tempHome();
+test("claude-code: an ACE-stamped skill survives install and uninstall byte for byte (#89)", async (t) => {
+  const home = tempHome(t);
   const skillDir = join(home, ".claude", "skills", "load-lock");
   mkdirSync(skillDir, { recursive: true });
   const aceSkill = "---\nname: load-lock\ndescription: from ACE\n---\nACE copy\n";
@@ -740,11 +689,10 @@ test("claude-code: an ACE-stamped skill survives install and uninstall byte for 
   assert.match(r.stdout, /kept the skill .*managed by ACE/);
   assert.equal(readFileSync(join(skillDir, "SKILL.md"), "utf8"), aceSkill, "uninstall must not delete ACE's skill");
   assert.equal(readFileSync(join(skillDir, ".ace.json"), "utf8"), stamp, "ACE stamp untouched");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("claude-code: a symlinked skill dir is neither written through nor removed (#89)", async () => {
-  const home = tempHome();
+test("claude-code: a symlinked skill dir is neither written through nor removed (#89)", async (t) => {
+  const home = tempHome(t);
   const checkout = join(home, "dev", "skill");
   mkdirSync(checkout, { recursive: true });
   writeFileSync(join(checkout, "SKILL.md"), "mine\n");
@@ -757,16 +705,14 @@ test("claude-code: a symlinked skill dir is neither written through nor removed 
   r = await runCli(home, ["uninstall", "--harness", "claude-code"]);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(lstatSync(join(home, ".claude", "skills", "load-lock")).isSymbolicLink(), "symlink kept");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("claude-code: uninstall with nothing installed is a harmless no-op", async () => {
-  const home = tempHome();
+test("claude-code: uninstall with nothing installed is a harmless no-op", async (t) => {
+  const home = tempHome(t);
   const r = await runCli(home, ["uninstall", "--harness", "claude-code"]);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!existsSync(join(home, ".claude")), "no files created by uninstall");
   assert.ok(!existsSync(join(home, ".claude.json")), "no files created by uninstall");
-  rmSync(home, { recursive: true, force: true });
 });
 
 // claude-code plugin migration (#62)
@@ -794,8 +740,8 @@ function enablePlugin(home: string, on: boolean) {
   writeFileSync(file, JSON.stringify(s, null, 2) + "\n");
 }
 
-test("claude-code: loose → plugin migration, --legacy, uninstall; doctor reports the mode", async () => {
-  const home = tempHome();
+test("claude-code: loose → plugin migration, --legacy, uninstall; doctor reports the mode", async (t) => {
+  const home = tempHome(t);
   const claudeDir = join(home, ".claude");
   mkdirSync(claudeDir, { recursive: true });
   writeFileSync(join(home, ".claude.json"), JSON.stringify({ mcpServers: { fetch: { command: "uvx" } } }, null, 2) + "\n");
@@ -865,11 +811,10 @@ test("claude-code: loose → plugin migration, --legacy, uninstall; doctor repor
   assert.equal(readFileSync(claudeMd, "utf8"), "# My rules\n");
   assert.ok(!existsSync(skill), "our skill removed");
   assert.equal((await doctorMode(home)).mode, "plugin");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("claude-code: the plugin migration keeps text around the section, and leaves one without its end marker", async () => {
-  const home = tempHome();
+test("claude-code: the plugin migration keeps text around the section, and leaves one without its end marker", async (t) => {
+  const home = tempHome(t);
   const claudeMd = join(home, ".claude", "CLAUDE.md");
   mkdirSync(dirname(claudeMd), { recursive: true });
   writeFileSync(claudeMd, USER_BEFORE);
@@ -887,24 +832,22 @@ test("claude-code: the plugin migration keeps text around the section, and leave
   r = await runCli(home, ["install", "--harness", "claude-code"]);
   assert.match(r.stdout, /removed the load-lock section/);
   assert.equal(readFileSync(claudeMd, "utf8"), USER_BEFORE + USER_AFTER);
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("claude-code: a disabled plugin doesn't stop the loose install", async () => {
-  const home = tempHome();
+test("claude-code: a disabled plugin doesn't stop the loose install", async (t) => {
+  const home = tempHome(t);
   enablePlugin(home, false);
   const r = await runCli(home, ["install", "--harness", "claude-code"]);
   assert.equal(r.code, 0, `install failed: ${r.stderr}`);
   const cj = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8"));
   assert.ok(cj.mcpServers["load-lock"], "loose MCP server installed");
   assert.equal((await doctorMode(home)).mode, "loose");
-  rmSync(home, { recursive: true, force: true });
 });
 
 // --------------------------------------------------------------------- codex
 
-test("codex: install/uninstall round-trip on a populated HOME; re-install never duplicates hooks", async () => {
-  const home = tempHome();
+test("codex: install/uninstall round-trip on a populated HOME; re-install never duplicates hooks", async (t) => {
+  const home = tempHome(t);
   const codexDir = join(home, ".codex");
   mkdirSync(codexDir, { recursive: true });
   // pre-existing user config that must survive untouched
@@ -936,7 +879,7 @@ test("codex: install/uninstall round-trip on a populated HOME; re-install never 
   assert.equal(h.hooks.PreToolUse.length, 1, "unrelated event untouched");
   assert.equal(h.hooks.SessionStart.length, 1, "one SessionStart entry (ours)");
   assert.equal(h.hooks.SessionStart[0].matcher, "startup|resume|clear|compact|fork", "SessionStart matcher preserved");
-  assert.ok(h.hooks.SessionStart[0].hooks[0].command.includes(JSON.stringify(cliMain)), "command embeds the JSON-quoted cli path");
+  assert.ok(h.hooks.SessionStart[0].hooks[0].command.includes(JSON.stringify(cliMainPath)), "command embeds the JSON-quoted cli path");
   assert.ok(h.hooks.SessionStart[0].hooks[0].command.endsWith("hook codex session-start"));
   assert.equal(h.hooks.SubagentStart.length, 1, "one SubagentStart entry (ours)");
   assert.equal(h.hooks.SubagentStart[0].matcher, "*");
@@ -981,12 +924,10 @@ test("codex: install/uninstall round-trip on a populated HOME; re-install never 
   const md2 = readFileSync(agentsMd, "utf8");
   assert.ok(!md2.includes(MARKER_BEGIN), "marked section removed");
   assert.ok(md2.includes("# My codex rules"), "user markdown untouched");
-
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("codex: bare HOME install then uninstall removes exactly what we added", async () => {
-  const home = tempHome();
+test("codex: bare HOME install then uninstall removes exactly what we added", async (t) => {
+  const home = tempHome(t);
   const codexDir = join(home, ".codex");
   let r = await runCli(home, ["install", "--harness", "codex"], { CODEX_HOME: codexDir });
   assert.equal(r.code, 0, `install failed: ${r.stderr}`);
@@ -998,21 +939,19 @@ test("codex: bare HOME install then uninstall removes exactly what we added", as
   assert.ok(!existsSync(hooksFile), "hooks.json was ours alone — removed");
   assert.ok(!readFileSync(join(codexDir, "config.toml"), "utf8").includes("[mcp_servers.load-lock]"), "toml block removed");
   assert.ok(!readFileSync(join(codexDir, "AGENTS.md"), "utf8").includes(MARKER_BEGIN), "AGENTS.md section removed");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("codex: uninstall with nothing installed is a harmless no-op", async () => {
-  const home = tempHome();
+test("codex: uninstall with nothing installed is a harmless no-op", async (t) => {
+  const home = tempHome(t);
   const r = await runCli(home, ["uninstall", "--harness", "codex"], { CODEX_HOME: join(home, ".codex") });
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!existsSync(join(home, ".codex")), "no files created by uninstall");
-  rmSync(home, { recursive: true, force: true });
 });
 
 // ------------------------------------------------------------------ cursor
 
-test("cursor: project install/uninstall round-trip preserves user config", async () => {
-  const home = tempHome();
+test("cursor: project install/uninstall round-trip preserves user config", async (t) => {
+  const home = tempHome(t);
   const proj = join(home, "proj");
   mkdirSync(proj, { recursive: true });
   const cursorDir = join(proj, ".cursor");
@@ -1059,7 +998,7 @@ test("cursor: project install/uninstall round-trip preserves user config", async
   assert.equal(h.hooks.stop.length, 2, "user's stop hook preserved, ours appended");
   assert.equal(h.hooks.stop[0].command, "/usr/local/bin/my-checker --staged", "user's stop hook untouched");
   assert.equal(h.hooks.stop[1].type, "command");
-  assert.ok(h.hooks.stop[1].command.includes(JSON.stringify(cliMain)), "our stop hook invokes the load-lock CLI");
+  assert.ok(h.hooks.stop[1].command.includes(JSON.stringify(cliMainPath)), "our stop hook invokes the load-lock CLI");
   assert.ok(h.hooks.stop[1].command.endsWith("hook cursor stop"), "our stop hook is the cursor stop handler");
   assert.ok(Array.isArray(h.hooks.PreToolUse) && h.hooks.PreToolUse.length === 1, "unrelated event untouched");
 
@@ -1094,12 +1033,10 @@ test("cursor: project install/uninstall round-trip preserves user config", async
   assert.ok(!existsSync(ruleFile), "our rule file removed");
   assert.ok(existsSync(join(cursorDir, "rules", "user-rule.mdc")), "user rule preserved");
   assert.ok(existsSync(cursorDir), "non-empty .cursor dir preserved");
-
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("cursor: bare project install creates all files; uninstall cleans them completely", async () => {
-  const home = tempHome();
+test("cursor: bare project install creates all files; uninstall cleans them completely", async (t) => {
+  const home = tempHome(t);
   const proj = join(home, "proj");
   mkdirSync(proj, { recursive: true });
 
@@ -1122,17 +1059,15 @@ test("cursor: bare project install creates all files; uninstall cleans them comp
   assert.ok(!existsSync(mcpFile), "mcp.json removed (nothing else was in it)");
   assert.ok(!existsSync(cursorDir), "empty .cursor dir pruned");
   assert.ok(existsSync(proj), "the project directory itself is never removed");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("cursor: uninstall with nothing installed is a harmless no-op", async () => {
-  const home = tempHome();
+test("cursor: uninstall with nothing installed is a harmless no-op", async (t) => {
+  const home = tempHome(t);
   const proj = join(home, "proj");
   mkdirSync(proj, { recursive: true });
   const r = await runCli(home, ["uninstall", "--harness", "cursor", "--project", proj]);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!existsSync(join(proj, ".cursor")), "no files created by uninstall");
-  rmSync(home, { recursive: true, force: true });
 });
 
 // --------------------------------------------------------------------- omac
@@ -1164,8 +1099,8 @@ function omacProfilePath(home: string): string {
   return join(home, ".config", "omac", "sandbox-profiles", "default.json");
 }
 
-test("omac: install/uninstall round-trip on a populated profile; re-install is byte-identical", async () => {
-  const home = tempHome();
+test("omac: install/uninstall round-trip on a populated profile; re-install is byte-identical", async (t) => {
+  const home = tempHome(t);
   const xdg = join(home, ".config");
   const profileFile = omacProfilePath(home);
   mkdirSync(dirname(profileFile), { recursive: true });
@@ -1177,14 +1112,14 @@ test("omac: install/uninstall round-trip on a populated profile; re-install is b
   // -- install
   let r = await runCli(home, ["install", "--harness", "omac"], env);
   assert.equal(r.code, 0, `install failed: ${r.stderr}`);
-  // honesty: live-verified claim, the env prefix entry, and the state-dir grant
+  // honesty: live-verified claim, the env prefix entry, and the socket grant
   assert.match(r.stdout, /live-verified.*omac 0\.11\.0|verified live against omac 0\.11\.0/i, "installer output must state the verification status");
   assert.match(r.stdout, /LOAD_LOCK_\*/, "installer output must mention the LOAD_LOCK_* allow_vars entry");
   // issue #109: client-only is automatic inside omac; NO_SPAWN=1 is no longer a manual step
   assert.match(r.stdout, /client-only is automatic inside omac/, "installer output must say client-only is automatic");
   assert.match(r.stdout, /LOAD_LOCK_NO_SPAWN=0/, "installer output must name the explicit override");
   assert.doesNotMatch(r.stdout, /harness env[^\n]*LOAD_LOCK_NO_SPAWN=1/, "NO_SPAWN=1 must not be a required step any more");
-  assert.match(r.stdout, /allow_unix_dir \+=/, "installer output must mention the state-dir grant");
+  assert.match(r.stdout, /allow_unix_dir \+=/, "installer output must mention the socket grant");
   assert.match(r.stdout, /skipped filesystem\.read.*repo checkout/, "installer output must honestly note the skipped read grant (CLI runs from a repo checkout)");
 
   const p = JSON.parse(readFileSync(profileFile, "utf8"));
@@ -1197,9 +1132,8 @@ test("omac: install/uninstall round-trip on a populated profile; re-install is b
   assert.deepEqual(p.filesystem.read, ["/docs"], "read untouched — repo checkout needs no package-tree grant");
   assert.deepEqual(p.someFutureField, { nested: true }, "unknown (newer-omac) field preserved");
   // our grants, exactly once, alongside the user's
-  assert.deepEqual(p.filesystem.allow_unix_dir, ["/tmp/other-socks", stateDir], "state dir appended to allow_unix_dir");
+  assert.deepEqual(p.filesystem.allow_unix_dir, ["/tmp/other-socks", join(stateDir, "sandbox")], "only the sandbox socket's directory appended to allow_unix_dir");
   assert.deepEqual(p.environment.allow_vars, ["ANTHROPIC_API_KEY", "MY_*", "LOAD_LOCK_*"], "LOAD_LOCK_* appended to allow_vars");
-  assert.equal(p.filesystem.allow_unix_dir.filter((e: string) => e === stateDir).length, 1, "state dir granted exactly once");
 
   // -- idempotent re-install: the file is not rewritten at all
   const afterInstall = readFileSync(profileFile, "utf8");
@@ -1212,23 +1146,20 @@ test("omac: install/uninstall round-trip on a populated profile; re-install is b
   r = await runCli(home, ["uninstall", "--harness", "omac"], env);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   const u = JSON.parse(readFileSync(profileFile, "utf8"));
-  assert.deepEqual(u.filesystem.allow_unix_dir, ["/tmp/other-socks"], "our state dir removed, user entry kept");
+  assert.deepEqual(u.filesystem.allow_unix_dir, ["/tmp/other-socks"], "our grant removed, user entry kept");
   assert.ok(!u.filesystem.read.includes(stateDir), "no stray read grant");
   assert.deepEqual(u.filesystem.read, ["/docs"], "user read entry kept");
   assert.deepEqual(u.environment.allow_vars, ["ANTHROPIC_API_KEY", "MY_*"], "our env entry removed, user entries kept");
   assert.deepEqual(u.workdir, { access: "readwrite" }, "user sections untouched by uninstall");
   assert.deepEqual(u.someFutureField, { nested: true }, "unknown field untouched by uninstall");
-
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("omac: install on a missing profile creates a minimal valid one (XDG_STATE_HOME honored); uninstall cleans it", async () => {
-  const home = tempHome();
+test("omac: install on a missing profile creates a minimal valid one (XDG_STATE_HOME honored); uninstall cleans it", async (t) => {
+  const home = tempHome(t);
   const xdg = join(home, ".config");
   const profileFile = omacProfilePath(home);
   const xdgState = join(home, ".local", "state");
-  // LOAD_LOCK_STATE_DIR: "" clears any inherited override so XDG_STATE_HOME is honored
-  const env = { XDG_CONFIG_HOME: xdg, LOAD_LOCK_STATE_DIR: "", XDG_STATE_HOME: xdgState };
+  const env = { XDG_CONFIG_HOME: xdg, XDG_STATE_HOME: xdgState };
 
   let r = await runCli(home, ["install", "--harness", "omac"], env);
   assert.equal(r.code, 0, `install failed: ${r.stderr}`);
@@ -1237,7 +1168,7 @@ test("omac: install on a missing profile creates a minimal valid one (XDG_STATE_
   // minimal valid profile: only known fields, no empty arrays, no read grant (repo checkout)
   assert.deepEqual(p, {
     environment: { allow_vars: ["LOAD_LOCK_*"] },
-    filesystem: { allow_unix_dir: [join(xdgState, "load-lock")] },
+    filesystem: { allow_unix_dir: [join(xdgState, "load-lock", "sandbox")] },
   }, "created profile holds exactly our grants");
   // XDG_STATE_HOME honored: default state dir, not ~/.local/state off the real HOME
   assert.ok(p.filesystem.allow_unix_dir[0].startsWith(xdgState), "state dir derived from XDG_STATE_HOME");
@@ -1253,12 +1184,10 @@ test("omac: install on a missing profile creates a minimal valid one (XDG_STATE_
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!existsSync(profileFile), "our file removed");
   assert.ok(!existsSync(join(xdg, "omac")), "empty omac config tree pruned");
-
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("omac: a global-style install (package outside any repo) adds the package-tree read grant; uninstall removes it by shape", async () => {
-  const home = tempHome();
+test("omac: a global-style install (package outside any repo) adds the package-tree read grant; uninstall removes it by shape", async (t) => {
+  const home = tempHome(t);
   const xdg = join(home, ".config");
   const stateDir = join(home, "ll-state");
   const env = { XDG_CONFIG_HOME: xdg, LOAD_LOCK_STATE_DIR: stateDir, XDG_STATE_HOME: join(home, ".local", "state") };
@@ -1269,17 +1198,7 @@ test("omac: a global-style install (package outside any repo) adds the package-t
   const mockCli = join(pkgMock, "dist", "cli", "main.js");
   const profileFile = omacProfilePath(home);
 
-  const runMock = (args: string[]) =>
-    new Promise<CliResult>((resolveP, reject) => {
-      const child = spawn(process.execPath, [mockCli, ...args], { env: { ...process.env, HOME: home, ...env } });
-      let stdout = "";
-      let stderr = "";
-      child.stdout.on("data", (b) => (stdout += b));
-      child.stderr.on("data", (b) => (stderr += b));
-      child.stdin.end();
-      child.once("exit", (code) => resolveP({ code, stdout, stderr }));
-      child.once("error", reject);
-    });
+  const runMock = (args: string[]) => runNode([mockCli, ...args], { env: homeEnv(home, env) });
 
   let r = await runMock(["install", "--harness", "omac"]);
   assert.equal(r.code, 0, `install failed: ${r.stderr}`);
@@ -1288,7 +1207,7 @@ test("omac: a global-style install (package outside any repo) adds the package-t
   // the installer realpaths the package root (macOS: tmpdir() is under the /var -> /private/var symlink)
   const pkgReal = realpathSync(pkgMock);
   assert.deepEqual(p.filesystem.read, [pkgReal], "read grant is the realpath of the package root");
-  assert.ok(p.filesystem.allow_unix_dir.includes(stateDir), "state dir granted too");
+  assert.deepEqual(p.filesystem.allow_unix_dir, [join(stateDir, "sandbox")], "socket directory granted too");
 
   // idempotent re-install from the global copy: byte-identical
   const bytes = readFileSync(profileFile, "utf8");
@@ -1301,20 +1220,44 @@ test("omac: a global-style install (package outside any repo) adds the package-t
   r = await runCli(home, ["uninstall", "--harness", "omac"], env);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!existsSync(profileFile), "profile held only our grants — removed");
-
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("omac: uninstall with nothing installed is a harmless no-op", async () => {
-  const home = tempHome();
+test("omac: re-install replaces a grant on the whole state dir; uninstall removes either", async (t) => {
+  const home = tempHome(t);
+  const profileFile = omacProfilePath(home);
+  mkdirSync(dirname(profileFile), { recursive: true });
+  const stateDir = join(home, "ll-state");
+  const env = { XDG_CONFIG_HOME: join(home, ".config"), LOAD_LOCK_STATE_DIR: stateDir };
+  const wide = { filesystem: { allow_unix_dir: [stateDir, "/tmp/other-socks"] }, environment: { allow_vars: ["LOAD_LOCK_*"] } };
+  const unixDirs = () => JSON.parse(readFileSync(profileFile, "utf8")).filesystem.allow_unix_dir;
+
+  writeFileSync(profileFile, JSON.stringify(wide));
+  let r = await runCli(home, ["install", "--harness", "omac"], env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(unixDirs(), ["/tmp/other-socks", join(stateDir, "sandbox")]);
+  assert.match(r.stdout, /allow_unix_dir -= /, "the replacement is reported");
+
+  // Both present: the wide one still goes.
+  writeFileSync(profileFile, JSON.stringify({ ...wide, filesystem: { allow_unix_dir: [stateDir, join(stateDir, "sandbox")] } }));
+  r = await runCli(home, ["install", "--harness", "omac"], env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(unixDirs(), [join(stateDir, "sandbox")]);
+
+  writeFileSync(profileFile, JSON.stringify({ filesystem: { allow_unix_dir: [stateDir, "/tmp/other-socks", join(stateDir, "sandbox")] } }));
+  r = await runCli(home, ["uninstall", "--harness", "omac"], env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(unixDirs(), ["/tmp/other-socks"]);
+});
+
+test("omac: uninstall with nothing installed is a harmless no-op", async (t) => {
+  const home = tempHome(t);
   const r = await runCli(home, ["uninstall", "--harness", "omac"], { XDG_CONFIG_HOME: join(home, ".config"), LOAD_LOCK_STATE_DIR: join(home, "ll-state") });
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!existsSync(join(home, ".config", "omac")), "no files created by uninstall");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("omac: install refuses to touch a broken or misshapen profile", async () => {
-  const home = tempHome();
+test("omac: install refuses to touch a broken or misshapen profile", async (t) => {
+  const home = tempHome(t);
   const xdg = join(home, ".config");
   const profileFile = omacProfilePath(home);
   mkdirSync(dirname(profileFile), { recursive: true });
@@ -1348,31 +1291,25 @@ test("omac: install refuses to touch a broken or misshapen profile", async () =>
   r = await runCli(home, ["uninstall", "--harness", "omac"], env);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.equal(readFileSync(profileFile, "utf8"), misshapen, "file untouched by uninstall");
-
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("stableNodePath: prefers a PATH symlink to the same binary over a versioned path", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ll-node-"));
-  try {
-    const versioned = join(dir, "Cellar", "node", "26.7.0", "bin", "node");
-    mkdirSync(dirname(versioned), { recursive: true });
-    writeFileSync(versioned, "");
-    const bin = join(dir, "bin");
-    mkdirSync(bin);
-    symlinkSync(versioned, join(bin, "node"));
-    const other = join(dir, "other");
-    mkdirSync(other);
-    writeFileSync(join(dir, "elsewhere"), "");
-    symlinkSync(join(dir, "elsewhere"), join(other, "node"));
+test("stableNodePath: prefers a PATH symlink to the same binary over a versioned path", (t) => {
+  const dir = tempDir("ll-node-", t);
+  const versioned = join(dir, "Cellar", "node", "26.7.0", "bin", "node");
+  mkdirSync(dirname(versioned), { recursive: true });
+  writeFileSync(versioned, "");
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  symlinkSync(versioned, join(bin, "node"));
+  const other = join(dir, "other");
+  mkdirSync(other);
+  writeFileSync(join(dir, "elsewhere"), "");
+  symlinkSync(join(dir, "elsewhere"), join(other, "node"));
 
-    assert.equal(stableNodePath(versioned, [other, bin].join(":")), join(bin, "node"), "the symlink that resolves to execPath");
-    assert.equal(stableNodePath(versioned, other), versioned, "a symlink to another binary is not used");
-    assert.equal(stableNodePath(versioned, "relative/bin"), versioned, "relative PATH entries are ignored");
-    assert.equal(stableNodePath(join(dir, "missing"), bin), join(dir, "missing"), "unresolvable execPath is kept");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  assert.equal(stableNodePath(versioned, [other, bin].join(":")), join(bin, "node"), "the symlink that resolves to execPath");
+  assert.equal(stableNodePath(versioned, other), versioned, "a symlink to another binary is not used");
+  assert.equal(stableNodePath(versioned, "relative/bin"), versioned, "relative PATH entries are ignored");
+  assert.equal(stableNodePath(join(dir, "missing"), bin), join(dir, "missing"), "unresolvable execPath is kept");
 });
 
 // ------------------------------------------------------------- opencode (#110)
@@ -1392,8 +1329,8 @@ async function doctorOpenCode(home: string): Promise<{ plugins: any[]; warnings:
   return { plugins: rep.opencodePlugins, warnings: rep.warnings };
 }
 
-test("opencode: default install registers this copy's path; --pin version/none switch in place; uninstall restores the config", async () => {
-  const home = tempHome();
+test("opencode: default install registers this copy's path; --pin version/none switch in place; uninstall restores the config", async (t) => {
+  const home = tempHome(t);
   const ocDir = join(home, ".config", "opencode");
   mkdirSync(ocDir, { recursive: true });
   const cfgFile = join(ocDir, "opencode.json");
@@ -1445,11 +1382,10 @@ test("opencode: default install registers this copy's path; --pin version/none s
   r = await runCli(home, ["uninstall", "--harness", "opencode"]);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.deepEqual(JSON.parse(readFileSync(cfgFile, "utf8")), original);
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("opencode: install migrates the legacy stub and old shapes; uninstall removes each pin shape, a stale path too", async () => {
-  const home = tempHome();
+test("opencode: install migrates the legacy stub and old shapes; uninstall removes each pin shape, a stale path too", async (t) => {
+  const home = tempHome(t);
   const ocDir = join(home, ".config", "opencode");
   const stub = join(ocDir, "plugins", "load-lock");
   mkdirSync(stub, { recursive: true });
@@ -1480,16 +1416,14 @@ test("opencode: install migrates the legacy stub and old shapes; uninstall remov
     assert.equal(r.code, 0);
     assert.deepEqual(JSON.parse(readFileSync(cfgFile, "utf8")).plugins, ["keep-me"], `uninstall removes ${entry}`);
   }
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("opencode: a bad --pin is refused without writing anything", async () => {
-  const home = tempHome();
+test("opencode: a bad --pin is refused without writing anything", async (t) => {
+  const home = tempHome(t);
   const r = await runCli(home, ["install", "--harness", "opencode", "--pin", "latest"]);
   assert.notEqual(r.code, 0);
   assert.match(r.stderr, /--pin must be path, version or none/);
   assert.ok(!existsSync(join(home, ".config", "opencode", "opencode.json")));
-  rmSync(home, { recursive: true, force: true });
 });
 
 test("opencodeCacheRoot: XDG_CACHE_HOME, else ~/.cache, on every platform (issue #115)", () => {
@@ -1553,8 +1487,8 @@ function tree(dir: string): string[] {
 for (const [harness, rel] of JSON_CONFIGS) {
   if (process.platform === "darwin" && rel.includes("globalStorage")) continue;
 
-  test(`${harness}: an invalid ${rel} is refused by install and uninstall, byte for byte (#2)`, async () => {
-    const home = tempHome();
+  test(`${harness}: an invalid ${rel} is refused by install and uninstall, byte for byte (#2)`, async (t) => {
+    const home = tempHome(t);
     const file = join(home, rel);
     mkdirSync(dirname(file), { recursive: true });
     const broken = '{\n  // mine\n  "theme": "dark",\n}\n';
@@ -1570,11 +1504,10 @@ for (const [harness, rel] of JSON_CONFIGS) {
       assert.equal(readFileSync(file, "utf8"), broken, `${cmd} leaves the bytes alone`);
       assert.deepEqual(tree(home), [rel], `${cmd} writes no other file`);
     }
-    rmSync(home, { recursive: true, force: true });
   });
 
-  test(`${harness}: a symlinked 0600 ${rel} keeps its link and mode (#2)`, async () => {
-    const home = tempHome();
+  test(`${harness}: a symlinked 0600 ${rel} keeps its link and mode (#2)`, async (t) => {
+    const home = tempHome(t);
     const file = join(home, rel);
     const real = join(home, "dotfiles", "config.json");
     mkdirSync(dirname(file), { recursive: true });
@@ -1595,23 +1528,21 @@ for (const [harness, rel] of JSON_CONFIGS) {
     assert.ok(lstatSync(file).isSymbolicLink(), "uninstall keeps the link");
     assert.doesNotMatch(readFileSync(real, "utf8"), /load-lock|LOAD_LOCK|dist\/(cli|mcp)/, "and removes our entries from its target");
     assert.equal(statSync(real).mode & 0o777, 0o600);
-    rmSync(home, { recursive: true, force: true });
   });
 }
 
-test("install: the refusal of a config with comments gives the entry to add by hand (#2)", async () => {
-  const home = tempHome();
+test("install: the refusal of a config with comments gives the entry to add by hand (#2)", async (t) => {
+  const home = tempHome(t);
   const file = join(home, ".gemini", "settings.json");
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, '{} // mine\n');
   const r = await runCli(home, ["install", "--harness", "gemini-cli"]);
   const entry = JSON.parse(r.stderr.slice(r.stderr.indexOf("by hand:") + "by hand:".length));
   assert.deepEqual(entry, { mcpServers: { "load-lock": { command: NODE, args: [mcpMain] } } });
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("uninstall: one invalid config doesn't keep the rest of the wiring (#2)", async () => {
-  const home = tempHome();
+test("uninstall: one invalid config doesn't keep the rest of the wiring (#2)", async (t) => {
+  const home = tempHome(t);
   const env = configEnv(home);
   assert.equal((await runCli(home, ["install", "--harness", "claude-code"], env)).code, 0);
   const file = join(home, ".claude.json");
@@ -1623,11 +1554,10 @@ test("uninstall: one invalid config doesn't keep the rest of the wiring (#2)", a
   assert.equal(readFileSync(file, "utf8"), before);
   assert.ok(!existsSync(join(home, ".claude", "settings.json")), "hooks removed");
   assert.ok(!readFileSync(join(home, ".claude", "CLAUDE.md"), "utf8").includes(MARKER_BEGIN), "section removed");
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("readJsonConfig: absent or empty is undefined; anything unusable throws and names the file (#2)", () => {
-  const dir = tempHome();
+test("readJsonConfig: absent or empty is undefined; anything unusable throws and names the file (#2)", (t) => {
+  const dir = tempHome(t);
   const file = join(dir, "c.json");
   assert.equal(readJsonConfig(file), undefined);
   writeFileSync(file, " \n");
@@ -1639,11 +1569,10 @@ test("readJsonConfig: absent or empty is undefined; anything unusable throws and
     assert.throws(() => readJsonConfig(file), (e: Error) => e.message.includes(file), String(bad));
   }
   assert.throws(() => readJsonConfig(dir), /cannot be read/, "a read error is not an absent file");
-  rmSync(dir, { recursive: true, force: true });
 });
 
-test("writeFileAtomic: follows a dangling or relative symlink; a new file gets the default mode (#2)", () => {
-  const dir = tempHome();
+test("writeFileAtomic: follows a dangling or relative symlink; a new file gets the default mode (#2)", (t) => {
+  const dir = tempHome(t);
   mkdirSync(join(dir, "real"));
   const link = join(dir, "link");
   symlinkSync(join("real", "target"), link);
@@ -1655,11 +1584,10 @@ test("writeFileAtomic: follows a dangling or relative symlink; a new file gets t
   assert.equal(statSync(link).mode, statSync(plain).mode);
   writeFileAtomic(link, "b");
   assert.equal(readFileSync(join(dir, "real", "target"), "utf8"), "b");
-  rmSync(dir, { recursive: true, force: true });
 });
 
-test("markdown and TOML edits go through a temp file and a rename (#2)", async () => {
-  const home = tempHome();
+test("markdown and TOML edits go through a temp file and a rename (#2)", async (t) => {
+  const home = tempHome(t);
   const env = configEnv(home);
   const codex = join(home, ".codex");
   const md = join(codex, "AGENTS.md");
@@ -1682,11 +1610,10 @@ test("markdown and TOML edits go through a temp file and a rename (#2)", async (
   }
   assert.equal(readFileSync(md, "utf8"), "# Mine\n");
   assert.equal(readFileSync(toml, "utf8"), 'model = "o3"\n');
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("a failed write leaves the file whole and no temp file (#2)", { skip: process.getuid?.() === 0 }, () => {
-  const dir = tempHome();
+test("a failed write leaves the file whole and no temp file (#2)", { skip: process.getuid?.() === 0 }, (t) => {
+  const dir = tempHome(t);
   const file = join(dir, "AGENTS.md");
   writeFileSync(file, "# Mine\n");
   chmodSync(dir, 0o500);
@@ -1696,12 +1623,11 @@ test("a failed write leaves the file whole and no temp file (#2)", { skip: proce
     assert.deepEqual(readdirSync(dir), ["AGENTS.md"]);
   } finally {
     chmodSync(dir, 0o700);
-    rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("goose: uninstall keeps symlinked files and empties their targets (#2)", async () => {
-  const home = tempHome();
+test("goose: uninstall keeps symlinked files and empties their targets (#2)", async (t) => {
+  const home = tempHome(t);
   const env = configEnv(home);
   const dir = join(home, ".config", "goose");
   mkdirSync(dir, { recursive: true });
@@ -1719,17 +1645,15 @@ test("goose: uninstall keeps symlinked files and empties their targets (#2)", as
       assert.equal(readFileSync(f.real, "utf8").includes("load-lock"), cmd === "install", `${cmd}: ${f.real}`);
     }
   }
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("writeFileAtomic: a read-only file is refused (#2)", { skip: process.getuid?.() === 0 }, () => {
-  const dir = tempHome();
+test("writeFileAtomic: a read-only file is refused (#2)", { skip: process.getuid?.() === 0 }, (t) => {
+  const dir = tempHome(t);
   const file = join(dir, "AGENTS.md");
   writeFileSync(file, "# Mine\n");
   chmodSync(file, 0o444);
   assert.throws(() => writeFileAtomic(file, "x"), /AGENTS\.md is read-only/);
   assert.equal(readFileSync(file, "utf8"), "# Mine\n");
-  rmSync(dir, { recursive: true, force: true });
 });
 
 for (const [harness, rel, text] of [
@@ -1740,8 +1664,8 @@ for (const [harness, rel, text] of [
   ["opencode", ".config/opencode/opencode.json", '{"plugins": "my-plugin"}'],
   ["cursor", ".cursor/hooks.json", '{"hooks": {"stop": {}}}'],
 ]) {
-  test(`${harness}: a section of another type is refused, not overwritten: ${text} (#2)`, async () => {
-    const home = tempHome();
+  test(`${harness}: a section of another type is refused, not overwritten: ${text} (#2)`, async (t) => {
+    const home = tempHome(t);
     const file = join(home, rel);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, text);
@@ -1750,27 +1674,25 @@ for (const [harness, rel, text] of [
     assert.ok(r.stderr.includes(file), r.stderr);
     assert.equal(readFileSync(file, "utf8"), text);
     assert.deepEqual(tree(home), [rel]);
-    rmSync(home, { recursive: true, force: true });
   });
 }
 
-test("cursor: uninstall gets past a null mcpServers (#2)", async () => {
-  const home = tempHome();
+test("cursor: uninstall gets past a null mcpServers (#2)", async (t) => {
+  const home = tempHome(t);
   const env = configEnv(home);
   assert.equal((await runCli(home, ["install", "--harness", "cursor", "--project", home], env)).code, 0);
   writeFileSync(join(home, ".cursor", "mcp.json"), '{"mcpServers": null}');
   const r = await runCli(home, ["uninstall", "--harness", "cursor", "--project", home], env);
   assert.equal(r.code, 0, r.stderr);
   assert.deepEqual(tree(home), [".cursor/mcp.json"]);
-  rmSync(home, { recursive: true, force: true });
 });
 
 for (const [harness, rel, entry] of [
   ["codex", ".codex/config.toml", "[mcp_servers.load-lock]"],
   ["goose", ".config/goose/config.yaml", "  load-lock:"],
 ]) {
-  test(`${harness}: a ${rel} that is not UTF-8 is refused with the entry to add (#2)`, async () => {
-    const home = tempHome();
+  test(`${harness}: a ${rel} that is not UTF-8 is refused with the entry to add (#2)`, async (t) => {
+    const home = tempHome(t);
     const file = join(home, rel);
     mkdirSync(dirname(file), { recursive: true });
     const bytes = Buffer.from([0x23, 0xff, 0x0a]);
@@ -1780,18 +1702,16 @@ for (const [harness, rel, entry] of [
     assert.ok(r.stderr.includes(`${file} is not valid UTF-8`) && r.stderr.includes(entry), r.stderr);
     assert.deepEqual(readFileSync(file), bytes);
     assert.deepEqual(tree(home), [rel]);
-    rmSync(home, { recursive: true, force: true });
   });
 }
 
-test("readJsonConfig: the error doesn't quote the config's content (#2)", () => {
-  const dir = tempHome();
+test("readJsonConfig: the error doesn't quote the config's content (#2)", (t) => {
+  const dir = tempHome(t);
   const file = join(dir, "c.json");
   for (const text of ['{\n  "K": sk-abcdef123456\n}', '{"a": "sk-abcdef" "b"}', '{"K": "sk-abcdef', "sk-abcdef"]) {
     writeFileSync(file, text);
     assert.throws(() => readJsonConfig(file), (e: Error) => /not valid JSON \(.+\)/.test(e.message) && !e.message.includes("sk-"), text);
   }
-  rmSync(dir, { recursive: true, force: true });
 });
 
 /** Each harness, a file its install writes last or late, and what an uninstall must still remove. */
@@ -1813,8 +1733,8 @@ const LATE_FILES: [harness: string, rel: string][] = [
 const notRoot = { skip: process.getuid?.() === 0 };
 
 for (const [harness, rel] of LATE_FILES) {
-  test(`${harness}: a read-only ${rel} is refused before anything is written (#2)`, notRoot, async () => {
-    const home = tempHome();
+  test(`${harness}: a read-only ${rel} is refused before anything is written (#2)`, notRoot, async (t) => {
+    const home = tempHome(t);
     const file = join(home, rel);
     mkdirSync(dirname(file), { recursive: true });
     const text = rel.endsWith(".json") ? '{"mine": 1}' : "# mine\n";
@@ -1825,12 +1745,11 @@ for (const [harness, rel] of LATE_FILES) {
     assert.ok(r.stderr.includes(`${file} is read-only`), r.stderr);
     assert.equal(readFileSync(file, "utf8"), text);
     assert.deepEqual(tree(home), [rel]);
-    rmSync(home, { recursive: true, force: true });
   });
 }
 
-test("an unreadable instructions file is refused before anything is written (#2)", notRoot, async () => {
-  const home = tempHome();
+test("an unreadable instructions file is refused before anything is written (#2)", notRoot, async (t) => {
+  const home = tempHome(t);
   const file = join(home, ".codex", "AGENTS.md");
   mkdirSync(dirname(file));
   writeFileSync(file, "# mine\n");
@@ -1839,11 +1758,10 @@ test("an unreadable instructions file is refused before anything is written (#2)
   assert.equal(r.code, 65, r.stdout + r.stderr);
   assert.ok(r.stderr.includes(`${file} cannot be read`), r.stderr);
   assert.deepEqual(tree(home), [".codex/AGENTS.md"]);
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("a file in a directory that cannot be written is refused before anything is written (#2)", notRoot, async () => {
-  const home = tempHome();
+test("a file in a directory that cannot be written is refused before anything is written (#2)", notRoot, async (t) => {
+  const home = tempHome(t);
   const dir = join(home, ".claude");
   mkdirSync(dir);
   writeFileSync(join(dir, "CLAUDE.md"), "# mine\n");
@@ -1853,11 +1771,10 @@ test("a file in a directory that cannot be written is refused before anything is
   assert.equal(r.code, 65, r.stdout + r.stderr);
   assert.match(r.stderr, /cannot be replaced \(.*\.claude is not writable\)/);
   assert.deepEqual(tree(home), [".claude/CLAUDE.md"]);
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("a read-only file that needs no change does not stop an install (#2)", notRoot, async () => {
-  const home = tempHome();
+test("a read-only file that needs no change does not stop an install (#2)", notRoot, async (t) => {
+  const home = tempHome(t);
   const env = configEnv(home);
   for (const harness of ["codex", "claude-code", "cline", "roo-code", "cursor", "goose", "omac"]) {
     const cmd = ["install", "--harness", harness, "--project", home];
@@ -1866,7 +1783,6 @@ test("a read-only file that needs no change does not stop an install (#2)", notR
     const r = await runCli(home, cmd, env);
     assert.equal(r.code, 0, `${harness}: ${r.stderr}`);
   }
-  rmSync(home, { recursive: true, force: true });
 });
 
 for (const [harness, rel, rest] of [
@@ -1881,8 +1797,8 @@ for (const [harness, rel, rest] of [
   ["cursor", ".cursor/hooks.json", [".cursor/mcp.json", ".cursor/rules/load-lock.mdc"]],
   ["omac", ".config/omac/sandbox-profiles/default.json", []],
 ] as [string, string, string[]][]) {
-  test(`${harness}: uninstall leaves a read-only ${rel}, removes the rest and says so (#2)`, notRoot, async () => {
-    const home = tempHome();
+  test(`${harness}: uninstall leaves a read-only ${rel}, removes the rest and says so (#2)`, notRoot, async (t) => {
+    const home = tempHome(t);
     const env = configEnv(home);
     const file = join(home, rel);
     mkdirSync(dirname(file), { recursive: true });
@@ -1898,12 +1814,11 @@ for (const [harness, rel, rest] of [
       const p = join(home, f);
       assert.ok(!existsSync(p) || !/load-lock|dist\/(cli|mcp)/.test(readFileSync(p, "utf8")), `${f} is cleaned`);
     }
-    rmSync(home, { recursive: true, force: true });
   });
 }
 
-test("claude-code: with the plugin enabled, a read-only file stops the cleanup before it starts (#2)", notRoot, async () => {
-  const home = tempHome();
+test("claude-code: with the plugin enabled, a read-only file stops the cleanup before it starts (#2)", notRoot, async (t) => {
+  const home = tempHome(t);
   const env = configEnv(home);
   assert.equal((await runCli(home, ["install", "--harness", "claude-code"], env)).code, 0);
   enablePlugin(home, true);
@@ -1914,12 +1829,11 @@ test("claude-code: with the plugin enabled, a read-only file stops the cleanup b
   assert.equal(r.code, 65, r.stdout + r.stderr);
   assert.ok(r.stderr.includes(`${md} is read-only`), r.stderr);
   assert.equal(readFileSync(join(home, ".claude.json"), "utf8"), before);
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("a file whose directory cannot be created is refused before anything is written (#2)", async () => {
+test("a file whose directory cannot be created is refused before anything is written (#2)", async (t) => {
   for (const block of [(p: string) => symlinkSync("nowhere", p), (p: string) => writeFileSync(p, "")]) {
-    const home = tempHome();
+    const home = tempHome(t);
     mkdirSync(join(home, ".cursor"));
     const rules = join(home, ".cursor", "rules");
     block(rules);
@@ -1927,18 +1841,17 @@ test("a file whose directory cannot be created is refused before anything is wri
     assert.equal(r.code, 65, r.stdout + r.stderr);
     assert.ok(r.stderr.includes(`${join(rules, "load-lock.mdc")} cannot be written (`), r.stderr);
     assert.deepEqual(readdirSync(join(home, ".cursor")), ["rules"]);
-    rmSync(home, { recursive: true, force: true });
   }
 });
 
-test("uninstall: a file it cannot delete is left, the rest is removed, both are listed (#2)", notRoot, async () => {
+test("uninstall: a file it cannot delete is left, the rest is removed, both are listed (#2)", notRoot, async (t) => {
   for (const [harness, dir] of [
     ["cline", ".cline/rules"],
     ["roo-code", ".roo/rules"],
     ["cursor", ".cursor/rules"],
     ["claude-code", ".claude/skills/load-lock"],
   ]) {
-    const home = tempHome();
+    const home = tempHome(t);
     const env = configEnv(home);
     assert.equal((await runCli(home, ["install", "--harness", harness, "--project", home], env)).code, 0);
     chmodSync(join(home, dir), 0o500);
@@ -1947,12 +1860,11 @@ test("uninstall: a file it cannot delete is left, the rest is removed, both are 
     assert.equal(r.code, 65, r.stdout + r.stderr);
     assert.match(r.stdout, /- removed /, harness);
     assert.ok(r.stdout.includes(join(home, dir)) && r.stdout.includes("cannot be removed ("), r.stdout);
-    rmSync(home, { recursive: true, force: true });
   }
 });
 
-test("claude-code: with the plugin enabled, a read-only file the cleanup leaves alone does not stop it (#2)", notRoot, async () => {
-  const home = tempHome();
+test("claude-code: with the plugin enabled, a read-only file the cleanup leaves alone does not stop it (#2)", notRoot, async (t) => {
+  const home = tempHome(t);
   const env = configEnv(home);
   assert.equal((await runCli(home, ["install", "--harness", "claude-code"], env)).code, 0);
   enablePlugin(home, true);
@@ -1962,11 +1874,10 @@ test("claude-code: with the plugin enabled, a read-only file the cleanup leaves 
   chmodSync(mcpJson, 0o444);
   const r = await runCli(home, ["install", "--harness", "claude-code", "--project", dirname(mcpJson)], env);
   assert.equal(r.code, 0, r.stderr);
-  rmSync(home, { recursive: true, force: true });
 });
 
-test("goose: a read-only config.yaml is refused with the entry; hints that are not UTF-8 don't fail an uninstall (#2)", notRoot, async () => {
-  const home = tempHome();
+test("goose: a read-only config.yaml is refused with the entry; hints that are not UTF-8 don't fail an uninstall (#2)", notRoot, async (t) => {
+  const home = tempHome(t);
   const env = configEnv(home);
   const dir = join(home, ".config", "goose");
   mkdirSync(dir, { recursive: true });
@@ -1983,5 +1894,4 @@ test("goose: a read-only config.yaml is refused with the entry; hints that are n
     assert.equal(r.code, 0, r.stdout + r.stderr);
   }
   assert.deepEqual(readFileSync(join(dir, ".goosehints")), hints);
-  rmSync(home, { recursive: true, force: true });
 });

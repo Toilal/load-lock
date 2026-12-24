@@ -10,16 +10,21 @@
  *           version: {..., "clientVersion": "1.2.1"}. Old daemons ignore
  *           the extra field (forward-compatible); newer daemons use it
  *           for the update handshake: a client strictly newer than the
- *           running daemon triggers a daemon self-restart (issue #34).
+ *           running daemon triggers a daemon self-restart (issue #34) when
+ *           the daemon's own copy or the PATH install is at least that new.
  *           Since #52 the envelope also carries "clientRoot" (the client
  *           copy's package root); the daemon records it as a known
- *           runtime copy (runtimes.json). Also ignored by older daemons.
+ *           runtime copy (runtimes.json) and never executes it. Also
+ *           ignored by older daemons.
+ *           Both fields are ignored on the sandbox socket.
  * Response: {"id": <number>, "ok": true, "result": {...}}
  *           {"id": <number>, "ok": false, "error": {"code": "...", "message": "..."}}
  * Watch push: {"event": true, ...event fields...}
  */
 
 export const DAEMON_PROTOCOL_VERSION = 1;
+/** Longest line a client may send, its newline excluded. */
+export const MAX_LINE_BYTES = 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -225,6 +230,8 @@ export interface HelloResult {
   startedAt: number;
   configVersion: number;
   daemonVersion?: string;
+  /** Set when the request came through the sandbox socket. */
+  sandbox?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -252,6 +259,8 @@ export interface StatusResult {
      * warn rather than fail.
      */
     daemonVersion?: string;
+    /** Set when the request came through the sandbox socket. */
+    sandbox?: true;
   };
   config: {
     version: number;
