@@ -514,7 +514,7 @@ export interface AttachPidResult {
   note?: string;
 }
 
-/** Read-only: may a command be started under this permit? Daemons without it answer `unknown_method` (see isUnknownMethod). */
+/** Read-only: may a command be started under this permit? Older daemons refuse it: see isUnknownMethod. */
 export interface PermitInfoParams {
   permitToken: string;
 }
@@ -707,7 +707,7 @@ export interface HolderDiag {
 // rest exit 0 silently. Keys are in-memory only (never persisted, gone on
 // daemon restart) and expire after ttlMs — or, with hold, live exactly as
 // long as the calling connection (long-running await-offer watchers).
-// Daemons without the method answer `unknown_method`; callers then act as
+// Older daemons refuse the method (see isUnknownMethod); callers then act as
 // before (no dedupe).
 
 export const HOOK_ONCE_DEFAULT_TTL_MS = 60_000;
