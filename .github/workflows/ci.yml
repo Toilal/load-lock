@@ -21,7 +21,10 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Test (daemon, MCP, hooks, run helpers)
-        run: node --test --test-timeout=120000 dist/test/*.test.js
+        run: node --test --test-timeout=120000 $COVERAGE dist/test/*.test.js
+        env:
+          # A report at the end of the log, processes started by the tests included; no threshold.
+          COVERAGE: ${{ matrix.node == 24 && '--experimental-test-coverage --test-coverage-exclude=dist/test/** --test-coverage-exclude=node_modules/**' || '' }}
 
   # macOS (issue #108): /var -> /private/var tmpdirs, ~/Library paths and the
   # ps-based identity walk only show up here. Node 24 only, to keep CI fast.

@@ -283,9 +283,12 @@ test("a sandbox socket that cannot be opened is reported and the daemon still se
   }
 });
 
+/** A daemon whose sweep does not open again, during the test, a socket the test removes. */
+const startWithoutSweep = (t: CleanupScope) => startDaemon(t, undefined, undefined, { LOAD_LOCK_SWEEP_MS: "60000" });
+
 test("inside omac the client uses the sandbox socket, and the main one when only that is served", { skip: !POSIX }, async (t) => {
   for (const [socket, unreachable] of [["sandbox", "main"], ["main", "sandbox"]]) {
-    const d = await startDaemon(t);
+    const d = await startWithoutSweep(t);
     const path = await sandboxSock(d.dir);
     setEnv({ OMAC_SOCKET: "/tmp/omac-x/bridge.sock", LOAD_LOCK_STATE_DIR: d.dir, LOAD_LOCK_SOCKET: "" }, t);
     rmSync(unreachable === "main" ? d.sock : path);
@@ -296,7 +299,7 @@ test("inside omac the client uses the sandbox socket, and the main one when only
 });
 
 test("inside omac, doctor and service stop find the daemon on the main socket when only that is served", { skip: !POSIX }, async (t) => {
-  const d = await startDaemon(t);
+  const d = await startWithoutSweep(t);
   try {
     rmSync(await sandboxSock(d.dir));
     const env = { ...d.env, OMAC_SOCKET: "/tmp/omac-x/bridge.sock", LOAD_LOCK_SOCKET: "" };
@@ -313,7 +316,7 @@ test("inside omac, doctor and service stop find the daemon on the main socket wh
   } finally {
     await d.stop();
   }
-  const e = await startDaemon(t);
+  const e = await startWithoutSweep(t);
   try {
     rmSync(await sandboxSock(e.dir));
     const env = { ...e.env, OMAC_SOCKET: "/tmp/omac-x/bridge.sock", LOAD_LOCK_SOCKET: "" };

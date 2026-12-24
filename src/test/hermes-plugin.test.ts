@@ -412,9 +412,11 @@ test("hermes plugin: the dashboard pushes the changes, not the events before the
     spawn("python3", ["-B", "-c", PUSH_DRIVER, join(pluginDir, "dashboard", "plugin_api.py"), process.execPath, cliMainPath], {
       env: { ...d.env, LOAD_LOCK_NO_SPAWN: "1" },
       stdio: ["ignore", "pipe", "inherit"],
+      detached: true,
     }),
     t,
   );
+  onCleanup(t, () => process.kill(-python.pid!, "SIGKILL")); // with the `events --follow` it started
   const lines = createInterface({ input: python.stdout! })[Symbol.asyncIterator]();
   assert.equal((await lines.next()).value, "watch_started");
   await c.request("acquire", { agentId: "a", opKey: "after", reason: "test" });
