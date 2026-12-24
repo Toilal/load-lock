@@ -27,13 +27,13 @@ import { DaemonLock } from "./daemon-lock.js";
 import { openLog } from "./log.js";
 import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
 import { inspectMachine } from "./sysinfo.js";
-import { AcquireParams, AcquireResult, EventsParams, MAX_LINE_BYTES, MachineEvent, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
+import { AcquireParams, AcquireResult, AttachPidResult, EventsParams, MAX_LINE_BYTES, MachineEvent, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
 import { checkRpcParams, isJsonObject } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
 import { createStateDir, restrictStateDir, setMode, socketDirMode, sandboxSocketMode, PRIVATE_FILE_MODE } from "../shared/permissions.js";
 import { hostInstalls } from "../shared/installs.js";
-import { psProcessTable, psReader, runPs, type ProcRow, type PsRunner } from "../shared/identity.js";
+import { processGroup, psProcessTable, psReader, runPs, type ProcRow, type PsRunner } from "../shared/identity.js";
 import { packageVersion, packageRoot, compareVersions } from "../shared/version.js";
 import { DaemonInfo, RuntimeCopy, daemonElsewhere, inspectPackageRoot, loadRuntimes, mergeRuntime, saveDaemonInfo, saveRuntimes } from "../shared/runtimes.js";
 
@@ -752,10 +752,11 @@ export class Daemon {
       }
 
       case "attach_pid": {
-        // Convenience alias: associate a manually-started process.
         const pid = Number(p.pid);
-        const snap = m.startJob(String(p.permitToken), pid, undefined, processStartTime(pid));
-        return [{ entry: snap }, snap.agentId];
+        const { pgid, note } = groupToTrack(pid, p.ignorePgids as number[] | undefined);
+        const snap = m.startJob(String(p.permitToken), pid, pgid, processStartTime(pid));
+        const res: AttachPidResult = { entry: snap, tracks: pgid === undefined ? "pid" : "process_group", note };
+        return [res, snap.agentId];
       }
 
       case "heartbeat": {
@@ -1271,6 +1272,17 @@ export function livenessChecker(opts: LivenessOptions = {}): JobLiveness {
     if (pid === undefined) return null;
     return false;
   };
+}
+
+/** The process group an attached pid is tracked with, or why it is tracked alone. */
+function groupToTrack(pid: number, ignored: number[] | undefined): { pgid?: number; note?: string } {
+  const alone = (why: string) => ({ note: `Only this pid is tracked: ${why}. The permit is released when it exits, even if its children still run.` });
+  if (isWindows()) return alone("Windows has no process groups");
+  if (!ignored) return alone("the caller did not say which process groups outlive the job");
+  const pgid = processGroup(pid);
+  if (pgid === undefined) return alone("its process group cannot be read");
+  if (ignored.includes(pgid)) return alone(`its process group ${pgid} is also the one of the harness or of its load-lock server, which outlives the job`);
+  return { pgid };
 }
 
 /** Adapts a checker to the state machine's `(entry) => liveness` callbacks. */

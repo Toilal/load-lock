@@ -151,6 +151,7 @@ normally touches:
 | `status {pool?}` / `inspect` / `get_config` / `configure {expectedVersion, changes, reason, author}` | state + versioned CAS config |
 | `permit_info {permitToken}` | read-only `{held, startable, requestId?, phase?}`: whether `start_job` would accept the permit |
 | `start_job {permitToken, pid, pgid?}` | atomic permit↔process association (tracked) |
+| `attach_pid {permitToken, pid, ignorePgids?}` | same for a process that already runs; the daemon resolves its process group. Send the groups that outlive the job (the harness's, your server's) in `ignorePgids`: a pid in one of them, or sent without the field, is tracked alone. Returns `{entry, tracks: "process_group"\|"pid", note?}`; daemons that return no `tracks` track the pid alone |
 | `mark_started {permitToken}` | untracked lease fallback |
 | `heartbeat {agentId}` | keep untracked leases alive |
 | `watch {agentId\|*}` / `events {sinceEventId, epoch?, agentId?, limit?}` | push/pull event streams (see below) |

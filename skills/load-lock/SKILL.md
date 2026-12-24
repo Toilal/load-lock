@@ -102,7 +102,8 @@ Judge by *expected* CPU/memory/IO impact, not by command name. When unsure,
      process group, auto-releases on exit. Poll `job_status`; do NOT release
      manually.
    - `attach_pid(permit_token, pid)` — for a process you already started
-     (e.g. a background shell task). Auto-release when it exits.
+     (e.g. a background shell task). Auto-release when its process
+     group exits, or that process alone if the result says `tracks: pid`.
    - `mark_started(permit_token)` — last resort, no process association
      (heartbeat lease applies instead).
 5. `release(permit_token)` when done (idempotent), or `cancel(request_id)`
