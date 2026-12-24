@@ -10,7 +10,7 @@
  * What it contributes:
  *   • a "Load Lock" tiling pane (right edge of the workspace) with live
  *     pool capacity, holders, offers, queue and a recent-activity feed;
- *   • a status-bar chip `LL 2/3` colored by pressure, clicking reveals
+ *   • a status-bar chip `LL 2/3`, red over capacity, clicking reveals
  *     the pane;
  *   • a command-palette row "Open Load Lock".
  *
