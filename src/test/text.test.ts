@@ -162,7 +162,7 @@ test("no control character of a request reaches the terminal", async (t) => {
   const acquire = (agentId: string, extra = {}) => c.request("acquire", { agentId, opKey: COLOR, reason: `${COLOR}\nr`, cwd: COLOR, ...extra });
   const held = await acquire("held", { agentLabel: COLOR });
   await acquire(`unlabelled${COLOR}`);
-  await acquire(`offered${COLOR}`);
+  await acquire(`offered${COLOR}\nx`);
   await acquire("queued", { agentLabel: COLOR });
   const show = async () => {
     for (const args of [["status"], ["status", "--json"], ["top", "--once"], ["recover", "list"], ["events"], ["pending", "--agent", "queued"]]) {
@@ -173,6 +173,8 @@ test("no control character of a request reaches the terminal", async (t) => {
     }
   };
   await show();
+  const lines = (await runCli(d, ["status"])).stdout.trimEnd().split("\n");
+  assert.equal(lines.length, 1 + 4, "one line for the pool and for each request");
   await c.request("release", { permitToken: held.entry.permitToken });
   const { stdout } = await runCli(d, ["status"]);
   assert.match(stdout, /offer: unlabelled \[31mred 0m — /);

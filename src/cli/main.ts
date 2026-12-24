@@ -15,7 +15,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { LLClient, answeringSocket, withClient } from "../shared/client.js";
 import { cursorAt } from "../shared/event-cursor.js";
 import { type AcquireResult, type EventsResult, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type StatusResult } from "../shared/protocol.js";
-import { MAX_REASON, boundedOpKey, printableJson, printableLines } from "../shared/text.js";
+import { MAX_REASON, boundedOpKey, printable, printableJson, printableLines } from "../shared/text.js";
 import { waitForTurn } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
@@ -65,6 +65,9 @@ function sessionId(): SessionIdentity {
 function defaultAgent(): string {
   return sessionId().id;
 }
+
+/** The holder and the reason of a request, on one line. */
+const holderText = (e: { agentLabel?: string; agentId: string; reason: string }) => printable(`${e.agentLabel || e.agentId} — ${e.reason}`);
 
 /** Who acts: the agent of `--agent`, else the session. */
 function caller(): { agentId: string; harness?: string } {
@@ -143,18 +146,18 @@ async function main(): Promise<void> {
         const lines: string[] = [];
         for (const p of (r as any).pools) {
           lines.push(
-            `pool "${p.pool}": ${p.used}/${p.capacity} in use (held + outstanding offers)` +
+            `pool "${printable(p.pool)}": ${p.used}/${p.capacity} in use (held + outstanding offers)` +
               (p.queue.length ? `, ${p.queue.length} queued` : "") +
               (p.paused.length ? `, ${p.paused.length} paused` : ""),
           );
           for (const h of p.holders) {
             const phase = h.phase === "running_tracked" ? ` [tracked pid ${h.pid ?? "?"}${h.pgid ? "/pgid " + h.pgid : ""}]` : h.phase === "claimed" ? " [claimed, awaiting start]" : h.phase === "running_untracked" ? " [untracked, leased]" : "";
             lines.push(
-              `  held: ${h.agentLabel || h.agentId} — ${h.reason} (${Math.round((h.heldFor ?? 0) / 1000)}s)${phase}`,
+              `  held: ${holderText(h)} (${Math.round((h.heldFor ?? 0) / 1000)}s)${phase}`,
             );
           }
-          for (const o of p.offers) lines.push(`  offer: ${o.agentLabel || o.agentId} — ${o.reason} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)`);
-          p.queue.forEach((q: any, i: number) => lines.push(`  queued #${i + 1}: ${q.agentLabel || q.agentId} — ${q.reason}`));
+          for (const o of p.offers) lines.push(`  offer: ${holderText(o)} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)`);
+          p.queue.forEach((q: any, i: number) => lines.push(`  queued #${i + 1}: ${holderText(q)}`));
         }
         for (const w of (r as StatusResult).warnings ?? []) lines.push(`warning: ${w}`);
         const dv = (r as any).daemon?.daemonVersion;
@@ -568,7 +571,7 @@ async function main(): Promise<void> {
           return (
             "load-lock: held permits (recovery diagnostics)\n" +
             hs
-              .map((h) => `  ${h.entry.requestId} [${h.entry.phase}] ${h.entry.agentLabel || h.entry.agentId} — ${h.entry.reason}\n    ${h.diagnostics.note}`)
+              .map((h) => `  ${h.entry.requestId} [${h.entry.phase}] ${holderText(h.entry)}\n    ${h.diagnostics.note}`)
               .join("\n")
           );
         });
