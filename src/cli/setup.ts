@@ -17,7 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { findInstalledCopies, npxCacheRoot, opencodeCacheDir, thisCopy, type InstalledCopy } from "./copies.js";
-import { describeMdRemoval, MD_BEGIN } from "./md-section.js";
+import { describeMdRemoval, hasMdSection } from "./md-section.js";
 import { loadRuntimes, readDaemonInfo, type RuntimeCopy } from "../shared/runtimes.js";
 import { resolveStateDir } from "../shared/transport.js";
 import { PKG_NAME } from "../shared/pkginfo.js";
@@ -246,7 +246,7 @@ function mcpServersIn(file: string, key: string, scope: Integration["scope"], cf
 
 function policyIn(file: string, scope: Integration["scope"], what: string): Integration[] {
   const text = readText(file);
-  if (text === undefined || !text.includes(MD_BEGIN)) return [];
+  if (text === undefined || !hasMdSection(text)) return [];
   return [{ kind: "policy", scope, file, detail: what, owner: "installer" }];
 }
 
