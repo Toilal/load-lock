@@ -208,12 +208,9 @@ test("hermes plugin: job results say what became of the command and its permit",
   const permit = await acquire("background");
   const bg = await run(permit, "printf unterminated >&2; sleep 60 >/dev/null 2>&1 & true");
   const [holder] = await holders();
-  onCleanup(t, () => process.kill(-holder.pgid, "SIGKILL"));
+  onCleanup(t, () => processAlive(-holder.pgid) && process.kill(-holder.pgid, "SIGKILL"));
   assert.deepEqual(outcome(bg), ["finished", true, 0, false]);
   assert.ok(bg.next_action.includes(`request ${holder.requestId}, process group ${holder.pgid}`), bg.next_action);
-  const stop = await call("h_job_stop", { job_id: bg.job_id });
-  assert.deepEqual([stop.stopping, stop.permit_released], [false, false]);
-  assert.ok(stop.note.includes(`process group ${holder.pgid}`), stop.note);
 
   const busy = await run(permit, "true");
   assert.deepEqual(outcome(busy), ["failed", false, 69, false]);
@@ -224,7 +221,11 @@ test("hermes plugin: job results say what became of the command and its permit",
   assert.match(unasked.next_action, /could not be asked \(pending failed\)/);
   await call("fail_pending", { on: false });
 
-  await c.request("release", { permitToken: permit });
+  const refused = await call("h_job_stop", { job_id: busy.job_id });
+  assert.deepEqual([refused.stopping, refused.permit_released], [false, false], "the processes are those of another job");
+  assert.ok(refused.note.includes(`process group ${holder.pgid}`), refused.note);
+  assert.equal((await call("h_job_stop", { job_id: bg.job_id })).stopping, true);
+  await until("the background processes are gone", async () => (await holders()).length === 0);
   for (const [tool, input] of [["h_wait_for_completion", { job_id: bg.job_id }], ["h_job_stop", { job_id: bg.job_id }]] as const) {
     assert.equal((await call(tool, input)).permit_released, true, `${tool} asks again`);
   }

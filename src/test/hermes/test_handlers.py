@@ -7,8 +7,10 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -118,6 +120,32 @@ class Requests(FakeCli):
 
 
 class Jobs(FakeCli):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.kill_group)
+
+    def kill_group(self):
+        if (self.dir / "pgid").exists():
+            try:
+                os.killpg(self.group(), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def wait_for(self, name):
+        deadline = time.monotonic() + 20
+        while not (self.dir / name).exists():
+            self.assertLess(time.monotonic(), deadline, name)
+            time.sleep(0.01)
+
+    def released(self, job_id):
+        """The end of a job, once its permit is released."""
+        deadline = time.monotonic() + 20
+        while not (got := self.end(job_id))["permit_released"]:
+            self.assertLess(time.monotonic(), deadline, got)
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(self.group(), 0)
+        return got
+
     def start(self, command):
         started = tools.h_run_with_permit({"permit_token": "prm_fake", "command": command}, session_id="s1")
         self.assertEqual((started["ok"], started["state"]), (True, "running"), started)
@@ -138,42 +166,65 @@ class Jobs(FakeCli):
 
     def test_stop(self):
         job_id = self.start("exec sleep 60")
+        self.wait_for("pgid")
         self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
         got = self.end(job_id)
         self.assertEqual((got["ok"], got["state"], got["exit_code"], got["permit_released"]), (True, "stopped_by_request", 143, True))
 
     def test_stop_kills_a_group_that_ignores_sigterm(self):
         job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
-        while not (self.dir / "ready").exists():
-            pass
+        self.wait_for("ready")
         tools.h_job_stop({"job_id": job_id})
-        got = self.end(job_id)
-        self.assertEqual((got["state"], got["exit_code"], got["permit_released"]), ("stopped_by_request", 137, True))
-        with self.assertRaises(ProcessLookupError):
-            os.killpg(self.group(), 0)
+        got = self.released(job_id)
+        self.assertEqual((got["state"], got["exit_code"]), ("stopped_by_request", 137))
 
     def test_stop_kills_what_outlives_the_command(self):
         ready = f"{self.dir}/ready"
         job_id = self.start(f"(trap '' TERM; touch '{ready}'; while :; do sleep 0.05; done) & wait")
-        while not Path(ready).exists():
-            pass
+        self.wait_for("ready")
         tools.h_job_stop({"job_id": job_id})
-        for _ in range(100):
-            got = self.end(job_id)
-            if got["permit_released"]:
-                break
-            tools.time.sleep(0.05)
-        self.assertEqual((got["state"], got["permit_released"]), ("stopped_by_request", True), got)
-        with self.assertRaises(ProcessLookupError):
-            os.killpg(self.group(), 0)
+        self.assertEqual(self.released(job_id)["state"], "stopped_by_request")
+
+    def test_stop_ends_what_a_finished_command_left(self):
+        for left in ("sleep 60", "trap '' TERM; while :; do sleep 0.05; done"):
+            with self.subTest(left):
+                job_id = self.start(f"({left}) >/dev/null 2>&1 & sleep 0.5")
+                self.assertEqual(self.end(job_id)["permit_released"], False)
+                self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
+                self.assertEqual(self.released(job_id)["state"], "finished")
+                self.assertFalse(tools.h_job_stop({"job_id": job_id})["stopping"])
+
+    def test_stop_asks_again_once_the_run_is_over(self):
+        job_id = self.start(f"(trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done) & wait")
+        self.wait_for("ready")
+        tools.h_job_stop({"job_id": job_id})
+        self.answers(status={"exit": 70, "stderr": "load-lock: daemon unreachable"})
+        self.end(job_id)
+        time.sleep(1)
+        self.answers()
+        self.released(job_id)
+
+    def test_stop_spares_the_job_another_run_started_under_the_permit(self):
+        first = self.start("sleep 60")
+        self.wait_for("pgid")
+        for answer in ({"sleep": 60}, {"sleep": 1, "exit": 69, "stderr": "load-lock: permit already in use (it runs)"}):
+            with self.subTest(answer):
+                self.answers(run=answer)
+                second = self.start("true")
+                tools.h_job_stop({"job_id": second})
+                self.end(second)
+                tools.h_job_stop({"job_id": second})
+                time.sleep(1)
+                self.assertTrue(tools.h_job_status({"job_id": first})["running"])
+        tools.h_job_stop({"job_id": first})
+        self.released(first)
 
     def test_the_run_survives_a_daemon_that_cannot_be_asked(self):
         job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
-        while not (self.dir / "ready").exists():
-            pass
+        self.wait_for("ready")
         self.answers(status={"exit": 70, "stderr": "load-lock: daemon unreachable"})
         tools.h_job_stop({"job_id": job_id})
-        tools.time.sleep(1)
+        time.sleep(1)
         self.assertTrue(tools.h_job_status({"job_id": job_id})["running"])
         self.answers()
         self.assertEqual(self.end(job_id)["permit_released"], True)

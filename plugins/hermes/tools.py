@@ -139,21 +139,24 @@ _NOT_STARTED = tuple(
 
 # How long the processes of a job may take to end after SIGTERM.
 _KILL_AFTER_S = 5.0
+# How many times the daemon is asked which processes those are, when it does not answer.
+_KILL_ATTEMPTS = 60
 
 
 class Job:
     __slots__ = (
-        "id", "proc", "command", "permit_token", "agent", "started_at",
+        "id", "proc", "command", "permit_token", "agent", "spawned_ms", "started_at",
         "exited_at", "exit_code", "output", "lock", "done", "stop_requested",
         "permit_held",
     )
 
-    def __init__(self, proc, command: str, permit_token: str, agent: str):
+    def __init__(self, proc, command: str, permit_token: str, agent: str, spawned_ms: float):
         self.id = "job_%d_%s" % (proc.pid, "".join(random.choices("abcdefghijklmnopqrstuvwxyz0123456789", k=6)))
         self.proc = proc
         self.command = command
         self.permit_token = permit_token
         self.agent = agent
+        self.spawned_ms = spawned_ms  # epoch, as the daemon's times
         self.started_at = time.monotonic()
         self.exited_at: Optional[float] = None
         self.exit_code: Optional[int] = None
@@ -218,6 +221,27 @@ def _held_entry(token: str) -> Optional[Dict[str, Any]]:
     return next((e for e in held if e["permit_token"] == token), None)
 
 
+def _own_group(job: Job) -> Optional[int]:
+    """The process group of a job that still runs. Raises when the daemon cannot be asked.
+
+    A permit covers one command: when another run had started it before this
+    one was spawned, the group is that run's.
+    """
+    if job.refusal:
+        return None
+    entry = _held_entry(job.permit_token)
+    if entry and entry.get("pgid") and (entry.get("started_at") or 0) >= job.spawned_ms:
+        return entry["pgid"]
+    return None
+
+
+def _signal_group(pgid: int, signum: int) -> None:
+    try:
+        os.killpg(pgid, signum)
+    except OSError:
+        pass  # ended meanwhile
+
+
 def _permit_holder(token: str) -> str:
     """Who still holds the permit and what to do about it, as the daemon says; "" when nobody does."""
     try:
@@ -273,6 +297,7 @@ class JobManager:
             argv += ["--cwd", cwd]
         argv += ["--", command]
         argv = prefix + argv
+        spawned_ms = time.time() * 1000
         proc = subprocess.Popen(
             argv,
             stdout=subprocess.PIPE,
@@ -280,7 +305,7 @@ class JobManager:
             stdin=subprocess.DEVNULL,
             env=env,
         )
-        job = Job(proc, command, permit_token, agent)
+        job = Job(proc, command, permit_token, agent, spawned_ms)
         with self._lock:
             self._jobs[job.id] = job
             if len(self._jobs) > 256:  # bound memory: forget long-dead jobs
@@ -332,46 +357,53 @@ class JobManager:
             return self._jobs.get(job_id)
 
     def stop(self, job: Job) -> bool:
-        """SIGTERM the CLI run (it forwards to the job's process group),
-        escalating to SIGKILL of that group after _KILL_AFTER_S."""
-        if job.proc.poll() is None and not job.stop_requested:
+        """SIGTERM what the job runs, then SIGKILL after _KILL_AFTER_S what is
+        left of it. False when there is nothing new to stop."""
+        if job.proc.poll() is None:
+            if job.stop_requested:
+                return False
             job.stop_requested = True
             try:
-                job.proc.terminate()  # SIGTERM -> CLI forwards to job pgroup
-            except Exception:
+                job.proc.terminate()  # the CLI run forwards it to the job's process group
+            except OSError:
                 pass
-
-            threading.Thread(
-                target=self._escalate, args=(job,), daemon=True,
-                name=f"load-lock-kill-{job.id}",
-            ).start()
-            return True
-        return False
+        else:
+            # The command has exited: only its background processes may be left.
+            job.refresh_permit()
+            if not job.permit_held:
+                return False
+            try:
+                group = _own_group(job)
+            except Exception:
+                return False
+            if group is None:
+                return False
+            _signal_group(group, signal.SIGTERM)
+        threading.Thread(
+            target=self._escalate, args=(job,), daemon=True,
+            name=f"load-lock-kill-{job.id}",
+        ).start()
+        return True
 
     @staticmethod
     def _escalate(job: Job) -> None:
-        """SIGKILL what still runs under the permit.
+        """SIGKILL what is left of a job.
 
-        The job has a process group of its own, which outlives the CLI run: the
-        run is killed only when the daemon knows of no group.
+        Its process group outlives the CLI run, so the run is killed only when
+        the daemon knows of no group.
         """
-        while True:
+        for _ in range(_KILL_ATTEMPTS):
             time.sleep(_KILL_AFTER_S)
             if job.permit_released:
                 return
             try:
-                entry = _held_entry(job.permit_token)
+                group = _own_group(job)
             except Exception:
-                if job.running:
-                    continue
-                return
-            try:
-                if entry and entry.get("pgid"):
-                    os.killpg(entry["pgid"], signal.SIGKILL)
-                elif job.running:
-                    job.proc.kill()
-            except OSError:
-                pass  # ended meanwhile
+                continue
+            if group is not None:
+                _signal_group(group, signal.SIGKILL)
+            elif job.running:
+                job.proc.kill()
             return
 
 

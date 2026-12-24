@@ -1,8 +1,8 @@
 """A load-lock CLI for the tests of the Hermes plugin.
 
 It notes its arguments in $LOAD_LOCK_FAKE_DIR/calls and answers what
-$LOAD_LOCK_FAKE_DIR/answers.json holds for the command: {"exit", "stdout",
-"stderr"}. `run` really runs its command, in a process group that `status` and
+$LOAD_LOCK_FAKE_DIR/answers.json holds for the command: {"sleep", "exit",
+"stdout", "stderr"}. `run` really runs its command, in a process group that `status` and
 `pending` then show as the holder of the permit for as long as it lives.
 """
 
@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 DIR = Path(os.environ["LOAD_LOCK_FAKE_DIR"])
@@ -28,8 +29,20 @@ def group():
 
 
 def run():
+    pids = []
+    stopped = []
+
+    def stop(*_):
+        stopped.append(True)
+        for pid in pids:
+            os.killpg(pid, signal.SIGTERM)
+
+    signal.signal(signal.SIGTERM, stop)
     child = subprocess.Popen(["/bin/sh", "-c", ARGS[-1]], start_new_session=True)
-    signal.signal(signal.SIGTERM, lambda *_: os.killpg(child.pid, signal.SIGTERM))
+    pids.append(child.pid)
+    if stopped:
+        stop()
+    (DIR / "started_at").write_text(str(int(time.time() * 1000)))
     (DIR / "pgid").write_text(str(child.pid))
     code = child.wait()
     sys.exit(code if code >= 0 else 128 - code)
@@ -37,8 +50,12 @@ def run():
 
 def held():
     pgid = group()
-    entry = {"requestId": "req_fake", "agentId": "hermes:s1", "phase": "running_tracked", "permitToken": PERMIT, "pgid": pgid}
-    return [entry] if pgid else []
+    if pgid is None:
+        return []
+    return [{
+        "requestId": "req_fake", "agentId": "hermes:s1", "phase": "running_tracked", "permitToken": PERMIT,
+        "pgid": pgid, "startedAt": int((DIR / "started_at").read_text()),
+    }]
 
 
 with (DIR / "calls").open("a") as calls:
@@ -46,6 +63,7 @@ with (DIR / "calls").open("a") as calls:
 answers = json.loads((DIR / "answers.json").read_text())
 if ARGS[0] in answers:
     answer = answers[ARGS[0]]
+    time.sleep(answer.get("sleep", 0))
     if "stdout" in answer:
         print(json.dumps(answer["stdout"]))
     if "stderr" in answer:
