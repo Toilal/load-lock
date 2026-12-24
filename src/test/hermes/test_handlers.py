@@ -236,6 +236,21 @@ class Jobs(FakeCli):
         tools.h_job_stop({"job_id": first})
         self.released(first)
 
+    def test_stop_spares_the_job_another_run_starts_meanwhile(self):
+        self.answers(run={"sleep": 1})
+        first = self.start("sleep 60")
+        time.sleep(0.5)
+        self.answers(run={"sleep": 60})
+        second = self.start("true")
+        self.wait_for("pgid")
+        tools.h_job_stop({"job_id": second})
+        self.end(second)
+        tools.h_job_stop({"job_id": second})
+        time.sleep(1)
+        self.assertTrue(tools.h_job_status({"job_id": first})["running"])
+        tools.h_job_stop({"job_id": first})
+        self.released(first)
+
     def test_the_run_survives_a_daemon_that_cannot_be_asked(self):
         job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
         self.wait_for("ready")

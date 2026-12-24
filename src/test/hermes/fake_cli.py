@@ -2,8 +2,9 @@
 
 It notes its arguments in $LOAD_LOCK_FAKE_DIR/calls and answers what
 $LOAD_LOCK_FAKE_DIR/answers.json holds for the command: {"sleep", "exit",
-"stdout", "stderr"}. `run` really runs its command, in a process group that `status` and
-`pending` then show as the holder of the permit for as long as it lives.
+"stdout", "stderr"}. `run` really runs its command unless its answer has an
+"exit", in a process group that `status` and `pending` then show as the holder
+of the permit for as long as it lives.
 """
 
 import json
@@ -64,6 +65,8 @@ answers = json.loads((DIR / "answers.json").read_text())
 if ARGS[0] in answers:
     answer = answers[ARGS[0]]
     time.sleep(answer.get("sleep", 0))
+    if ARGS[0] == "run" and "exit" not in answer:
+        run()
     if "stdout" in answer:
         print(json.dumps(answer["stdout"]))
     if "stderr" in answer:
