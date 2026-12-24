@@ -399,6 +399,30 @@ test("wait_for_turn: an abort while the state is read leaves the offer unclaimed
   assert.equal(pending.held.length, 0);
 });
 
+test("wait_for_turn: a daemon that goes away and never tells the state gives still_queued", async (t) => {
+  for (const timeoutMs of [0, 400]) {
+    const { d, cB, requestId } = await heldAndQueued(t);
+    const client = intercept(cB, async (method) => {
+      if (method === "events") await d.stop();
+    });
+    const r = await waitForTurn({ client, agentId: "waitB", requestId, timeoutMs });
+    assert.equal(r.state, "still_queued");
+    assert.equal(r.entry, undefined);
+    assert.match(r.nextAction, /did not answer/);
+  }
+});
+
+test("wait_for_turn: a daemon lost during the claim leaves no dead offer in the result", async (t) => {
+  const { d, cA, cB, permitToken, requestId } = await heldAndQueued(t);
+  await offerToB(cA, permitToken);
+  const client = intercept(cB, async (method) => {
+    if (method === "claim") await d.stop();
+  });
+  const r = await waitForTurn({ client, agentId: "waitB", requestId, timeoutMs: 0 });
+  assert.equal(r.state, "still_queued");
+  assert.equal(r.entry, undefined);
+});
+
 test("wait_for_turn: caller abort leaves no orphan — the request stays healthy and FIFO", async (t) => {
   const d = await startDaemon(t);
   const clients: LLClient[] = [];

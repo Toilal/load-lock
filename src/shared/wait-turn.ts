@@ -180,7 +180,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     return undefined;
   };
 
-  let lastSeen: OwnerEntrySnapshot | undefined;
+  let lastQueued: OwnerEntrySnapshot | undefined;
 
   /** What the daemon's own state says of the request; undefined while it is still waiting its turn. */
   const resolvedByState = async (): Promise<WaitForTurnResult | undefined> => {
@@ -197,7 +197,6 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
           detail: "the daemon does not list this request for this agent",
         });
       }
-      lastSeen = entry;
       if (entry.state === "held") {
         return outcome("granted", "You already hold the permit — start the heavy work now (mark_started / attach_pid, release when done).", {
           autoClaimed: false,
@@ -209,7 +208,10 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
           entry,
         });
       }
-      if (entry.state !== "offered") return undefined;
+      if (entry.state !== "offered") {
+        lastQueued = entry;
+        return undefined;
+      }
       if (signal?.aborted) throw new WaitAbortedError();
       try {
         const claimed = (await client.request("claim", { offerToken: entry.offerToken })) as { entry: OwnerEntrySnapshot };
@@ -217,14 +219,14 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
           autoClaimed: true,
           entry: claimed.entry,
         });
-      } catch {
-        /* expired, claimed elsewhere, or the daemon went away */
+      } catch (err) {
+        if (attempt > 0) throw err;
       }
     }
     return undefined;
   };
 
-  let unreachable: unknown;
+  let failure: unknown;
   while (true) {
     if (signal?.aborted) throw new WaitAbortedError();
 
@@ -237,10 +239,10 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     try {
       const resolved = await resolvedByState();
       if (resolved) return resolved;
-      unreachable = undefined;
+      failure = undefined;
     } catch (err) {
       if (err instanceof WaitAbortedError) throw err;
-      unreachable = err;
+      failure = err;
     }
 
     const remain = deadline - Date.now();
@@ -249,20 +251,20 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   }
 
   // ---- timed out (or check-only) ----
-  if (!lastSeen) throw unreachable;
-  if (unreachable) {
-    return outcome("still_queued", "The daemon is unreachable; a queued request survives its restart. call wait_for_turn again to keep sleeping.", {
-      entry: lastSeen,
-      queuePosition: lastSeen.position,
-      detail: "daemon unreachable at the end of the wait; position as last seen",
+  if (failure || !lastQueued) {
+    return outcome("still_queued", "The daemon did not answer; a queued request survives its restart. Check load-lock status, then call wait_for_turn again.", {
+      entry: lastQueued,
+      queuePosition: lastQueued?.position,
+      detail: `state unknown at the end of the wait, any position is the last one seen: ${(failure as Error | undefined)?.message ?? "no answer"}`,
     });
   }
+  const entry = lastQueued;
 
   let holders: EntrySnapshot[] | undefined;
   let queueLength: number | undefined;
   try {
-    const st = (await client.request("status", { pool: lastSeen.pool })) as StatusResult;
-    const pool = st.pools.find((p) => p.pool === lastSeen!.pool);
+    const st = (await client.request("status", { pool: entry.pool })) as StatusResult;
+    const pool = st.pools.find((p) => p.pool === entry.pool);
     holders = pool?.holders;
     queueLength = pool?.queue.length;
   } catch {
@@ -270,7 +272,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   }
   return outcome(
     "still_queued",
-    `Still queued at position ${lastSeen.position ?? "?"} of ${queueLength ?? "?"} — call wait_for_turn again to keep sleeping, or cancel to give up. This wait held no capacity.`,
-    { entry: lastSeen, queuePosition: lastSeen.position, queueLength, holders },
+    `Still queued at position ${entry.position ?? "?"} of ${queueLength ?? "?"} — call wait_for_turn again to keep sleeping, or cancel to give up. This wait held no capacity.`,
+    { entry, queuePosition: entry.position, queueLength, holders },
   );
 }
