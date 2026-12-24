@@ -9,7 +9,7 @@
  * "now" is always an explicit parameter, which makes countdowns testable.
  */
 import type * as P from "../shared/protocol.js";
-import { packageVersion, compareVersions, skewHint } from "../shared/version.js";
+import { packageVersion, compareVersions } from "../shared/version.js";
 import type { InstallDrift } from "../shared/installs.js";
 
 // ------------------------------------------------------------------ feed state
@@ -376,7 +376,7 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
     installDriftNote,
     versionSkewNote:
       d && typeof d.daemonVersion === "string" && compareVersions(d.daemonVersion, packageVersion()) < 0
-        ? `daemon v${d.daemonVersion} is older than installed v${packageVersion()} — ${skewHint(d.sandbox)}`
+        ? `run \`load-lock service restart\`${d.sandbox ? " on the host" : ""}: daemon v${d.daemonVersion} is older than installed v${packageVersion()}`
         : undefined,
     daemon: d
       ? {

@@ -361,6 +361,16 @@ test("view: no drift note when not stale or unknown", () => {
   assert.equal(buildDashboardView(viewInputs(null)).installDriftNote, undefined);
 });
 
+test("frame: with an older daemon, the command to run fits an 80-column terminal", () => {
+  const note = (sandbox?: true) => {
+    const inputs = viewInputs(null);
+    inputs.status = { pools: [], config: { version: 1 }, daemon: { pid: 1, startedAt: 1, protocolVersion: 1, daemonVersion: "0.1.0", sandbox } } as any;
+    return renderFrame(buildDashboardView(inputs), 80).find((l) => l.includes("v0.1.0 is older")) ?? "";
+  };
+  assert.match(note(), /note: run `load-lock service restart`: daemon v0\.1\.0 is older/);
+  assert.match(note(true), /`load-lock service restart` on the host/);
+});
+
 test("frame: drift note renders as a `note:` line", () => {
   const v = buildDashboardView(viewInputs(STALE_DRIFT, "opencode"));
   const lines = renderFrame(v, 160).join("\n");
