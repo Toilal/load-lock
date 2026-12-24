@@ -51,7 +51,7 @@ RUN_WITH_PERMIT_DESC = """Run the heavy command you hold a permit for, with full
 Runs on this host with an allowlisted environment (no provider API keys), and only when Hermes's terminal backend is local: under docker/ssh/modal/... it refuses, and you run the command with the terminal tool between load_lock_mark_started and load_lock_release instead.
 Set wait to true to sleep through execution in this one call (bounded by wait_timeout_ms; returns still_running on timeout — re-call), otherwise sleep via load_lock_wait_for_completion(job_id) and quick-check via load_lock_job_status."""
 
-JOB_STATUS_DESC = "Poll a job started with load_lock_run_with_permit: running/exited, exit code, recent output. The permit auto-released when the job exited."
+JOB_STATUS_DESC = "Poll a job started with load_lock_run_with_permit: running/exited, exit code, recent output. The permit auto-releases when the job and its background processes have ended."
 
 JOB_STOP_DESC = "Terminate a job started with load_lock_run_with_permit (SIGTERM to its process group, escalating to SIGKILL). The permit auto-releases once it exits."
 

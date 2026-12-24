@@ -247,7 +247,9 @@ mechanisms, and labels exactly which apply per harness:
    gone — mirroring `wait_for_turn`'s bounded-sleep shape (checkpoint
    results on every path: finished / still_running / timeout /
    job_unknown / stopped_by_request). Ordering guarantee: the permit is
-   released (capacity freed) *before* waiters are woken. Restarts are
+   released (capacity freed) *before* waiters are woken, except a permit
+   that background processes of an adapter-parented job still hold
+   (`permit_released: false`). Restarts are
    transparent for tracked permits (journal restore), and against older
    daemons the client degrades to a light events-based poll with the
    same structured results.

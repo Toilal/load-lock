@@ -391,9 +391,6 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
 
   const jobs = new Map<string, PermitJob>();
 
-  // Shape shared with waitForLocalJob (see src/shared/wait-completion.ts):
-  // exitPromise resolves only AFTER releasePromise was assigned, so a woken
-  // waiter can rely on the permit-release round-trip having started.
   server.registerTool(
     "run_with_permit",
     {
