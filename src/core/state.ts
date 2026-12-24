@@ -364,9 +364,9 @@ export class Machine {
     const { opKey, reason, cwd, ...bounded } = boundedRequestText(p);
     let agentLabel = bounded.agentLabel;
     if (p.labelPrefix !== undefined) {
+      if (!p.labelPrefix.trim()) throw new ProtocolError("invalid", "labelPrefix must be a non-empty string");
       const prefix = boundedText(p.labelPrefix.trim(), MAX_LABEL).trim();
-      if (!prefix) throw new ProtocolError("invalid", "labelPrefix must be a non-empty string");
-      agentLabel = `${prefix}:${agentLabel ?? boundedText(p.agentId, MAX_LABEL)}`;
+      if (prefix) agentLabel = `${prefix}:${agentLabel ?? boundedText(p.agentId, MAX_LABEL)}`;
     }
 
     // Idempotency: a live request for the same (agent, op) returns its state

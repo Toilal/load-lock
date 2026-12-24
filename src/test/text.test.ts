@@ -41,6 +41,7 @@ test("a label prefix is bounded and cleaned as the label, and the agent id that 
   const [p, l] = ["p".repeat(MAX_LABEL), "l".repeat(MAX_LABEL)];
   assert.equal(labelOf("a", { labelPrefix: `${p}more`, agentLabel: `${l}more` }), `${p}:${l}`);
   assert.equal(labelOf("b\x1b", { labelPrefix: "om\x9bac\n" }), "om ac:b ");
+  assert.equal(labelOf("c", { labelPrefix: "\x1b", agentLabel: "l" }), "l", "nothing is left of the prefix");
 });
 
 test("op keys that differ only after the bound are distinct requests, each found again", () => {
