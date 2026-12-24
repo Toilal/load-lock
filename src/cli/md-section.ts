@@ -19,6 +19,10 @@ export class ConfigFileError extends Error {
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+export function isSymlink(file: string): boolean {
+  return fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+}
+
 /** Text of a config file, "" when it does not exist; throws a ConfigFileError when it cannot be read. */
 export function readConfigText(file: string): string {
   let bytes: Buffer;
@@ -88,8 +92,15 @@ export function writeFileAtomic(file: string, data: string | Uint8Array): void {
   }
 }
 
+const toJson = (data: unknown) => JSON.stringify(data, null, 2) + "\n";
+
 export function writeJsonConfig(file: string, data: unknown): void {
-  writeFileAtomic(file, JSON.stringify(data, null, 2) + "\n");
+  writeFileAtomic(file, toJson(data));
+}
+
+/** `dropEmptiedConfig` for a JSON config, `rest` being what is left of it. */
+export function dropEmptiedJson(file: string, rest: unknown): boolean {
+  return dropEmptiedConfig(file, toJson(rest));
 }
 
 const MD_BEGIN = "<!-- load-lock:begin -->";
@@ -184,4 +195,18 @@ export function describeMdRemoval(file: string, removed: string): string[] {
     case "absent":
       return [];
   }
+}
+
+/**
+ * Drop a config that holds nothing but what is left of our own shape. A
+ * symlink is the user's: it stays, and `rest` is written through it. Returns
+ * whether the file is gone.
+ */
+export function dropEmptiedConfig(file: string, rest: string): boolean {
+  if (isSymlink(file)) {
+    writeFileAtomic(file, rest);
+    return false;
+  }
+  fs.rmSync(file);
+  return true;
 }

@@ -70,6 +70,8 @@ import { npxCacheRoot, opencodeCacheDir } from "../shared/pkginfo.js";
 import {
   ConfigFileError,
   describeMdRemoval,
+  dropEmptiedConfig,
+  dropEmptiedJson,
   mdSection,
   readConfigText,
   readJsonConfig,
@@ -471,8 +473,8 @@ function uninstallClaudeCode(opts: UninstallOptions, left: string[]): string[] {
     if (changed) {
       // If nothing but our bare-install shape remains, the file is ours.
       if (Object.keys(s).length === 0) {
-        fs.rmSync(settingsFile);
-        actions.push(`removed ${settingsFile} (nothing else was in it)`);
+        const gone = dropEmptiedJson(settingsFile, s);
+        actions.push(gone ? `removed ${settingsFile} (nothing else was in it)` : `removed hooks from ${settingsFile}`);
       } else {
         writeJsonConfig(settingsFile, s);
         actions.push(`removed hooks from ${settingsFile}`);
@@ -581,8 +583,8 @@ function uninstallCodex(left: string[]): string[] {
     if (changed) {
       // If nothing but our bare-install shape remains, the file is ours.
       if (Object.keys(h).length === 0) {
-        fs.rmSync(hooksFile);
-        actions.push(`removed ${hooksFile} (nothing else was in it)`);
+        const gone = dropEmptiedJson(hooksFile, h);
+        actions.push(gone ? `removed ${hooksFile} (nothing else was in it)` : `removed hooks from ${hooksFile}`);
       } else {
         writeJsonConfig(hooksFile, h);
         actions.push(`removed hooks from ${hooksFile}`);
@@ -1052,19 +1054,17 @@ function uninstallGoose(left: string[]): string[] {
   const prev = readForRemoval(() => readConfigText(cfgFile), left);
   if (prev !== undefined && fs.existsSync(cfgFile)) {
     const next = gooseRemoveExtension(prev);
-    if (next !== prev) writeFileAtomic(cfgFile, next);
-    if (next.trim() === "") {
-      fs.rmSync(cfgFile);
+    if (next.trim() === "" && dropEmptiedConfig(cfgFile, next)) {
       actions.push(`removed ${cfgFile} (nothing else was in it)`);
     } else if (next !== prev) {
+      writeFileAtomic(cfgFile, next);
       actions.push(`removed extensions.load-lock from ${cfgFile}`);
     }
   }
   const hints = path.join(configHome(), "goose", ".goosehints");
   actions.push(...describeMdRemoval(hints, "removed hints section"));
   if (fs.existsSync(hints) && fs.readFileSync(hints, "utf8").trim() === "") {
-    fs.rmSync(hints);
-    actions.push(`removed ${hints} (nothing else was in it)`);
+    if (dropEmptiedConfig(hints, "")) actions.push(`removed ${hints} (nothing else was in it)`);
   }
   pruneEmptyDirs(path.dirname(cfgFile), path.dirname(cfgFile));
   return actions;
@@ -1159,8 +1159,7 @@ function uninstallCursor(opts: UninstallOptions, left: string[]): string[] {
     typeof mcpAfter.mcpServers === "object" &&
     Object.keys(mcpAfter.mcpServers).length === 0
   ) {
-    fs.rmSync(mcpFile); // we created it; nothing user-owned was ever in it
-    actions.push(`removed ${mcpFile} (nothing else was in it)`);
+    if (dropEmptiedJson(mcpFile, {})) actions.push(`removed ${mcpFile} (nothing else was in it)`);
   }
 
   // 2. hooks: remove exactly our entries from every event
@@ -1185,8 +1184,8 @@ function uninstallCursor(opts: UninstallOptions, left: string[]): string[] {
       // If only our bare-install shape remains ({version:1} or {}), the file
       // is ours — remove it. Anything user-owned stays untouched.
       if (Object.keys(h).length === 0 || (Object.keys(h).length === 1 && h.version === 1)) {
-        fs.rmSync(hooksFile);
-        actions.push(`removed ${hooksFile} (nothing else was in it)`);
+        const gone = dropEmptiedJson(hooksFile, h);
+        actions.push(gone ? `removed ${hooksFile} (nothing else was in it)` : `removed hooks from ${hooksFile}`);
       } else {
         writeJsonConfig(hooksFile, h);
         actions.push(`removed stop hook from ${hooksFile}`);
@@ -1328,8 +1327,8 @@ function uninstallOmac(left: string[]): string[] {
     return actions;
   }
   if (Object.keys(profile).length === 0) {
-    fs.rmSync(file);
-    actions.push(`removed ${file} (nothing else was in it)`);
+    const gone = dropEmptiedJson(file, profile);
+    actions.push(gone ? `removed ${file} (nothing else was in it)` : `removed load-lock grants from ${file}`);
     pruneEmptyDirs(path.dirname(file), path.join(configHome(), "omac"));
   } else {
     writeJsonConfig(file, profile);

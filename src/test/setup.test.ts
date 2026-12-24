@@ -6,7 +6,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, symlinkSync, lstatSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -530,5 +530,20 @@ test("setup --yes: a broken config of a harness load-lock is not wired to is a f
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /! .*opencode\.json is not valid JSON/);
   assert.equal(readFileSync(file, "utf8"), '{ // mine\n  "theme": "x" }\n');
+  rmSync(sb.root, { recursive: true, force: true });
+});
+
+test("setup --yes: re-installing hooks keeps a symlinked settings.json (#2)", async () => {
+  const sb = sandbox();
+  await install(sb, "claude-code");
+  const settings = join(sb.home, ".claude", "settings.json");
+  const real = join(sb.root, "settings.json");
+  writeFileSync(real, readFileSync(settings, "utf8"));
+  rmSync(settings);
+  symlinkSync(real, settings);
+  rmSync(join(sb.home, ".claude", "CLAUDE.md"));
+  assert.deepEqual(steps(await setupYes(sb), "claude-code"), ["install"]);
+  assert.ok(lstatSync(settings).isSymbolicLink());
+  assert.match(readFileSync(real, "utf8"), /hook claude-code stop/);
   rmSync(sb.root, { recursive: true, force: true });
 });

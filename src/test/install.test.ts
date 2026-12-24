@@ -1588,6 +1588,12 @@ for (const [harness, rel] of JSON_CONFIGS) {
     assert.notEqual(readFileSync(real, "utf8"), "{}\n", "written through the link");
     assert.equal(statSync(real).mode & 0o777, 0o600);
     assert.deepEqual(readdirSync(dirname(real)), ["config.json"], "no temp file left");
+
+    const u = await runCli(home, ["uninstall", "--harness", harness, "--project", home], configEnv(home));
+    assert.equal(u.code, 0, u.stderr);
+    assert.ok(lstatSync(file).isSymbolicLink(), "uninstall keeps the link");
+    assert.doesNotMatch(readFileSync(real, "utf8"), /load-lock|LOAD_LOCK|dist\/(cli|mcp)/, "and removes our entries from its target");
+    assert.equal(statSync(real).mode & 0o777, 0o600);
     rmSync(home, { recursive: true, force: true });
   });
 }
@@ -1691,4 +1697,26 @@ test("a failed write leaves the file whole and no temp file (#2)", { skip: proce
     chmodSync(dir, 0o700);
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("goose: uninstall keeps symlinked files and empties their targets (#2)", async () => {
+  const home = tempHome();
+  const env = configEnv(home);
+  const dir = join(home, ".config", "goose");
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(home, "dotfiles"));
+  const files = ["config.yaml", ".goosehints"].map((n) => ({ link: join(dir, n), real: join(home, "dotfiles", n) }));
+  for (const f of files) {
+    writeFileSync(f.real, "");
+    symlinkSync(f.real, f.link);
+  }
+  for (const cmd of ["install", "uninstall"]) {
+    const r = await runCli(home, [cmd, "--harness", "goose"], env);
+    assert.equal(r.code, 0, r.stderr);
+    for (const f of files) {
+      assert.ok(lstatSync(f.link).isSymbolicLink(), `${cmd} keeps ${f.link}`);
+      assert.equal(readFileSync(f.real, "utf8").includes("load-lock"), cmd === "install", `${cmd}: ${f.real}`);
+    }
+  }
+  rmSync(home, { recursive: true, force: true });
 });

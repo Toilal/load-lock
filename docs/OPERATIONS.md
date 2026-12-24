@@ -75,7 +75,9 @@ A config that cannot be read, is not valid JSON (comments and trailing commas
 included) or is not a JSON object is never rewritten: `install` stops before
 writing anything, names the file and the error, prints the entry to add by
 hand, and exits 65. `uninstall` leaves such a file, removes the rest, reports
-it and exits 65. An absent or empty file counts as an empty config.
+it and exits 65. An absent or empty file counts as an empty config. A file
+left with nothing but our entries is deleted by `uninstall`, unless it is a
+symlink: the link stays and our entries are removed from the file it points to.
 
 The policy section in an instructions file (`CLAUDE.md`, `AGENTS.md`,
 `GEMINI.md`, `copilot-instructions.md`, `.goosehints`) sits between

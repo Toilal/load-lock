@@ -17,7 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { findInstalledCopies, npxCacheRoot, opencodeCacheDir, thisCopy, type InstalledCopy } from "./copies.js";
-import { ConfigFileError, describeMdRemoval, hasMdSection, readConfigText, readJsonConfig, writeFileAtomic, writeJsonConfig } from "./md-section.js";
+import { ConfigFileError, describeMdRemoval, dropEmptiedJson, hasMdSection, readConfigText, readJsonConfig, writeFileAtomic, writeJsonConfig } from "./md-section.js";
 import { loadRuntimes, readDaemonInfo, type RuntimeCopy } from "../shared/runtimes.js";
 import { resolveStateDir } from "../shared/transport.js";
 import { PKG_NAME } from "../shared/pkginfo.js";
@@ -1041,7 +1041,7 @@ function stripInstallerHooks(file: string, harness: Harness): boolean {
   if (!changed) return false;
   if (Object.keys(cfg.hooks).length === 0) delete cfg.hooks;
   const keys = Object.keys(cfg);
-  if (keys.length === 0 || (harness === "cursor" && keys.length === 1 && cfg.version === 1)) fs.rmSync(file);
+  if (keys.length === 0 || (harness === "cursor" && keys.length === 1 && cfg.version === 1)) dropEmptiedJson(file, cfg);
   else writeJsonConfig(file, cfg);
   return true;
 }
