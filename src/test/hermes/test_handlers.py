@@ -1,0 +1,363 @@
+"""The handlers of the Hermes plugin, run against fake_cli.py.
+
+python3 -m unittest discover -s src/test/hermes
+"""
+
+import importlib.util
+import json
+import os
+import shutil
+import signal
+import sys
+import tempfile
+import time
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+PLUGIN = HERE.parents[2] / "plugins" / "hermes"
+
+
+def load(name, path, **options):
+    spec = importlib.util.spec_from_file_location(name, path, **options)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+plugin = load("load_lock_plugin", PLUGIN / "__init__.py", submodule_search_locations=[str(PLUGIN)])
+runtime, tools = plugin.runtime, plugin.tools
+
+
+class FakeCli(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="load-lock-hermes-"))
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.settings = dict(runtime.DEFAULTS)
+        for patch in (
+            mock.patch.dict(os.environ, {"LOAD_LOCK_FAKE_DIR": str(self.dir), "HOME": str(self.dir)}),
+            mock.patch.object(runtime, "resolve_runtime", lambda *a, **k: ([sys.executable, "-B", str(HERE / "fake_cli.py")], "test")),
+            mock.patch.object(runtime, "get_settings", lambda: self.settings),
+            mock.patch.object(runtime, "terminal_backend", lambda: "local"),
+            mock.patch.object(tools, "_KILL_AFTER_S", 0.3),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.answers()
+
+    def answers(self, **by_command):
+        (self.dir / "answers.json").write_text(json.dumps(by_command))
+
+    def calls(self):
+        return [json.loads(line) for line in (self.dir / "calls").read_text().splitlines()]
+
+
+class Waits(FakeCli):
+    def wait(self, state, exit_code, **fields):
+        self.answers(wait={"exit": exit_code, "stdout": {"state": state, "request_id": "r", **fields}, "stderr": f"load-lock: wait: request is {state}"})
+        return tools.h_wait_for_turn({"request_id": "r"}, session_id="s1")
+
+    def test_every_resolution_is_an_answer(self):
+        for state, code in (("still_queued", 68), ("paused", 69), ("cancelled", 69), ("reclaimed", 69), ("not_found", 69)):
+            with self.subTest(state):
+                got = self.wait(state, code, next_action="Call rejoin(request_id).", detail="why", queue_position=2, holders=[{"agentId": "a"}])
+                self.assertEqual((got["ok"], got["state"], got["exit_code"]), (True, state, code))
+                self.assertEqual(got["next_action"], "Call load_lock_rejoin(request_id).")
+                self.assertEqual((got["detail"], got["queue_position"], got["holders"]), ("why", 2, [{"agent_id": "a"}]))
+                self.assertNotIn("stderr", got)
+
+    def test_advice_of_a_cli_that_gives_it_as_detail(self):
+        got = self.wait("paused", 69, detail="Call rejoin(request_id).")
+        self.assertEqual((got["next_action"], got.get("detail")), ("Call load_lock_rejoin(request_id).", None))
+        self.answers(wait={
+            "exit": 69,
+            "stdout": {"state": "cancelled", "request_id": "r", "detail": "request ended via cancelled event while waiting"},
+            "stderr": "load-lock: wait: request is cancelled — The request was cancelled. acquire again when you are ready.",
+        })
+        got = tools.h_wait_for_turn({"request_id": "r"}, session_id="s1")
+        self.assertEqual(
+            (got["next_action"], got["detail"]),
+            ("The request was cancelled. acquire again when you are ready.", "request ended via cancelled event while waiting"),
+        )
+        self.answers(wait={
+            "exit": 68,
+            "stdout": {"state": "still_running", "request_id": "r", "detail": "wait budget elapsed; call again"},
+            "stderr": "load-lock: wait: job still running after 5ms (checkpoint — call again)",
+        })
+        got = tools.h_wait_for_completion({"request_id": "r"}, session_id="s1")
+        self.assertEqual((got["ok"], got["next_action"]), (True, "wait budget elapsed; call again"))
+
+    def test_a_failure_stays_one(self):
+        self.answers(wait={"exit": 70, "stderr": "load-lock: daemon unreachable"})
+        got = tools.h_wait_for_turn({"request_id": "r"}, session_id="s1")
+        self.assertEqual((got["ok"], got["stderr"]), (False, "load-lock: daemon unreachable"))
+        self.answers(pending={"exit": 70, "stderr": "load-lock: daemon unreachable"})
+        got = tools.h_wait_for_turn({}, session_id="s1")
+        self.assertEqual((got["ok"], got["stderr"]), (False, "load-lock: daemon unreachable"))
+
+    def test_nothing_to_wait_for(self):
+        got = tools.h_wait_for_turn({}, session_id="s1")
+        self.assertEqual((got["ok"], got["state"]), (True, "not_found"))
+
+    def test_completion_of_a_tracked_job(self):
+        for state, code in (("finished", 0), ("still_running", 68), ("job_unknown", 69), ("stopped_by_request", 69)):
+            with self.subTest(state):
+                self.answers(wait={"exit": code, "stdout": {"state": state, "next_action": "call wait_for_completion again"}})
+                got = tools.h_wait_for_completion({"request_id": "r"}, session_id="s1")
+                self.assertEqual((got["ok"], got["state"], got["next_action"]), (True, state, "call load_lock_wait_for_completion again"))
+
+
+class Requests(FakeCli):
+    def test_pending_asks_for_the_session(self):
+        self.answers(pending={"stdout": {"offers": [], "queue": [{"requestId": "r", "position": 1}], "paused": [], "held": []}})
+        got = tools.h_pending({}, session_id="s1")
+        self.assertEqual((got["ok"], got["queue"]), (True, [{"request_id": "r", "position": 1}]))
+        self.assertEqual(self.calls(), [["pending", "--agent", "hermes:s1", "--json"]])
+
+    def test_refused_requests_get_no_advice_to_go_on(self):
+        refused = {"exit": 65, "stderr": "load-lock: refused"}
+        self.answers(claim=refused, rejoin=refused)
+        for got in (tools.h_claim({"offer_token": "o"}), tools.h_rejoin({"request_id": "r"})):
+            self.assertEqual((got["ok"], got.get("next_action")), (False, None))
+
+    def test_pool_setting(self):
+        self.settings["pool"] = "gpu"
+        self.answers(acquire={"stdout": {"state": "granted"}})
+        for args in ({}, {"pool": "io"}):
+            tools.h_acquire({"reason": "r", "op_key": "k", **args}, session_id="s1")
+        self.assertEqual([call[call.index("--pool") + 1] for call in self.calls()], ["gpu", "io"])
+
+    def test_names_given_by_the_user_are_kept(self):
+        self.answers(config={"stdout": {"config": {"pools": {"gpuA": {"capacity": 1}}, "guidance": {"agents": {"claude:Ab": {"updatedBy": "x"}}}}}})
+        config = tools.h_get_config({})["config"]
+        self.assertEqual(config, {"pools": {"gpuA": {"capacity": 1}}, "guidance": {"agents": {"claude:Ab": {"updated_by": "x"}}}})
+
+
+class Jobs(FakeCli):
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.kill_group)
+
+    def kill_group(self):
+        if (self.dir / "pgid").exists():
+            try:
+                os.killpg(self.group(), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def wait_for(self, name):
+        deadline = time.monotonic() + 20
+        while not (self.dir / name).exists():
+            self.assertLess(time.monotonic(), deadline, name)
+            time.sleep(0.01)
+
+    def released(self, job_id):
+        """The end of a job, once its permit is released."""
+        deadline = time.monotonic() + 20
+        while not (got := self.end(job_id))["permit_released"]:
+            self.assertLess(time.monotonic(), deadline, got)
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(self.group(), 0)
+        return got
+
+    def start(self, command):
+        started = tools.h_run_with_permit({"permit_token": "prm_fake", "command": command}, session_id="s1")
+        self.assertEqual((started["ok"], started["state"]), (True, "running"), started)
+        return started["job_id"]
+
+    def group(self):
+        return int((self.dir / "pgid").read_text())
+
+    def end(self, job_id):
+        return tools.h_wait_for_completion({"job_id": job_id, "timeout_ms": 20_000})
+
+    def test_a_checkpoint_is_no_failure(self):
+        job_id = self.start("sleep 60")
+        got = tools.h_wait_for_completion({"job_id": job_id, "timeout_ms": 0})
+        self.assertEqual((got["ok"], got["state"]), (True, "still_running"))
+        tools.h_job_stop({"job_id": job_id})
+        self.end(job_id)
+
+    def test_stop(self):
+        job_id = self.start("exec sleep 60")
+        self.wait_for("pgid")
+        self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
+        got = self.end(job_id)
+        self.assertEqual((got["ok"], got["state"], got["exit_code"], got["permit_released"]), (True, "stopped_by_request", 143, True))
+
+    def test_stop_kills_a_group_that_ignores_sigterm(self):
+        job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
+        self.wait_for("ready")
+        tools.h_job_stop({"job_id": job_id})
+        got = self.released(job_id)
+        self.assertEqual((got["state"], got["exit_code"]), ("stopped_by_request", 137))
+
+    def test_stop_kills_what_outlives_the_command(self):
+        ready = f"{self.dir}/ready"
+        job_id = self.start(f"(trap '' TERM; touch '{ready}'; while :; do sleep 0.05; done) & wait")
+        self.wait_for("ready")
+        tools.h_job_stop({"job_id": job_id})
+        self.assertEqual(self.released(job_id)["state"], "stopped_by_request")
+
+    def test_stop_ends_what_a_finished_command_left(self):
+        for left in ("sleep 60", "trap '' TERM; while :; do sleep 0.05; done"):
+            with self.subTest(left):
+                job_id = self.start(f"({left}) >/dev/null 2>&1 & sleep 0.5")
+                self.assertEqual(self.end(job_id)["permit_released"], False)
+                self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
+                self.assertEqual(self.released(job_id)["state"], "finished")
+                self.assertFalse(tools.h_job_stop({"job_id": job_id})["stopping"])
+
+    def test_stop_ends_the_command_of_a_killed_run(self):
+        job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
+        self.wait_for("ready")
+        tools.JOBS.get(job_id).proc.kill()
+        self.assertEqual(self.end(job_id)["permit_released"], False)
+        self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
+        self.released(job_id)
+
+    def test_stop_asks_again_once_the_run_is_over(self):
+        job_id = self.start(f"(trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done) & wait")
+        self.wait_for("ready")
+        tools.h_job_stop({"job_id": job_id})
+        self.answers(status={"exit": 70, "stderr": "load-lock: daemon unreachable"})
+        self.end(job_id)
+        time.sleep(1)
+        self.answers()
+        self.released(job_id)
+
+    def test_stop_spares_the_job_another_run_started_under_the_permit(self):
+        first = self.start("sleep 60")
+        self.wait_for("pgid")
+        for answer in ({"sleep": 60}, {"sleep": 1, "exit": 69, "stderr": "load-lock: permit already in use (it runs)"}):
+            with self.subTest(answer):
+                self.answers(run=answer)
+                second = self.start("true")
+                tools.h_job_stop({"job_id": second})
+                self.end(second)
+                tools.h_job_stop({"job_id": second})
+                time.sleep(1)
+                self.assertTrue(tools.h_job_status({"job_id": first})["running"])
+        tools.h_job_stop({"job_id": first})
+        self.released(first)
+
+    def test_stop_spares_the_job_another_run_starts_meanwhile(self):
+        self.answers(run={"sleep": 1})
+        first = self.start("sleep 60")
+        time.sleep(0.5)
+        self.answers(run={"sleep": 60})
+        second = self.start("true")
+        self.wait_for("pgid")
+        tools.h_job_stop({"job_id": second})
+        self.end(second)
+        tools.h_job_stop({"job_id": second})
+        time.sleep(1)
+        self.assertTrue(tools.h_job_status({"job_id": first})["running"])
+        tools.h_job_stop({"job_id": first})
+        self.released(first)
+
+    def test_the_run_survives_a_daemon_that_cannot_be_asked(self):
+        job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
+        self.wait_for("ready")
+        self.answers(status={"exit": 70, "stderr": "load-lock: daemon unreachable"})
+        tools.h_job_stop({"job_id": job_id})
+        time.sleep(1)
+        self.assertTrue(tools.h_job_status({"job_id": job_id})["running"])
+        self.answers()
+        self.assertEqual(self.end(job_id)["permit_released"], True)
+
+
+class Slash(FakeCli):
+    def test_pending_is_that_of_the_session(self):
+        tools.slash_load_lock("pending", session_id="s1")
+        session = types.ModuleType("gateway.session_context")
+        session.get_session_env = lambda name: {"HERMES_SESSION_ID": "s2"}[name]
+        with mock.patch.dict(sys.modules, {"gateway": types.ModuleType("gateway"), "gateway.session_context": session}):
+            tools.slash_load_lock("pending")
+        self.assertEqual([call[:3] for call in self.calls()], [["pending", "--agent", "hermes:s1"], ["pending", "--agent", "hermes:s2"]])
+
+    def test_pending_without_a_session_is_no_empty_list(self):
+        got = json.loads(tools.slash_load_lock("pending"))
+        self.assertEqual((got["ok"], "queue" in got), (False, False))
+        self.assertIn("which session", got["error"])
+
+    def test_the_hint_lists_what_is_accepted(self):
+        ctx = mock.Mock()
+        self.settings["heartbeat"] = False
+        plugin.register(ctx)
+        hint = ctx.register_command.call_args.kwargs["args_hint"]
+        self.assertEqual(hint.strip("[]").split("|"), list(tools.SLASH_SUBCOMMANDS))
+        self.assertEqual(ctx.register_tool.call_count, len(tools.HANDLERS))
+
+
+class Resolution(unittest.TestCase):
+    def test_a_copy_that_is_gone_is_looked_up_again(self):
+        root = Path(tempfile.mkdtemp(prefix="load-lock-hermes-"))
+        self.addCleanup(shutil.rmtree, root)
+        node = root / "bin" / "node"
+        node.parent.mkdir()
+        node.write_text("#!/bin/sh\n")
+        node.chmod(0o755)
+
+        def copy(name):
+            entry = root / name / runtime.BIN
+            entry.parent.mkdir(parents=True)
+            entry.write_text("")
+            (root / name / "package.json").write_text(json.dumps({"name": runtime.PACKAGE_NAME, "version": runtime.PIN}))
+            return str(entry)
+
+        first, second = copy("first"), copy("second")
+        (root / "runtimes.json").write_text(json.dumps({"formatVersion": 1, "copies": [{"path": str(root / n)} for n in ("first", "second")]}))
+        with mock.patch.dict(os.environ, {"LOAD_LOCK_STATE_DIR": str(root), "PATH": str(node.parent)}), \
+                mock.patch.object(runtime, "_resolved", None), \
+                mock.patch.object(runtime, "get_settings", lambda: dict(runtime.DEFAULTS)):
+            self.assertEqual(runtime.resolve_runtime(), ([str(node), first], "state"))
+            shutil.rmtree(root / "first")
+            self.assertEqual(runtime.resolve_runtime(), ([str(node), second], "state"))
+            shutil.rmtree(root / "second")
+            with self.assertRaises(runtime.RuntimeNotFound):
+                runtime.resolve_runtime()
+
+    def test_the_command_setting_applies_at_once(self):
+        settings = dict(runtime.DEFAULTS)
+        with mock.patch.object(runtime, "_resolved", ([sys.executable], "path")), \
+                mock.patch.object(runtime, "get_settings", lambda: settings):
+            for command in ("node /old/main.js", "node /new/main.js"):
+                settings["load_lock_command"] = command
+                self.assertEqual(runtime.resolve_runtime(), (command.split(), "config"))
+            settings["load_lock_command"] = ""
+            self.assertEqual(runtime.resolve_runtime(), ([sys.executable], "path"))
+
+
+class DashboardApi(FakeCli):
+    def setUp(self):
+        super().setUp()
+        fastapi = types.ModuleType("fastapi")
+        fastapi.APIRouter = lambda: types.SimpleNamespace(get=lambda path: lambda f: f)
+        with mock.patch.dict(sys.modules, {"fastapi": fastapi}):
+            self.api = load("load_lock_plugin_api", PLUGIN / "dashboard" / "plugin_api.py")
+        self.api._RUNTIME = runtime
+        self.api._PUSH_STARTED = True
+
+    def test_events_say_which_daemon_numbered_them(self):
+        self.answers(events={"stdout": {"events": [{"id": 2}], "latestEventId": 2, "epoch": 7}})
+        self.assertEqual(self.api.events(since=5), {"ok": True, "events": [{"id": 2}], "latest_event_id": 2, "epoch": 7})
+        self.assertEqual(self.calls(), [["events", "--since", "5", "--json"]])
+
+    def test_a_missing_runtime_is_told_once(self):
+        def missing():
+            raise runtime.RuntimeNotFound("none found")
+
+        with mock.patch.object(runtime, "resolve_runtime", missing):
+            self.assertEqual(self.api.snapshot(), {"ok": False, "error": "runtime unavailable: none found"})
+
+    def test_an_error_is_that_of_the_cli(self):
+        self.answers(status={"exit": 70, "stderr": "load-lock: daemon unreachable"})
+        self.assertEqual(self.api.snapshot(), {"ok": False, "error": "load-lock: daemon unreachable", "exit_code": 70})
+
+
+if __name__ == "__main__":
+    unittest.main()

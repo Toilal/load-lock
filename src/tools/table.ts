@@ -13,7 +13,7 @@ import { requestWithOffers, withOffers } from "../shared/offers.js";
 import type { AcquireResult, EntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJobResult, unknownJobResult } from "../shared/run-job.js";
 import { waitForLocalJob, waitForTrackedJob } from "../shared/wait-completion.js";
-import { waitForTurn, WaitAbortedError } from "../shared/wait-turn.js";
+import { waitForTurn, waitForTurnAnswer, WaitAbortedError } from "../shared/wait-turn.js";
 import { defineTool, type Tool, type ToolHost, ToolRefusedError } from "./tool.js";
 
 const text = (description: string) => ({ type: "string", description }) as const;
@@ -242,20 +242,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
           timeoutMs: input.timeout_ms,
           signal: host.signal,
         });
-        return await answer(input, host, {
-          state: r.state,
-          request_id: r.requestId,
-          auto_claimed: r.autoClaimed,
-          permit_token: r.state === "granted" ? r.entry?.permitToken : undefined,
-          waited_ms: r.waitedMs,
-          effective_wait_ms: r.effectiveWaitMs,
-          entry: r.entry,
-          queue_position: r.queuePosition,
-          queue_length: r.queueLength,
-          holders: r.holders,
-          next_action: r.nextAction,
-          detail: r.detail,
-        });
+        return await answer(input, host, waitForTurnAnswer(r));
       } catch (err) {
         if (!(err instanceof WaitAbortedError)) throw err;
         return answer(input, host, { state: "aborted", detail: "wait cancelled by the harness/caller; the request keeps its queue position" });
