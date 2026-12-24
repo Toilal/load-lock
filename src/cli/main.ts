@@ -3,7 +3,7 @@
  * load-lock CLI: inspection, recovery, scriptable flows, execution helper.
  *
  * Exit codes: 0 ok; 1 update available (`update --check`); 64 usage; 65
- * protocol/data error, config file left as it is; 68 not granted yet (queued/registered); 69
+ * protocol/data error, config file left as it is; 68 not granted (queued, paused, denied); 69
  * offer/claim failed; 70 internal.
  */
 import { createHash } from "node:crypto";
@@ -270,7 +270,7 @@ async function main(): Promise<void> {
         ),
       );
       out(r);
-      if ((r as any).state === "queued" || (r as any).state === "paused") process.exit(68);
+      if ((r as any).state !== "granted") process.exit(68);
       return;
     }
 
