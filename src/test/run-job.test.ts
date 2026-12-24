@@ -47,7 +47,11 @@ function backgrounding(t: CleanupScope): { command: string; pid: () => number } 
   const file = join(tempDir("ll-bg-", t), "pid");
   const pid = () => Number(readFileSync(file, "utf8"));
   onCleanup(t, () => {
-    if (existsSync(file) && isRunning(pid())) process.kill(pid(), "SIGKILL");
+    try {
+      if (existsSync(file) && isRunning(pid())) process.kill(pid(), "SIGKILL");
+    } catch {
+      /* reaped since the check */
+    }
   });
   return { command: `sleep 60 >/dev/null 2>&1 & echo $! > '${file}'`, pid };
 }
