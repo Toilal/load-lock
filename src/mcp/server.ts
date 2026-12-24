@@ -22,7 +22,7 @@ import { z } from "zod";
 import { LLClient } from "../shared/client.js";
 import { acquireNextAction, releaseNote, START_WORK } from "../shared/next-action.js";
 import { requestWithOffers, withOffers } from "../shared/offers.js";
-import type { PendingResult } from "../shared/protocol.js";
+import type { AcquireResult, PendingResult } from "../shared/protocol.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 import { waitForTurn, WaitAbortedError } from "../shared/wait-turn.js";
 import { waitForLocalJob, waitForTrackedJob } from "../shared/wait-completion.js";
@@ -130,7 +130,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
         permit_token: e.permitToken,
         start_deadline: e.startDeadline,
         reason: e.reason,
-        next_action: acquireNextAction(res.state),
+        next_action: acquireNextAction(res as AcquireResult),
         entry: res.entry,
         pending: res.pending,
       });

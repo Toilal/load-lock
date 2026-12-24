@@ -21,7 +21,7 @@ import path from "node:path";
 import { LLClient } from "../../shared/client.js";
 import { acquireNextAction, releaseNote, START_WORK } from "../../shared/next-action.js";
 import { requestWithOffers, standingOffer, withOffers } from "../../shared/offers.js";
-import type { MachineEvent, PendingResult } from "../../shared/protocol.js";
+import type { AcquireResult, MachineEvent, PendingResult } from "../../shared/protocol.js";
 import { POLICY_BRIEF } from "../../policy/text.js";
 import { waitForTurn, WaitAbortedError } from "../../shared/wait-turn.js";
 import { waitForLocalJob, waitForTrackedJob } from "../../shared/wait-completion.js";
@@ -137,7 +137,7 @@ export default Plugin.define({
             offer_expires_at: res.entry?.offerExpiresAt,
             permit_token: res.entry?.permitToken,
             start_deadline: res.entry?.startDeadline,
-            next_action: acquireNextAction(res.state),
+            next_action: acquireNextAction(res as AcquireResult),
             entry: res.entry,
             pending: res.pending,
           });

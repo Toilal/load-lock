@@ -30,7 +30,7 @@ import {
   WaitForTurnState,
 } from "./protocol.js";
 import { LLClient } from "./client.js";
-import { START_WORK } from "./next-action.js";
+import { heldNextAction, START_WORK } from "./next-action.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { requestAtWaitStart } from "./wait-start.js";
 
@@ -201,7 +201,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       }
       owner = entry.agentId;
       if (entry.state === "held") {
-        return outcome("granted", `You already hold the permit. ${START_WORK}`, {
+        return outcome("granted", heldNextAction(entry), {
           autoClaimed: false,
           entry,
         });

@@ -59,6 +59,23 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     assert.deepEqual([cli.releasedNow, cli.entry.endCause, cli.note], [false, "start_deadline", late.note]);
   });
 
+  test(`${name}: an agent whose work runs is not told to start it again (#17)`, async (t) => {
+    const { call } = await connect(t, await startDaemon(t));
+    const acquire = () => call("acquire", { reason: "r", op_key: "op" });
+    const { permit_token, next_action } = await acquire();
+    assert.match(next_action, /Start the heavy work now via run_with_permit/);
+    assert.match((await call("wait_for_turn", { request_id: (await acquire()).request_id })).next_action, /Start the heavy work now/);
+    await call("mark_started", { permit_token });
+    const again = await acquire();
+    assert.match(again.next_action, /do not start it again.*Release/);
+    assert.equal((await call("wait_for_turn", { request_id: again.request_id })).next_action, again.next_action);
+
+    await call("release", { permit_token });
+    const tracked = await acquire();
+    await call("attach_pid", { permit_token: tracked.permit_token, pid: spawnSleep(60, t).pid });
+    assert.match((await acquire()).next_action, /do not start it again.*wait_for_completion/);
+  });
+
   test(`${name}: every tool result shows an outstanding offer (#18)`, async (t) => {
     const d = await startDaemon(t);
     const { call, tools } = await connect(t, d);

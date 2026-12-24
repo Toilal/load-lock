@@ -1,11 +1,17 @@
-import type { AcquireResult, EndCause, ReleaseResult } from "./protocol.js";
+import type { AcquireResult, EndCause, OwnerEntrySnapshot, ReleaseResult } from "./protocol.js";
 
 /** What to do with a permit just obtained. */
 export const START_WORK =
   "Start the heavy work now via run_with_permit (best: it releases the permit itself), or start it yourself with attach_pid right after starting a background process, or mark_started right before a command that blocks you, then release when done.";
 
-const ACQUIRE: Record<AcquireResult["state"], string> = {
-  granted: `You hold the permit. ${START_WORK}`,
+/** What to do with a permit already held, whose work may be running. */
+export function heldNextAction(entry: Pick<OwnerEntrySnapshot, "phase"> | null): string {
+  if (entry?.phase === "running_tracked") return "You hold the permit and its work is already running: do not start it again. Sleep with wait_for_completion(request_id).";
+  if (entry?.phase === "running_untracked") return "You hold the permit and its work is marked as started: do not start it again. Release when it has ended.";
+  return `You hold the permit. ${START_WORK}`;
+}
+
+const ACQUIRE: Record<Exclude<AcquireResult["state"], "granted">, string> = {
   offered: "You have a reserved offer: call claim(offer_token) NOW — it expires and capacity passes to the next waiter.",
   queued: "Keep doing light work. Capacity will be offered to you in FIFO order; check pending() at tool boundaries or pass wait_ms next time.",
   paused: "Your request was paused (offer expired or declined). Call rejoin(request_id) when ready to queue again.",
@@ -13,8 +19,8 @@ const ACQUIRE: Record<AcquireResult["state"], string> = {
 };
 
 /** What an agent does next, by the state of its `acquire`. plugins/hermes/tools.py says the same with its own tool names. */
-export function acquireNextAction(state: AcquireResult["state"]): string {
-  return ACQUIRE[state];
+export function acquireNextAction({ state, entry }: Pick<AcquireResult, "state" | "entry">): string {
+  return state === "granted" ? heldNextAction(entry) : ACQUIRE[state];
 }
 
 const TAKEN_BACK: Partial<Record<EndCause, { why: string; next?: string }>> = {

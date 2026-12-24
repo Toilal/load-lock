@@ -210,7 +210,7 @@ test("hermes plugin: acquire advises to rejoin a paused request only", { skip: n
   const held = await c.request("acquire", { agentId: "holder", opKey: "hold", reason: "hold" });
   const denied = await acquire({ subscribe_if_busy: false });
   assert.deepEqual(outcome(denied), [true, 68, "denied"]);
-  assert.equal(denied.next_action, acquireNextAction("denied").replace("call acquire", "call load_lock_acquire"));
+  assert.equal(denied.next_action, acquireNextAction({ state: "denied", entry: null }).replace("call acquire", "call load_lock_acquire"));
   assert.doesNotMatch(JSON.stringify(denied), /rejoin/);
 
   assert.deepEqual(outcome(await acquire()), [true, 68, "queued"]);
@@ -220,6 +220,11 @@ test("hermes plugin: acquire advises to rejoin a paused request only", { skip: n
   const paused = await acquire();
   assert.deepEqual(outcome(paused), [true, 68, "paused"]);
   assert.match(paused.next_action, /load_lock_rejoin/);
+
+  const own = await call("h_acquire", { agent_id: "holder", op_key: "own", reason: "test" });
+  assert.match(own.next_action, /via load_lock_run_with_permit/);
+  await c.request("mark_started", { permitToken: own.permit_token });
+  assert.match((await call("h_acquire", { agent_id: "holder", op_key: "own", reason: "test" })).next_action, /do not start it again/);
 
   const failed = await acquire({ pool: "missing" });
   assert.deepEqual(outcome(failed), [false, 65, undefined]);
