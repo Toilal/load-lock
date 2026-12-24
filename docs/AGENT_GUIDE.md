@@ -175,7 +175,7 @@ while offer tokens do not. `timeout_ms`
 defaults to 600000 (10 minutes) and is clamped to the machine's
 `maxTurnWaitMs` cap (`get_config` shows it; `configure` can set it, valid
 range 1000–3600000 ms). `timeout_ms: 0` means check-only. The CLI form is
-`load-lock wait --id <request-id> --timeout <ms>`.
+`load-lock wait --id <request-id> --timeout <ms>`, which prints the same result.
 
 ### Sleeping through execution (`wait_for_completion`)
 
