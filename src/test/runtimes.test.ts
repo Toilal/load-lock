@@ -13,14 +13,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, mkdirSync, writeFileSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { connect, createServer } from "node:net";
 import { LLClient } from "../shared/client.js";
 import { packageVersion, packageRoot } from "../shared/version.js";
-import { loadRuntimes } from "../shared/runtimes.js";
-import { restartTarget } from "../core/daemon.js";
+import { loadRuntimes, saveRuntimes } from "../shared/runtimes.js";
+import { Daemon, restartTarget } from "../core/daemon.js";
 import { startDaemon, plantRuntime, setCopyVersion, cliMainPath, probe, delay, until } from "./testutil.js";
 
 const TMP_BASE = process.env.LL_TEST_TMP ?? join(tmpdir(), "opencode");
@@ -122,6 +122,46 @@ test("known copies: recorded from handshakes, deduped by real path, bogus hints 
     assert.ok(copies.some((x) => x.version === "0.0.3"));
   } finally {
     await d.stop();
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("a daemon still opening its sandbox socket keeps the known copies and handles signals", { skip: process.platform === "win32" }, async () => {
+  const base = mkdtempSync(join(TMP_BASE, "ll-start-"));
+  const dir = join(base, "s");
+  mkdirSync(dir);
+  const handlers = process.listeners("SIGTERM");
+  const daemons: Daemon[] = [];
+  const starting = (whileOpening: (d: Daemon) => Promise<void>) => {
+    const d = new Daemon({ stateDir: dir, socket: join(dir, "daemon.sock") });
+    daemons.push(d);
+    const open = (d as any).openSandboxSocket.bind(d);
+    (d as any).openSandboxSocket = async () => {
+      await whileOpening(d);
+      return open();
+    };
+    return d.start();
+  };
+  try {
+    const known = ["a", "b", "c"].map((n) => plantCopy(base, n, "@aron98/load-lock", "0.0.1"));
+    const seen = known.slice(0, 2).map((path) => ({ path: realpathSync(path), version: "0.0.1", lastSeen: 1 }));
+    saveRuntimes(dir, seen);
+    await starting(async () => {
+      assert.ok((await rawRequest(join(dir, "daemon.sock"), { id: 1, method: "hello", params: {}, clientRoot: known[2] }))?.ok);
+      assert.ok(process.listenerCount("SIGTERM") > handlers.length, "signals handled");
+    });
+    const paths = loadRuntimes(dir).map((c) => c.path);
+    for (const k of known) assert.ok(paths.includes(realpathSync(k)), `${k} in ${paths}`);
+    daemons[0].stop();
+
+    await starting(async (d) => d.stop());
+    assert.equal(existsSync(join(dir, "daemon.json")), false, "stopped meanwhile: no daemon.json");
+    assert.deepEqual(readdirSync(join(dir, "sandbox")), [], "stopped meanwhile: no sandbox socket");
+  } finally {
+    for (const d of daemons) d.stop();
+    for (const sig of ["SIGTERM", "SIGINT"] as const) {
+      for (const l of process.listeners(sig)) if (!handlers.includes(l as any)) process.removeListener(sig, l as any);
+    }
     rmSync(base, { recursive: true, force: true });
   }
 });

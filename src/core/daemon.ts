@@ -134,12 +134,20 @@ export class Daemon {
       packageRoot: own?.path ?? packageRoot(),
       version: DAEMON_VERSION,
     };
-    saveDaemonInfo(this.stateDirPath, info);
-    if (!isWindows()) saveDaemonInfo(this.stateDirPath, { ...info, ...(await this.openSandboxSocket()) });
+    // Clients are served as soon as this method yields, so what they need comes first.
     this.runtimes = loadRuntimes(this.stateDirPath);
     this.recordRuntime(packageRoot());
     process.once("SIGTERM", () => this.stop());
     process.once("SIGINT", () => this.stop());
+    saveDaemonInfo(this.stateDirPath, info);
+    if (!isWindows()) {
+      const sandbox = await this.openSandboxSocket();
+      if (this.stopped) {
+        this.closeSandboxSocket();
+        return;
+      }
+      saveDaemonInfo(this.stateDirPath, { ...info, ...sandbox });
+    }
     this.sweepTimer = setInterval(() => this.sweep(), 5_000);
     this.sweepTimer.unref?.();
     this.sweep(); // catch anything that expired while we were down
@@ -172,6 +180,17 @@ export class Daemon {
       const sandboxSocketError = `cannot open the sandbox socket ${path}: ${(err as Error).message}`;
       process.stderr.write(`load-lock daemon: ${sandboxSocketError}\n`);
       return { sandboxSocketError };
+    }
+  }
+
+  private closeSandboxSocket(): void {
+    if (!this.sandboxServer) return;
+    this.sandboxServer.close();
+    this.sandboxServer = null;
+    try {
+      rmSync(sandboxSocketPath(this.stateDirPath), { force: true });
+    } catch {
+      /* ignore */
     }
   }
 
@@ -238,14 +257,7 @@ export class Daemon {
       } catch {
         /* ignore */
       }
-      if (this.sandboxServer) {
-        this.sandboxServer.close();
-        try {
-          rmSync(sandboxSocketPath(this.stateDirPath), { force: true });
-        } catch {
-          /* ignore */
-        }
-      }
+      this.closeSandboxSocket();
     }
     try {
       rmSync(join(this.stateDirPath, "daemon.json"), { force: true });
