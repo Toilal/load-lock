@@ -217,6 +217,21 @@ test("gemini-cli: markers quoted in the user's text neither block install nor ge
   rmSync(home, { recursive: true, force: true });
 });
 
+test("gemini-cli: text that is not valid UTF-8 survives install and uninstall", async () => {
+  const home = tempHome();
+  const file = join(home, ".gemini", "GEMINI.md");
+  mkdirSync(dirname(file), { recursive: true });
+  const before = Buffer.concat([Buffer.from("caf\u00e9\n", "latin1"), Buffer.from("caf\u00e9 \u2713\n", "utf8")]);
+  writeFileSync(file, before);
+  await runCli(home, ["install", "--harness", "gemini-cli"]);
+  const installed = readFileSync(file);
+  assert.deepEqual(installed.subarray(0, before.length), before);
+  writeFileSync(file, Buffer.concat([installed, before]));
+  await runCli(home, ["uninstall", "--harness", "gemini-cli"]);
+  assert.deepEqual(readFileSync(file), Buffer.concat([before, before]));
+  rmSync(home, { recursive: true, force: true });
+});
+
 test("removeMdSection: exact bytes around one or several sections", () => {
   const home = tempHome();
   const file = join(home, "f.md");
