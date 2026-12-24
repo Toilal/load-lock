@@ -34,13 +34,14 @@ export const boundedText = (value: string, max: number): string => {
 };
 
 /**
- * An op key as stored. One over the bound ends with a hash of the whole, so
- * that two long keys stay distinct. Stable: a stored key gives itself.
+ * An op key as stored. One that is cut or cleaned ends with a hash of the
+ * whole, so that two keys stay distinct. Stable: a stored key gives itself.
  */
 export function boundedOpKey(opKey: string): string {
-  if (opKey.length <= MAX_OP_KEY) return printable(opKey);
+  const clean = printable(opKey);
+  if (clean === opKey && opKey.length <= MAX_OP_KEY) return opKey;
   const hash = createHash("sha256").update(opKey).digest("hex").slice(0, KEY_HASH_LENGTH);
-  return `${cut(printable(opKey), MAX_OP_KEY - KEY_HASH_LENGTH - 1)}#${hash}`;
+  return `${cut(clean, MAX_OP_KEY - KEY_HASH_LENGTH - 1)}#${hash}`;
 }
 
 /** The free text of a request, as the daemon stores it. */

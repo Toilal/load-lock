@@ -15,8 +15,10 @@ const fields = ({ opKey, reason, agentLabel, cwd }: Record<string, any>) => ({ o
 const all = (text: string) => ({ opKey: text, reason: text, agentLabel: text, cwd: text });
 
 test("a request stores its free text without control characters", () => {
-  const stored = fields(new Machine().acquire({ agentId: "a", ...all(`x${CONTROLS}y`) }).entry!);
-  assert.deepEqual(stored, all(`x${" ".repeat(CONTROLS.length)}y`));
+  const { opKey, ...stored } = fields(new Machine().acquire({ agentId: "a", ...all(`x${CONTROLS}y`) }).entry!);
+  const clean = `x${" ".repeat(CONTROLS.length)}y`;
+  assert.deepEqual(stored, { reason: clean, agentLabel: clean, cwd: clean });
+  assert.ok(opKey.startsWith(`${clean}#`), opKey);
 });
 
 test("a request stores its free text within the bounds, granted or queued", () => {
@@ -49,6 +51,14 @@ test("op keys that differ only after the bound are distinct requests, each found
   for (const [opKey, { requestId }] of [[`${long}1`, one], [one.opKey, one], [`${long}2`, two]] as const) {
     assert.equal(acquire(opKey).requestId, requestId);
   }
+});
+
+test("op keys that differ only by a control character are distinct requests, each found again", () => {
+  const m = new Machine();
+  const keys = ["a b", "a\tb", "a\nb"];
+  const ids = keys.map((opKey) => m.acquire({ agentId: "a", opKey, reason: "r" }).entry!.requestId);
+  assert.equal(new Set(ids).size, keys.length);
+  assert.deepEqual(keys.map((opKey) => m.acquire({ agentId: "a", opKey, reason: "r" }).entry!.requestId), ids);
 });
 
 test("a cut never leaves half a character", () => {
