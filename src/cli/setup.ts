@@ -338,7 +338,7 @@ export function planConverge(inv: Inventory, opts: PlanOptions): Plan {
         steps.push({
           harness: h.harness,
           action: "manual",
-          detail: `${occupied.detail} in ${occupied.file} was not written by \`load-lock install\`; replace it with \`load-lock install --harness ${h.harness}\` or keep it`,
+          detail: `${occupied.detail} in ${occupied.file} was not written by \`load-lock install\`; keep it, or remove it and run \`load-lock install --harness ${h.harness}\``,
         });
       } else if (aceSkill) {
         steps.push({
