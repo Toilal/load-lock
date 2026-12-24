@@ -228,10 +228,10 @@ test("a stopped daemon writes nothing more, even with a request waiting for admi
   await until("B is queued", () => daemon.machine.status().pools[0].queue.length === 1, 5_000, 10);
 
   daemon.stop();
-  assert.equal(await waiting, "unavailable");
   const journal = join(dir, "journal.json");
   assert.deepEqual(JSON.parse(readFileSync(journal, "utf8")).map((e: any) => e.agentId), ["A", "B"], "the waiting request is kept");
   rmSync(journal);
+  assert.equal(await waiting, "unavailable");
   await delay(700);
   for (const name of ["journal.json", "daemon.json", "daemon.lock"]) assert.equal(existsSync(join(dir, name)), false, name);
 });
