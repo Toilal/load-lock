@@ -108,7 +108,7 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
 
 - CI (`.github/workflows/ci.yml`): Node 20 + 24 matrix; `npm ci` → build →
   `node --test`; plus an install-from-tarball smoke job and a `pins` job. The
-  Node 24 job ends its log with a coverage report, without a threshold.
+  `coverage` job ends its log with a coverage report, and never fails.
 - Version pins: `scripts/check-pins.mjs` (plain JS, declared `PINNED` list)
   checks every pinned `@aron98/load-lock@<version>` against `package.json`;
   the release commit runs `npm run check-pins -- --write`. See "Releasing"

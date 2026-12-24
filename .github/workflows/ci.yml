@@ -21,10 +21,25 @@ jobs:
       - run: npm ci
       - run: npm run build
       - name: Test (daemon, MCP, hooks, run helpers)
-        run: node --test --test-timeout=120000 $COVERAGE dist/test/*.test.js
-        env:
-          # A report at the end of the log, processes started by the tests included; no threshold.
-          COVERAGE: ${{ matrix.node == 24 && '--experimental-test-coverage --test-coverage-exclude=dist/test/** --test-coverage-exclude=node_modules/**' || '' }}
+        run: node --test --test-timeout=120000 dist/test/*.test.js
+
+  # A report at the end of the log, without a threshold. It never fails: the runner
+  # refuses the coverage file of a process killed while it writes it.
+  coverage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - name: Coverage report
+        continue-on-error: true
+        run: >-
+          node --test --test-timeout=120000 --experimental-test-coverage
+          --test-coverage-exclude='dist/test/**' --test-coverage-exclude='node_modules/**' dist/test/*.test.js
 
   # macOS (issue #108): /var -> /private/var tmpdirs, ~/Library paths and the
   # ps-based identity walk only show up here. Node 24 only, to keep CI fast.
