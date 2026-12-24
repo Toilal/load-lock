@@ -147,7 +147,7 @@ normally touches:
 | --- | --- |
 | `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity (idempotent per agent+opKey; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client) |
 | `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work); send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
-| `release {permitToken, outcome?}` | idempotent |
+| `release {permitToken, outcome?}` | idempotent: `releasedNow` is false for a permit that had already ended, and `entry.endCause` says how (`released`, `job_ended`, `start_deadline`, `lease_expired`, `admin`) |
 | `cancel {requestId, agentId?, harness?, admin?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
 | `pending {agentId, harness?}` | the caller's offers/queue/holds (attach to every tool result) |
 | `status {pool?}` / `inspect` / `get_config` / `configure {expectedVersion, changes, reason, author}` | state + versioned CAS config |

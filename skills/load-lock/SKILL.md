@@ -81,7 +81,8 @@ pins several cores or gobs of RAM for minutes.
 checks, reading, planning, git operations, anything sub-second or trivial.
 
 Judge by *expected* CPU/memory/IO impact, not by command name. When unsure,
-`inspect_machine` shows real capacity (incl. container limits) and pressure.
+call `inspect_machine`: it shows the real capacity of the machine and its
+current pressure.
 
 ## Core flow
 
@@ -93,30 +94,41 @@ Judge by *expected* CPU/memory/IO impact, not by command name. When unsure,
    bounded blocking sleep until your turn that auto-claims the offer and
    wakes you with the permit_token (holds no capacity; cancellation
    leaves nothing behind).
-3. When an offer arrives (harness wakeup or `pending`): `claim(offer_token)`
-   inside the claim window (default 30s). Expired offers are rejected; your
-   request pauses until you `rejoin`.
-4. Only after `granted`/`claim` succeeds, start the heavy work. Associate the
-   work with the permit:
+3. An offer arrives in the `offers` of a tool result, or in a harness wakeup.
+   Claim an offer promptly with `claim`: it expires (default 30s), then
+   capacity passes to the next waiter and your request pauses until you
+   `rejoin`.
+4. Only after `granted`/`claim` succeeds, start the heavy work.
+   Start the work through `run_with_permit` (best), or start it yourself and
+   call `attach_pid` or `mark_started` right after: a permit not started
+   within the start deadline (2 minutes by default) is taken back, even if the
+   work is running.
    - `run_with_permit(permit_token, command)` — best: spawns it, tracks the
-     process group, auto-releases on exit. Poll `job_status`; do NOT release
-     manually.
+     process group, auto-releases on exit; do NOT release manually.
    - `attach_pid(permit_token, pid)` — for a process you already started
      (e.g. a background shell task). Auto-release when its process
      group exits, or that process alone if the result says `tracks: pid`.
    - `mark_started(permit_token)` — last resort, no process association
      (heartbeat lease applies instead).
-5. `release(permit_token)` when done (idempotent), or `cancel(request_id)`
-   for queue entries you no longer need. Background jobs that outlive your
-   session keep their permit until the *process* exits — never release just
-   because a tool call returned a background-task id.
+5. Out of light work while it runs? Sleep with `wait_for_completion`; do not
+   guess sleeps or poll `job_status` in a loop.
+6. Release with `release` as soon as the work is done, success or failure; a
+   permit started through `run_with_permit` or `attach_pid` is released by
+   itself once the processes it tracks have ended.
+   Use `cancel(request_id)` for queue entries you no longer need. Background
+   jobs that outlive your session keep their permit until the *process* exits
+   — never release just because a tool call returned a background-task id.
+
+An `acquire` with an explicit `agent_id` makes the request that agent's: give
+the same id to `claim`, `cancel`, `rejoin`, `pending` and `wait_for_turn`.
 
 ## Cleanup rules (why you still see permits released)
 
 - Offers expire (short window) and never auto-recycle: a missed offer pauses
   your request; `rejoin(request_id)` puts you back in the FIFO queue.
-- Claimed-but-never-started permits are reclaimed at the start deadline
-  (default 120s) so a forgotten claim can't block the queue.
+- Permits not started are taken back at the start deadline (default 120s) so a
+  forgotten claim can't block the queue. Releasing one afterwards says so:
+  other heavy work may have overlapped yours.
 - Tracked jobs (run_with_permit/attach_pid) hold the permit exactly as long
   as the process (group) lives; completion/failure releases automatically.
 - Untracked (mark_started) permits are held under a heartbeat lease — if your

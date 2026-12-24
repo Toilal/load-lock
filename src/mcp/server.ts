@@ -20,7 +20,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 import { LLClient } from "../shared/client.js";
-import { acquireNextAction } from "../shared/next-action.js";
+import { acquireNextAction, releaseNote, START_WORK } from "../shared/next-action.js";
 import { requestWithOffers, withOffers } from "../shared/offers.js";
 import type { PendingResult } from "../shared/protocol.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
@@ -36,11 +36,11 @@ import { agentGuideText } from "../shared/agent-guide.js";
 
 const ACQUIRE_DESC = `Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
 
-Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key return the existing request — do not invent a new key while one is live). Set wait_ms (default a few seconds) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.`;
+Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.`;
 
 const CLAIM_DESC = `Claim an offered permit within its claim window (offers expire, default 30s, then capacity passes to the next waiter and your request pauses until you rejoin). Only a successful claim authorizes heavy work. After claiming you MUST begin execution within the start deadline (default 120s) — via run_with_permit (best: full process tracking incl. background jobs), attach_pid, or mark_started — or the permit is reclaimed automatically.`;
 
-const RELEASE_DESC = `Release a held permit immediately after the heavy work finishes — success, failure, or termination (idempotent: releasing twice is fine). A permit survives the tool call and session that acquired it; automatic cleanup releases it when a tracked job exits or, for untracked permits, when your adapter stops heartbeating — but do not rely on that: release as soon as the work is done.`;
+const RELEASE_DESC = `Release a held permit immediately after the heavy work finishes — success, failure, or termination (idempotent: releasing twice is fine). A permit survives the tool call and session that acquired it; automatic cleanup releases it when a tracked job exits or, for untracked permits, when your adapter stops heartbeating — but do not rely on that: release as soon as the work is done. When the permit had been taken back before (start deadline, lease, force-release), the note says so.`;
 
 export interface McpServerOptions {
   client: LLClient;
@@ -101,7 +101,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
       inputSchema: {
         reason: z.string().describe("Why you need the machine (shown to other agents, e.g. 'cargo test --all in worktree feat-x')"),
         op_key: z.string().describe("Stable key for the pending operation (idempotency; e.g. 'wt-feat-x/cargo-test')"),
-        agent_id: z.string().optional().describe("Override agent identity (rarely needed)"),
+        agent_id: z.string().optional().describe("Override agent identity (rarely needed); give the same one to claim, cancel, rejoin, pending and wait_for_turn"),
         label_prefix: z.string().optional().describe("Prefix prepended to your holder label so sandboxed clients are identifiable, e.g. 'omac' -> 'omac:<label>' (or set env LOAD_LOCK_LABEL_PREFIX)"),
         wait_ms: z.number().int().optional().describe("Bounded blocking wait for capacity, clamped by config (default 0)"),
         subscribe_if_busy: z.boolean().optional().describe("false = fail fast instead of queueing (default true)"),
@@ -158,8 +158,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
           permit_token: e.permitToken,
           phase: e.phase,
           start_deadline: e.startDeadline,
-          next_action:
-            "Permit claimed. Begin the heavy work before the start deadline: run_with_permit (best), attach_pid, or mark_started. Release when finished.",
+          next_action: `Permit claimed. ${START_WORK}`,
           entry: res.entry,
         },
         res.pending,
@@ -184,7 +183,8 @@ export function buildServer(opts: McpServerOptions): McpServer {
         {
           released_now: res.releasedNow,
           request_id: res.entry?.requestId,
-          note: res.releasedNow ? "Permit released; queued agents will be offered capacity." : "Already released (idempotent).",
+          end_cause: res.entry?.endCause,
+          note: releaseNote(res),
         },
         res.pending,
       );
@@ -302,7 +302,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     "status",
     {
       title: "Semaphore status",
-      description: "Machine-wide pool snapshot: capacity, holders, outstanding offers, FIFO queue, paused requests. Check this when deciding whether work is heavy vs light, or to see who is building.",
+      description: "Machine-wide pool snapshot: capacity, holders, outstanding offers, FIFO queue, paused requests. Check this to see who is building; inspect_machine shows the load of the machine.",
       inputSchema: { pool: z.string().optional() },
     },
     (input) => relay("status", input.pool ? { pool: input.pool } : {}),
@@ -472,7 +472,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     "job_status",
     {
       title: "Job status",
-      description: "Poll a job started with run_with_permit: running/exited, exit code (128 + the signal's number when a signal killed it), recent output. The permit auto-releases when the job and its background processes have ended.",
+      description: "Quick check of a job started with run_with_permit (to wait for its end, use wait_for_completion): running/exited, exit code (128 + the signal's number when a signal killed it), recent output. The permit auto-releases when the job and its background processes have ended.",
       inputSchema: { job_id: z.string() },
     },
     async (input) => {

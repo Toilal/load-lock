@@ -1,8 +1,9 @@
 /** An agent's outstanding offers in the results of its tools, through each adapter (#18). */
-import { type CleanupScope, type DaemonHandle, spawnSleep, startDaemon } from "./testutil.js";
+import { type CleanupScope, type DaemonHandle, onCleanup, runCli, spawnSleep, startDaemon, until } from "./testutil.js";
 import { type CallTool, connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { releaseNote } from "../shared/next-action.js";
 import { withOffers } from "../shared/offers.js";
 
 interface Surface {
@@ -39,6 +40,22 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     const released = await call("release", { permit_token: held.permit_token });
     assert.deepEqual(opKeys(released), ["next"]);
     assert.equal((await call("claim", { offer_token: released.offers[0].offerToken })).request_id, queued.request_id);
+  });
+
+  test(`${name}: releasing a permit taken back at the start deadline says so (#17)`, async (t) => {
+    const d = await startDaemon(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    await c.request("configure", { expectedVersion: 1, changes: { startTimeoutMs: 1_000 }, reason: "r", author: "test" });
+    const { call } = await connect(t, d);
+    const { permit_token } = await call("acquire", { reason: "r", op_key: "late" });
+    await until("the permit is taken back", async () => (await c.request("status")).pools[0].holders.length === 0);
+
+    const late = await call("release", { permit_token });
+    assert.deepEqual([late.released_now, late.end_cause], [false, "start_deadline"]);
+    assert.match(late.note, /already been taken back: it was not started within the start deadline.*may have overlapped/);
+    const cli = JSON.parse((await runCli(d, ["release", "--permit", permit_token])).stdout);
+    assert.deepEqual([cli.releasedNow, cli.entry.endCause, cli.note], [false, "start_deadline", late.note]);
   });
 
   test(`${name}: every tool result shows an outstanding offer (#18)`, async (t) => {
@@ -133,4 +150,8 @@ for (const [name, connect] of Object.entries(SURFACES)) {
 test("a tool result does not wait long for a daemon that does not answer (#18)", async () => {
   const result = { running: true };
   assert.deepEqual(await withOffers({ request: () => new Promise(() => {}) }, "A", result), result);
+});
+
+test("a daemon that does not say how a permit ended: the release is only idempotent (#17)", () => {
+  assert.equal(releaseNote({ releasedNow: false, entry: {} as any }), "Already released (idempotent).");
 });

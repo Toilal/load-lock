@@ -181,6 +181,27 @@ test("start_job transitions to tracked; mark_started to untracked lease", () => 
   assert.equal(stateOf(m, b.requestId), "released", "lease expires without heartbeats");
 });
 
+test("a permit keeps how it ended, and a late release returns it", () => {
+  const cfg = defaultConfig();
+  cfg.pools = { heavy: { capacity: 5 } };
+  const { m, advance } = mk(cfg);
+  const ops = ["released", "job_ended", "admin", "start_deadline", "lease_expired"] as const;
+  const [released, job, forced, , untracked] = ops.map((op) => grant(m, A, op));
+  const tokens = ops.map((op) => m.acquire({ agentId: A, opKey: op, reason: "test" }).entry!.permitToken!);
+  assert.equal(m.release(released.permitToken!).entry.endCause, "released");
+  m.startJob(job.permitToken!, 4242, 4242);
+  m.autoRelease(job.requestId, "gone");
+  m.adminRelease(forced.requestId);
+  m.markStarted(untracked.permitToken!);
+  advance(defaultConfig().untrackedLeaseMs);
+  m.tick(m.now());
+  for (const [i, op] of ops.entries()) {
+    const late = m.release(tokens[i]);
+    assert.deepEqual([late.releasedNow, late.entry.endCause], [false, op]);
+  }
+  assert.equal(m.eventsSince(0).findLast((e) => e.type === "reclaimed")?.entry?.endCause, "lease_expired");
+});
+
 test("release is idempotent; cancel paths behave", () => {
   const { m } = mk();
   const a = grant(m, A, "op1");
