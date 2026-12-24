@@ -607,7 +607,7 @@ export class Machine {
   // ------------------------------------------------------------------ release
 
   /** Idempotent release: a second release returns the terminal state. */
-  release(permitToken: string, { outcome, reason }: Omit<ReleaseParams, "permitToken"> = {}): ReleaseResult {
+  release(permitToken: string, { outcome = "", reason = "" }: Omit<ReleaseParams, "permitToken"> = {}): ReleaseResult {
     const id = this.permitTokens.get(permitToken);
     if (!id) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     const e = this.entries.get(id)!;
@@ -616,8 +616,8 @@ export class Machine {
     }
     if (e.state !== "held") throw new ProtocolError("wrong_state", `request is ${e.state}, not held`);
     this.finish(e, "released", "released", {
-      ...(outcome ? { outcome: boundedText(outcome, MAX_OUTCOME) } : {}),
-      ...(reason ? { detail: boundedText(reason, MAX_REASON) } : {}),
+      outcome: boundedText(outcome.trim(), MAX_OUTCOME).trim() || undefined,
+      detail: boundedText(reason.trim(), MAX_REASON).trim() || undefined,
     });
     return { entry: this.snapshot(e), releasedNow: true };
   }

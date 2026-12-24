@@ -669,7 +669,9 @@ test("a release tells how the work ended in its event, cleaned and bounded (#36)
     return [released[0].outcome, released[0].detail];
   };
   assert.deepEqual(await releasedAfter({ outcome: "success", reason: "tests passed" }), ["success", "tests passed"]);
-  assert.deepEqual(await releasedAfter({}), [undefined, undefined]);
+  for (const nothing of [{}, { outcome: "", reason: "" }, { outcome: " ", reason: "\u0000\n" }]) {
+    assert.deepEqual(await releasedAfter(nothing), [undefined, undefined]);
+  }
   assert.deepEqual(await releasedAfter({ outcome: "a\u001b[2J" + "x".repeat(200), reason: "l1\nl2" + "y".repeat(600) }), [
     "a [2J" + "x".repeat(95),
     "l1 l2" + "y".repeat(495),
