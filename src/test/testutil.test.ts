@@ -47,10 +47,11 @@ function writeFixture(dir: string, body: string): string {
   return file;
 }
 
-function assertNothingLeft(tmp: string, report: string): void {
+async function assertNothingLeft(tmp: string, report: string): Promise<void> {
   const pids = JSON.parse(readFileSync(report, "utf8")) as number[];
   assert.equal(pids.length, 2);
-  assert.deepEqual(pids.filter(isRunning), [], "no process is left");
+  // A killed orphan answers signal 0 until init reaps it.
+  await until("no process is left", () => !pids.some(isRunning), 5_000, 20);
   assert.deepEqual(daemonsIn([tmp]), [], "no daemon is left");
   assert.deepEqual(readdirSync(tmp), [], "no directory is left");
 }
@@ -82,7 +83,7 @@ test("a failed assertion leaves no process and no directory", async (t) => {
   const r = await runNode(["--test", file], { env: testEnv({ LL_TEST_TMP: tmp }) });
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /on purpose/);
-  assertNothingLeft(tmp, report);
+  await assertNothingLeft(tmp, report);
 });
 
 test("a test file killed on its time bound leaves no process and no directory", async (t) => {
@@ -95,7 +96,7 @@ test("a test file killed on its time bound leaves no process and no directory", 
   await until("the fixture is busy", () => existsSync(report), 30_000);
   child.kill("SIGTERM");
   await exited;
-  assertNothingLeft(tmp, report);
+  await assertNothingLeft(tmp, report);
 });
 
 test("test files that start processes or need directories go through testutil, imported first", () => {
