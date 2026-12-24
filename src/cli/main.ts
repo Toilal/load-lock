@@ -9,10 +9,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { constants } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { LLClient, answeringSocket, withClient } from "../shared/client.js";
-import { ProtocolError, type StatusResult } from "../shared/protocol.js";
+import { type AcquireResult, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type StatusResult } from "../shared/protocol.js";
 import { waitForTurn } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
@@ -69,6 +70,18 @@ function defaultLabel(): string | undefined {
   if (S("agent")) return undefined;
   const s = sessionId();
   return s.label !== s.id ? s.label : undefined;
+}
+
+/** The acquire flags `acquire` and `run` read alike, with what each decides for itself. */
+function acquireParams(own: { agentLabel?: string; opKey: string; reason: string; waitMs: number }) {
+  return {
+    pool: S("pool", "heavy"),
+    agentId: S("agent", defaultAgent()),
+    labelPrefix: S("label-prefix") || undefined,
+    cwd: resolve(S("cwd")),
+    subscribeIfBusy: !B("no-queue"),
+    ...own,
+  };
 }
 
 // ---------------------------------------------------------------- help text
@@ -236,17 +249,15 @@ async function main(): Promise<void> {
     // ------------------------------------------------------ permit operations
     case "acquire": {
       const r = await withClient((c) =>
-        c.request("acquire", {
-          pool: S("pool", "heavy"),
-          agentId: S("agent", defaultAgent()),
-          agentLabel: S("label") || defaultLabel(),
-          labelPrefix: S("label-prefix") || undefined,
-          cwd: S("cwd", process.cwd()),
-          opKey: S("op-key") || fail("acquire: --op-key is required"),
-          reason: S("reason") || fail("acquire: --reason is required"),
-          waitMs: N("wait-ms") ?? 0,
-          subscribeIfBusy: !B("no-queue"),
-        }),
+        c.request(
+          "acquire",
+          acquireParams({
+            agentLabel: S("label") || defaultLabel(),
+            opKey: S("op-key") || fail("acquire: --op-key is required"),
+            reason: S("reason") || fail("acquire: --reason is required"),
+            waitMs: N("wait-ms") ?? 0,
+          }),
+        ),
       );
       out(r);
       if ((r as any).state === "queued" || (r as any).state === "paused") process.exit(68);
@@ -628,6 +639,9 @@ function describeCommand(command: string): string {
   return `${command.slice(0, 1_000)}… (sha256 ${digest})`;
 }
 
+/** How long giving a request or a permit back may delay the exit. */
+const GIVE_BACK_MS = 3_000;
+
 /**
  * `load-lock run [--permit TOKEN | acquire flags] [--] cmd...`
  *
@@ -638,46 +652,82 @@ function describeCommand(command: string): string {
  * group and releases the permit when the job actually exits. The permit is
  * NOT released merely because a background-task id was returned — only on
  * real process exit.
+ *
+ * A run whose command does not start gives back the request or permit it
+ * asked for, except a request the output tells how to follow.
  */
 async function runWithPermit(jobArgv: string[]): Promise<void> {
   const described = describeCommand(jobArgv.join(" "));
   const client = new LLClient();
-  await client.connect();
+  let asked: { agentId: string; opKey: string } | undefined;
+  let pid: number | undefined;
+  let stopping: Promise<never> | undefined;
+
+  const giveBack = async () => !asked || (await Promise.race([giveBackRequest(client, asked), delay(GIVE_BACK_MS, false)]));
+  /** A step before the command runs: once a signal is stopping the run, nothing follows it. */
+  const step = async <T>(work: Promise<T>): Promise<T> => {
+    try {
+      return await work;
+    } finally {
+      if (stopping) await stopping;
+    }
+  };
+  const onSignal = (signal: "SIGTERM" | "SIGINT") => {
+    if (pid !== undefined) killProcessGroup(pid, signal);
+    else stopping ??= giveBack().then(() => process.exit(128 + constants.signals[signal]));
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
+
   try {
+    await step(client.connect());
     let permitToken = S("permit");
     if (!permitToken) {
-      const acq = (await client.request("acquire", {
-        pool: S("pool", "heavy"),
-        agentId: S("agent", defaultAgent()),
+      const request = acquireParams({
         agentLabel: S("label") || "load-lock run",
-        labelPrefix: S("label-prefix") || undefined,
-        cwd: process.cwd(),
-        opKey: S("op-key") || `run/${described}/${Date.now()}`,
+        opKey: S("op-key") || `run/${described}/${Date.now()}-${process.pid}`,
         reason: S("reason") || described,
         waitMs: N("wait-ms") ?? 5_000,
-      })) as any;
-      if (acq.state === "queued") {
-        process.stdout.write(`load-lock: queued at position ${acq.entry.position} (request ${acq.entry.requestId}); increase --wait-ms or use load-lock wait\n`);
-        process.exit(68);
+      });
+      asked = request;
+      let acquired: AcquireResult;
+      try {
+        acquired = await step(client.request<AcquireResult>("acquire", request));
+      } catch (err) {
+        if (err instanceof ProtocolError && err.code === "unavailable") await giveBack();
+        throw err;
       }
-      permitToken = acq.entry.permitToken;
+      if (acquired.state === "denied") fail(`run: pool "${request.pool}" is busy and --no-queue was given; the command was not started`, 68);
+      const { entry } = acquired;
+      if (acquired.state !== "granted") {
+        if (S("op-key")) fail(notGranted(entry), 68);
+        const cancelled = await step(giveBack());
+        fail(
+          cancelled
+            ? `run: pool "${request.pool}" is busy; the command was not started and its request was cancelled. Run it again with a longer --wait-ms, or with --op-key <key> to keep a place in the queue`
+            : `${notGranted(entry)}\n  or cancel it: load-lock cancel --id ${entry.requestId}`,
+          68,
+        );
+      }
+      if (entry.phase !== "claimed") fail(alreadyRunning(entry), 69);
+      permitToken = entry.permitToken!;
     }
-    // A single argument is a shell command line; several are an argv, executed as is so quoting survives.
-    let pid: number | undefined;
-    const forward = (signal: "SIGTERM" | "SIGINT") => {
-      if (pid === undefined) process.exit(128 + constants.signals[signal]);
-      killProcessGroup(pid, signal);
-    };
-    process.on("SIGTERM", forward);
-    process.on("SIGINT", forward);
+
     let job: PermitJob;
     try {
-      job = await startJobUnderPermit(client, permitToken!, jobArgv.length === 1 ? jobArgv[0] : jobArgv, {
-        cwd: S("cwd", process.cwd()),
-        stdio: "inherit",
-        onSpawn: (started) => (pid = started),
-      });
+      // A single argument is a shell command line; several are an argv, executed as is so quoting survives.
+      job = await step(
+        startJobUnderPermit(client, permitToken, jobArgv.length === 1 ? jobArgv[0] : jobArgv, {
+          cwd: resolve(S("cwd")),
+          stdio: "inherit",
+          onSpawn: (started) => {
+            pid = started;
+            if (stopping) killProcessGroup(started, "SIGKILL");
+          },
+        }),
+      );
     } catch (err) {
+      await giveBack();
       if (err instanceof JobStartError) fail(err.message, err.reason === "cannot_start" ? 65 : 69);
       throw err;
     }
@@ -689,11 +739,59 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
         `load-lock: permit still held by background processes of the command (request ${job.requestId}, process group ${job.pid}); it is released when they end\n`,
       );
     }
-    if (job.releaseError) throw job.releaseError;
+    if (job.releaseError) {
+      process.stderr.write(
+        `load-lock: warning: the command ended but its permit could not be released (request ${job.requestId}: ${job.releaseError.message}); the daemon releases it once it sees that the command has ended\n`,
+      );
+    }
     process.exit(code ?? 1);
   } finally {
     client.close();
   }
+}
+
+/** Cancels the live request of an operation, or releases its permit if nothing started under it. False when the daemon did not do it. */
+async function giveBackRequest(client: LLClient, { agentId, opKey }: { agentId: string; opKey: string }): Promise<boolean> {
+  // A request may turn into an offer or a permit between the look and the cancel.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const { offers, queue, paused, held } = await client.request<PendingResult>("pending", { agentId });
+      const entry = [...offers, ...queue, ...paused, ...held].find((e) => e.opKey === opKey);
+      if (entry?.state !== "held") {
+        if (entry) await client.request("cancel", { requestId: entry.requestId });
+      } else if (entry.phase === "claimed") {
+        await client.request("release", { permitToken: entry.permitToken, outcome: "failure" });
+      }
+      return true;
+    } catch {
+      /* looked up again */
+    }
+  }
+  return false;
+}
+
+/** What to do about a request that waits for its turn, or missed it. */
+function notGranted(entry: OwnerEntrySnapshot): string {
+  const id = entry.requestId;
+  const agent = S("agent") ? ` --agent '${S("agent").replaceAll("'", `'\\''`)}'` : "";
+  const paused = entry.state === "paused";
+  return [
+    paused
+      ? `request ${id} is paused: its offer expired or was declined; the command was not started. Put it back in the queue, then sleep until its turn:`
+      : `queued at position ${entry.position ?? "?"} (request ${id}); the command was not started. Sleep until its turn, then run the command under the permit it prints:`,
+    ...(paused ? [`  load-lock rejoin --id ${id}`] : []),
+    `  load-lock wait --id ${id}${agent}`,
+    `  load-lock run --permit <permit_token> -- <cmd>`,
+  ].join("\n");
+}
+
+/** The operation asked for already runs under the permit found for it. */
+function alreadyRunning(entry: OwnerEntrySnapshot): string {
+  const next =
+    entry.phase === "running_tracked"
+      ? `sleep until it finishes: load-lock wait --job ${entry.requestId}`
+      : "release it once its work is done: load-lock pending shows its permit token";
+  return `permit already in use: request ${entry.requestId} has the same --op-key and is ${entry.phase}; the command was not started; ${next}`;
 }
 
 main().catch((e) => {
