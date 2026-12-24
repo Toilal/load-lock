@@ -40,7 +40,7 @@ export type ErrorCode =
   | "offer_expired" // offer window elapsed; capacity was passed on
   | "wrong_state" // e.g. cancel on a held permit, claim on a non-offer
   | "version_conflict" // configure() expected_version mismatch
-  | "denied" // subscribe_if_busy=false and pool is full, or duplicate daemon
+  | "denied" // another daemon already serves this state dir or socket
   | "unavailable" // daemon not reachable
   | "internal";
 
@@ -386,7 +386,7 @@ export type AcquireResult =
   | { state: "offered"; entry: OwnerEntrySnapshot } // queued earlier; an offer is waiting for claim()
   | { state: "queued"; entry: OwnerEntrySnapshot; created?: true }
   | { state: "paused"; entry: OwnerEntrySnapshot }
-  | { state: "denied"; entry: null };
+  | { state: "denied"; entry: null }; // subscribeIfBusy: false and no capacity; nothing was queued
 
 export interface ClaimParams {
   offerToken: string;

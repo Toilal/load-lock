@@ -1,4 +1,4 @@
-import { cliMainPath, onCleanup, startDaemon, trackChild, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, type DaemonHandle, onCleanup, startDaemon, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -7,6 +7,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { acquireNextAction } from "../shared/next-action.js";
 
 /**
  * Checks of the Hermes plugin (plugins/hermes).
@@ -112,14 +113,8 @@ for line in sys.stdin:
 
 const noPython = spawnSync("python3", ["--version"]).status !== 0 && "python3 is not installed";
 
-test("hermes plugin: job results say what became of the command and its permit", { skip: noPython }, async (t) => {
-  const d = await startDaemon(t);
-  const c = d.client();
-  onCleanup(t, () => c.close());
-  const acquire = async (opKey: string): Promise<string> =>
-    (await c.request("acquire", { agentId: "hermes", opKey, reason: "test" })).entry.permitToken;
-  const holders = async (): Promise<any[]> => (await c.request("status")).pools[0].holders;
-
+/** Calls the h_* functions of tools.py, against the daemon of `d`. */
+function hermesTools(t: CleanupScope, d: DaemonHandle): { call: (name: string, args: unknown) => Promise<any>; end: () => void } {
   const python = trackChild(
     spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cliMainPath], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: "1" }, stdio: ["pipe", "pipe", "inherit"] }),
     t,
@@ -129,6 +124,18 @@ test("hermes plugin: job results say what became of the command and its permit",
     python.stdin!.write(JSON.stringify([name, args]) + "\n");
     return JSON.parse((await lines.next()).value as string);
   };
+  return { call, end: () => python.stdin!.end() };
+}
+
+test("hermes plugin: job results say what became of the command and its permit", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const acquire = async (opKey: string): Promise<string> =>
+    (await c.request("acquire", { agentId: "hermes", opKey, reason: "test" })).entry.permitToken;
+  const holders = async (): Promise<any[]> => (await c.request("status")).pools[0].holders;
+
+  const { call, end } = hermesTools(t, d);
   const run = async (permit: string, command: string, more = {}) =>
     call("h_run_with_permit", { permit_token: permit, command, wait: true, wait_timeout_ms: 20_000, ...more });
   const outcome = (r: any) => [r.state, r.ok, r.exit_code, r.permit_released];
@@ -190,7 +197,35 @@ test("hermes plugin: job results say what became of the command and its permit",
   const unreachable = await run(lost, "true");
   assert.equal(unreachable.permit_released, false);
   assert.match(unreachable.next_action, /could not be asked/);
-  python.stdin!.end();
+  end();
+});
+
+test("hermes plugin: acquire advises to rejoin a paused request only", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const { call, end } = hermesTools(t, d);
+  const acquire = (more = {}) => call("h_acquire", { agent_id: "me", op_key: "K", reason: "test", ...more });
+  const outcome = (r: any) => [r.ok, r.exit_code, r.state];
+
+  const held = await c.request("acquire", { agentId: "holder", opKey: "hold", reason: "hold" });
+  const denied = await acquire({ subscribe_if_busy: false });
+  assert.deepEqual(outcome(denied), [true, 68, "denied"]);
+  assert.equal(denied.next_action, acquireNextAction("denied").replace("call acquire", "call load_lock_acquire"));
+  assert.doesNotMatch(JSON.stringify(denied), /rejoin/);
+
+  assert.deepEqual(outcome(await acquire()), [true, 68, "queued"]);
+  await c.request("release", { permitToken: held.entry.permitToken });
+  const { offers } = await c.request("pending", { agentId: "me" });
+  await c.request("decline", { offerToken: offers[0].offerToken });
+  const paused = await acquire();
+  assert.deepEqual(outcome(paused), [true, 68, "paused"]);
+  assert.match(paused.next_action, /load_lock_rejoin/);
+
+  const failed = await acquire({ pool: "missing" });
+  assert.deepEqual(outcome(failed), [false, 65, undefined]);
+  assert.equal(failed.next_action, undefined);
+  end();
 });
 
 test("hermes plugin: the permit token stays out of the arguments of load-lock run", { skip: noPython }, async (t) => {

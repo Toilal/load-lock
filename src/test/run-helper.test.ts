@@ -300,6 +300,25 @@ test("run: --no-queue on a busy pool exits 68 without queueing", async (t) => {
   assert.ok(Date.now() - start < 4_000, "no wait for a request already queued");
 });
 
+test("acquire: exits 0 with a permit only, 68 when queued, paused or denied", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const acquire = async (...flags: string[]) => {
+    const { code, stdout } = await runCli(d, ["acquire", "--agent", "me", "--op-key", "K", "--reason", "test", ...flags]);
+    return [code, JSON.parse(stdout).state];
+  };
+  const permitToken = await fill(c);
+  assert.deepEqual(await acquire("--no-queue"), [68, "denied"]);
+  assert.deepEqual((await poolOf(c)).queue, []);
+  assert.deepEqual(await acquire(), [68, "queued"]);
+  await c.request("release", { permitToken });
+  const { offers } = await c.request("pending", { agentId: "me" });
+  await c.request("decline", { offerToken: offers[0].offerToken });
+  assert.deepEqual(await acquire(), [68, "paused"]);
+  await c.request("cancel", { requestId: offers[0].requestId });
+  assert.deepEqual(await acquire("--no-queue"), [0, "granted"]);
+});
+
 test("run: a permit held for the same --op-key is used while claimed, refused once it runs a job", async (t) => {
   const d = await startDaemon(t);
   const c = await connected(t, d);

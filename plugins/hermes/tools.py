@@ -7,7 +7,7 @@ JSON envelope that the model can rely on:
   {"ok": <bool>, "exit_code": <int>, ...<merged CLI JSON fields>...}
 
 The CLI's exit-code convention carries queue semantics through the envelope:
-0 ok; 64 usage; 65 protocol; 68 queued / still running (JSON still printed,
+0 ok; 64 usage; 65 protocol; 68 not granted / still running (JSON still printed,
 and ok stays true — a queue position is not a failure);
 69 offer or wait resolution (e.g. paused, cancelled); 70 internal. Handlers
 never raise — every failure path is a JSON result.
@@ -383,6 +383,8 @@ _ACQUIRE_NEXT_ACTION = {
     "granted": "You hold the permit. Start the heavy work now via load_lock_run_with_permit (best), load_lock_attach_pid, or load_lock_mark_started; release when done.",
     "offered": "You have a reserved offer: call load_lock_claim(offer_token) NOW — it expires and capacity passes to the next waiter.",
     "queued": "Keep doing light work. Capacity will be offered to you in FIFO order; check load_lock_pending at tool boundaries or pass wait_ms next time.",
+    "paused": "Your request was paused (offer expired or declined). Call load_lock_rejoin(request_id) when ready to queue again.",
+    "denied": "No capacity, and you are not queued: do not start the heavy work. Retry later, or call load_lock_acquire without subscribe_if_busy: false to queue.",
 }
 
 
@@ -424,13 +426,9 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         envelope.setdefault("offer_token", envelope["entry"].get("offer_token"))
     if envelope.get("position") is not None:
         envelope.setdefault("queue_position", envelope["position"])
-    envelope.setdefault(
-        "next_action",
-        _ACQUIRE_NEXT_ACTION.get(
-            envelope.get("state") or "",
-            "Your request was paused (offer expired or declined). Call load_lock_rejoin(request_id) when ready to queue again.",
-        ),
-    )
+    next_action = _ACQUIRE_NEXT_ACTION.get(envelope.get("state"))
+    if next_action:
+        envelope.setdefault("next_action", next_action)
     return envelope
 
 

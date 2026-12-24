@@ -20,6 +20,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 import { LLClient } from "../shared/client.js";
+import { acquireNextAction } from "../shared/next-action.js";
 import { requestWithOffers, withOffers } from "../shared/offers.js";
 import type { PendingResult } from "../shared/protocol.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
@@ -122,14 +123,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
         permit_token: e.permitToken,
         start_deadline: e.startDeadline,
         reason: e.reason,
-        next_action:
-          res.state === "granted"
-            ? "You hold the permit. Start the heavy work now via run_with_permit (best), attach_pid, or mark_started; release when done."
-            : res.state === "offered"
-              ? "You have a reserved offer: call claim(offer_token) NOW — it expires and capacity passes to the next waiter."
-              : res.state === "queued"
-                ? "Keep doing light work. Capacity will be offered to you in FIFO order; check pending() at tool boundaries or pass wait_ms next time."
-                : "Your request was paused (offer expired or declined). Call rejoin(request_id) when ready to queue again.",
+        next_action: acquireNextAction(res.state),
         entry: res.entry,
         pending: res.pending,
       });
