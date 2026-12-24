@@ -131,9 +131,10 @@ own updated copy or the PATH install, when one is at least that new — see the 
 `config.json` or `journal.json` that is not valid JSON, or cannot be read, is
 kept as `<file>.corrupt` (the latest one only) and the daemon goes on with the
 default configuration, or without the lost permits and requests. A bad value in
-a valid `config.json` gives way to its default, and a journal entry with a
-missing or mistyped field is skipped: a permit without a numeric weight would
-disable the capacity limit. Each of these is a `state_recovered` event, a line
+a valid `config.json` gives way to its default, and a journal entry whose
+id, owner, weight, token or time is missing or mistyped is skipped: a permit
+without a numeric weight would disable the capacity limit. Its other fields are
+left out when mistyped, and the permit is kept. Each of these is a `state_recovered` event, a line
 in `daemon.log` and an entry of `warnings` in `status`, which `doctor` prints. A
 write that fails is logged once and stays in `warnings` until a write succeeds;
 `configure` saves the next config before applying it, so a failed save changes

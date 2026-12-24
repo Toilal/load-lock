@@ -128,7 +128,7 @@ test("a held journal entry without a numeric weight is skipped and counted; capa
   c.close();
 });
 
-test("journal entries with a missing or mistyped field are skipped", () => {
+test("journal entries without a sound weight, owner, token or time are skipped", () => {
   const bad = [
     { weight: "1" },
     { weight: 0 },
@@ -137,13 +137,34 @@ test("journal entries with a missing or mistyped field are skipped", () => {
     { permitToken: 3 },
     { claimedAt: undefined },
     { claimedAt: "now" },
-    { pid: null },
-    { state: "queued", enqueuedAt: "1" },
+    { claimedAt: null },
+    { state: "queued", weight: null },
   ].map((extra, i) => held(`bad${i}`, extra));
   const m = new Machine();
   const res = m.restore([...bad, null, held("good")], () => null);
   assert.deepEqual([res.kept, res.queued, res.skipped], [1, 0, bad.length + 1]);
   assert.equal(m.used("heavy"), 1);
+});
+
+test("a mistyped optional field of a journal entry is left out and the permit kept", () => {
+  const m = new Machine();
+  const tracked = { phase: "running_tracked", pid: 42 };
+  const nulls = { cwd: null, agentLabel: null, pidStartTime: null, startedAt: null, reason: null, pgid: 0 };
+  const probed: unknown[] = [];
+  const res = m.restore(
+    [held("nulls", { ...tracked, ...nulls }), held("nopid", { ...tracked, pid: null }), held("wait", { state: "queued", enqueuedAt: "1" })],
+    (e) => {
+      probed.push([e.pid, e.pgid, e.pidStartTime]);
+      return true;
+    },
+  );
+  assert.deepEqual([res.kept, res.queued, res.skipped], [2, 1, 0]);
+  assert.deepEqual(probed, [[42, undefined, undefined]]);
+  const { reason, cwd, agentLabel, startedAt, phase } = m.entryById("nulls");
+  assert.deepEqual({ reason, cwd, agentLabel, startedAt, phase }, {
+    reason: "", cwd: undefined, agentLabel: undefined, startedAt: undefined, phase: "running_tracked",
+  });
+  assert.equal(m.entryById("nopid").phase, "running_untracked");
 });
 
 test("a tracked journal entry without a process gets a lease, so that it cannot be held forever", () => {

@@ -57,7 +57,7 @@ import {
   StatusResult,
 } from "../shared/protocol.js";
 import { withoutAdapterCopies } from "../shared/configure.js";
-import { checkConfigChanges, isJournalEntry } from "../shared/validate.js";
+import { checkConfigChanges, readJournalEntry } from "../shared/validate.js";
 
 import { randomBytes } from "node:crypto";
 
@@ -968,7 +968,7 @@ export class Machine {
    *  - claimed: keep the start deadline (reclaimed by tick if already past).
    *  - untracked: keep, with a FRESH lease window from restore time.
    *  - forward compatibility (issue #51): entries of an unknown `state`
-   *    (written by a newer daemon) or with a missing or mistyped field are
+   *    (written by a newer daemon) or without a sound id, owner, weight, token or time are
    *    skipped and reported, never fatal; a held entry with an unknown `phase`,
    *    or tracked without a process, is kept as untracked with a fresh lease
    *    (capacity stays accounted, but the lease reclaims it if nobody
@@ -987,8 +987,9 @@ export class Machine {
     let releasedDead = 0;
     let skipped = 0;
     const queuedEntries: Array<{ j: JournalEntry; at: number }> = [];
-    for (const j of journal) {
-      if (!isJournalEntry(j)) {
+    for (const stored of journal) {
+      const j = readJournalEntry(stored);
+      if (!j) {
         skipped++;
         continue;
       }

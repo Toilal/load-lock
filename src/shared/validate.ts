@@ -231,12 +231,11 @@ function checkStoredGuidance(stored: JsonObject, accepts: (check: () => void, fa
   return guidance;
 }
 
-const JOURNAL_ENTRY: ParamSpec = {
-  required: { requestId: nonEmptyText, pool: text, agentId: nonEmptyText, opKey: nonEmptyText, reason: text, weight: positiveInteger, claimedAt: finite },
+const JOURNAL_ENTRY = {
+  required: { requestId: nonEmptyText, pool: text, agentId: nonEmptyText, opKey: nonEmptyText, weight: positiveInteger, claimedAt: finite },
   optional: {
     agentLabel: text,
     cwd: text,
-    phase: text,
     pid: positiveInteger,
     pgid: positiveInteger,
     pidStartTime: text,
@@ -246,18 +245,21 @@ const JOURNAL_ENTRY: ParamSpec = {
   },
 };
 
-/** Whether a stored journal entry can be restored: of a known state, with every field of its type. */
-export function isJournalEntry(value: unknown): value is JournalEntry {
-  if (!isJsonObject(value)) return false;
-  const { state = "held", permitToken } = value;
-  if (state !== "held" && state !== "queued") return false;
-  try {
-    checkFields("journal entry", value, JOURNAL_ENTRY);
-    if (state === "held") expectKind("permitToken", permitToken, nonEmptyText);
-    return true;
-  } catch {
-    return false;
-  }
+/**
+ * A stored journal entry fit to restore, or null when its state is unknown or
+ * a field that capacity or ownership rests on is missing or mistyped. Its
+ * other fields are left out when mistyped: dropping the permit of a running
+ * job for one of them would free capacity in use.
+ */
+export function readJournalEntry(value: unknown): JournalEntry | null {
+  if (!isJsonObject(value)) return null;
+  const { state = "held", permitToken, reason } = value;
+  if (state !== "held" && state !== "queued") return null;
+  if (state === "held" && !nonEmptyText.accepts(permitToken)) return null;
+  if (!Object.entries(JOURNAL_ENTRY.required).every(([name, kind]) => kind.accepts(value[name]))) return null;
+  const entry: JsonObject = { ...value, reason: text.accepts(reason) ? reason : "" };
+  for (const [name, kind] of Object.entries(JOURNAL_ENTRY.optional)) if (!kind.accepts(entry[name])) delete entry[name];
+  return entry as unknown as JournalEntry;
 }
 
 function expectNonEmptyMap(what: string, value: unknown): void {
