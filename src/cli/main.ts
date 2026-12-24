@@ -653,17 +653,19 @@ const GIVE_BACK_MS = 3_000;
  * NOT released merely because a background-task id was returned — only on
  * real process exit.
  *
- * A run whose command does not start gives back the request or permit it
- * asked for, except a request the output tells how to follow.
+ * A run whose command does not start gives back the permit it was granted and
+ * cancels its request, except one that `--op-key` names: that one may be older
+ * than the run, keeps its place, and the output tells how to follow it.
  */
 async function runWithPermit(jobArgv: string[]): Promise<void> {
   const described = describeCommand(jobArgv.join(" "));
   const client = new LLClient();
-  let asked: { agentId: string; opKey: string } | undefined;
+  let asked: AskedRequest | undefined;
   let pid: number | undefined;
   let stopping: Promise<never> | undefined;
 
-  const giveBack = async () => !asked || (await Promise.race([giveBackRequest(client, asked), delay(GIVE_BACK_MS, false)]));
+  const giveBack = async (): Promise<GivenBack> =>
+    asked ? Promise.race([giveBackRequest(client, asked), delay(GIVE_BACK_MS, "unknown" as const)]) : "nothing left";
   /** A step before the command runs: once a signal is stopping the run, nothing follows it. */
   const step = async <T>(work: Promise<T>): Promise<T> => {
     try {
@@ -673,8 +675,15 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
     }
   };
   const onSignal = (signal: "SIGTERM" | "SIGINT") => {
-    if (pid !== undefined) killProcessGroup(pid, signal);
-    else stopping ??= giveBack().then(() => process.exit(128 + constants.signals[signal]));
+    if (pid !== undefined) {
+      killProcessGroup(pid, signal);
+      return;
+    }
+    stopping ??= giveBack().then((left) => {
+      const code = 128 + constants.signals[signal];
+      if (typeof left === "object") fail(notGranted(left), code);
+      process.exit(code);
+    });
   };
   process.on("SIGTERM", onSignal);
   process.on("SIGINT", onSignal);
@@ -689,21 +698,22 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
         reason: S("reason") || described,
         waitMs: N("wait-ms") ?? 5_000,
       });
-      asked = request;
+      asked = { ...request, named: S("op-key") !== "", at: Date.now() };
       let acquired: AcquireResult;
       try {
         acquired = await step(client.request<AcquireResult>("acquire", request));
       } catch (err) {
-        if (err instanceof ProtocolError && err.code === "unavailable") await giveBack();
-        throw err;
+        if (!(err instanceof ProtocolError && err.code === "unavailable")) throw err;
+        const left = await giveBack();
+        fail(typeof left === "object" ? `${err.message}\n${notGranted(left)}` : err.message, 70);
       }
       if (acquired.state === "denied") fail(`run: pool "${request.pool}" is busy and --no-queue was given; the command was not started`, 68);
       const { entry } = acquired;
       if (acquired.state !== "granted") {
-        if (S("op-key")) fail(notGranted(entry), 68);
-        const cancelled = await step(giveBack());
+        if (asked.named) fail(notGranted(entry), 68);
+        const left = await step(giveBack());
         fail(
-          cancelled
+          left === "nothing left"
             ? `run: pool "${request.pool}" is busy; the command was not started and its request was cancelled. Run it again with a longer --wait-ms, or with --op-key <key> to keep a place in the queue`
             : `${notGranted(entry)}\n  or cancel it: load-lock cancel --id ${entry.requestId}`,
           68,
@@ -750,24 +760,40 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
   }
 }
 
-/** Cancels the live request of an operation, or releases its permit if nothing started under it. False when the daemon did not do it. */
-async function giveBackRequest(client: LLClient, { agentId, opKey }: { agentId: string; opKey: string }): Promise<boolean> {
+/** A request of `run`: `named` by the user's `--op-key`, asked for `at` that time. */
+interface AskedRequest {
+  agentId: string;
+  opKey: string;
+  named: boolean;
+  at: number;
+}
+
+/** What remains of a request given back: the one kept, or no answer from the daemon. */
+type GivenBack = "nothing left" | "unknown" | OwnerEntrySnapshot;
+
+/**
+ * Cancels a request nobody else can name, and releases a permit granted since
+ * the run asked, if nothing started under it.
+ */
+async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: AskedRequest): Promise<GivenBack> {
   // A request may turn into an offer or a permit between the look and the cancel.
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const { offers, queue, paused, held } = await client.request<PendingResult>("pending", { agentId });
       const entry = [...offers, ...queue, ...paused, ...held].find((e) => e.opKey === opKey);
-      if (entry?.state !== "held") {
-        if (entry) await client.request("cancel", { requestId: entry.requestId });
-      } else if (entry.phase === "claimed") {
+      if (!entry) return "nothing left";
+      if (entry.state !== "held") {
+        if (named) return entry;
+        await client.request("cancel", { requestId: entry.requestId });
+      } else if (entry.phase === "claimed" && entry.since >= at) {
         await client.request("release", { permitToken: entry.permitToken, outcome: "failure" });
       }
-      return true;
+      return "nothing left";
     } catch {
       /* looked up again */
     }
   }
-  return false;
+  return "unknown";
 }
 
 /** What to do about a request that waits for its turn, or missed it. */
