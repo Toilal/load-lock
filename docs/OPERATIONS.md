@@ -782,7 +782,9 @@ Recovery policy summary:
   granted yet and 69 when the permit is refused. Nothing ran in those three
   cases, except when the message says that the command had started and was
   killed: the permit was lost in between. It then leaves no request nor permit
-  behind, except a request named by `--op-key`, whose id it prints.
+  behind, except a request named by `--op-key`, whose id it prints, and a permit
+  the caller already held (`--permit`, or taken earlier under the same key):
+  that one is released only when the command cannot start.
 - When the final release of `load-lock run` fails (daemon restarting), it warns
   on stderr and keeps the command's exit code; the sweep releases the permit.
 - A claimed-but-never-started permit is reclaimed after the start deadline.
