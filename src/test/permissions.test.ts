@@ -2,7 +2,7 @@
  * Who may read the state files and reach the sockets: the user alone, whatever
  * the umask and whatever an earlier start left, unless the group is let in.
  */
-import { cliMainPath, daemonEnv, daemonMainPath, homeEnv, onCleanup, probe, runCli, setEnv, startDaemon, tempDir, trackChild, until } from "./testutil.js";
+import { cliMainPath, daemonEnv, daemonsIn, daemonMainPath, homeEnv, onCleanup, probe, runCli, setEnv, startDaemon, tempDir, trackChild, until } from "./testutil.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -153,6 +153,17 @@ test("the sockets have their mode from their creation, no chmod goes through the
   assert.deepEqual(changed, [], "everything is created with its mode");
   for (const [name, mode] of Object.entries(modesIn(dir))) assert.equal(mode, name === "sandbox" ? "0700" : "0600", name);
   assert.equal(process.umask(), 0);
+});
+
+test("a client that may not open the socket says so, and starts no daemon", { skip: skip || (process.getuid?.() === 0 && "root opens everything") }, async (t) => {
+  const d = await startDaemon(t);
+  chmodSync(d.sock, 0);
+  for (const extra of [{}, { LOAD_LOCK_NO_SPAWN: "1" }]) {
+    const { code, stderr } = await runCli({ env: { ...d.env, ...extra } }, ["status"]);
+    assert.equal(code, 70);
+    assert.ok(stderr.startsWith(`load-lock: access to the load-lock socket ${d.sock} is denied`), stderr);
+  }
+  assert.deepEqual(daemonsIn([d.dir]), [d.child.pid]);
 });
 
 test("a client creates the state dir and its spawn lock for the user only", { skip }, async (t) => {

@@ -95,14 +95,16 @@ export class LLClient {
   }
 
   private async establish(): Promise<void> {
+    let refused: string | undefined;
     for (const path of this.opts.socket ? [this.opts.socket] : defaultSockets()) {
       try {
         await this.tryConnect(path);
         return;
-      } catch {
-        /* fall through to spawn */
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "EACCES") refused ??= path;
       }
     }
+    if (refused) throw new ProtocolError("unavailable", accessDenied(refused));
     if (noSpawnRequested()) {
       throw new ProtocolError("unavailable", noSpawnError(this.socketPath()));
     }
@@ -285,6 +287,13 @@ export function noSpawnRequested(env: NodeJS.ProcessEnv = process.env): boolean 
 export function envLabelPrefix(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const v = env.LOAD_LOCK_LABEL_PREFIX?.trim();
   return v || undefined;
+}
+
+function accessDenied(sockPath: string): string {
+  return (
+    `access to the load-lock socket ${sockPath} is denied: it belongs to another user, or a sandbox forbids it — ` +
+    `see "Sharing the daemon with a group" and "Sandboxes" in docs/OPERATIONS.md`
+  );
 }
 
 function noSpawnError(sockPath: string): string {
