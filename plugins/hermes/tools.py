@@ -226,7 +226,7 @@ def _descendants(pid: int) -> set:
     """The processes under `pid`, none when `ps` cannot tell."""
     try:
         listed = subprocess.run(
-            ["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=10,
+            ["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=10, env=runtime.child_env(),
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return set()
