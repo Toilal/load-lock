@@ -59,7 +59,7 @@ const RPC_PARAMS = new Map<string, ParamSpec>([
   ["pending", { required: { agentId: nonEmptyText } }],
   ["status", { optional: { pool: text } }],
   ["configure", { required: { expectedVersion: integer, changes: object, reason: nonEmptyText, author: nonEmptyText } }],
-  ["events", { optional: { agentId: text, sinceEventId: finite, limit: finite } }],
+  ["events", { optional: { agentId: text, sinceEventId: finite, epoch: finite, limit: nonNegative } }],
   ["watch", { optional: { agentId: text } }],
   ["offers_for_cwd", { required: { cwd: text } }],
   [

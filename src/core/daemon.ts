@@ -26,7 +26,7 @@ import { Machine } from "./state.js";
 import { openLog } from "./log.js";
 import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
 import { inspectMachine } from "./sysinfo.js";
-import { AcquireParams, MAX_LINE_BYTES, MachineEvent, OwnerEntrySnapshot, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
+import { AcquireParams, EventsParams, MAX_LINE_BYTES, MachineEvent, OwnerEntrySnapshot, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
 import { checkRpcParams, isJsonObject } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
@@ -512,6 +512,7 @@ export class Daemon {
             protocolVersion: 1,
             pid: process.pid,
             startedAt: m.startedAt,
+            epoch: m.startedAt,
             configVersion: m.config.version,
             daemonVersion: DAEMON_VERSION,
             ...(trusted ? {} : { sandbox: true }),
@@ -619,26 +620,26 @@ export class Daemon {
         return [inspectMachine(m.config), undefined];
 
       case "events": {
-        const since = Number(p.sinceEventId ?? 0);
-        const agentId = p.agentId ? String(p.agentId) : undefined;
-        const evs = m.eventsSince(since, agentId);
+        const params = p as EventsParams;
+        const { agentId } = params;
+        const res = m.pullEvents(params);
         if (agentId) {
-          // Owner-filtered pulls carry claim tokens (durable identities +
-          // tokens survive reconnects); unfiltered pulls never do.
-          for (const ev of evs) {
+          // Owner-filtered pulls carry claim tokens, which survive
+          // reconnects; unfiltered pulls never do.
+          for (const ev of res.events) {
             if (ev.type === "offered" && ev.entry && ev.targetAgent === agentId) {
               const t = m.offerTokenOf(ev.entry.requestId);
               if (t) (ev as MachineEvent & { offerToken?: string }).offerToken = t;
             }
           }
         }
-        return [{ events: evs, latestEventId: m.latestEventId() }, undefined];
+        return [res, undefined];
       }
 
       case "watch": {
         const agentId = p.agentId ? String(p.agentId) : "*";
         this.watchers.add({ socket: sock, agentId });
-        this.send(sock, { event: true, type: "watch_started", targetAgent: agentId, latestEventId: m.latestEventId() });
+        this.send(sock, { event: true, type: "watch_started", targetAgent: agentId, latestEventId: m.latestEventId(), epoch: m.startedAt });
         return [{ ok: true }, undefined];
       }
 

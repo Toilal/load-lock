@@ -426,6 +426,8 @@ test("RPC params of the wrong type are refused with the field's name, unknown on
     ["claim", {}, /offerToken is required/],
     ["start_job", { permitToken: "p", pid: "12" }, /pid must be a positive integer/],
     ["events", { sinceEventId: "3" }, /sinceEventId must be a finite number/],
+    ["events", { epoch: "3" }, /epoch must be a finite number/],
+    ["events", { limit: -1 }, /limit must be a non-negative number/],
     ["wait_for_completion", { requestId: "r", timeoutMs: -1 }, /timeoutMs must be a non-negative number/],
     ["configure", { expectedVersion: "1", changes: { maxWaitMs: 0 }, reason: "r", author: "t" }, /expectedVersion must be an integer/],
     ["configure", { expectedVersion: 1, changes: { maxWaitMs: 0 }, author: "t" }, /reason is required/],
@@ -476,4 +478,57 @@ test("a line over 1 MiB is refused and its connection closed; the others keep wo
     "the shared client refuses it before sending it",
   );
   assert.equal(((await waiting) as any).state, "job_unknown", "its other requests are answered");
+});
+
+/** Emit events until the newest has at least the id `latest`. */
+async function emitEvents(c: LLClient, latest: number): Promise<void> {
+  for (let i = 0; ; i++) {
+    const head = await c.request("events", { sinceEventId: Number.MAX_SAFE_INTEGER });
+    if (head.latestEventId >= latest) return;
+    const { entry } = await c.request("acquire", ACQ("filler", `op${i}`));
+    await c.request("release", { permitToken: entry.permitToken });
+  }
+}
+
+test("events: a consumer resuming from its cursor after a restart gets every new event once", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  t.after(() => c.close());
+  await emitEvents(c, 5);
+  const before = await c.request("events", { sinceEventId: 0 });
+  assert.equal(before.epoch, (await c.request("hello")).epoch);
+
+  await d.stop();
+  await d.respawn();
+  await emitEvents(c, before.latestEventId + 5);
+
+  const cursor = { sinceEventId: before.latestEventId, epoch: before.epoch };
+  const after = await c.request("events", cursor);
+  assert.deepEqual(after.events.map((e: any) => e.id), Array.from({ length: after.latestEventId }, (_, i) => i + 1));
+  assert.notEqual(after.epoch, before.epoch);
+  const next = await c.request("events", { sinceEventId: after.latestEventId, epoch: after.epoch });
+  assert.deepEqual(next.events, []);
+});
+
+test("events: the limit is honoured and the skipped events are reported", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  t.after(() => c.close());
+  await emitEvents(c, 5);
+  const all = await c.request("events", { sinceEventId: 0 });
+  assert.equal(all.truncated, undefined);
+  const r = await c.request("events", { sinceEventId: 0, limit: 2 });
+  assert.deepEqual(r.events, all.events.slice(-2));
+  assert.equal(r.truncated, true);
+});
+
+test("watch: the confirmation carries the epoch", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  t.after(() => c.close());
+  const pushed: Record<string, unknown>[] = [];
+  await c.watch("*", (ev) => pushed.push(ev));
+  assert.equal(pushed[0].type, "watch_started");
+  assert.equal(typeof pushed[0].epoch, "number");
+  assert.equal(pushed[0].epoch, (await c.request("hello")).epoch);
 });

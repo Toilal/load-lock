@@ -228,6 +228,8 @@ export interface HelloResult {
   protocolVersion: number;
   pid: number;
   startedAt: number;
+  /** See EventsResult.epoch. */
+  epoch?: number;
   configVersion: number;
   daemonVersion?: string;
   /** Set when the request came through the sandbox socket. */
@@ -312,7 +314,7 @@ export interface InspectResult {
 }
 
 // ---------------------------------------------------------------------------
-// Events (durable identities, pull- or push-delivered)
+// Events (pull- or push-delivered; their ids increase from 1 in each daemon)
 
 export type EventType =
   | "daemon_started"
@@ -460,11 +462,18 @@ export interface ConfigureResult {
 export interface EventsParams {
   agentId?: string; // filter targeted events; omitted = all
   sinceEventId?: number;
+  /** Epoch `sinceEventId` was read in: a daemon with another one answers from its first event. */
+  epoch?: number;
+  /** Most events returned, the newest ones; 500 at most, the default. */
   limit?: number;
 }
 export interface EventsResult {
   events: MachineEvent[];
   latestEventId: number;
+  /** The daemon's start time, which event ids are relative to. Older daemons give none. */
+  epoch?: number;
+  /** Events between the cursor and the first one returned were left out; with `agentId`, maybe other agents' only. */
+  truncated?: true;
 }
 
 // ---------------------------------------------------------------------------

@@ -30,6 +30,7 @@ import {
   WaitForTurnState,
 } from "./protocol.js";
 import { LLClient } from "./client.js";
+import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { requestAtWaitStart } from "./wait-start.js";
 
 /** Thrown when the caller aborts the wait (AbortSignal). Benign — never an error surface. */
@@ -132,13 +133,13 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
 
   // ---- atomic registration: cursor BEFORE the first pending snapshot ----
   // MAX_SAFE_INTEGER asks for "just the latest cursor" without events.
-  let cursor = 0;
+  let cursor: EventCursor = { id: 0 };
   try {
     const head = (await client.request("events", {
       agentId,
       sinceEventId: Number.MAX_SAFE_INTEGER,
     })) as EventsResult;
-    cursor = head.latestEventId ?? 0;
+    cursor = cursorAt(head);
   } catch {
     /* transient — pending() below still gives us truth */
   }
@@ -158,15 +159,9 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
 
   /** How the request ended, when an event since the cursor says so. */
   const endedByEvent = async (): Promise<WaitForTurnResult | undefined> => {
-    const pull = async () => (await client.request("events", { agentId, sinceEventId: cursor })) as EventsResult;
-    let r = await pull();
-    if (r.latestEventId < cursor) {
-      // Event ids restart at 1 with each daemon: read the new one's from the start.
-      cursor = 0;
-      r = await pull();
-    }
-    for (const ev of r.events) {
-      if (ev.id > cursor) cursor = ev.id;
+    const pulled = await pullNewEvents(client, cursor, { agentId });
+    cursor = pulled.cursor;
+    for (const ev of pulled.events) {
       if (ev.entry?.requestId !== requestId) continue;
       const detail = `request ended via ${ev.type} event while waiting`;
       if (ev.type === "cancelled") {

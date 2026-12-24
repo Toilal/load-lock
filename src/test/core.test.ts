@@ -291,7 +291,7 @@ test("configure: CAS versioning, capacity up admits, down never revokes", () => 
   assert.equal(hist[1].reason, "less");
 });
 
-test("events: durable identities, owner filtering, token stripping", () => {
+test("events: increasing ids, owner filtering, token stripping", () => {
   const { m } = mk();
   const a = grant(m, A, "op1");
   m.acquire({ agentId: B, opKey: "op1", reason: "b" });
@@ -305,7 +305,7 @@ test("events: durable identities, owner filtering, token stripping", () => {
   const all = m.eventsSince(before, "*");
   const offeredAll = all.filter((e) => e.type === "offered");
   assert.ok(offeredAll.every((e) => (e.entry as any).offerToken === undefined), "public event snapshots strip tokens");
-  assert.ok(all.every((e) => e.id > before && e.ts > 0), "durable event identities");
+  assert.ok(all.every((e) => e.id > before && e.ts > 0), "increasing ids");
   // claim tokens are attached by the daemon layer (owner-filtered pulls and
   // watch pushes) — covered by the daemon integration tests.
 });
@@ -394,4 +394,55 @@ test("labelPrefix is trimmed and must be non-empty when present", () => {
     () => m.acquire({ agentId: A, opKey: "op3", reason: "r", labelPrefix: "" }),
     (e: unknown) => e instanceof ProtocolError && e.code === "invalid",
   );
+});
+
+// ---------------------------------------------------------------- event pulls
+
+/** A machine whose newest event has the id `latest`. */
+function withEvents(latest: number, agentId = A) {
+  const { m, now } = mk();
+  for (let i = 0; m.latestEventId() < latest; i++) {
+    const { permitToken } = grant(m, agentId, `op${i}`);
+    if (m.latestEventId() < latest) m.release(permitToken!);
+  }
+  assert.equal(m.latestEventId(), latest);
+  return { m, epoch: now() };
+}
+const ids = (r: { events: { id: number }[] }) => r.events.map((e) => e.id);
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+test("pullEvents: a cursor of another epoch gets every event of this one", () => {
+  const { m, epoch } = withEvents(9);
+  const other = m.pullEvents({ sinceEventId: 5, epoch: epoch - 1 });
+  assert.deepEqual(ids(other), range(1, 9));
+  assert.equal(other.epoch, epoch);
+  assert.equal(other.latestEventId, 9);
+  assert.equal(other.truncated, undefined);
+  assert.deepEqual(ids(m.pullEvents({ sinceEventId: 5, epoch })), range(6, 9));
+  assert.deepEqual(ids(m.pullEvents({ sinceEventId: 5 })), range(6, 9));
+});
+
+test("pullEvents: the limit keeps the newest events, 500 at most, and says what it skipped", () => {
+  const { m } = withEvents(600);
+  for (const [params, first] of [
+    [{}, 101],
+    [{ limit: 10_000 }, 101],
+    [{ limit: 3 }, 598],
+    [{ limit: 3, sinceEventId: 596 }, 598],
+  ] as const) {
+    const r = m.pullEvents(params);
+    assert.deepEqual(ids(r), range(first, 600), JSON.stringify(params));
+    assert.equal(r.truncated, true, JSON.stringify(params));
+  }
+  for (const sinceEventId of [100, 597, 600, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(m.pullEvents({ sinceEventId }).truncated, undefined, String(sinceEventId));
+  }
+  const none = m.pullEvents({ sinceEventId: 599, limit: 0 });
+  assert.deepEqual([none.events, none.truncated, none.latestEventId], [[], true, 600]);
+});
+
+test("pullEvents: events that left the ring are reported, whoever they were for", () => {
+  const { m } = withEvents(2_100);
+  assert.equal(m.pullEvents({ sinceEventId: 99, agentId: B }).truncated, true);
+  assert.equal(m.pullEvents({ sinceEventId: 100, agentId: B }).truncated, undefined);
 });
