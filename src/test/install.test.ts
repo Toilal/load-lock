@@ -1720,3 +1720,13 @@ test("goose: uninstall keeps symlinked files and empties their targets (#2)", as
   }
   rmSync(home, { recursive: true, force: true });
 });
+
+test("writeFileAtomic: a read-only file is refused (#2)", { skip: process.getuid?.() === 0 }, () => {
+  const dir = tempHome();
+  const file = join(dir, "AGENTS.md");
+  writeFileSync(file, "# Mine\n");
+  chmodSync(file, 0o444);
+  assert.throws(() => writeFileAtomic(file, "x"), /AGENTS\.md is read-only/);
+  assert.equal(readFileSync(file, "utf8"), "# Mine\n");
+  rmSync(dir, { recursive: true, force: true });
+});

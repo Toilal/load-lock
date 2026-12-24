@@ -81,6 +81,13 @@ export function writeFileAtomic(file: string, data: string | Uint8Array): void {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const stat = fs.statSync(target, { throwIfNoEntry: false });
   const mode = stat?.mode;
+  if (stat) {
+    try {
+      fs.accessSync(target, fs.constants.W_OK);
+    } catch {
+      throw new ConfigFileError(file, "is read-only");
+    }
+  }
   const tmp = `${target}.tmp-ll-${process.pid}`;
   try {
     fs.rmSync(tmp, { force: true });
