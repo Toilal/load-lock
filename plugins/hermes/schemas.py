@@ -202,11 +202,14 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                     "properties": {
                         "pools": {
                             "type": "object",
-                            "description": "At most one entry: {\"<pool>\": {\"capacity\": <int>}}",
+                            "description": "At most one entry: {\"<pool>\": {\"capacity\": <int>}}, with \"create\": true for a pool that does not exist yet, or {\"<pool>\": {\"remove\": true}}",
                             "additionalProperties": {
                                 "type": "object",
-                                "properties": {"capacity": _int_param("New capacity (maximum concurrent weight)")},
-                                "required": ["capacity"],
+                                "properties": {
+                                    "capacity": _int_param("New capacity (maximum concurrent weight)"),
+                                    "create": {"type": "boolean", "description": "Create the pool if it does not exist"},
+                                    "remove": {"type": "boolean", "description": "Remove the pool, once it has no live request"},
+                                },
                             },
                         },
                         "offer_timeout_ms": _int_param("Claim window for offers"),

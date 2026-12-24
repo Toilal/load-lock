@@ -142,6 +142,7 @@ test("journal entries without a sound weight, owner, token or time are skipped",
   const bad = [
     { weight: "1" },
     { weight: 0 },
+    { pool: "__proto__" },
     { opKey: undefined },
     { permitToken: undefined },
     { permitToken: 3 },
@@ -307,9 +308,8 @@ test("waiting requests of a pool lost with config.json are reported and kept asi
   const journal = join(dir, "journal.json");
   const waiting = (id: string, pool: string) => held(id, { pool, state: "queued", permitToken: undefined, phase: undefined });
   const content = JSON.stringify([
-    held("running", { pool: "gpu" }),
     held("holder"),
-    waiting("lost1", "gpu"),
+    waiting("lost1", "net"),
     waiting("lost2", "constructor"),
     waiting("kept", "heavy"),
   ]);
@@ -324,7 +324,31 @@ test("waiting requests of a pool lost with config.json are reported and kept asi
     `${journal}: dropped 2 waiting requests of pools that are not configured; the file as it was is kept as ${journal}.corrupt`,
   );
   assert.equal(readFileSync(`${journal}.corrupt`, "utf8"), content);
+  c.close();
+});
+
+test("a permit held in a pool lost with config.json brings the pool back with capacity 0, saying so", async (t) => {
+  const dir = tempDir("ll-persist-", t);
+  writeFileSync(
+    join(dir, "journal.json"),
+    JSON.stringify([held("running", { pool: "gpu" }), held("next", { pool: "gpu", state: "queued", permitToken: undefined, phase: undefined })]),
+  );
+  const c = await connected(await startDaemon(t, dir));
+
+  const st = await status(c);
+  assert.deepEqual(
+    st.pools.map((p) => [p.pool, p.capacity, p.holders.map((h) => h.requestId), p.queue.map((q) => q.requestId)]),
+    [
+      ["heavy", 1, [], []],
+      ["gpu", 0, ["running"], ["next"]],
+    ],
+  );
+  assert.match(st.warnings!.join(), /pool "gpu" is not configured but has a held permit: it is back with capacity 0/);
   assert.equal((await c.request("release", { permitToken: "prm_running" })).releasedNow, true);
+  assert.equal((await status(c)).pools[1].queue.length, 1, "nothing is admitted before the capacity is set");
+  const { config } = await c.request("configure", { expectedVersion: st.config.version, changes: { pools: { gpu: { capacity: 1 } } }, reason: "r", author: "t" });
+  assert.deepEqual(config.pools, { heavy: { capacity: 1 }, gpu: { capacity: 1 } });
+  assert.equal((await status(c)).pools[1].offers.length, 1);
   c.close();
 });
 

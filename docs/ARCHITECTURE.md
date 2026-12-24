@@ -85,7 +85,9 @@ it and creates an offer for the head of the queue: an opaque claim token with
 an expiry (default 30s). The offer is delivered to the agent (see
 notifications below); heavy work starts only after a successful `claim`,
 which atomically converts the offer into a permit. Outstanding offers consume
-capacity, so an unclaimed offer cannot admit a second agent over budget. If
+capacity, so an unclaimed offer cannot admit a second agent over budget. A
+request is granted at once only when nobody waits in its pool: a light one never
+passes a heavier one that does not fit yet. If
 the offer expires, capacity passes to the next waiter and the expired request
 becomes **paused** — it will not be re-offered until the agent explicitly
 `rejoin`s. This prevents endless recycling of offers to absent agents. A
@@ -190,10 +192,10 @@ process of the same user that means to cheat. The budget is cooperative.
 **Restart behavior.** Config is persisted (atomic write + rename). Held
 permits are journaled: on daemon restart, tracked permits are reconciled
 against real process liveness (dead ⇒ released, alive ⇒ kept, same tokens
-still valid), claimed permits keep their original start deadline, untracked
+still valid), claimed permits keep the start deadline they were given, untracked
 permits get a fresh lease window, and a release arriving late for an entry
 that was reconciled is idempotent. Queued *and offered* requests are journaled
-too (issue #34): they are re-queued FIFO by original enqueue time with the
+too (issue #34): they are re-queued FIFO by the time they last entered the queue, with the
 same request ids (idempotent re-acquire keeps working), entries offered at
 crash time restart as queued and are re-offered with fresh tokens — so a
 restart no longer silently drops a queue position. Paused requests stay paused,
@@ -210,8 +212,9 @@ default configuration, or without the lost permits and requests. A bad value in
 a valid `config.json` gives way to its default, and a journal entry whose
 id, owner, weight, token or time is missing or mistyped is skipped: a permit
 without a numeric weight would disable the capacity limit. Its other fields are
-left out when mistyped, and the permit is kept. A waiting request whose pool is
-no longer configured is dropped. When entries are skipped or dropped, the
+left out when mistyped, and the permit is kept. A permit held in a pool that is
+no longer configured brings that pool back with capacity 0, so that `status`
+shows it; a waiting request whose pool does not exist is dropped. When entries are skipped or dropped, the
 journal as it was is copied to `journal.json.corrupt`. The files are read once
 the lock and the socket are owned, so a daemon that loses the start race does not touch them. Each of these is a `state_recovered` event, a line
 in `daemon.log` and an entry of `warnings` in `status`, which `doctor` prints. A
@@ -507,10 +510,12 @@ recipe uses its named pipe.
 ## Extension points
 
 The protocol already carries weights (a request may ask for >1 units of
-capacity; admission is FIFO with head-of-line blocking) and multiple pools;
-the machine currently uses one pool by default but accepts arbitrary pool
-names through the same code paths. Adding a second budget (e.g. `network`)
-is configuration, not code.
+capacity; admission is FIFO with head-of-line blocking; a weight above the
+pool's capacity is refused, except 1 in a pool of capacity 0, which queues) and
+multiple pools, each a budget of its own; the machine uses one pool by default.
+Adding a second budget (e.g. `network`) is configuration, not code: `configure`
+with `create: true`. An op key names one request of an agent, whatever the pool:
+`acquire` for another pool while it is live is `invalid`.
 
 The read-only status surface also extends without protocol changes: the
 `status` + `events` (cursor and epoch) + `watch` + `inspect` methods are enough

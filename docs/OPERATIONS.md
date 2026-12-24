@@ -682,11 +682,26 @@ Semantics of changes:
 - **Capacity increase** — queued requests are admitted immediately (FIFO
   offers); outstanding offers keep their reservations.
 - **Capacity decrease** — current holders finish untouched; new admissions
-  are delayed until usage fits.
+  are delayed until usage fits. A queued request of a weight above the new
+  capacity stays at its place and blocks those behind it until the capacity is
+  raised or it is cancelled; `load-lock status` says which.
+- **Capacity 0** — the pool is paused: requests of weight 1 queue, and are
+  admitted once the capacity is raised.
+- **Pools** — an unknown pool name is refused, so that a typo makes no pool:
+  `--create` (`create: true` beside `capacity` in the tools) makes one, and
+  `--remove` (`remove: true` alone) removes one. A pool with live requests and
+  the last pool cannot be removed. `acquire` uses `heavy` when no pool is named.
+- **Guidance per agent** (`guidance.agent`, tools only) — `remove: true` removes
+  the entry of an agent; the 50 most recently updated are kept.
+
+```sh
+load-lock configure --pool gpu --capacity 1 --create --reason "one GPU" --author ops
+load-lock configure --pool gpu --remove --reason "GPU gone" --author ops
+```
 
 `inspect_machine` reports logical cores, cgroup v2/v1 CPU quota and memory
 limits (containers respected — we never assume 2 cores means 2 jobs),
-available memory, and current load/memory pressure with an advisory
+available memory, current load/memory pressure and the capacity of each pool, with an advisory
 suggestion. Agents are expected to consult it before proposing capacity.
 
 ## Dashboard: watching the budget live
@@ -844,9 +859,10 @@ Recovery policy summary:
 | --- | --- |
 | Tools hang | `load-lock doctor`. Daemon down? It auto-spawns; if the socket file is stale it is detected and replaced automatically. |
 | `did not come up within 10s`, and `daemon.log` says `not started on <socket>` | A daemon already serves this state dir on another socket: one state dir has one daemon. Use its socket, or give the other daemon a state dir of its own (`LOAD_LOCK_STATE_DIR`). |
-| `offer_expired` on claim | Claim window elapsed (default 30s) — the request is paused; `rejoin` it and claim promptly. Consider a longer `--offer-timeout-ms`. |
+| `offer_expired` on claim or decline | Claim window elapsed (default 30s), or the offer was declined: the message says which, and where the request is now. When paused: `rejoin` it and claim promptly. Consider a longer `--offer-timeout-ms`. |
 | Agent got "undefined" wakeup / no offer | Hooks deliver the offers of their session; compare the `agentId` of the request in `load-lock status` with the one of the session (see "Session identity" in COMPATIBILITY). A request acquired under another `--agent` / `agent_id` wakes nobody. |
 | `denied`: request belongs to another agent | `claim`, `cancel` and `rejoin` act on your own requests. Yours, acquired under another id: pass it as `--agent` (CLI) or `agent_id` (MCP, Hermes). Someone else's, to clean up: `load-lock cancel --id <request-id> --admin`. |
+| `pool "…" is not configured but has a held permit` in `warnings` | The pool was lost with `config.json`. It is back with capacity 0: set its capacity again, or remove it once it is empty. |
 | Capacity seems stuck | `status` + `recover list`: look for untracked leases (`[untracked, leased]`), long holds, or dead holders awaiting sweep (runs every 5s). Use `force-release` with the printed request id. |
 | Codex hooks never fire | Run `/hooks` in Codex and trust the load-lock entries; check `[features] hooks` is not disabled. |
 | Settings are back to defaults, or permits vanished after a restart | A state file was damaged. `load-lock status` and `load-lock doctor` name it (`warnings`), `daemon.log` in the state dir keeps the trace. A `journal.json` with entries the daemon had to leave out is copied to `journal.json.corrupt`. Repair `config.json.corrupt`, stop the daemon, put it back as `config.json`; or set the values again with `load-lock configure`. |

@@ -280,7 +280,8 @@ or a malformed value exits 64, names the flag and does nothing else;
 - `inspect_machine()` — cores/memory incl. cgroup limits, pressure.
 - `get_config()` / `configure(expected_version, changes, reason)` —
   versioned CAS budget changes; every change is recorded with author and
-  rationale. On `version_conflict`, re-read and retry with the fresh
+  rationale. A new pool needs `create: true` beside its capacity; `remove: true`
+  removes one without live requests. On `version_conflict`, re-read and retry with the fresh
   version.
 - `load-lock events` (CLI only, no tool): the event log. Event ids increase
   from 1 in each daemon. After a reconnect or a restart, run

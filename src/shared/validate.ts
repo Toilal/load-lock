@@ -138,8 +138,11 @@ function checkPools(pools: unknown): void {
   if (entries.length === 0) throw invalid("pools names no pool");
   for (const [name, value] of entries) {
     checkMapKey("pool name", name);
-    const { capacity } = strictObject(`pool "${name}"`, value, ["capacity"]);
-    checkCapacity(name, capacity);
+    const { capacity, create, remove } = strictObject(`pool "${name}"`, value, ["capacity", "create", "remove"]);
+    if (create !== undefined) expectKind(`pool "${name}": create`, create, flag);
+    if (remove !== undefined) expectKind(`pool "${name}": remove`, remove, flag);
+    if (!remove) checkCapacity(name, capacity);
+    else if (capacity !== undefined || create) throw invalid(`pool "${name}": remove goes with neither capacity nor create`);
   }
 }
 
@@ -149,12 +152,13 @@ function checkGuidance(guidance: unknown): void {
     if (g[name] !== undefined) expectKind(`guidance.${name}`, g[name], text);
   }
   if (g.agent === undefined) return;
-  const agent = strictObject("guidance.agent", g.agent, ["id", "parallelism", "note"]);
+  const agent = strictObject("guidance.agent", g.agent, ["id", "parallelism", "note", "remove"]);
   expectKind("guidance.agent.id", agent.id, nonEmptyText);
   checkMapKey("guidance.agent.id", agent.id as string);
-  if (agent.parallelism === undefined && agent.note === undefined) {
-    throw invalid("guidance.agent changes nothing; give parallelism or note");
-  }
+  if (agent.remove !== undefined) expectKind("guidance.agent.remove", agent.remove, flag);
+  const says = agent.parallelism !== undefined || agent.note !== undefined;
+  if (agent.remove && says) throw invalid("guidance.agent: remove goes with neither parallelism nor note");
+  if (!agent.remove && !says) throw invalid("guidance.agent changes nothing; give parallelism or note, or remove");
   for (const name of ["parallelism", "note"]) {
     if (agent[name] !== undefined) expectKind(`guidance.agent.${name}`, agent[name], text);
   }
@@ -242,6 +246,7 @@ const JOURNAL_ENTRY = {
     pid: positiveInteger,
     pgid: positiveInteger,
     pidStartTime: text,
+    startDeadline: finite,
     startedAt: finite,
     leaseDeadline: finite,
     enqueuedAt: finite,
@@ -261,14 +266,19 @@ export function readJournalEntry(value: unknown): JournalEntry | null {
   if (state !== "held" && state !== "queued" && state !== "paused") return null;
   if (state === "held" && !nonEmptyText.accepts(permitToken)) return null;
   if (!Object.entries(JOURNAL_ENTRY.required).every(([name, kind]) => kind.accepts(value[name]))) return null;
+  if (!isMapKey(value.pool as string)) return null;
   const entry: JsonObject = { ...value, reason: text.accepts(reason) ? reason : "" };
   for (const [name, kind] of Object.entries(JOURNAL_ENTRY.optional)) if (!kind.accepts(entry[name])) delete entry[name];
   return boundedRequestText(entry as unknown as JournalEntry, MAX_PREFIXED_LABEL);
 }
 
 /** Assigning the key `__proto__` sets a prototype instead of adding an entry. */
+function isMapKey(key: string): boolean {
+  return key !== "" && key !== "__proto__";
+}
+
 function checkMapKey(what: string, key: string): void {
-  if (key === "" || key === "__proto__") throw invalid(`${what} cannot be "${key}"`);
+  if (!isMapKey(key)) throw invalid(`${what} cannot be "${key}"`);
 }
 
 function strictObject(what: string, value: unknown, keys: string[]): JsonObject {

@@ -19,7 +19,11 @@
  * Invariants (covered by tests):
  *  - used(pool) = sum(weights of held) + sum(weights of offered) <= capacity,
  *    except temporarily after a capacity decrease (holders always finish).
- *  - Queue admission is strict FIFO per pool.
+ *  - Queue admission is strict FIFO per pool: a request is granted at once only
+ *    when its pool has no queue.
+ *  - No request weighs more than its pool can ever admit, unless the capacity
+ *    was lowered after it was made. A pool of capacity 0 is paused: it queues
+ *    requests of weight 1.
  *  - Offers reserve capacity; an expired/declined offer passes capacity to
  *    the next waiter and the request becomes `paused` (never auto-recycled),
  *    and is cancelled when it has not rejoined within PAUSED_FOR_MS.
@@ -60,6 +64,8 @@ import {
   OwnerEntrySnapshot,
   PermitInfoResult,
   PermitPhase,
+  PoolChange,
+  PoolConfig,
   PoolStatus,
   ProtocolError,
   RejoinParams,
@@ -79,6 +85,7 @@ export const LONG_HOLD_MS = 30 * 60_000; // diagnostics threshold, never a revoc
 const UNKNOWN_PERMIT = "unknown permit token: the permit was released, or taken back, and then other heavy work may have overlapped yours";
 const PRUNE_AFTER_MS = 60 * 60_000; // terminal entries kept this long for idempotent retries
 const PAUSED_FOR_MS = 60 * 60_000; // a request paused this long is cancelled
+const MAX_AGENT_GUIDANCE = 50; // agent ids can come from sessions: the oldest entries go
 
 export function defaultConfig(): MachineConfig {
   return {
@@ -129,10 +136,18 @@ interface Caller {
   harness?: string;
 }
 
+/** An offer that ended without a claim. */
+interface PastOffer {
+  requestId: string;
+  how: "expired" | "declined" | "cancelled";
+  at: number;
+}
+
 /** Journal entry fields this version understands; everything else is carried through (issue #51). */
 const KNOWN_JOURNAL_KEYS = new Set([
   "formatVersion", "requestId", "pool", "agentId", "harness", "agentLabel", "cwd", "opKey", "reason", "weight",
-  "permitToken", "phase", "pid", "pgid", "pidStartTime", "claimedAt", "startedAt", "leaseDeadline", "state", "enqueuedAt",
+  "permitToken", "phase", "pid", "pgid", "pidStartTime", "claimedAt", "startDeadline", "startedAt", "leaseDeadline", "state",
+  "enqueuedAt",
 ]);
 const KNOWN_PHASES = new Set<string>(["claimed", "running_tracked", "running_untracked"]);
 
@@ -155,7 +170,7 @@ export class Machine {
   private offerTokens = new Map<string, string>(); // offerToken -> entryId
   private permitTokens = new Map<string, string>(); // permitToken -> entryId (survives release for idempotency until prune)
   private queues = new Map<string, string[]>(); // pool -> FIFO of entryIds
-  private expiredOffers = new Map<string, number>(); // recently-expired offer token -> ts (for precise claim errors)
+  private pastOffers = new Map<string, PastOffer>(); // by offer token, for precise errors
   private events: MachineEvent[] = [];
   private nextEventId = 1;
   private clock: () => number;
@@ -249,17 +264,19 @@ export class Machine {
       since: e.since,
     };
     if (e.state === "queued") s.position = this.position(e) ?? undefined;
-    if (e.pid !== undefined) s.pid = e.pid;
-    if (e.pgid !== undefined) s.pgid = e.pgid;
-    if (e.pidStartTime) s.pidStartTime = e.pidStartTime;
     if (e.state === "offered") s.offerExpiresAt = e.offerExpiresAt;
     if (e.state === "held") {
       s.phase = e.phase;
       s.heldFor = this.now() - e.since;
+      s.lastSeen = e.lastSeen;
+      if (e.phase === "claimed") s.startDeadline = e.startDeadline;
+      if (e.phase === "running_untracked") s.leaseDeadline = e.leaseDeadline;
+      if (e.phase === "running_tracked") {
+        s.pid = e.pid;
+        s.pgid = e.pgid;
+        s.pidStartTime = e.pidStartTime;
+      }
     }
-    if (e.startDeadline) s.startDeadline = e.startDeadline;
-    if (e.leaseDeadline) s.leaseDeadline = e.leaseDeadline;
-    if (e.lastSeen) s.lastSeen = e.lastSeen;
     if (e.startedAt !== undefined) s.startedAt = e.startedAt;
     if (e.endCause) s.endCause = e.endCause;
     return s;
@@ -331,6 +348,12 @@ export class Machine {
     }
   }
 
+  private enqueue(e: Entry): void {
+    e.enqueuedAt = this.now();
+    if (!this.queues.has(e.pool)) this.queues.set(e.pool, []);
+    this.queues.get(e.pool)!.push(e.id);
+  }
+
   /** Remove an entry from its pool queue if present. */
   private dequeue(e: Entry): void {
     const q = this.queues.get(e.pool);
@@ -379,9 +402,22 @@ export class Machine {
     // Idempotency: a live request for the same (agent, op) returns its state
     // (including its offer/permit token for the owner).
     const existing = this.liveEntryByOpKey(p.agentId, opKey);
-    if (existing) return this.acquireResult(existing.id);
+    if (existing) {
+      if (existing.pool !== pool) {
+        throw new ProtocolError(
+          "invalid",
+          `op key "${opKey}" already has request ${existing.id} in pool "${existing.pool}"; name that pool to get it, or use another op key for pool "${pool}"`,
+        );
+      }
+      return this.acquireResult(existing.id);
+    }
 
-    if (this.used(pool) + weight <= this.capacity(pool)) {
+    const heaviest = Math.max(1, this.capacity(pool));
+    if (weight > heaviest) {
+      throw new ProtocolError("invalid", `weight ${weight} can never be admitted: pool "${pool}" takes ${heaviest} at most`);
+    }
+
+    if (!this.queues.get(pool)?.length && this.used(pool) + weight <= this.capacity(pool)) {
       // Immediate grant: capacity is free. A permit token is issued directly;
       // the start deadline still applies (execution must begin, then track).
       const e: Entry = {
@@ -421,12 +457,10 @@ export class Machine {
       weight,
       state: "queued",
       since: this.now(),
-      enqueuedAt: this.now(),
     };
     this.entries.set(e.id, e);
     this.byKey.set(`${e.agentId}\u0000${e.opKey}`, e.id);
-    if (!this.queues.has(pool)) this.queues.set(pool, []);
-    this.queues.get(pool)!.push(e.id);
+    this.enqueue(e);
     this.emit("queued", e);
     return { state: "queued", entry: this.ownerSnapshot(e), created: true };
   }
@@ -445,21 +479,14 @@ export class Machine {
 
   claim(offerToken: string, caller: Partial<Caller> = {}): ClaimResult {
     const id = this.offerTokens.get(offerToken);
-    if (!id) {
-      // A recently expired/declined offer gives the precise error instead of
-      // a generic stale-token one (bounded; pruned with terminal entries).
-      if (this.expiredOffers.has(offerToken)) {
-        throw new ProtocolError("offer_expired", "claim window elapsed; the request is now paused — rejoin when ready");
-      }
-      throw new ProtocolError("stale_token", "unknown offer token (it may have expired, been claimed, or the daemon restarted)");
-    }
+    if (!id) throw this.notAnOffer(offerToken);
     const e = this.entries.get(id)!;
     this.checkOwner(e, caller);
     if (e.state !== "offered") throw new ProtocolError("wrong_state", `request is ${e.state}, not offered`);
     if (this.now() >= e.offerExpiresAt!) {
       // Deterministic even if the expiry timer has not fired yet.
       this.expireOffer(e);
-      throw new ProtocolError("offer_expired", "claim window elapsed; the request is now paused — rejoin when ready");
+      throw this.notAnOffer(offerToken);
     }
     e.state = "held";
     e.since = this.now();
@@ -468,6 +495,19 @@ export class Machine {
     this.newPermit(e);
     this.emit("claimed", e);
     return { entry: this.ownerSnapshot(e) };
+  }
+
+  /** Why a token no longer stands for an offer, and what became of its request. */
+  private notAnOffer(offerToken: string): ProtocolError {
+    const past = this.pastOffers.get(offerToken);
+    if (!past) return new ProtocolError("stale_token", "unknown offer token (it may have expired, been claimed, or the daemon restarted)");
+    const state = this.entries.get(past.requestId)?.state;
+    if (past.how === "cancelled" || state === "cancelled") {
+      return new ProtocolError("wrong_state", "the request was cancelled; acquire again if the work is still needed");
+    }
+    const ended = past.how === "declined" ? "the offer was declined" : "claim window elapsed";
+    const now = state === "paused" ? "is now paused — rejoin when ready" : state === undefined ? "has ended" : `is now ${state}`;
+    return new ProtocolError("offer_expired", `${ended}; the request ${now}`);
   }
 
   private owns({ agentId, harness }: Caller, e: Entry): boolean {
@@ -592,12 +632,7 @@ export class Machine {
   private expireOffer(e: Entry): void {
     e.state = "paused";
     e.since = this.now();
-    if (e.offerToken) {
-      this.offerTokens.delete(e.offerToken);
-      this.rememberExpired(e.offerToken);
-    }
-    e.offerToken = undefined;
-    e.offerExpiresAt = undefined;
+    this.endOffer(e, "expired");
     this.emit("offer_expired", e);
     this.emit("paused", e);
     this.admit(e.pool);
@@ -649,32 +684,31 @@ export class Machine {
         this.entries.delete(e.id);
       }
     }
-    if (this.expiredOffers.size > 500) {
-      for (const [tok, ts] of [...this.expiredOffers]) {
-        if (now - ts > 10 * 60_000) this.expiredOffers.delete(tok);
+    if (this.pastOffers.size > 500) {
+      for (const [token, { at }] of [...this.pastOffers]) {
+        if (now - at > 10 * 60_000) this.pastOffers.delete(token);
       }
     }
   }
 
-  private rememberExpired(offerToken: string): void {
-    this.expiredOffers.set(offerToken, this.now());
+  private endOffer(e: Entry, how: PastOffer["how"]): void {
+    if (!e.offerToken) return;
+    this.offerTokens.delete(e.offerToken);
+    this.pastOffers.set(e.offerToken, { requestId: e.id, how, at: this.now() });
+    e.offerToken = undefined;
+    e.offerExpiresAt = undefined;
   }
 
   // ------------------------------------------------------------ decline/rejoin
 
   decline(offerToken: string): void {
     const id = this.offerTokens.get(offerToken);
-    if (!id) throw new ProtocolError("stale_token", "unknown offer token");
+    if (!id) throw this.notAnOffer(offerToken);
     const e = this.entries.get(id)!;
     if (e.state !== "offered") throw new ProtocolError("wrong_state", `request is ${e.state}, not offered`);
     e.state = "paused";
     e.since = this.now();
-    if (e.offerToken) {
-      this.offerTokens.delete(e.offerToken);
-      this.rememberExpired(e.offerToken);
-    }
-    e.offerToken = undefined;
-    e.offerExpiresAt = undefined;
+    this.endOffer(e, "declined");
     this.emit("declined", e);
     this.emit("paused", e);
     this.admit(e.pool);
@@ -687,8 +721,7 @@ export class Machine {
     if (e.state !== "paused") throw new ProtocolError("wrong_state", `request is ${e.state}; only paused requests can rejoin`);
     e.state = "queued";
     e.since = this.now();
-    if (!this.queues.has(e.pool)) this.queues.set(e.pool, []);
-    this.queues.get(e.pool)!.push(e.id);
+    this.enqueue(e);
     this.emit("rejoined", e);
     this.emit("queued", e);
     this.admit(e.pool);
@@ -718,12 +751,7 @@ export class Machine {
   private giveUp(e: Entry, detail?: string): void {
     e.state = "cancelled";
     e.since = this.now();
-    if (e.offerToken) {
-      this.offerTokens.delete(e.offerToken);
-      this.rememberExpired(e.offerToken);
-      e.offerToken = undefined;
-      e.offerExpiresAt = undefined;
-    }
+    this.endOffer(e, "cancelled");
     this.dequeue(e);
     this.retire(e);
     this.emit("cancelled", e, detail ? { detail } : undefined);
@@ -768,15 +796,12 @@ export class Machine {
       if (!Object.hasOwn(this.config.pools, name)) throw new ProtocolError("invalid", `unknown pool "${name}"`);
       const holders: EntrySnapshot[] = [];
       const offers: EntrySnapshot[] = [];
-      const queue: EntrySnapshot[] = [];
+      const queue = (this.queues.get(name) ?? []).map((id) => this.snapshot(this.entries.get(id)!));
       const paused: EntrySnapshot[] = [];
-      const q = this.queues.get(name) ?? [];
-      const qIds = new Set(q);
       for (const e of this.entries.values()) {
         if (e.pool !== name) continue;
         if (e.state === "held") holders.push(this.snapshot(e));
         else if (e.state === "offered") offers.push(this.snapshot(e));
-        else if (e.state === "queued" && qIds.has(e.id)) queue.push(this.snapshot(e));
         else if (e.state === "paused") paused.push(this.snapshot(e));
       }
       holders.sort((a, b) => a.since - b.since);
@@ -860,7 +885,7 @@ export class Machine {
       let processAlive: boolean | null = null;
       let note: string;
       if (e.phase === "claimed") {
-        note = `claimed ${Math.round((now - e.since) / 1000)}s ago; execution must start within ${Math.round((this.config.startTimeoutMs - (now - e.since)) / 1000)}s or the permit is reclaimed`;
+        note = `claimed ${Math.round((now - e.since) / 1000)}s ago; execution must start within ${Math.round((e.startDeadline! - now) / 1000)}s or the permit is reclaimed`;
       } else if (tracked) {
         processAlive = liveness(e);
         note =
@@ -915,10 +940,7 @@ export class Machine {
     }
     const next = structuredClone(this.config);
     next.version += 1;
-    if (c.pools) {
-      // Spread the previous pool config so fields from a newer format survive (issue #51).
-      for (const [name, pc] of Object.entries(c.pools)) next.pools[name] = { ...next.pools[name], capacity: pc.capacity };
-    }
+    if (c.pools) this.changePools(next.pools, c.pools);
     if (c.offerTimeoutMs !== undefined) next.offerTimeoutMs = c.offerTimeoutMs;
     if (c.maxWaitMs !== undefined) next.maxWaitMs = c.maxWaitMs;
     if (c.maxTurnWaitMs !== undefined) next.maxTurnWaitMs = c.maxTurnWaitMs;
@@ -929,15 +951,15 @@ export class Machine {
       if (c.guidance.heavyWorkHeuristic !== undefined) next.guidance.heavyWorkHeuristic = c.guidance.heavyWorkHeuristic;
       if (c.guidance.notes !== undefined) next.guidance.notes = c.guidance.notes;
       if (c.guidance.agent) {
-        const a = c.guidance.agent;
-        next.guidance.agents = next.guidance.agents ?? {};
-        const prev = next.guidance.agents[a.id] ?? {};
-        next.guidance.agents[a.id] = {
-          parallelism: a.parallelism ?? prev.parallelism,
-          note: a.note ?? prev.note,
-          updatedBy: p.author,
-          updatedAt: this.now(),
-        };
+        const { id, remove, parallelism, note } = c.guidance.agent;
+        const { [id]: prev, ...others } = next.guidance.agents ?? {};
+        if (remove && !prev) throw new ProtocolError("invalid", `there is no guidance for agent "${id}"`);
+        const kept = Object.entries(others);
+        if (!remove) {
+          kept.sort(([, a], [, b]) => (a.updatedAt ?? 0) - (b.updatedAt ?? 0)).splice(0, kept.length + 1 - MAX_AGENT_GUIDANCE);
+          kept.push([id, { parallelism: parallelism ?? prev?.parallelism, note: note ?? prev?.note, updatedBy: p.author, updatedAt: this.now() }]);
+        }
+        next.guidance.agents = Object.fromEntries(kept);
       }
     }
 
@@ -967,6 +989,28 @@ export class Machine {
     return this.get_config();
   }
 
+  /** Applies `changes` to `pools`, or throws. */
+  private changePools(pools: Record<string, PoolConfig>, changes: Record<string, PoolChange>): void {
+    for (const [name, { capacity, create, remove }] of Object.entries(changes)) {
+      const exists = Object.hasOwn(pools, name);
+      if (!exists && !create) {
+        throw new ProtocolError(
+          "invalid",
+          `unknown pool "${name}"; the pools are: ${Object.keys(pools).join(", ")}` + (remove ? "" : `. To make a new one, add create: true (CLI: --create)`),
+        );
+      }
+      if (!remove) {
+        // Spread the previous pool config so fields from a newer format survive (issue #51).
+        pools[name] = { ...(exists ? pools[name] : {}), capacity: capacity! };
+        continue;
+      }
+      const live = [...this.entries.values()].filter((e) => e.pool === name && e.state !== "released" && e.state !== "cancelled").length;
+      if (live > 0) throw new ProtocolError("invalid", `pool "${name}" cannot be removed: it has ${live} live request${live === 1 ? "" : "s"}`);
+      delete pools[name];
+    }
+    if (Object.keys(pools).length === 0) throw new ProtocolError("invalid", "the last pool cannot be removed");
+  }
+
   history: ConfigHistoryEntry[] = [];
 
   // ----------------------------------------------------------------- journal
@@ -994,12 +1038,15 @@ export class Machine {
         pgid: e.pgid,
         pidStartTime: e.pidStartTime,
         claimedAt: e.since,
+        startDeadline: e.startDeadline,
         startedAt: e.startedAt,
         leaseDeadline: e.leaseDeadline,
       });
     }
-    for (const e of this.entries.values()) {
-      if (e.state !== "queued" && e.state !== "offered" && e.state !== "paused") continue;
+    // In queue order: enqueue times can be equal.
+    const queued = [...this.queues.values()].flat().map((id) => this.entries.get(id)!);
+    const outOfQueue = [...this.entries.values()].filter((e) => e.state === "offered" || e.state === "paused");
+    for (const e of [...outOfQueue, ...queued]) {
       out.push({
         ...e.journalExtra,
         requestId: e.id,
@@ -1023,11 +1070,13 @@ export class Machine {
    * Restore state after a daemon restart (conservative reconciliation):
    *  - queued (incl. previously offered): re-queued FIFO by original enqueue
    *    time, same requestIds so idempotent re-acquire still works; requests
-   *    of pools no longer in the config are dropped and counted. Offered entries restart as queued
+   *    of pools that do not exist are dropped and counted. Offered entries restart as queued
    *    and get a fresh offer (old offer tokens are invalid after restart).
    *  - paused: kept paused, since the time it was, out of the queue.
    *  - tracked: re-check liveness via the supplied probe; dead => release,
    *    alive => keep (same token, so a late explicit release still works).
+   *  - held in a pool no longer in the config: the pool is made again with
+   *    capacity 0, so that the permit shows and nothing new is admitted.
    *  - claimed: keep the start deadline (reclaimed by tick if already past).
    *  - untracked: keep, with a FRESH lease window from restore time.
    *  - forward compatibility (issue #51): entries of an unknown `state`
@@ -1043,12 +1092,15 @@ export class Machine {
     releasedDead: number;
     queued: number;
     skipped: number;
-    /** Waiting requests of pools the config does not have. */
+    /** Waiting requests of pools that do not exist. */
     dropped: number;
+    /** Pools made again for the permits held in them. */
+    recreatedPools: string[];
   } {
     let kept = 0;
     let releasedDead = 0;
     let skipped = 0;
+    const recreatedPools: string[] = [];
     const waitingEntries: Array<{ j: JournalEntry; at: number }> = [];
     for (const stored of journal) {
       const j = readJournalEntry(stored);
@@ -1084,7 +1136,7 @@ export class Machine {
       const unobservable = e.phase === "running_tracked" && e.pid === undefined && e.pgid === undefined;
       if (unobservable || !KNOWN_PHASES.has(e.phase as string)) e.phase = "running_untracked";
       if (e.phase === "claimed") {
-        e.startDeadline = j.claimedAt + this.config.startTimeoutMs;
+        e.startDeadline = j.startDeadline ?? j.claimedAt + this.config.startTimeoutMs;
       } else if (e.phase === "running_untracked") {
         e.leaseDeadline = this.now() + this.config.untrackedLeaseMs; // fresh window
       } else if (e.phase === "running_tracked") {
@@ -1104,6 +1156,10 @@ export class Machine {
       this.entries.set(e.id, e);
       if (e.permitToken) this.permitTokens.set(e.permitToken, e.id);
       this.byKey.set(`${e.agentId}\u0000${e.opKey}`, e.id);
+      if (!Object.hasOwn(this.config.pools, e.pool)) {
+        this.config = { ...this.config, pools: { ...this.config.pools, [e.pool]: { capacity: 0 } } };
+        recreatedPools.push(e.pool);
+      }
       kept++;
     }
     // Re-queue queued requests, oldest first, preserving FIFO fairness.
@@ -1151,6 +1207,6 @@ export class Machine {
         (paused ? `; kept ${paused} paused` : "") +
         (skipped ? `; skipped ${skipped} unrecognized journal entr${skipped === 1 ? "y" : "ies"} (newer format?)` : ""),
     });
-    return { kept, releasedDead, queued, skipped, dropped };
+    return { kept, releasedDead, queued, skipped, dropped, recreatedPools };
   }
 }

@@ -581,10 +581,15 @@ def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
                 "error": "this adapter sets one pool per configure call; adjust additional pools in separate calls (read get_config for the new version each time)",
             }
         name, spec = next(iter(pools.items()))
-        capacity = _as_int((spec or {}).get("capacity"))
-        if capacity is None:
+        spec = spec if isinstance(spec, dict) else {}
+        capacity = _as_int(spec.get("capacity"))
+        remove = spec.get("remove") is True
+        if capacity is None and not remove:
             return {"ok": False, "error": "pool capacity must be an integer"}
-        cli += ["--pool", str(name), "--capacity", str(capacity)]
+        cli += ["--pool", str(name)]
+        if capacity is not None:
+            cli += ["--capacity", str(capacity)]
+        cli += [flag for flag, given in (("--create", spec.get("create") is True), ("--remove", remove)) if given]
     for key, flag in (
         ("offer_timeout_ms", "--offer-timeout-ms"),
         ("max_wait_ms", "--max-wait-ms"),

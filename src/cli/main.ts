@@ -159,7 +159,10 @@ async function main(): Promise<void> {
             );
           }
           for (const o of p.offers) lines.push(`  offer: ${holderText(o)} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)`);
-          p.queue.forEach((q: any, i: number) => lines.push(`  queued #${i + 1}: ${holderText(q)}`));
+          p.queue.forEach((q: any, i: number) => {
+            const tooHeavy = q.weight > Math.max(1, p.capacity) ? ` (weight ${q.weight}: not admitted before the capacity is raised)` : "";
+            lines.push(`  queued #${i + 1}: ${holderText(q)}${tooHeavy}`);
+          });
         }
         for (const w of (r as StatusResult).warnings ?? []) lines.push(`warning: ${w}`);
         const dv = (r as any).daemon?.daemonVersion;
@@ -215,12 +218,16 @@ async function main(): Promise<void> {
     case "configure": {
       const reason = S("reason") || fail("configure: --reason is required (changes are persisted with rationale)");
       const author = S("author", defaultAgent());
+      const capacity = N("capacity");
+      if (B("remove") && !S("pool")) fail("configure: --remove needs the --pool to remove");
+      if (B("remove") && (capacity !== undefined || B("create"))) fail("configure: --remove goes with neither --capacity nor --create");
+      if (B("create") && !(S("pool") && capacity !== undefined)) fail("configure: --create needs the --pool to create and its --capacity");
       await withClient(async (c) => {
         let expected = N("expected-version") ?? -1;
         if (expected < 0) expected = ((await c.request("get_config", {})) as any).config.version;
         const changes: Record<string, unknown> = {};
-        const capacity = N("capacity");
-        if (capacity !== undefined) changes.pools = { [S("pool", "heavy")]: { capacity } };
+        if (capacity !== undefined) changes.pools = { [S("pool", "heavy")]: { capacity, ...(B("create") ? { create: true } : {}) } };
+        if (B("remove")) changes.pools = { [S("pool")]: { remove: true } };
         const settings = {
           offerTimeoutMs: N("offer-timeout-ms"),
           maxWaitMs: N("max-wait-ms"),
@@ -230,7 +237,7 @@ async function main(): Promise<void> {
         };
         for (const [key, value] of Object.entries(settings)) if (value !== undefined) changes[key] = value;
         if (S("heavy-work-heuristic")) changes.guidance = { heavyWorkHeuristic: S("heavy-work-heuristic") };
-        if (!Object.keys(changes).length) fail("configure: no changes given (--capacity, --offer-timeout-ms, --max-wait-ms, --max-turn-wait-ms, --start-timeout-ms, --untracked-lease-ms, --heavy-work-heuristic)");
+        if (!Object.keys(changes).length) fail("configure: no changes given (--capacity, --remove, --offer-timeout-ms, --max-wait-ms, --max-turn-wait-ms, --start-timeout-ms, --untracked-lease-ms, --heavy-work-heuristic)");
         out(await c.request("configure", { expectedVersion: expected, changes, reason, author }));
       });
       return;

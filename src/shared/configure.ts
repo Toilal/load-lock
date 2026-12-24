@@ -21,7 +21,11 @@ export const CONFIGURE_CHANGES_SCHEMA = {
   properties: {
     pools: {
       type: "object",
-      additionalProperties: { type: "object", properties: { capacity: { type: "integer" } }, required: ["capacity"] },
+      description: "By pool name: its new capacity, with create: true for a pool that does not exist yet, or remove: true alone",
+      additionalProperties: {
+        type: "object",
+        properties: { capacity: { type: "integer" }, create: { type: "boolean" }, remove: { type: "boolean" } },
+      },
     },
     offer_timeout_ms: { type: "integer" },
     max_wait_ms: { type: "integer" },
@@ -35,7 +39,7 @@ export const CONFIGURE_CHANGES_SCHEMA = {
         notes: { type: "string" },
         agent: {
           type: "object",
-          properties: { id: { type: "string" }, parallelism: { type: "string" }, note: { type: "string" } },
+          properties: { id: { type: "string" }, parallelism: { type: "string" }, note: { type: "string" }, remove: { type: "boolean" } },
           required: ["id"],
         },
       },

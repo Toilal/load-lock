@@ -27,7 +27,7 @@ import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 import { waitForTurn, WaitAbortedError } from "../shared/wait-turn.js";
 import { waitForLocalJob, waitForTrackedJob } from "../shared/wait-completion.js";
 import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJobResult, unknownJobResult } from "../shared/run-job.js";
-import { toConfigChanges } from "../shared/configure.js";
+import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../shared/configure.js";
 import { detectCliDrift, type CliDrift } from "../shared/drift.js";
 import { packageVersion } from "../shared/version.js";
 import { attachPid } from "../shared/attach-pid.js";
@@ -357,7 +357,10 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         // passthrough: the daemon refuses unknown keys, which zod would drop in silence.
         changes: z
           .object({
-            pools: z.record(z.string(), z.object({ capacity: z.number().int() }).passthrough()).optional(),
+            pools: z
+              .record(z.string(), z.object({ capacity: z.number().int().optional(), create: z.boolean().optional(), remove: z.boolean().optional() }).passthrough())
+              .optional()
+              .describe(CONFIGURE_CHANGES_SCHEMA.properties.pools.description),
             offer_timeout_ms: z.number().int().optional(),
             max_wait_ms: z.number().int().optional(),
             max_turn_wait_ms: z.number().int().optional(),
@@ -368,7 +371,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
                 heavy_work_heuristic: z.string().optional(),
                 notes: z.string().optional(),
                 agent: z
-                  .object({ id: z.string(), parallelism: z.string().optional(), note: z.string().optional() })
+                  .object({ id: z.string(), parallelism: z.string().optional(), note: z.string().optional(), remove: z.boolean().optional() })
                   .passthrough()
                   .optional(),
               })
