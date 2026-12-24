@@ -57,7 +57,9 @@ test("daemon.json records the daemon's package root and version", async (t) => {
     assert.equal(info.version, packageVersion());
     assert.equal(info.packageRoot, realpathSync(packageRoot()));
     // The daemon's own copy is the first known runtime.
-    assert.ok(loadRuntimes(d.dir).some((c) => c.path === info.packageRoot && c.version === packageVersion()));
+    await until("runtimes.json lists it", () =>
+      loadRuntimes(d.dir).some((c) => c.path === info.packageRoot && c.version === packageVersion()),
+    );
   } finally {
     await d.stop();
   }
