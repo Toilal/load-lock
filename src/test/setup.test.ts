@@ -5,6 +5,7 @@
  * hand-written plugin / ACE / foreign entries.
  */
 import { type CleanupScope, cliMainPath, type CliResult, homeEnv, runNode, tempDir } from "./testutil.js";
+import { INSTALLED_HOOKS } from "../cli/setup.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, symlinkSync, lstatSync, chmodSync, rmSync } from "node:fs";
@@ -102,7 +103,7 @@ test("setup: each installer's wiring is inventoried with its rung, owner and cop
   const sb = sandbox(t);
   for (const h of ALL) await install(sb, h);
   const before = snapshot(sb.root);
-  const inv = await setupJson(sb);
+  const { inventory: inv, plan } = await setupOut(sb);
 
   const expect: Record<string, { rung: string; kinds: string[] }> = {
     "claude-code": { rung: "loose", kinds: ["hooks", "mcp", "policy", "skill"] },
@@ -129,11 +130,11 @@ test("setup: each installer's wiring is inventoried with its rung, owner and cop
     }
     assert.deepEqual(h.findings, [], `${name}: a clean install has no findings`);
   }
-  const cc = harness(inv, "claude-code");
-  assert.deepEqual(
-    cc.integrations.find((i: any) => i.kind === "hooks").detail.split(", ").sort(),
-    ["SessionEnd:session-end", "SessionStart:await-offer", "SessionStart:session-start", "Stop:stop"],
-  );
+  for (const h of ["claude-code", "codex", "cursor"] as const) {
+    const { detail } = harness(inv, h).integrations.find((i: any) => i.kind === "hooks");
+    assert.deepEqual(detail.split(", ").sort(), [...INSTALLED_HOOKS[h]!].sort(), h);
+    assert.ok(!plan.steps.some((s: any) => s.harness === h), `${h}: nothing to converge after install`);
+  }
   assert.deepEqual(snapshot(sb.root), before, "setup must not write anything");
 });
 
@@ -328,6 +329,24 @@ test("setup converge: Claude Code plugin + loose install -> loose removed (skill
   // ... and uninstall restores the user's original bytes
   await uninstall(sb, "claude-code");
   assert.deepEqual(snapshot(sb.root), original);
+});
+
+test("setup converge: loose hooks that lack one install writes are completed, the user's own kept", async (t) => {
+  const sb = sandbox(t);
+  for (const [h, file, event] of [
+    ["claude-code", join(sb.home, ".claude", "settings.json"), "SessionEnd"],
+    ["codex", join(sb.home, ".codex", "hooks.json"), "SubagentStart"],
+  ] as const) {
+    await install(sb, h);
+    const cfg = JSON.parse(readFileSync(file, "utf8"));
+    const own = { hooks: [{ type: "command", command: "/usr/local/bin/mine" }] };
+    const installed = cfg.hooks[event];
+    cfg.hooks[event] = [own];
+    writeJsonFile(file, cfg);
+    assert.deepEqual(steps(await setupYes(sb), h), ["install"]);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).hooks[event], [own, ...installed]);
+    assert.deepEqual(steps(await setupOut(sb), h), [], `${h}: complete`);
+  }
 });
 
 test("setup converge: remove-loose keeps text around the CLAUDE.md section, and leaves one without its end marker", async (t) => {
