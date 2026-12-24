@@ -933,7 +933,7 @@ export class Daemon {
         const why =
           entry.phase === "claimed"
             ? "permit is held but no process is attached yet — start the job first via run_with_permit, or start it yourself and call attach_pid"
-            : "permit is running untracked (no process association) — completion is not observable; attach a pid or poll your job directly";
+            : "permit is running untracked (no process association) — completion is not observable; check on your work directly, and release when it has ended";
         return { state: "job_unknown", requestId, waitedMs: 0, startedAt: entry.startedAt, nextAction: why, detail: `held permit in phase "${entry.phase}"` };
       }
       if (timeoutMs === 0) {
