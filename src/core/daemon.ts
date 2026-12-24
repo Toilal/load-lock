@@ -835,12 +835,10 @@ export class Daemon {
       if (agentId) {
         // Owner-filtered pulls carry claim tokens, which survive
         // reconnects; unfiltered pulls never do.
-        for (const ev of res.events) {
-          if (ev.type === "offered" && ev.entry && ev.targetAgent === agentId) {
-            const token = this.machine.offerTokenOf(ev.entry.requestId);
-            if (token) ev.offerToken = token;
-          }
-        }
+        res.events = res.events.map((ev) => {
+          const offerToken = ev.type === "offered" && ev.entry && ev.targetAgent === agentId && this.machine.offerTokenOf(ev.entry.requestId);
+          return offerToken ? { ...ev, offerToken } : ev;
+        });
       }
       return [res];
     },
