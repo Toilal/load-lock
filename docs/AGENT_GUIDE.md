@@ -122,7 +122,8 @@ Rules, in order of importance:
 Notes on the details:
 
 - `op_key` makes duplicate acquires idempotent: if your pending request for
-  the same op already exists, `acquire` returns it instead of a second one.
+  the same op already exists, `acquire` returns it instead of a second one;
+  name the same pool again, another one is refused.
   Use a stable key per distinct operation (e.g. `build/auth-module`), and
   different keys for different operations.
 - `wait_ms` makes `acquire` wait for capacity: default 0, capped at the

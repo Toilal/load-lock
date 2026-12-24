@@ -36,7 +36,7 @@ import { agentGuideText } from "../shared/agent-guide.js";
 
 const ACQUIRE_DESC = `Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
 
-Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.`;
+Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key and pool return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.`;
 
 const CLAIM_DESC = `Claim an offered permit within its claim window (offers expire, default 30s, then capacity passes to the next waiter and your request pauses until you rejoin). Only a successful claim authorizes heavy work. After claiming you MUST begin execution within the start deadline (default 120s) — via run_with_permit (best: full process tracking incl. background jobs), attach_pid, or mark_started — or the permit is reclaimed automatically.`;
 
