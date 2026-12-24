@@ -111,8 +111,10 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   the release commit runs `npm run check-pins -- --write`. See "Releasing"
   in `docs/OPERATIONS.md`.
 - Publishing (`publish.yml`) is triggered by a GitHub Release, uses npm
-  Trusted Publishing (OIDC, no tokens), requires Node 24. Read its comments
-  before touching the release flow.
+  Trusted Publishing (OIDC, no tokens), requires Node 24. Its `verify` job tests
+  and packs, `publish` only publishes that tarball. Read its comments before
+  touching the release flow.
+- Actions are pinned by commit with a `# vX.Y.Z` comment (`src/test/workflows.test.ts`).
 
 ## Decisions
 
