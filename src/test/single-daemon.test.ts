@@ -328,11 +328,14 @@ test("daemon.lock: stale although another state dir's daemon answers on its sock
 
 test("daemon.lock: without a start time, a live pid no longer proves a holder after 15 s", async (t) => {
   const dir = tempDir("ll-lock-", t);
-  writeFileSync(lockPath(dir), JSON.stringify({ id: "o", pid: process.pid, socket: join(dir, "none") }));
-  const old = Date.now() / 1000 - 16;
-  utimesSync(lockPath(dir), old, old);
-  await take(dir);
-  assert.notEqual(lockOf(dir).id, "o");
+  for (const offset of [-16, 3_600]) {
+    writeFileSync(lockPath(dir), JSON.stringify({ id: "o", pid: process.pid, socket: join(dir, "none") }));
+    const at = Date.now() / 1000 + offset;
+    utimesSync(lockPath(dir), at, at);
+    const lock = await take(dir);
+    assert.notEqual(lockOf(dir).id, "o");
+    lock.release();
+  }
 });
 
 test("daemon.lock: a lock taken while the stale one was examined is put back", async (t) => {
