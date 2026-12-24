@@ -204,6 +204,19 @@ for (const [harness, rel] of Object.entries(SECTION_FILES)) {
   });
 }
 
+test("gemini-cli: markers quoted in the user's text neither block install nor get removed", async () => {
+  const home = tempHome();
+  const file = join(home, ".gemini", "GEMINI.md");
+  mkdirSync(dirname(file), { recursive: true });
+  const quoted = `The policy sits between \`${MARKER_BEGIN}\` and \`${MARKER_END}\`.\n`;
+  writeFileSync(file, quoted);
+  await runCli(home, ["install", "--harness", "gemini-cli"]);
+  assert.equal(count(readFileSync(file, "utf8"), MARKER_BEGIN), 2, "the section is installed");
+  await runCli(home, ["uninstall", "--harness", "gemini-cli"]);
+  assert.equal(readFileSync(file, "utf8"), quoted);
+  rmSync(home, { recursive: true, force: true });
+});
+
 test("removeMdSection: exact bytes around one or several sections", () => {
   const home = tempHome();
   const file = join(home, "f.md");
@@ -219,6 +232,10 @@ test("removeMdSection: exact bytes around one or several sections", () => {
     ["CRLF", `a\r\n\r\n${S}\r\nb\r\n`, "removed", "a\r\nb\r\n"],
     ["end marker only", `a\n${MARKER_END}\nb\n`, "absent", `a\n${MARKER_END}\nb\n`],
     ["end marker before the begin one", `${MARKER_END}\n${MARKER_BEGIN}\nb\n`, "left", `${MARKER_END}\n${MARKER_BEGIN}\nb\n`],
+    ["markers quoted in prose", `between \`${MARKER_BEGIN}\` and \`${MARKER_END}\`\n`, "absent", `between \`${MARKER_BEGIN}\` and \`${MARKER_END}\`\n`],
+    ["begin marker quoted above a section", `see \`${MARKER_BEGIN}\`\n\n${S}\nafter\n`, "removed", `see \`${MARKER_BEGIN}\`\nafter\n`],
+    ["markers quoted inside a section", `${MARKER_BEGIN}\nsee ${MARKER_END} and ${MARKER_BEGIN}\n${MARKER_END}\nafter\n`, "removed", "after\n"],
+    ["spaces after the markers", `before\n\n${MARKER_BEGIN} \npolicy\n${MARKER_END}\t\nafter\n`, "removed", "before\nafter\n"],
     ["unterminated then complete", `${MARKER_BEGIN}\nuser\n${S}\nb\n`, "left", `${MARKER_BEGIN}\nuser\n${S}\nb\n`],
     ["complete then unterminated", `${S}\nuser\n${MARKER_BEGIN}\nb\n`, "left", `${S}\nuser\n${MARKER_BEGIN}\nb\n`],
   ];
