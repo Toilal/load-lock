@@ -64,7 +64,8 @@ had taken it in between. The rest follows from the lock:
 - the holder checks it before each write and at every sweep. Once another
   daemon has the lock or its main socket, it exits at once and leaves the
   sockets and files to that daemon;
-- a socket file that was deleted is bound again at the next sweep;
+- when the main socket file was deleted, both sockets are bound again at the next
+  sweep, or the daemon stops if it cannot;
 - the main socket is still probed before it is replaced, for daemons of earlier
   versions, which take no lock.
 
