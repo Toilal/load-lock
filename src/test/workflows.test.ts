@@ -39,7 +39,7 @@ test("workflows read the repository, and only the publish job gets an OIDC token
 
 test("the publish job publishes the tarball that the verify job tested and checked, and builds nothing", () => {
   const { verify, publish } = jobs("publish.yml");
-  const steps = ["test \"$TAG\" = \"v$(node -p 'require(\"./package.json\").version')\"", "TAG: ${{ github.event.release.tag_name }}", "npm ci --ignore-scripts", "npm audit --omit=dev --audit-level=high", "npm test", "npm pack", "node scripts/shrinkwrap.mjs --check ./*.tgz", "actions/upload-artifact@"];
+  const steps = ["test \"$TAG\" = \"v$(node -p 'require(\"./package.json\").version')\"", "TAG: ${{ github.event.release.tag_name }}", "npm ci --ignore-scripts", "npm audit --omit=dev --audit-level=high", "npm test", "python3 -m unittest discover -s src/test/hermes", "npm pack", "node scripts/shrinkwrap.mjs --check ./*.tgz", "actions/upload-artifact@"];
   const positions = steps.map((step) => verify.indexOf(step));
   assert.ok(positions.every((at, i) => at > (positions[i - 1] ?? 0)), `${steps.join(", ")}: ${positions.join(", ")}`);
   assert.doesNotMatch(verify + publish, /continue-on-error|\bif:/);

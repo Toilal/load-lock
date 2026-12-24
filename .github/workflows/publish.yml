@@ -45,7 +45,9 @@ jobs:
       # Lower severities are left to audit.yml: one without a fix must not block a release.
       - run: npm audit --omit=dev --audit-level=high
       - name: Build and test (full suite)
-        run: npm test
+        run: |
+          npm test
+          python3 -m unittest discover -s src/test/hermes
       - name: Pack, and check the shrinkwrap of the tarball
         run: |
           npm pack
