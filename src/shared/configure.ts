@@ -2,6 +2,7 @@
  * The `configure` tool of the adapters: its `changes` use snake_case names,
  * the daemon's config uses its own.
  */
+import type { InputSchema } from "./input-schema.js";
 import { ProtocolError } from "./protocol.js";
 import { isJsonObject } from "./validate.js";
 
@@ -45,7 +46,7 @@ export const CONFIGURE_CHANGES_SCHEMA = {
       },
     },
   },
-};
+} satisfies InputSchema;
 
 /**
  * `changes` under the daemon's names. Anything else is passed on as it is:

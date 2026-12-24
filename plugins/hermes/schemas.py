@@ -1,6 +1,6 @@
 """OpenAI-style JSON schemas for the load-lock Hermes tools.
 
-Ported from the MCP server (src/mcp/server.ts) so every adapter presents the
+Ported from the shared tool table (src/tools/table.ts) so every adapter presents the
 same surface; parameter names, semantics and result conventions match the
 load-lock playbook. Descriptions mention the envelope: results are JSON
 strings with ``ok``/``exit_code`` plus the command's fields (exit_code 68 =
@@ -240,7 +240,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                 "reason": _str_param("Why this change is right for this machine"),
                 "author": _str_param("Who you are, e.g. 'hermes session abc123'"),
             },
-            "required": ["reason", "author"],
+            "required": ["expected_version", "changes", "reason", "author"],
         },
     },
     "load_lock_attach_pid": {

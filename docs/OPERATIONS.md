@@ -861,8 +861,8 @@ Recovery policy summary:
 | Tools hang | `load-lock doctor`. Daemon down? It auto-spawns; if the socket file is stale it is detected and replaced automatically. |
 | `did not come up within 10s`, and `daemon.log` says `not started on <socket>` | A daemon already serves this state dir on another socket: one state dir has one daemon. Use its socket, or give the other daemon a state dir of its own (`LOAD_LOCK_STATE_DIR`). |
 | `offer_expired` on claim or decline | Claim window elapsed (default 30s), or the offer was declined: the message says which, and where the request is now. When paused: `rejoin` it and claim promptly. Consider a longer `--offer-timeout-ms`. |
-| Agent got "undefined" wakeup / no offer | Hooks deliver the offers of their session; compare the `agentId` of the request in `load-lock status` with the one of the session (see "Session identity" in COMPATIBILITY). A request acquired under another `--agent` / `agent_id` wakes nobody. |
-| `denied`: request belongs to another agent | `claim`, `cancel` and `rejoin` act on your own requests. Yours, acquired under another id: pass it as `--agent` (CLI) or `agent_id` (MCP, Hermes). Someone else's, to clean up: `load-lock cancel --id <request-id> --admin`. |
+| Agent got "undefined" wakeup / no offer | Hooks deliver the offers of their session; compare the `agentId` of the request in `load-lock status` with the one of the session (see "Session identity" in COMPATIBILITY). A request acquired under another `--agent` / `agent_id` wakes nobody, except in OpenCode, where the plugin wakes the session that called `acquire` or `rejoin` for it. |
+| `denied`: request belongs to another agent | `claim`, `cancel` and `rejoin` act on your own requests. Yours, acquired under another id: pass it as `--agent` (CLI) or `agent_id` (MCP, OpenCode, Hermes). Someone else's, to clean up: `load-lock cancel --id <request-id> --admin`. |
 | `pool "…" was not configured but had a held permit` in `warnings` | The pool was lost with `config.json`. It is back with capacity 0: set its capacity again, or remove it once it is empty. |
 | Capacity seems stuck | `status` + `recover list`: look for untracked leases (`[untracked, leased]`), long holds, or dead holders awaiting sweep (runs every 5s). Use `force-release` with the printed request id. |
 | Codex hooks never fire | Run `/hooks` in Codex and trust the load-lock entries; check `[features] hooks` is not disabled. |
@@ -1100,7 +1100,7 @@ label was given) daemon-side:
   place for a sandbox wrapper (omac profile, Docker `-e`, bwrap
   `--setenv`) to tag everything an agent does inside it.
 - CLI: `--label-prefix` on `acquire` and `run`.
-- MCP: the `label_prefix` input on the `acquire` tool; the RPC field is
+- MCP, OpenCode: the `label_prefix` input on the `acquire` tool; the RPC field is
   `labelPrefix` (see `docs/ADAPTERS.md`).
 
 A present-but-empty prefix is rejected (`labelPrefix must be a non-empty

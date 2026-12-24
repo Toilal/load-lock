@@ -37,12 +37,18 @@ Pick the tier your harness allows:
 ## Tier 1 — native plugin (best)
 
 For harnesses with an in-process extension API (this is what the OpenCode
-adapter does — see `src/adapters/opencode/plugin.ts` as the worked example):
+adapter does — see `src/adapters/opencode/plugin.ts` as the worked example).
+The tools themselves (names, descriptions, parameters, handlers) are defined
+once, in `src/tools/table.ts`: the MCP server and the OpenCode plugin register
+that table, and each brings its session identity, its wakeups and its
+rendering. Add or change a tool there; `src/test/hermes-plugin.test.ts` holds
+the Python copy of the Hermes plugin to the same names and parameters.
 
 - One module-level `LLClient` (it auto-spawns the daemon on first use; a
   machine typically runs one client per plugin host).
 - Register tools that translate your harness's tool-call format into
-  `client.request(...)`. Give the agent a stable identity (harness session
+  `client.request(...)`: in this repository, the shared table, with a
+  `ToolHost` per call. Give the agent a stable identity (harness session
   id) and pass the session's cwd at acquire time.
 - Subscribe `client.watch("*")` and route `offered` events to the owning
   session via the harness's wake/synthetic-message API. One call is enough:
@@ -99,8 +105,8 @@ daemon either way.
 
 What it registers:
 
-- 19 `load_lock_*` tools (full MCP surface minus `agent_guide`, which ships
-  as the bundled `load-lock:agent-guide` skill), wrapping the CLI with
+- 19 `load_lock_*` tools (the full MCP surface; `agent_guide` also ships as
+  the bundled `load-lock:agent-guide` skill), wrapping the CLI with
   `--agent hermes:<session_id>` derived from handler kwargs. CLI exit codes
   (68 not granted / 69 wait-resolution) map into structured JSON results — tools
   never raise.
