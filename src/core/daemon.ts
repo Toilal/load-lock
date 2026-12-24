@@ -17,7 +17,7 @@
  * others; start_job is therefore atomic wrt reclamation.
  */
 import { createServer, Server, Socket } from "node:net";
-import { existsSync, mkdirSync, unlinkSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, unlinkSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { readdirSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { spawn } from "node:child_process";
@@ -173,6 +173,8 @@ export class Daemon {
       const max = maxSocketPathBytes();
       if (Buffer.byteLength(path) > max) throw new Error(`path is longer than the ${max} bytes a Unix socket allows`);
       mkdirSync(sandboxDir(this.stateDirPath), { recursive: true });
+      // The path belongs to the daemon alone, so anything else there is a leftover.
+      if (lstatSync(path, { throwIfNoEntry: false })?.isSocket() === false) rmSync(path, { recursive: true });
       await this.claimSocket(path);
       this.sandboxServer = await this.listen(path, false);
       return { sandboxSocket: path };

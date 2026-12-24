@@ -12,7 +12,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, existsSync, lstatSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { LLClient, ensureDaemon, noSpawnReason, noSpawnRequested } from "../shared/client.js";
@@ -298,19 +298,35 @@ test("both sockets reach the same daemon and budget; the sandbox one is alone in
   }
 });
 
-test("a leftover sandbox socket file is replaced at start", { skip: !POSIX }, async () => {
+test("whatever is left at the sandbox socket path is replaced at start", { skip: !POSIX }, async () => {
   const d = await startDaemon();
   try {
     const path = await sandboxSock(d.dir);
     d.child.kill("SIGKILL");
     await until("daemon killed", async () => !(await probe(path)));
-    assert.ok(existsSync(path));
-    const again = spawn(process.execPath, [daemonMainPath, "--state-dir", d.dir, "--socket", d.sock], { stdio: "ignore" });
-    try {
-      await sandboxSock(d.dir);
-    } finally {
-      again.kill("SIGTERM");
+    assert.ok(lstatSync(path).isSocket());
+    const kept = join(d.dir, "kept");
+    mkdirSync(kept);
+    writeFileSync(join(kept, "file"), "");
+    const leftovers: Record<string, () => void> = {
+      "a socket": () => {},
+      "a dangling link": () => symlinkSync(join(d.dir, "missing"), path),
+      "a link to a directory": () => symlinkSync(kept, path),
+      "a directory": () => mkdirSync(join(path, "x"), { recursive: true }),
+      "a file": () => writeFileSync(path, ""),
+    };
+    for (const [name, leave] of Object.entries(leftovers)) {
+      leave();
+      const again = spawn(process.execPath, [daemonMainPath, "--state-dir", d.dir, "--socket", d.sock], { stdio: "ignore" });
+      try {
+        await until(`${name} replaced`, async () => lstatSync(path, { throwIfNoEntry: false })?.isSocket() === true && (await probe(path)));
+      } finally {
+        again.kill("SIGTERM");
+        await until("daemon gone", () => again.exitCode !== null || again.signalCode !== null);
+        rmSync(path, { recursive: true, force: true });
+      }
     }
+    assert.ok(existsSync(join(kept, "file")), "a link's target is left alone");
   } finally {
     await d.stop();
   }
