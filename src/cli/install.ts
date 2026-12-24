@@ -174,7 +174,7 @@ function mdSection(file: string, section: string): boolean {
   const existing = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
   if (hasMdSection(existing)) return false;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, existing === "" ? section : existing + "\n" + section);
+  fs.appendFileSync(file, existing === "" ? section : "\n" + section);
   return true;
 }
 

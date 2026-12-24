@@ -48,7 +48,8 @@ export function hasMdSection(text: string): boolean {
  */
 export function removeMdSection(file: string): MdRemoval {
   if (!fs.existsSync(file)) return "absent";
-  const text = fs.readFileSync(file, "utf8");
+  // latin1 maps each byte to one character, so any encoding is written back as it was.
+  const text = fs.readFileSync(file, "latin1");
   const { spans, unterminated } = findMdSections(text);
   if (unterminated) return "left";
   if (spans.length === 0) return "absent";
@@ -61,7 +62,7 @@ export function removeMdSection(file: string): MdRemoval {
     if (kept !== "" && !kept.endsWith("\n") && /[^\r\n]/.test(text.charAt(end))) kept = before;
     from = end;
   }
-  fs.writeFileSync(file, kept + text.slice(from));
+  fs.writeFileSync(file, kept + text.slice(from), "latin1");
   return "removed";
 }
 
