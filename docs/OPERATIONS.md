@@ -104,8 +104,10 @@ line; removal cuts that span only. If the end marker is missing, `install` and
 Hook-bearing installers (claude-code, codex, cursor) recognize the hooks of any
 copy by their command, `<node> <…/dist/cli/main.js> hook <harness> <event>`,
 its two paths quoted for the shell (single quotes; on Windows double quotes,
-and none around a node path without spaces, for PowerShell) or as load-lock
-1.7.4 and before wrote them. So re-running an installer never duplicates a
+but a node path without spaces or shell characters is bare, with forward
+slashes, so that PowerShell and Git Bash both run it; PowerShell does not run a
+quoted one: with node under `C:\Program Files`, hooks need Git Bash or `cmd`)
+or as load-lock 1.7.4 and before wrote them. So re-running an installer never duplicates a
 hook, and uninstall removes ours only, leaving a hook you added beside them. One
 of ours whose command you edited is yours: it is kept and reported, and
 `install` adds its own beside it. This is contract-tested via temp-HOME round-trips in

@@ -59,11 +59,14 @@ export function shellQuote(word: string, platform: NodeJS.Platform = process.pla
 
 /**
  * The command that runs `load-lock hook <harness> <sub>` from this copy;
- * `hookCommand` recognises it. PowerShell takes a quoted first word for a
- * string, not a program: on Windows the node path is quoted only when it has to be.
+ * `hookCommand` recognises it. On Windows the shell depends on the machine:
+ * PowerShell takes a quoted first word for a string, not a program, and Git
+ * Bash drops the backslashes of a bare one. So the node path is bare, with
+ * forward slashes, unless it holds a character that a shell would read.
  */
 export function hookLine(pkg: Package, harness: string, sub: string, platform: NodeJS.Platform = process.platform): string {
-  const node = platform === "win32" && /^[\w:\\/.~-]+$/.test(pkg.node) ? pkg.node : shellQuote(pkg.node, platform);
+  const bare = platform === "win32" && /^[\p{L}\p{M}\p{N}_:\\/.+~@#-]+$/u.test(pkg.node);
+  const node = bare ? pkg.node.replaceAll("\\", "/") : shellQuote(pkg.node, platform);
   return `${node} ${shellQuote(pkg.cli, platform)} hook ${harness} ${sub}`;
 }
 

@@ -1908,8 +1908,17 @@ test("hook commands: each path is one shell word, and the commands of any versio
   assert.equal(line, "'/opt/my node/it'\\''s/node' '/opt/$(x) `y`/dist/cli/main.js' hook codex stop");
   const windows = { node: "C:\\Program Files\\nodejs\\node.exe", cli: "C:\\new\\dist\\cli\\main.js" } as Package;
   assert.equal(hookLine(windows, "codex", "stop", "win32"), '"C:\\Program Files\\nodejs\\node.exe" "C:\\new\\dist\\cli\\main.js" hook codex stop');
-  const bare = hookLine({ ...windows, node: "C:\\nodejs\\node.exe" }, "codex", "stop", "win32");
-  assert.equal(bare, 'C:\\nodejs\\node.exe "C:\\new\\dist\\cli\\main.js" hook codex stop', "PowerShell runs it");
+  const onWindows = (node: string) => hookLine({ ...windows, node }, "codex", "stop", "win32");
+  const rest = ' "C:\\new\\dist\\cli\\main.js" hook codex stop';
+  for (const node of ["C:\\nodejs\\node.exe", "C:/nodejs/node.exe", "C:\\Users\\Ré\u0301mi_1\\v22.1.0+x-y\\node.exe", "D:\\用户\\node.exe", "C:\\PROGRA~1\\a@b#c\\node.exe"]) {
+    assert.equal(onWindows(node), node.replaceAll("\\", "/") + rest, "PowerShell and Git Bash run it");
+    assert.equal(hookCommand(onWindows(node), "codex")?.owner, "installer");
+  }
+  for (const node of ["C:\\a b\\node.exe", "C:\\a&b\\node.exe", "C:\\a(1)\\node.exe", "C:\\it's\\node.exe", "C:\\a,b\\node.exe"]) {
+    assert.equal(onWindows(node), `"${node}"${rest}`);
+    assert.equal(hookCommand(onWindows(node), "codex")?.owner, "installer");
+  }
+  const bare = `C:\\nodejs\\node.exe${rest}`;
   const cli = "/gone/dist/cli/main.js";
   for (const [cmd, owner] of [
     [line, "installer"],
