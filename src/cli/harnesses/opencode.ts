@@ -31,7 +31,7 @@ export type OpenCodePin = "path" | "version" | "none";
  *                once into <cache>/opencode/npm/@aron98/load-lock@<v>/ and,
  *                the spec being exact, never refreshes it.
  *  - `none`    : the bare name: OpenCode installs latest and refreshes it
- *                on its own schedule (the pre-#110 behaviour).
+ *                on its own schedule.
  */
 export function openCodeEntry(pin: OpenCodePin, root: string): string {
   if (pin === "path") return root;
