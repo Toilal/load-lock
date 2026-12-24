@@ -58,6 +58,10 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   spawn logic). All adapters and the CLI talk through this; protocol changes
   ripple everywhere. `run-job.ts` is the one lifecycle of a command under a
   permit, behind `run_with_permit` and `load-lock run`.
+- `src/tools/` — `table.ts`, the one definition of the agent tools (names,
+  parameters, handlers), registered by the MCP server and the OpenCode plugin;
+  `plugins/hermes/schemas.py` is its Python copy, compared by
+  `src/test/hermes-plugin.test.ts`.
 - `src/mcp/` — universal MCP stdio server (`main.ts` entry) for harnesses
   without a native adapter.
 - `src/adapters/opencode/` — native OpenCode plugin (`plugin.ts`) and TUI
@@ -66,8 +70,10 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
 - `src/cli/` — `main.ts` (CLI + installer + doctor/top/run/wait),
   `args.ts` (every command with its flags: parsing, refusals, help),
   `hook.ts` (harness hook handlers), `top.ts`.
-- `src/policy/text.ts` — the policy text injected into agent contexts;
-  keep it in sync with actual tool semantics.
+- `src/policy/text.ts` — the policy text injected into agent contexts and
+  written by the installers; keep it in sync with actual tool semantics. The
+  skills, `docs/AGENT_GUIDE.md` and the Hermes brief hold copies of its shared
+  rules, compared by `src/test/policy.test.ts`: change them together.
 - `src/dashboard/` — feed/frame/view model shared by the TUI panel and
   `load-lock top`.
 - `plugins/claude-code/` — Claude Code plugin `load-lock-plugin` (manifest,

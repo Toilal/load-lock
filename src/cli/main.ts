@@ -7,7 +7,7 @@
  * offer/claim failed; 70 internal.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -32,7 +32,9 @@ import { topCommand } from "./top.js";
 import { awaitDaemonUpgraded, serviceRestart, serviceStart, serviceStop, ServiceError } from "./service.js";
 import { updateCommand } from "./update.js";
 import { applyPlan, claudeCodeMode, formatInventory, formatPlan, inventory, inventoryHarness, planConverge, selfCopy } from "./setup.js";
+import { agentGuidePath, agentGuideText } from "../shared/agent-guide.js";
 import { attachPid } from "../shared/attach-pid.js";
+import { releaseNote } from "../shared/next-action.js";
 import { harnessGroup, sessionIdentity, type SessionIdentity } from "../shared/identity.js";
 
 // ---------------------------------------------------------------- arg parsing
@@ -287,7 +289,7 @@ async function main(): Promise<void> {
     case "release": {
       const token = S("permit") || fail("release: --permit <token> required");
       const r = await withClient((c) => c.request("release", { permitToken: token, outcome: S("outcome") || undefined }));
-      out(r);
+      out({ ...r, note: releaseNote(r) });
       return;
     }
 
@@ -636,8 +638,8 @@ async function main(): Promise<void> {
     }
 
     case "agent-guide": {
-      const p = join(import.meta.dirname ?? ".", "..", "..", "docs", "AGENT_GUIDE.md");
-      process.stdout.write(readFileSync(existsSync(p) ? p : join(import.meta.dirname ?? ".", "..", "..", "docs", "AGENT_GUIDE.md"), "utf8"));
+      if (!existsSync(agentGuidePath())) fail(`this copy of load-lock has no guide at ${agentGuidePath()}`, 70);
+      process.stdout.write(agentGuideText());
       return;
     }
 

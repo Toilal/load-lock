@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import signal
 import subprocess
 import threading
@@ -410,8 +411,15 @@ def _hoist_entry(envelope: Dict[str, Any], *keys: str) -> Dict[str, Any]:
     return envelope
 
 
+_START_WORK = "Start the heavy work now via load_lock_run_with_permit (best: it releases the permit itself), or start it yourself with load_lock_attach_pid right after starting a background process, or load_lock_mark_started right before a command that blocks you, then release when done."
+
+_RUNNING_NEXT_ACTION = {
+    "running_tracked": "You hold the permit and its work is already running: do not start it again. Sleep with load_lock_wait_for_completion(request_id).",
+    "running_untracked": "You hold the permit and its work is marked as started: do not start it again. Release when it has ended.",
+}
+
 _ACQUIRE_NEXT_ACTION = {
-    "granted": "You hold the permit. Start the heavy work now via load_lock_run_with_permit (best), load_lock_attach_pid, or load_lock_mark_started; release when done.",
+    "granted": "You hold the permit. " + _START_WORK,
     "offered": "You have a reserved offer: call load_lock_claim(offer_token) NOW — it expires and capacity passes to the next waiter.",
     "queued": "Keep doing light work. Capacity will be offered to you in FIFO order; check load_lock_pending at tool boundaries or pass wait_ms next time.",
     "paused": "Your request was paused (offer expired or declined). Call load_lock_rejoin(request_id) when ready to queue again.",
@@ -461,7 +469,8 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         envelope.setdefault("offer_token", envelope["entry"].get("offer_token"))
     if envelope.get("position") is not None:
         envelope.setdefault("queue_position", envelope["position"])
-    next_action = _ACQUIRE_NEXT_ACTION.get(envelope.get("state"))
+    phase = (envelope.get("entry") or {}).get("phase")
+    next_action = _RUNNING_NEXT_ACTION.get(phase) or _ACQUIRE_NEXT_ACTION.get(envelope.get("state"))
     if next_action:
         envelope.setdefault("next_action", next_action)
     return envelope
@@ -473,12 +482,7 @@ def h_claim(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         return {"ok": False, "error": "claim requires 'offer_token'"}
     envelope = _envelope(["claim", "--offer", token, "--agent", _caller(args, kwargs)], kwargs, 60.0)
     _hoist_entry(envelope, "request_id", "permit_token", "phase", "start_deadline")
-    envelope.setdefault(
-        "next_action",
-        "Permit claimed. Begin the heavy work before the start deadline: "
-        "load_lock_run_with_permit (best), load_lock_attach_pid, or "
-        "load_lock_mark_started. Release when finished.",
-    )
+    envelope.setdefault("next_action", "Permit claimed. " + _START_WORK)
     return envelope
 
 
@@ -493,6 +497,8 @@ def h_release(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     envelope = _envelope(cli, kwargs, 60.0)
     if envelope.get("ok"):
         HEARTBEAT.release(token)
+    if isinstance(envelope.get("note"), str):
+        envelope["note"] = re.sub(r"\b(run_with_permit|attach_pid|mark_started)\b", r"load_lock_\1", envelope["note"])
     return envelope
 
 
@@ -590,12 +596,14 @@ def h_get_config(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
 def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     reason = _as_str(args.get("reason"))
     author = _as_str(args.get("author"))
-    if not reason or not author:
-        return {"ok": False, "error": "configure requires 'reason' and 'author'"}
-    cli = ["configure", "--reason", reason, "--author", author]
     expected = _as_int(args.get("expected_version"))
-    if expected is not None:
-        cli += ["--expected-version", str(expected)]
+    if not reason or not author or expected is None or expected < 0:
+        return {
+            "ok": False,
+            "error": "configure requires 'expected_version' (the version load_lock_get_config shows), 'reason' and 'author'",
+        }
+    cli = ["configure", "--reason", reason, "--author", author,
+           "--expected-version", str(expected)]
     changes = args.get("changes") or {}
     if not isinstance(changes, dict):
         return {"ok": False, "error": "configure 'changes' must be an object"}

@@ -47,7 +47,7 @@ allow-listed environment.
 | Harness | MCP tools | Policy injection | Compaction restore | Idle wakeup | Async push into context | Cleanup fidelity | Overall |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **OpenCode** (v2) | Native plugin, `load_lock_*` (better than MCP) | Context hook every model call | Yes (hook re-fires per model call) | Yes — `session.synthetic` at execution boundary (live-verified; never interrupts in-flight shell) | Yes (live-verified) | Full: `run_with_permit` tracked jobs + session heartbeats | **Implemented + live-verified** |
-| **Claude Code** | MCP `mcp__load-lock__*` (user scope) — live-verified round-trip | `SessionStart` hook plain-stdout context (live-verified: model quoted the brief verbatim) | Yes (SessionStart matcher `compact`) — live-verified after `/compact` | Yes — `Stop` hook decision-block + async `await-offer` (`asyncRewake`), both live-verified | Yes, via asyncRewake (live-verified; the wake text itself is not rendered by the TTY, but the wake drives the full claim lifecycle) | Full via MCP `run_with_permit` + server heartbeats (live-verified incl. a job outliving the claude process) | **Implemented + live-verified** |
+| **Claude Code** | MCP `mcp__load-lock__*` (user scope) — live-verified round-trip | `SessionStart` hook plain-stdout context (live-verified: model quoted the brief verbatim) | Yes (`SessionStart` without a matcher) — live-verified after `/compact` | Yes — `Stop` hook decision-block + async `await-offer` (`asyncRewake`), both live-verified | Yes, via asyncRewake (live-verified; the wake text itself is not rendered by the TTY, but the wake drives the full claim lifecycle) | Full via MCP `run_with_permit` + server heartbeats (live-verified incl. a job outliving the claude process) | **Implemented + live-verified** |
 | **Hermes Agent** | Native plugin, `load_lock_*` (19 tools wrapping the CLI) | `pre_llm_call` hook, first turn + after compaction | Yes — `post_compaction` hook (0.23+), history-shrink heuristic fallback on older builds | No idle-wakeup hook — tool-boundary `pending` in the results that act on a request or a permit (not `decline`) + `wait_for_turn` (documented gap, tier-3 baseline) | No | Full: local job registry for `run_with_permit`, per-session heartbeat thread, `on_session_end` queue cleanup | **Implemented + live-verified** (validate + doctor + live flow on 0.23.0; tool surface also verified on 0.19.0) |
 | **Codex CLI** | MCP `mcp__load-lock__*` (config.toml) | `SessionStart` + `SubagentStart` additionalContext; `~/.codex/AGENTS.md` | Yes (SessionStart matcher `compact`) | Yes — `Stop` hook `decision:"block"` continuation | Partial: async background hooks do NOT start a new turn (documented limitation); stop-hook covers turn boundaries | Full via MCP `run_with_permit` + server heartbeats | **Implemented + live-verified** (interactive TUI in Docker; exec-mode MCP blocked upstream — see Tier 2 notes) |
 | **Gemini CLI** | Yes (`settings.json` mcpServers, first-class installer) | `GEMINI.md` global (config `context.fileName`) | Via global GEMINI.md (always loaded) | No hooks — `wait_for_turn` bounded sleep is the primary idle mechanism | No | Via MCP `run_with_permit` only | **Implemented (fallback tier, config-tested)** |
@@ -92,7 +92,7 @@ Global plugin (`load-lock install --harness opencode`) registers:
 - `load_lock_*` tools with session-bound agent identity and cwd,
 - the policy brief injected into system context on **every** model call
   (survives compaction by construction),
-- a `load-lock` skill with the full agent guide,
+- a `load-lock` skill with the full agent guide (also the `agent_guide` tool),
 - daemon event watcher → `ctx.session.synthetic` offer messages with the
   real claim token, delivered at execution boundaries,
 - per-session heartbeats,
@@ -236,7 +236,8 @@ install of the tarball contains no devDependencies.
 (user scope) plus hooks:
 
 - **SessionStart** → policy brief + machine summary as developer context
-  (matchers include `compact` so it re-fires after auto-compaction).
+  (no matcher for Claude Code, one that includes `compact` for Codex: both
+  re-fire after auto-compaction).
 - **SubagentStart** (Codex) → same for spawned subagents.
 - **Stop** → if the daemon has an offer for the session (see
   [Session identity](#session-identity-per-harness)), the hook continues the
@@ -246,6 +247,12 @@ install of the tarball contains no devDependencies.
   daemon events; on such an offer exits 2 with a message that wakes an
   idle Claude. The token is deliberately NOT in that message (stderr may be
   shown); the agent claims via `pending`/`claim`.
+- **SessionEnd** (Claude Code) → cancels the queued, offered and paused
+  requests of the session, never a held permit. It runs on exit, `/clear` and
+  interactive `/resume`, within the 1.5 s that all `SessionEnd` hooks share by
+  default. Requests acquired under an explicit agent id (`LOAD_LOCK_AGENT`,
+  `--agent`, `agent_id`) are left: another session may use the same one. So
+  are those that another harness process acquired under the same session id.
 
 **Tool names depend on the wiring.** A loose install (`load-lock install`)
 registers the MCP server as `load-lock`, so Claude Code exposes
@@ -526,7 +533,7 @@ the load-lock `wait_for_turn` tool (optionally with `timeout_ms`, default
 structured result on every path: `granted` (the offer was auto-claimed —
 `permit_token` included), `still_queued` (timeout, with queue position
 and holders), `paused`/`cancelled`/`reclaimed`, or `not_found` (the
-request ended, or was paused when the daemon restarted). The wait itself holds no permit and consumes no capacity;
+request ended). The wait itself holds no permit and consumes no capacity;
 harness tool cancellation aborts it cleanly. (Codex CLI note: async
 background hooks never wake an idle session there either — the Stop hook
 covers turn boundaries only — so the same `wait_for_turn` sleep is the
@@ -637,7 +644,7 @@ server, hook) made the call. The default identity of the CLI (issue #49) and
 of the MCP server (issue #50) comes from the shared resolver in
 `src/shared/identity.ts`, first match wins:
 
-1. explicit override: `--agent` (CLI), `agent_id` (MCP tools), or
+1. explicit override: `--agent` (CLI), `agent_id` (MCP and OpenCode tools), or
    `LOAD_LOCK_AGENT`;
 2. a harness session env var exported to the processes the harness spawns:
    `CLAUDE_CODE_SESSION_ID` → `claude-code:<session_id>` (the same value hooks
@@ -683,7 +690,7 @@ Labels stay human-readable: session-derived ids get a short holder label
 
 | Harness | Identity | Notes |
 | --- | --- | --- |
-| OpenCode | plugin context `sessionID` (also MCP `_meta` when used); CLI via `OPENCODE_SESSION_ID` (same id) | automatic |
+| OpenCode | plugin context `sessionID` (also MCP `_meta` when used); CLI via `OPENCODE_SESSION_ID` (same id); the tools also take explicit `agent_id` | automatic |
 | Hermes | plugin handlers derive `hermes:<session_id>` from tool-call kwargs (falls back to task_id, else `hermes:pid-N`); `on_session_end` looks up the same id | automatic |
 | Claude Code | hooks get `session_id`; CLI and MCP server via `CLAUDE_CODE_SESSION_ID`, else the harness ancestor; MCP tools also take explicit `agent_id` | automatic; explicit `agent_id` still wins |
 | Codex | hooks, CLI and MCP server via harness ancestor process; MCP tools also take explicit `agent_id` | same |

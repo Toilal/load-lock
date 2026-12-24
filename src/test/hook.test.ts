@@ -3,7 +3,7 @@
  * way Claude Code / Codex invoke hooks (harness JSON on stdin), against a real
  * daemon with real offers outstanding.
  */
-import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, onCleanup, runNode, startDaemon, tempDir, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, onCleanup, probe, runNode, startDaemon, tempDir, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Socket } from "node:net";
@@ -279,6 +279,98 @@ test("hooks: a session whose MCP server has another agent id is told of its offe
     const claimed = await mcp.callTool({ name: "claim", arguments: { offer_token: offer.offerToken } });
     assert.equal(claimed.isError, undefined, what);
   }
+});
+
+// ------------------------------------------------------------ session ends
+
+const endSession = (d: DaemonHandle, session_id: string, env?: Record<string, string>) =>
+  runHook(d, ["claude-code", "session-end"], { session_id, cwd: "/tmp", hook_event_name: "SessionEnd", reason: "other" }, env);
+
+test("hooks: claude-code session-end cancels the queued, offered and paused requests of its session, and no permit", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const acquire = (agentId: string, opKey: string) => c.request("acquire", { agentId, opKey, reason: "test" });
+  await c.request("configure", { expectedVersion: 1, changes: { pools: { heavy: { capacity: 2 } } }, reason: "test", author: "test" });
+  const held = await acquire("claude-code:ends", "held");
+  const other = await acquire("holder", "h");
+  await acquire("claude-code:ends", "paused");
+  await acquire("claude-code:ends", "offered");
+  await acquire("claude-code:ends", "queued");
+  await acquire("claude-code:stays", "queued");
+  await c.request("release", { permitToken: other.entry.permitToken });
+  const mine = () => c.request("pending", { agentId: "claude-code:ends" });
+  await c.request("decline", { offerToken: (await mine()).offers[0].offerToken });
+  const before = await mine();
+  assert.deepEqual([before.offers, before.queue, before.paused, before.held].map((l) => l.length), [1, 1, 1, 1]);
+
+  const r = await endSession(d, "ends", { LOAD_LOCK_AGENT: "shared" });
+  assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""]);
+  const after = await mine();
+  assert.deepEqual([after.offers, after.queue, after.paused], [[], [], []]);
+  assert.deepEqual(after.held.map((e: any) => e.requestId), [held.entry.requestId]);
+  assert.equal((await c.request("pending", { agentId: "claude-code:stays" })).offers.length, 1, "the capacity went to the next session");
+});
+
+test("hooks: claude-code session-end cancels what the MCP server of its process waits for, and nothing under an id sessions may share", async (t) => {
+  if (processAgent === "no-harness-process") return;
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  await c.request("acquire", { agentId: "holder", opKey: "h", reason: "test" });
+  const mcp = await connectMcp(t, d, { CLAUDE_CODE_SESSION_ID: "before-clear" });
+  await mcp.callTool({ name: "acquire", arguments: { reason: "build", op_key: "w" } });
+  await c.request("acquire", { agentId: "shared", opKey: "w", reason: "test" });
+  await endSession(d, "now", { LOAD_LOCK_AGENT: "shared" });
+  assert.deepEqual((await c.request("status")).pools[0].queue.map((e: any) => e.agentId), ["shared"]);
+});
+
+test("hooks: claude-code session-end leaves what another harness process waits for under the same session id", async (t) => {
+  if (processAgent === "no-harness-process") return;
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const acquire = (opKey: string, harness?: string) => c.request("acquire", { agentId: "claude-code:s1", harness, opKey, reason: "test" });
+  await c.request("acquire", { agentId: "holder", opKey: "h", reason: "test" });
+  await acquire("here", processAgent);
+  await acquire("elsewhere", "proc:1:1");
+  await acquire("unknown");
+  await endSession(d, "s1");
+  assert.deepEqual((await c.request("status")).pools[0].queue.map((e: any) => e.opKey), ["elsewhere"]);
+});
+
+test("hooks: claude-code session-end gives up within its time when the daemon is slow to answer", async (t) => {
+  const dir = tempDir("ll-hook-slow-", t);
+  const env = daemonEnv(dir);
+  const methods: string[] = [];
+  let connectedFor = Infinity;
+  const server = createServer((socket) => {
+    const connectedAt = Date.now();
+    socket.on("close", () => (connectedFor = Date.now() - connectedAt));
+    onCleanup(t, () => socket.destroy());
+    socket.on("data", (line) => {
+      const { id, method } = JSON.parse(String(line).split("\n")[0]);
+      methods.push(method);
+      const requests = { offers: [], queue: [{ requestId: "r" }], paused: [], held: [] };
+      if (method === "pending") setTimeout(() => socket.write(JSON.stringify({ id, ok: true, result: requests }) + "\n"), 900);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(env.LOAD_LOCK_SOCKET, resolve));
+  onCleanup(t, () => server.close());
+  const r = await runNode([cliMainPath, "hook", "claude-code", "session-end"], { env, input: JSON.stringify({ session_id: "s1" }) });
+  assert.deepEqual([r.code, r.stdout, r.stderr, methods], [0, "", "", ["pending", "cancel"]]);
+  await until("its connection is closed", () => connectedFor < Infinity);
+  assert.ok(connectedFor < 1_500, `one second for both answers, not for each: ${connectedFor} ms`);
+});
+
+test("hooks: claude-code session-end without a session id or a daemon does nothing, starts none, and exits 0", async (t) => {
+  const d = await startDaemon(t);
+  const noId = await runHook(d, ["claude-code", "session-end"], { cwd: "/tmp" });
+  assert.deepEqual([noId.code, noId.stdout, noId.stderr], [0, "", ""]);
+  await d.stop();
+  const down = await endSession(d, "s1");
+  assert.deepEqual([down.code, down.stdout, down.stderr], [0, "", ""]);
+  assert.equal(await probe(d.sock), false);
 });
 
 test("hooks: codex and cursor, one process for several projects: only the offers of the hook's workspace are told", async (t) => {

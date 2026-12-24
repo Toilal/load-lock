@@ -3,17 +3,133 @@
  * API surface OpenCode gives it.
  */
 import { onCleanup, startDaemon, until } from "./testutil.js";
-import { openCodeTools } from "./surfaces.js";
+import { connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { SETUP_HINT } from "../policy/text.js";
 import { acquireNextAction } from "../shared/next-action.js";
+
+const guide = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "docs", "AGENT_GUIDE.md"), "utf8");
+
+test("opencode: the skill is the full guide, and no file is written in the shared temp dir (#19)", async (t) => {
+  const call = await openCodeTools(t, await startDaemon(t));
+  assert.equal(call.skills.length, 1);
+  const [skill] = call.skills;
+  assert.equal(skill.content, guide);
+  assert.ok(existsSync(skill.path), skill.path);
+  assert.equal(await call.text("agent_guide"), guide);
+  await call("status");
+  assert.deepEqual(readdirSync(call.tmp), []);
+});
+
+test("mcp and opencode: the same tools, with the same parameters (#19)", async (t) => {
+  const d = await startDaemon(t);
+  const call = await openCodeTools(t, d);
+  const { tools } = await (await connectMcp(t, d)).listTools();
+  /** Names, types and required keys, at every depth, without what each generator adds. */
+  const shape = (s: any): unknown => ({
+    type: s.type,
+    required: [...(s.required ?? [])].sort(),
+    properties: Object.fromEntries(Object.entries(s.properties ?? {}).map(([k, v]) => [k, shape(v)])),
+    values: s.additionalProperties?.type ? shape(s.additionalProperties) : null,
+  });
+  const surface = (list: { name: string; schema: unknown }[]) => Object.fromEntries(list.map(({ name, schema }) => [name, shape(schema)]).sort());
+  const opencode = surface(call.registered.map((tool) => ({ name: tool.name, schema: tool.input })));
+  assert.deepEqual(opencode, surface(tools.map((tool) => ({ name: tool.name, schema: tool.inputSchema }))));
+
+  const required = (name: string) => (opencode[name] as any).required;
+  assert.deepEqual(required("acquire"), ["op_key", "reason"]);
+  assert.deepEqual(required("configure"), ["author", "changes", "expected_version", "reason"]);
+  assert.deepEqual(required("decline"), ["offer_token"]);
+  assert.deepEqual(required("agent_guide"), []);
+});
+
+test("opencode: a wrong input is refused with the names of the tool's own parameters (#19)", async (t) => {
+  const call = await openCodeTools(t, await startDaemon(t));
+  const refused = (name: string, input: unknown, message: string) => assert.rejects(call(name, input), { code: "invalid", message });
+  await refused("acquire", { reason: "r" }, "acquire: op_key is required");
+  await refused("acquire", { reason: "r", op_key: "" }, "acquire: op_key must not be empty");
+  await refused("acquire", { reason: "r", op_key: "k", wait_ms: "5" }, "acquire: wait_ms must be an integer");
+  await refused("attach_pid", { permit_token: "p", pid: 0 }, "attach_pid: pid must be at least 1");
+  await refused(
+    "configure",
+    { expected_version: 1, reason: "r", author: "a", changes: { pools: { heavy: { capacity: "2" } } } },
+    "configure: changes: pools: heavy: capacity must be an integer",
+  );
+  assert.deepEqual((await call("status")).pools[0].holders, []);
+});
+
+test("opencode: the injected context carries the setup hint (#19)", async (t) => {
+  const call = await openCodeTools(t, await startDaemon(t));
+  assert.ok((await call.context()).includes(SETUP_HINT));
+});
+
+test("opencode: run_with_permit runs the job, sleeps through it and frees the permit (#19)", async (t) => {
+  const d = await startDaemon(t);
+  const call = await openCodeTools(t, d);
+  const { state, permit_token, entry } = await call("acquire", { reason: "r", op_key: "job", label_prefix: "box" });
+  assert.equal(state, "granted");
+  assert.match(entry.agentLabel, /^box:opencode:/);
+  const job = await call("run_with_permit", { permit_token, command: "pwd; sleep 0.3; exit 3" });
+  assert.equal(job.state, "running");
+  assert.equal((await call("status")).pools[0].holders.length, 1);
+  const done = await call("wait_for_completion", { job_id: job.job_id, timeout_ms: 20_000 });
+  assert.deepEqual([done.state, done.exit_code, done.permit_released], ["finished", 3, true]);
+  assert.ok(done.output_tail.includes(d.dir), "the command runs in the directory of the session");
+  assert.deepEqual((await call("status")).pools[0].holders, []);
+  assert.match((await call("run_with_permit", { permit_token, command: "true" })).error, /acquire again/);
+});
+
+test("opencode: the session that acquired under another agent_id is woken for its offer (#19)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = await openCodeTools(t, d);
+  const held = await c.request("acquire", { agentId: "other", opKey: "h", reason: "test" });
+  const own = await call("acquire", { reason: "test", op_key: "k", agent_id: "worker-name" });
+  await c.request("release", { permitToken: held.entry.permitToken });
+  await until("the session is woken", () => call.wakeups.length > 0);
+  const [message] = call.wakeups;
+  assert.ok(message.includes(own.request_id), message);
+  assert.match(message, /and the agent_id you gave to acquire/);
+  assert.doesNotMatch(message, /worker-name/);
+  const offer_token = message.match(/offer_token "([^"]+)"/)![1];
+  assert.equal((await call("claim", { offer_token, agent_id: "worker-name" })).state, "held");
+});
+
+test("opencode: of two sessions acting under one agent_id, the one whose request it is gets woken (#19)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = await openCodeTools(t, d);
+  const as = (session: string, name: string, input: object) => call.from(session, name, { ...input, agent_id: "worker" });
+  const held = await c.request("acquire", { agentId: "other", opKey: "h", reason: "test" });
+  const { request_id } = await as("ses_a", "acquire", { reason: "test", op_key: "a" });
+  assert.equal((await as("ses_b", "acquire", { reason: "test", op_key: "b", subscribe_if_busy: false })).state, "denied");
+  await as("ses_b", "acquire", { reason: "test", op_key: "c" });
+  await c.request("release", { permitToken: held.entry.permitToken });
+  await until("a session is woken", () => call.woken.length > 0);
+  assert.equal(call.woken[0], "ses_a");
+
+  const [offer] = (await c.request("pending", { agentId: "worker" })).offers;
+  await c.request("decline", { offerToken: offer.offerToken });
+  await until("the next request wakes its own session", () => call.woken.length > 1);
+  assert.equal(call.woken[1], "ses_b");
+  await as("ses_b", "cancel", { request_id: (await c.request("pending", { agentId: "worker" })).offers[0].requestId });
+  await as("ses_c", "rejoin", { request_id });
+  await until("the session that rejoined is woken", () => call.woken.length > 2);
+  assert.equal(call.woken[2], "ses_c");
+});
 
 test("opencode: configure maps snake_case changes as MCP does", async (t) => {
   const d = await startDaemon(t);
   const call = await openCodeTools(t, d);
   const configure = async (changes: unknown) => {
     const { config } = await call("get_config");
-    return call("configure", { expected_version: config.version, changes, reason: "test" });
+    return call("configure", { expected_version: config.version, changes, reason: "test", author: "test" });
   };
 
   await configure({ offer_timeout_ms: 41_000, guidance: { heavy_work_heuristic: "builds" } });
@@ -39,7 +155,7 @@ test("opencode: acquire with subscribe_if_busy: false on a busy pool is denied, 
   await call("acquire", { reason: "build", op_key: "hold" });
   const denied = await call("acquire", { reason: "tests", op_key: "K", subscribe_if_busy: false });
   assert.equal(denied.state, "denied");
-  assert.equal(denied.next_action, acquireNextAction("denied"));
+  assert.equal(denied.next_action, acquireNextAction({ state: "denied", entry: null }));
   assert.doesNotMatch(JSON.stringify(denied), /rejoin/);
   assert.deepEqual((await call("status")).pools[0].queue, []);
 });
@@ -96,6 +212,28 @@ test("opencode: a heartbeat renews the untracked permits taken as other agents (
   const { entry } = await c.request("acquire", { agentId: "marked", opKey: "k", reason: "test" });
   await call("mark_started", { permit_token: entry.permitToken });
   await renews("marked");
+  await call("release", { permit_token: entry.permitToken });
+
+  const acquired = await call("acquire", { op_key: "k", reason: "test", agent_id: "acquired" });
+  await c.request("mark_started", { permitToken: acquired.permit_token });
+  await renews("acquired");
+});
+
+test("opencode: a deleted session leaves no waiting request, and keeps its permit", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = await openCodeTools(t, d);
+  await call("acquire", { reason: "test", op_key: "held" });
+  await call("acquire", { reason: "test", op_key: "waiting" });
+  await c.request("acquire", { agentId: "ses_2", opKey: "k", reason: "test" });
+
+  call.emit({ type: "session.idle", data: { sessionID: "ses_1", idle: 1 } });
+  call.emit({ type: "session.deleted", data: { sessionID: "ses_1" } });
+  const queued = async () => (await c.request("status")).pools[0].queue.map((e: any) => e.agentId);
+  await until("its queued request is cancelled", async () => (await queued()).length === 1);
+  assert.deepEqual(await queued(), ["ses_2"]);
+  assert.equal((await call("pending")).held.length, 1);
 });
 
 test("opencode: a wakeup message carries no text of the request, only the ids the daemon gave it", async (t) => {
@@ -110,5 +248,6 @@ test("opencode: a wakeup message carries no text of the request, only the ids th
   const [message] = call.wakeups;
   assert.ok(message.includes(own.request_id), message);
   assert.match(message, /offer_token "off_/);
+  assert.doesNotMatch(message, /agent_id/);
   assert.doesNotMatch(message, /reason-text|op-key-text|heavy"/);
 });

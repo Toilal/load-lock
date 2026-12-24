@@ -147,7 +147,7 @@ to a node that path no longer exists for, re-run `load-lock install`.
   `load-lock 1.7.2 @aron98/load-lock@1.7.2`. OpenCode 1.x used the
   `plugin` key and was not checked.
 - **claude-code** — adds `mcpServers.load-lock` to `~/.claude.json`; hooks
-  (`SessionStart`, `Stop`, async `await-offer`) to `~/.claude/settings.json`;
+  (`SessionStart`, `Stop`, `SessionEnd`, async `await-offer`) to `~/.claude/settings.json`;
   a marked section to `~/.claude/CLAUDE.md`; copies the skill to
   `~/.claude/skills/load-lock/`. A skill dir it didn't write (an ACE
   install with an `.ace.json` stamp, or a symlink) is left alone by both
@@ -290,8 +290,9 @@ in `plugins/claude-code/`:
 - **MCP server** `load-lock`, declared inline in `plugin.json` and started
   through the launcher (`--bin load-lock-mcp`). Tools are named
   `mcp__plugin_load-lock-plugin_load-lock__<tool>`.
-- **Hooks** in `hooks/hooks.json`, the same three as the loose install:
-  `SessionStart` (policy + machine summary), `Stop` (offer continuation)
+- **Hooks** in `hooks/hooks.json`, the same four as the loose install:
+  `SessionStart` (policy + machine summary), `Stop` (offer continuation),
+  `SessionEnd` (cancels what the session still waits for)
   and the `async` + `asyncRewake` `await-offer` watcher. Each runs in shell
   form, one command string `node "${CLAUDE_PLUGIN_ROOT}/scripts/load-lock.mjs"
   hook claude-code <event>` with the root quoted (#63). Shell form is the
@@ -538,7 +539,7 @@ code. The **version handshake** closes that gap (v1.3.0+):
   re-queued FIFO with the same request ids (idempotent re-acquire keeps
   working). Offered entries restart as queued and are re-offered with fresh
   tokens — pre-restart offer tokens are invalid, exactly as for any restart.
-  Paused requests are not journaled: acquire again.
+  Paused requests stay paused, and can still rejoin.
 - Skew is visible before it heals: `load-lock status`, `service status`,
   `doctor`, and the dashboards show "daemon vX, installed vY" and how to move
   the daemon; `doctor` actively waits a few seconds to see whether the
@@ -831,8 +832,12 @@ Recovery policy summary:
   whenever possible for real guarantees.
 - After a daemon restart, `journal.json` reconciles held permits against
   actual process liveness (dead ⇒ released, alive ⇒ kept with same tokens).
-  Queued and offered requests are re-queued with the same request ids;
-  paused requests and offer tokens do not survive.
+  Queued and offered requests are re-queued with the same request ids, and
+  paused ones stay paused; offer tokens do not survive.
+- A request paused for 1 hour is cancelled, and its op key is free again. The
+  requests that a session waits for are cancelled earlier when it ends, where
+  the harness tells: Claude Code (`SessionEnd` hook), OpenCode (session
+  deleted). Hermes does it at the end of each turn (`on_session_end`). Held permits are left to the rules above.
 
 ## Troubleshooting
 
@@ -841,8 +846,8 @@ Recovery policy summary:
 | Tools hang | `load-lock doctor`. Daemon down? It auto-spawns; if the socket file is stale it is detected and replaced automatically. |
 | `did not come up within 10s`, and `daemon.log` says `not started on <socket>` | A daemon already serves this state dir on another socket: one state dir has one daemon. Use its socket, or give the other daemon a state dir of its own (`LOAD_LOCK_STATE_DIR`). |
 | `offer_expired` on claim | Claim window elapsed (default 30s) — the request is paused; `rejoin` it and claim promptly. Consider a longer `--offer-timeout-ms`. |
-| Agent got "undefined" wakeup / no offer | Hooks deliver the offers of their session; compare the `agentId` of the request in `load-lock status` with the one of the session (see "Session identity" in COMPATIBILITY). A request acquired under another `--agent` / `agent_id` wakes nobody. |
-| `denied`: request belongs to another agent | `claim`, `cancel` and `rejoin` act on your own requests. Yours, acquired under another id: pass it as `--agent` (CLI) or `agent_id` (MCP, Hermes). Someone else's, to clean up: `load-lock cancel --id <request-id> --admin`. |
+| Agent got "undefined" wakeup / no offer | Hooks deliver the offers of their session; compare the `agentId` of the request in `load-lock status` with the one of the session (see "Session identity" in COMPATIBILITY). A request acquired under another `--agent` / `agent_id` wakes nobody, except in OpenCode, where the plugin wakes the session that called `acquire` or `rejoin` for it. |
+| `denied`: request belongs to another agent | `claim`, `cancel` and `rejoin` act on your own requests. Yours, acquired under another id: pass it as `--agent` (CLI) or `agent_id` (MCP, OpenCode, Hermes). Someone else's, to clean up: `load-lock cancel --id <request-id> --admin`. |
 | Capacity seems stuck | `status` + `recover list`: look for untracked leases (`[untracked, leased]`), long holds, or dead holders awaiting sweep (runs every 5s). Use `force-release` with the printed request id. |
 | Codex hooks never fire | Run `/hooks` in Codex and trust the load-lock entries; check `[features] hooks` is not disabled. |
 | Settings are back to defaults, or permits vanished after a restart | A state file was damaged. `load-lock status` and `load-lock doctor` name it (`warnings`), `daemon.log` in the state dir keeps the trace. A `journal.json` with entries the daemon had to leave out is copied to `journal.json.corrupt`. Repair `config.json.corrupt`, stop the daemon, put it back as `config.json`; or set the values again with `load-lock configure`. |
@@ -1079,7 +1084,7 @@ label was given) daemon-side:
   place for a sandbox wrapper (omac profile, Docker `-e`, bwrap
   `--setenv`) to tag everything an agent does inside it.
 - CLI: `--label-prefix` on `acquire` and `run`.
-- MCP: the `label_prefix` input on the `acquire` tool; the RPC field is
+- MCP, OpenCode: the `label_prefix` input on the `acquire` tool; the RPC field is
   `labelPrefix` (see `docs/ADAPTERS.md`).
 
 A present-but-empty prefix is rejected (`labelPrefix must be a non-empty
@@ -1108,10 +1113,11 @@ pid you do (host-run jobs, or containers started with `--pid=host`).
    process heartbeats every 30s for its own agent and for every other
    `agent_id` it acquired, claimed or marked a permit as, until it exits or
    its stdin ends; the OpenCode plugin heartbeats every 30s per known
-   session, and for every other agent it claimed or marked a permit as; the Hermes plugin every 15s for the owner of each permit marked
-   as started in it, until the permit's release or the end of the turn
-   (Hermes's `on_session_end`), and for each session that called load-lock in
-   the last 15 minutes. The CLI has **no** automatic heartbeat — for a CLI-held
+   session, and for every other agent it acquired, claimed or marked a permit
+   as; the Hermes plugin every 15s for each session that called load-lock in
+   the last 15 minutes, and for the owner of each permit marked as started in
+   it, until the permit's release: up to the end of the turn (Hermes's
+   `on_session_end`), then as long as its session. The CLI has **no** automatic heartbeat — for a CLI-held
    untracked permit the lease is a hard ceiling, so finish within
    `untrackedLeaseMs` or release promptly.
 4. `release` → capacity freed immediately, whatever remains on the lease.

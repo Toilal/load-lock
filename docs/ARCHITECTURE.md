@@ -88,12 +88,14 @@ which atomically converts the offer into a permit. Outstanding offers consume
 capacity, so an unclaimed offer cannot admit a second agent over budget. If
 the offer expires, capacity passes to the next waiter and the expired request
 becomes **paused** — it will not be re-offered until the agent explicitly
-`rejoin`s. This prevents endless recycling of offers to absent agents.
+`rejoin`s. This prevents endless recycling of offers to absent agents. A
+request paused for 1 hour is cancelled, with a `cancelled` event saying why.
 
 **Permit lifecycle (automatic cleanup).** A permit moves through phases:
 
 1. **Claimed, awaiting execution** — has a configurable start deadline
-   (default 120s). If execution never starts, the permit is reclaimed.
+   (default 120s). A permit not started by then, through one of the two
+   phases below, is reclaimed.
 2. **Running, tracked** — associated with a real OS process via
    `attach_pid`/`run_with_permit` (pid + process-group id + start
    time). The permit lives as long as the associated job: parent shells may
@@ -118,8 +120,10 @@ becomes **paused** — it will not be re-offered until the agent explicitly
    residual risk instead of claiming a guarantee we can't make.
 
 Explicit `release` always remains available and is idempotent (a duplicate or
-late release is a no-op, not an error). `admin release` / `recover
-force-release` exists for humans with holder/job diagnostics.
+late release is a no-op, not an error). A permit keeps how it ended
+(`endCause`), so releasing one that was reclaimed says so, for an hour and
+until the daemon restarts; later its token is unknown. `admin release` /
+`recover force-release` exists for humans with holder/job diagnostics.
 
 **Association is atomic.** `run_with_permit` and `load-lock run` share one
 helper (`src/shared/run-job.ts`). It asks the daemon whether the permit can
@@ -193,7 +197,8 @@ that was reconciled is idempotent. Queued *and offered* requests are journaled
 too (issue #34): they are re-queued FIFO by original enqueue time with the
 same request ids (idempotent re-acquire keeps working), entries offered at
 crash time restart as queued and are re-offered with fresh tokens — so a
-restart no longer silently drops a queue position. The daemon auto-spawns on
+restart no longer silently drops a queue position. Paused requests stay paused,
+since the time they were; a daemon up to 1.7.4 skips them. The daemon auto-spawns on
 the next client connection, and a *self-ordered* restart (version handshake:
 a newer client than the daemon) persists the journal and respawns onto the daemon's
 own updated copy or the PATH install, when one is at least that new — see the update lifecycle in
@@ -306,7 +311,7 @@ mechanisms, and labels exactly which apply per harness:
    caller's current offers in `offers` (with claim tokens) — an agent performing light
    work discovers its offer at its next tool call, without polling.
 2. **Bounded blocking wait.** `acquire(wait_ms)` blocks briefly (default
-   5s) inside the tool call and auto-claims if capacity frees during the
+   0, capped at `maxWaitMs`) inside the tool call and auto-claims if capacity frees during the
    wait. A client that disconnects meanwhile ends its wait, not its
    request, which stays queued. For longer sleeps there is one shared client-side
    implementation, `waitForTurn` (`src/shared/wait-turn.ts`), surfaced as
@@ -346,6 +351,7 @@ mechanisms, and labels exactly which apply per harness:
      the plugin in a host session, #63): a `Stop` hook checks for the
      session's offers and continues the session with a claim instruction; an async
      `await-offer` watcher with `asyncRewake: true` wakes idle sessions.
+     A `SessionEnd` hook cancels the requests the session still waits for.
    - Codex CLI (live-verified in Docker): `Stop` hook with `decision: "block"`
      continuation. Note: Codex async background hooks do **not** start a new
      turn — documented as a limitation.
@@ -379,7 +385,7 @@ and restored after context compaction:
 - **OpenCode**: plugin `context` hook injects the brief on every model call
   (compaction-proof, live-verified), plus a registered skill with the full
   guide.
-- **Claude Code**: `SessionStart` hook (re-fires after `compact`), from
+- **Claude Code**: `SessionStart` hook (no matcher, so it also fires after `compact`), from
   either the `load-lock-plugin` plugin or the loose install; the loose
   install adds a `~/.claude/CLAUDE.md` section + skill, the plugin ships
   neither (full guide via the `agent_guide` MCP tool).
@@ -388,6 +394,11 @@ and restored after context compaction:
   hook-trust review once; live-verified in Docker).
 - Other harnesses: MCP server `instructions` + a global instructions file
   snippet where the harness supports one (see COMPATIBILITY.md).
+
+The brief and the sections the installers write are assembled from the same
+rules in `src/policy/text.ts`. The files that ship as they are (both skills, the
+agent guide, the Hermes brief) hold their own copy, which
+`src/test/policy.test.ts` compares with those rules.
 
 Policy is short (one brief, no repeated reminders), reinforced by tool
 names/descriptions, and never interrupts ordinary work with approval
@@ -416,7 +427,8 @@ any error means the hook acts exactly as before.
 | Client gone when its `acquire` is answered | The permit of a request that the call made is released at once; a queued request keeps its place, and a request made earlier is left as it is |
 | Agent process crashes | Tracked permit auto-releases on confirmed process death; untracked reclaims after lease expiry |
 | Background job outlives the tool call | pgid tracking retains the permit until the whole group exits |
-| Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens |
+| Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens; paused ones stay paused |
+| Session over with requests waiting | Cancelled at once where the harness tells (Claude Code, OpenCode; Hermes tells at the end of each turn); elsewhere the offer expires and the paused request is cancelled after 1 hour |
 | Damaged `config.json` / `journal.json` | Kept as `<file>.corrupt`; the daemon starts on defaults / without the lost entries, and says so in `status`, `doctor` and `daemon.log` |
 | Several daemons started at once, or over what a crash left | `daemon.lock` lets one serve; the others exit without touching the sockets or the state files |
 | State dir not writable, disk full | No daemon can start, and the client says why at once. A running one keeps serving from memory; `status` reports the failed write until one succeeds; `configure` fails and changes nothing |

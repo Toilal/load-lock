@@ -397,6 +397,31 @@ test("daemon restart: journal restores a running tracked permit; token still rel
   }
 });
 
+test("daemon restart: a paused request can be rejoined; one paused over an hour ago is gone and its op key free", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const held = await c.request("acquire", ACQ("A", "op1"));
+  const { requestId } = (await c.request("acquire", ACQ("B", "op1"))).entry;
+  await c.request("release", { permitToken: held.entry.permitToken });
+  const [offer] = (await c.request("pending", { agentId: "B" })).offers;
+  await c.request("decline", { offerToken: offer.offerToken });
+
+  await d.stop();
+  const file = join(d.dir, "journal.json");
+  const [entry, ...others] = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual([entry.requestId, entry.state, others], [requestId, "paused", []]);
+  const old = { ...entry, requestId: "req_old", agentId: "C", claimedAt: entry.claimedAt - 60 * 60_000 };
+  writeFileSync(file, JSON.stringify([entry, old]));
+  await d.respawn();
+
+  await until("the old one is cancelled", async () => (await c.request("status")).pools[0].paused.length === 1);
+  assert.equal((await c.request("rejoin", { requestId, agentId: "B" })).state, "offered");
+  const afresh = await c.request("acquire", ACQ("C", "op1"));
+  assert.equal(afresh.state, "queued");
+  assert.notEqual(afresh.entry.requestId, "req_old");
+});
+
 test("sweep interval: LOAD_LOCK_SWEEP_MS sets it, 5 s without a usable value", async (t) => {
   assert.equal(sweepIntervalMs("250"), 250);
   for (const raw of [undefined, "", "abc", "0", "-1", "49", "1.5", "60001"]) assert.equal(sweepIntervalMs(raw), 5_000, String(raw));

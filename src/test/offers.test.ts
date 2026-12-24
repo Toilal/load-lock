@@ -1,9 +1,12 @@
 /** An agent's outstanding offers in the results of its tools, through each adapter (#18). */
-import { type CleanupScope, type DaemonHandle, spawnSleep, startDaemon } from "./testutil.js";
+import { type CleanupScope, type DaemonHandle, onCleanup, runCli, spawnSleep, startDaemon, until } from "./testutil.js";
 import { type CallTool, connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { EndCause, EntrySnapshot } from "../shared/protocol.js";
+import { releaseNote } from "../shared/next-action.js";
 import { withOffers } from "../shared/offers.js";
+import { TOOLS } from "../tools/table.js";
 
 interface Surface {
   call: CallTool;
@@ -11,17 +14,19 @@ interface Surface {
   tools: string[];
 }
 
+const jsonTools = (tools: { name: string }[]) => tools.map((tool) => tool.name).filter((name) => name !== "agent_guide");
+
 const SURFACES: Record<string, (t: CleanupScope, d: DaemonHandle) => Promise<Surface>> = {
   mcp: async (t, d) => {
     const c = await connectMcp(t, d, { LOAD_LOCK_NO_SPAWN: "1" });
     return {
       call: async (name, input = {}) => JSON.parse(((await c.callTool({ name, arguments: input as Record<string, unknown> })).content as any)[0].text),
-      tools: (await c.listTools()).tools.map((tool) => tool.name).filter((name) => name !== "agent_guide"),
+      tools: jsonTools((await c.listTools()).tools),
     };
   },
   opencode: async (t, d) => {
     const call = await openCodeTools(t, d);
-    return { call, tools: call.names };
+    return { call, tools: jsonTools(call.registered) };
   },
 };
 
@@ -39,6 +44,39 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     const released = await call("release", { permit_token: held.permit_token });
     assert.deepEqual(opKeys(released), ["next"]);
     assert.equal((await call("claim", { offer_token: released.offers[0].offerToken })).request_id, queued.request_id);
+  });
+
+  test(`${name}: releasing a permit taken back at the start deadline says so (#17)`, async (t) => {
+    const d = await startDaemon(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    await c.request("configure", { expectedVersion: 1, changes: { startTimeoutMs: 1_000 }, reason: "r", author: "test" });
+    const { call } = await connect(t, d);
+    const { permit_token } = await call("acquire", { reason: "r", op_key: "late" });
+    await until("the permit is taken back", async () => (await c.request("status")).pools[0].holders.length === 0);
+
+    const late = await call("release", { permit_token });
+    assert.deepEqual([late.released_now, late.end_cause], [false, "start_deadline"]);
+    assert.match(late.note, /already been taken back: it was not started within the start deadline.*may have overlapped/);
+    const cli = JSON.parse((await runCli(d, ["release", "--permit", permit_token])).stdout);
+    assert.deepEqual([cli.releasedNow, cli.entry.endCause, cli.note], [false, "start_deadline", late.note]);
+  });
+
+  test(`${name}: an agent whose work runs is not told to start it again (#17)`, async (t) => {
+    const { call } = await connect(t, await startDaemon(t));
+    const acquire = () => call("acquire", { reason: "r", op_key: "op" });
+    const { permit_token, next_action } = await acquire();
+    assert.match(next_action, /Start the heavy work now via run_with_permit/);
+    assert.match((await call("wait_for_turn", { request_id: (await acquire()).request_id })).next_action, /Start the heavy work now/);
+    await call("mark_started", { permit_token });
+    const again = await acquire();
+    assert.match(again.next_action, /do not start it again.*Release/);
+    assert.equal((await call("wait_for_turn", { request_id: again.request_id })).next_action, again.next_action);
+
+    await call("release", { permit_token });
+    const tracked = await acquire();
+    await call("attach_pid", { permit_token: tracked.permit_token, pid: spawnSleep(60, t).pid });
+    assert.match((await acquire()).next_action, /do not start it again.*wait_for_completion/);
   });
 
   test(`${name}: every tool result shows an outstanding offer (#18)`, async (t) => {
@@ -69,8 +107,7 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     assert.equal(offers.length, 6);
     const offerOf = (op: string) => ({ offer_token: offers.find((o: any) => o.requestId === requests[op]).offerToken });
 
-    if (tools.includes("decline")) await show("decline", offerOf("dropped"));
-    else await d.client().request("decline", { offerToken: offerOf("dropped").offer_token });
+    await show("decline", offerOf("dropped"));
     await show("rejoin", { request_id: requests.dropped });
     await show("cancel", { request_id: requests.dropped });
     await show("acquire", { reason: "r", op_key: "turn" });
@@ -119,6 +156,41 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     assert.deepEqual(opKeys(await call("cancel", { request_id: spare.requestId, agent_id: "other" })), ["theirs-offered"]);
   });
 
+  test(`${name}: every tool given the agent_id of acquire shows the offers of that agent (#19)`, async (t) => {
+    const d = await startDaemon(t);
+    const { call, tools } = await connect(t, d);
+    const as = (tool: string, input = {}) => call(tool, { ...input, agent_id: "worker" });
+    const held = await as("acquire", { reason: "r", op_key: "held" });
+    await as("acquire", { reason: "r", op_key: "standing" });
+    await as("acquire", { reason: "r", op_key: "dropped" });
+    await as("release", { permit_token: held.permit_token });
+    const { config } = await call("get_config");
+    const grown = await as("configure", { expected_version: config.version, changes: { pools: { heavy: { capacity: 3 } } }, reason: "r", author: "test" });
+    assert.deepEqual(opKeys(grown), ["dropped", "standing"]);
+    const dropped = grown.offers.find((o: any) => o.opKey === "dropped");
+
+    assert.deepEqual(opKeys(await as("decline", { offer_token: dropped.offerToken })), ["standing"]);
+    const start = async (opKey: string) => {
+      const { permit_token } = await as("acquire", { reason: "r", op_key: opKey });
+      return permit_token;
+    };
+    const marked = await start("marked");
+    const inputs: Record<string, object> = {
+      mark_started: { permit_token: marked },
+      release: { permit_token: marked },
+      run_with_permit: { permit_token: "prm_unknown", command: "true" },
+      job_status: { job_id: "job_unknown" },
+      job_stop: { job_id: "job_unknown" },
+    };
+    for (const [tool, input] of Object.entries({ status: {}, inspect_machine: {}, get_config: {}, ...inputs })) {
+      assert.ok(tools.includes(tool));
+      assert.deepEqual(opKeys(await as(tool, input)), ["standing"], tool);
+      if (tool !== "mark_started" && tool !== "release") assert.ok(!("offers" in (await call(tool, input))), `${tool} without agent_id`);
+    }
+    const tracked = await as("attach_pid", { permit_token: await start("tracked"), pid: spawnSleep(60, t).pid });
+    assert.deepEqual(opKeys(tracked), ["standing"]);
+  });
+
   test(`${name}: job tools answer without the offers when the daemon is unreachable (#18)`, async (t) => {
     const d = await startDaemon(t);
     const { call } = await connect(t, d);
@@ -133,4 +205,18 @@ for (const [name, connect] of Object.entries(SURFACES)) {
 test("a tool result does not wait long for a daemon that does not answer (#18)", async () => {
   const result = { running: true };
   assert.deepEqual(await withOffers({ request: () => new Promise(() => {}) }, "A", result), result);
+});
+
+test("a daemon that does not say how a permit ended: the release is only idempotent (#17)", () => {
+  assert.equal(releaseNote({ releasedNow: false, entry: {} as any }), "Already released (idempotent).");
+});
+
+test("the note of a late release advises by how the permit ended (#17)", () => {
+  const note = (endCause: EndCause) => releaseNote({ releasedNow: false, entry: { endCause } as EntrySnapshot });
+  assert.match(note("start_deadline"), /Next time.*mark_started right before/);
+  assert.match(note("lease_expired"), /Next time.*run_with_permit or attach_pid/);
+  assert.doesNotMatch(note("lease_expired"), /mark_started/);
+  assert.match(note("admin"), /force-released/);
+  assert.doesNotMatch(note("admin"), /Next time/);
+  for (const ended of ["released", "job_ended"] as const) assert.equal(note(ended), "Already released (idempotent).");
 });

@@ -14,7 +14,6 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildServer } from "../mcp/server.js";
-import { CONFIGURE_CHANGES_SCHEMA } from "../shared/configure.js";
 import { acquireNextAction } from "../shared/next-action.js";
 
 async function callJson(c: Client, name: string, args: Record<string, unknown>): Promise<any> {
@@ -481,27 +480,13 @@ test("mcp: every configure field reaches the config, and the history holds the d
   assert.match(refused.content[0].text, /unknown key "capacity"; valid keys: pools/);
 });
 
-test("mcp: configure takes the changes the OpenCode tool declares", async (t) => {
-  const d = await startDaemon(t);
-  const c = await connectMcp(t, d);
-  const tool = (await c.listTools()).tools.find((x) => x.name === "configure")!;
-  /** Property names, types and required keys, without what each generator adds. */
-  const shape = (s: any): unknown => ({
-    type: s.type,
-    required: s.required ?? [],
-    properties: Object.fromEntries(Object.entries(s.properties ?? {}).map(([k, v]) => [k, shape(v)])),
-    values: typeof s.additionalProperties === "object" && s.additionalProperties.type ? shape(s.additionalProperties) : null,
-  });
-  assert.deepEqual(shape((tool.inputSchema.properties as any).changes), shape(CONFIGURE_CHANGES_SCHEMA));
-});
-
 test("mcp: acquire with subscribe_if_busy: false on a busy pool is denied, without advice to rejoin", async (t) => {
   const d = await startDaemon(t);
   const c = await connectMcp(t, d);
   await callJson(c, "acquire", { reason: "build", op_key: "hold", agent_id: "holder" });
   const denied = await callJson(c, "acquire", { reason: "tests", op_key: "K", subscribe_if_busy: false });
   assert.equal(denied.state, "denied");
-  assert.equal(denied.next_action, acquireNextAction("denied"));
+  assert.equal(denied.next_action, acquireNextAction({ state: "denied", entry: null }));
   assert.doesNotMatch(JSON.stringify(denied), /rejoin/);
   assert.deepEqual((await callJson(c, "status", {})).pools[0].queue, []);
 });

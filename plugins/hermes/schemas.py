@@ -1,6 +1,6 @@
 """OpenAI-style JSON schemas for the load-lock Hermes tools.
 
-Ported from the MCP server (src/mcp/server.ts) so every adapter presents the
+Ported from the shared tool table (src/tools/table.ts) so every adapter presents the
 same surface; parameter names, semantics and result conventions match the
 load-lock playbook. Descriptions mention the envelope: results are JSON
 strings with ``ok``/``exit_code`` plus the command's fields (exit_code 68 =
@@ -12,12 +12,12 @@ from __future__ import annotations
 from typing import Any, Dict
 
 ACQUIRE_DESC = """Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
-Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key return the existing request — do not invent a new key while one is live). Set wait_ms (default a few seconds) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.
+Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.
 exit_code 68 means not granted: read state. On "denied" (subscribe_if_busy: false and no capacity) you are not queued and no offer will come. On "queued" keep working on light tasks; offers arrive in the "pending" section of the results that act on a request or a permit, and in load_lock_pending: call it between light tasks and claim promptly, they expire."""
 
 CLAIM_DESC = """Claim an offered permit within its claim window (offers expire, default 30s, then capacity passes to the next waiter and your request pauses until you rejoin). Only a successful claim authorizes heavy work. After claiming you MUST begin execution within the start deadline (default 120s) — via load_lock_run_with_permit (best: full process tracking incl. background jobs), load_lock_attach_pid, or load_lock_mark_started — or the permit is reclaimed automatically."""
 
-RELEASE_DESC = """Release a held permit immediately after the heavy work finishes — success, failure, or termination (idempotent: releasing twice is fine). A permit survives the tool call and session that acquired it; automatic cleanup releases it when a tracked job exits or, for untracked permits, when their heartbeats stop (the plugin sends them until your turn ends, then for 15 minutes after your last load-lock call) — but do not rely on that: release as soon as the work is done."""
+RELEASE_DESC = """Release a held permit immediately after the heavy work finishes — success, failure, or termination (idempotent: releasing twice is fine). A permit survives the tool call and session that acquired it; automatic cleanup releases it when a tracked job exits or, for untracked permits, when their heartbeats stop (the plugin sends them until your turn ends, then for 15 minutes after your last load-lock call) — but do not rely on that: release as soon as the work is done. When the permit had been taken back before (start deadline, lease, force-release), the note says so."""
 
 CANCEL_DESC = "Cancel a queued/offered/paused request you no longer need. Held permits must be released instead."
 
@@ -31,12 +31,12 @@ WAIT_FOR_TURN_DESC = """Bounded blocking sleep for one of your queued/offered/pa
 - paused: the offer expired or was declined meanwhile; next_action has rejoin instructions;
 - cancelled: the request was cancelled meanwhile;
 - reclaimed: the permit was claimed elsewhere, then reclaimed meanwhile; acquire again;
-- not_found: the daemon does not know the request — it ended, or was paused when the daemon restarted; acquire again.
-Input: request_id (default: your oldest offered, then front-most queued, then oldest paused request), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs config — load_lock_get_config shows the cap). timeout_ms 0 = check-only. The wait holds NO permit and NO capacity (it is light work); a daemon restart mid-wait is handled transparently: queued and offered requests survive it under the same request_id; paused requests and offer tokens do not."""
+- not_found: the daemon does not know the request — it ended; acquire again.
+Input: request_id (default: your oldest offered, then front-most queued, then oldest paused request), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs config — load_lock_get_config shows the cap). timeout_ms 0 = check-only. The wait holds NO permit and NO capacity (it is light work); a daemon restart mid-wait is handled transparently: the request survives it under the same request_id; offer tokens do not."""
 
 PENDING_DESC = "List your outstanding offers (claim these NOW — they expire), queue positions, paused and held requests."
 
-STATUS_DESC = "Machine-wide pool snapshot: capacity, holders, outstanding offers, FIFO queue, paused requests. Check this when deciding whether work is heavy vs light, or to see who is building."
+STATUS_DESC = "Machine-wide pool snapshot: capacity, holders, outstanding offers, FIFO queue, paused requests. Check this to see who is building; load_lock_inspect_machine shows the load of the machine."
 
 INSPECT_DESC = "Honest machine resources: effective CPU cores and memory INCLUDING cgroup/container limits, plus current pressure. Do not assume N logical cores = N parallel heavy jobs — quota-limited containers report fewer effective cores."
 
@@ -46,13 +46,13 @@ CONFIGURE_DESC = """Compare-and-swap config update so concurrent agents never si
 
 ATTACH_PID_DESC = "Associate a process you already started (e.g. a harness background task's shell) with your claimed permit. Atomic: fails if the permit was reclaimed. The permit is then released automatically once every process of its process group has exited, background children included. The result's `tracks` says what is watched: `pid` when only that process is, because its group also holds the harness or the shell that started it (no job control), no group is found, or on Windows; the permit is then released when it exits, even if its children still run. A reused pid is told apart by its start time on Linux and macOS. Prefer load_lock_run_with_permit for full lifecycle ownership."
 
-MARK_STARTED_DESC = "Tell load-lock you started the heavy work when you cannot associate a process (no run_with_permit, no attach_pid). The permit then runs on a heartbeat lease: this plugin heartbeats automatically until your turn ends, then for 15 minutes after your last load-lock call; after that, or if your agent dies, the lease reclaims the permit. WEAKER GUARANTEE: if your process survives your dead session, another heavy job may overlap it. Prefer run_with_permit whenever possible."
+MARK_STARTED_DESC = "Tell load-lock that the heavy work starts when you cannot associate a process (no run_with_permit, no attach_pid). Call it right before a command that blocks you: called after it, the start deadline may have passed. The permit then runs on a heartbeat lease: this plugin heartbeats automatically until your turn ends, then for 15 minutes after your last load-lock call; after that, or if your agent dies, the lease reclaims the permit. WEAKER GUARANTEE: if your process survives your dead session, another heavy job may overlap it. Prefer run_with_permit whenever possible."
 
 RUN_WITH_PERMIT_DESC = """Run the heavy command you hold a permit for, with full lifecycle ownership: returns a job_id immediately (background execution — do NOT release the permit merely because this returned), and auto-releases the permit when the job exits (success, failure, or kill), or, when the command leaves background processes, once they end too. The job runs in its own process group and survives this tool call and your session: if this agent process dies, the daemon still watches the job.
 Runs on this host with an allowlisted environment (no provider API keys), and only when Hermes's terminal backend is local: under docker/ssh/modal/... it refuses, and you run the command with the terminal tool between load_lock_mark_started and load_lock_release instead.
 Set wait to true to sleep through execution in this one call (bounded by wait_timeout_ms; returns still_running on timeout — re-call), otherwise sleep via load_lock_wait_for_completion(job_id) and quick-check via load_lock_job_status."""
 
-JOB_STATUS_DESC = "Poll a job started with load_lock_run_with_permit: running/exited, exit code, recent output. The permit auto-releases when the job and its background processes have ended."
+JOB_STATUS_DESC = "Quick check of a job started with load_lock_run_with_permit (to wait for its end, use load_lock_wait_for_completion): running/exited, exit code, recent output. The permit auto-releases when the job and its background processes have ended."
 
 JOB_STOP_DESC = "Terminate a job started with load_lock_run_with_permit (SIGTERM to its process group, escalating to SIGKILL). The permit auto-releases once it exits."
 
@@ -90,7 +90,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
             "properties": {
                 "reason": _str_param("Why you need the machine (shown to other agents, e.g. 'cargo test --all in worktree feat-x')"),
                 "op_key": _str_param("Stable key for the pending operation (idempotency; e.g. 'wt-feat-x/cargo-test')"),
-                "agent_id": _str_param("Override agent identity (rarely needed)"),
+                "agent_id": _str_param("Override agent identity (rarely needed); give the same one to load_lock_claim, load_lock_cancel, load_lock_rejoin, load_lock_pending and load_lock_wait_for_turn"),
                 "label_prefix": _str_param("Prefix prepended to your holder label so sandboxed clients are identifiable"),
                 "wait_ms": _int_param("Bounded blocking wait for capacity, clamped by config (default 0)"),
                 "subscribe_if_busy": _bool_param("false = fail fast instead of queueing (default true)"),
@@ -237,7 +237,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                 "reason": _str_param("Why this change is right for this machine"),
                 "author": _str_param("Who you are, e.g. 'hermes session abc123'"),
             },
-            "required": ["reason", "author"],
+            "required": ["expected_version", "changes", "reason", "author"],
         },
     },
     "load_lock_attach_pid": {

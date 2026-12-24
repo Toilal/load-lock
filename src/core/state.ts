@@ -21,7 +21,8 @@
  *    except temporarily after a capacity decrease (holders always finish).
  *  - Queue admission is strict FIFO per pool.
  *  - Offers reserve capacity; an expired/declined offer passes capacity to
- *    the next waiter and the request becomes `paused` (never auto-recycled).
+ *    the next waiter and the request becomes `paused` (never auto-recycled),
+ *    and is cancelled when it has not rejoined within PAUSED_FOR_MS.
  *  - Tokens (offer/permit) are opaque and single-use; terminal states
  *    invalidate them (kept briefly for idempotency). Permit tokens go to
  *    their owner; offer tokens also to whoever watches "*" or matches offers
@@ -45,6 +46,7 @@ import {
   ConfigHistoryEntry,
   ConfigureParams,
   ConfigureResult,
+  EndCause,
   EntrySnapshot,
   EntryState,
   EventType,
@@ -74,7 +76,9 @@ const MAX_EVENTS = 2000;
 const MAX_PULLED_EVENTS = 500;
 const MAX_HISTORY = 50;
 export const LONG_HOLD_MS = 30 * 60_000; // diagnostics threshold, never a revocation
+const UNKNOWN_PERMIT = "unknown permit token: the permit was released, or taken back, and then other heavy work may have overlapped yours";
 const PRUNE_AFTER_MS = 60 * 60_000; // terminal entries kept this long for idempotent retries
+const PAUSED_FOR_MS = 60 * 60_000; // a request paused this long is cancelled
 
 export function defaultConfig(): MachineConfig {
   return {
@@ -114,6 +118,7 @@ interface Entry {
   leaseDeadline?: number;
   lastSeen?: number;
   enqueuedAt?: number;
+  endCause?: EndCause;
   /** Journal fields this version doesn't know (written by a newer daemon); written back as-is (issue #51). */
   journalExtra?: Record<string, unknown>;
 }
@@ -256,6 +261,7 @@ export class Machine {
     if (e.leaseDeadline) s.leaseDeadline = e.leaseDeadline;
     if (e.lastSeen) s.lastSeen = e.lastSeen;
     if (e.startedAt !== undefined) s.startedAt = e.startedAt;
+    if (e.endCause) s.endCause = e.endCause;
     return s;
   }
 
@@ -263,6 +269,7 @@ export class Machine {
     const s = this.snapshot(e) as OwnerEntrySnapshot;
     if (e.state === "offered" && e.offerToken) s.offerToken = e.offerToken;
     if (e.state === "held" && e.permitToken) s.permitToken = e.permitToken;
+    if (e.harness) s.harness = e.harness;
     return s;
   }
 
@@ -498,7 +505,7 @@ export class Machine {
    */
   startJob(permitToken: string, pid: number, pgid?: number, pidStartTime?: string): OwnerEntrySnapshot {
     const e = this.heldByPermit(permitToken);
-    if (!e) throw new ProtocolError("stale_token", "unknown permit token (already released or the daemon restarted without a journal entry)");
+    if (!e) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     if (e.phase !== "claimed") {
       throw new ProtocolError("wrong_state", `permit is ${e.phase ?? e.state}; cannot start`);
     }
@@ -520,7 +527,7 @@ export class Machine {
    */
   markStarted(permitToken: string): OwnerEntrySnapshot {
     const e = this.heldByPermit(permitToken);
-    if (!e) throw new ProtocolError("stale_token", "unknown permit token (already released or the daemon restarted without a journal entry)");
+    if (!e) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     if (e.phase !== "claimed") throw new ProtocolError("wrong_state", `permit is ${e.phase ?? e.state}; cannot start`);
     e.phase = "running_untracked";
     e.startDeadline = undefined;
@@ -548,13 +555,13 @@ export class Machine {
   /** Idempotent release: a second release returns the terminal state. */
   release(permitToken: string): ReleaseResult {
     const id = this.permitTokens.get(permitToken);
-    if (!id) throw new ProtocolError("stale_token", "unknown permit token (already released or the daemon restarted without a journal entry)");
+    if (!id) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     const e = this.entries.get(id)!;
     if (e.state === "released") {
       return { entry: this.snapshot(e), releasedNow: false }; // idempotent
     }
     if (e.state !== "held") throw new ProtocolError("wrong_state", `request is ${e.state}, not held`);
-    this.finish(e, "released");
+    this.finish(e, "released", "released");
     return { entry: this.snapshot(e), releasedNow: true };
   }
 
@@ -566,20 +573,13 @@ export class Machine {
   autoRelease(entryId: string, cause: string): void {
     const e = this.entries.get(entryId);
     if (!e || e.state !== "held") return;
-    this.finish(e, "auto_released", cause);
+    this.finish(e, "auto_released", "job_ended", cause);
   }
 
-  /**
-   * Reclaim: start deadline exceeded, untracked lease expired, or admin
-   * force-release. Frees capacity for the queue.
-   */
-  private reclaim(e: Entry, cause: string): void {
-    this.finish(e, "reclaimed", cause);
-  }
-
-  private finish(e: Entry, eventType: EventType, detail?: string): void {
+  private finish(e: Entry, eventType: EventType, cause: EndCause, detail?: string): void {
     const pool = e.pool;
     e.state = "released";
+    e.endCause = cause;
     e.since = this.now();
     this.retire(e);
     this.emit(eventType, e, detail ? { detail } : undefined);
@@ -619,20 +619,22 @@ export class Machine {
     return best;
   }
 
-  /** Called by the daemon at each tick: expire offers, reclaim stale permits, prune. */
+  /** Called by the daemon at each tick: expire offers, reclaim stale permits, cancel requests left paused, prune. */
   tick(now: number): void {
     for (const e of [...this.entries.values()]) {
       if (e.state === "offered" && e.offerExpiresAt !== undefined && now >= e.offerExpiresAt) {
         this.expireOffer(e);
       } else if (e.state === "held" && e.phase === "claimed" && e.startDeadline !== undefined && now >= e.startDeadline) {
-        this.reclaim(e, "start deadline exceeded: permit was claimed but execution never started");
+        this.finish(e, "reclaimed", "start_deadline", "start deadline exceeded: permit was claimed but execution never started");
       } else if (
         e.state === "held" &&
         e.phase === "running_untracked" &&
         e.leaseDeadline !== undefined &&
         now >= e.leaseDeadline
       ) {
-        this.reclaim(e, "untracked lease expired: no heartbeat from the owning agent");
+        this.finish(e, "reclaimed", "lease_expired", "untracked lease expired: no heartbeat from the owning agent");
+      } else if (e.state === "paused" && now - e.since >= PAUSED_FOR_MS) {
+        this.giveUp(e, `paused for ${PAUSED_FOR_MS / 60_000} min without rejoining`);
       }
     }
     this.prune(now);
@@ -709,6 +711,11 @@ export class Machine {
     if (e.state === "released" || e.state === "cancelled") {
       return { entry: this.snapshot(e) }; // idempotent
     }
+    this.giveUp(e);
+    return { entry: this.snapshot(e) };
+  }
+
+  private giveUp(e: Entry, detail?: string): void {
     e.state = "cancelled";
     e.since = this.now();
     if (e.offerToken) {
@@ -719,9 +726,8 @@ export class Machine {
     }
     this.dequeue(e);
     this.retire(e);
-    this.emit("cancelled", e);
+    this.emit("cancelled", e, detail ? { detail } : undefined);
     this.admit(e.pool);
-    return { entry: this.snapshot(e) };
   }
 
   // ------------------------------------------------------------------ pending
@@ -833,7 +839,7 @@ export class Machine {
     const e = this.entries.get(requestId);
     if (!e) throw new ProtocolError("not_found", "unknown request id");
     if (e.state !== "held") throw new ProtocolError("wrong_state", `request is ${e.state}; only held permits can be force-released`);
-    this.finish(e, "reclaimed", "admin force-release");
+    this.finish(e, "reclaimed", "admin", "admin force-release");
   }
 
   // ------------------------------------------------------------- diagnostics
@@ -965,7 +971,7 @@ export class Machine {
 
   // ----------------------------------------------------------------- journal
 
-  /** Held permits (first) and queued/offered requests to persist across restarts. */
+  /** Held permits (first) and queued/offered/paused requests to persist across restarts. */
   journalEntries(): JournalEntry[] {
     const out: JournalEntry[] = [];
     for (const e of this.entries.values()) {
@@ -993,7 +999,7 @@ export class Machine {
       });
     }
     for (const e of this.entries.values()) {
-      if (e.state !== "queued" && e.state !== "offered") continue;
+      if (e.state !== "queued" && e.state !== "offered" && e.state !== "paused") continue;
       out.push({
         ...e.journalExtra,
         requestId: e.id,
@@ -1005,7 +1011,7 @@ export class Machine {
         opKey: e.opKey,
         reason: e.reason,
         weight: e.weight,
-        state: "queued",
+        state: e.state === "paused" ? "paused" : "queued",
         enqueuedAt: e.enqueuedAt ?? e.since,
         claimedAt: e.since,
       });
@@ -1019,6 +1025,7 @@ export class Machine {
    *    time, same requestIds so idempotent re-acquire still works; requests
    *    of pools no longer in the config are dropped and counted. Offered entries restart as queued
    *    and get a fresh offer (old offer tokens are invalid after restart).
+   *  - paused: kept paused, since the time it was, out of the queue.
    *  - tracked: re-check liveness via the supplied probe; dead => release,
    *    alive => keep (same token, so a late explicit release still works).
    *  - claimed: keep the start deadline (reclaimed by tick if already past).
@@ -1042,15 +1049,15 @@ export class Machine {
     let kept = 0;
     let releasedDead = 0;
     let skipped = 0;
-    const queuedEntries: Array<{ j: JournalEntry; at: number }> = [];
+    const waitingEntries: Array<{ j: JournalEntry; at: number }> = [];
     for (const stored of journal) {
       const j = readJournalEntry(stored);
       if (!j) {
         skipped++;
         continue;
       }
-      if (j.state === "queued") {
-        queuedEntries.push({ j, at: j.enqueuedAt ?? j.claimedAt });
+      if (j.state === "queued" || j.state === "paused") {
+        waitingEntries.push({ j, at: j.enqueuedAt ?? j.claimedAt });
         continue;
       }
       const e: Entry = {
@@ -1086,6 +1093,7 @@ export class Machine {
           // Confirmed dead while we were down: release, but keep a terminal
           // entry + token mapping so a late/duplicate release is idempotent.
           e.state = "released";
+          e.endCause = "job_ended";
           e.since = this.now();
           this.entries.set(e.id, e);
           if (e.permitToken) this.permitTokens.set(e.permitToken, e.id);
@@ -1099,10 +1107,11 @@ export class Machine {
       kept++;
     }
     // Re-queue queued requests, oldest first, preserving FIFO fairness.
-    queuedEntries.sort((a, b) => a.at - b.at);
+    waitingEntries.sort((a, b) => a.at - b.at);
     let queued = 0;
+    let paused = 0;
     let dropped = 0;
-    for (const { j } of queuedEntries) {
+    for (const { j } of waitingEntries) {
       if (!Object.hasOwn(this.config.pools, j.pool)) {
         dropped++;
         continue;
@@ -1117,13 +1126,17 @@ export class Machine {
         opKey: j.opKey,
         reason: j.reason,
         weight: j.weight,
-        state: "queued",
-        since: this.now(),
+        state: j.state === "paused" ? "paused" : "queued",
+        since: j.state === "paused" ? Math.min(j.claimedAt, this.now()) : this.now(),
         enqueuedAt: j.enqueuedAt ?? j.claimedAt,
         journalExtra: journalExtra(j),
       };
       this.entries.set(e.id, e);
       this.byKey.set(`${e.agentId}\u0000${e.opKey}`, e.id);
+      if (e.state === "paused") {
+        paused++;
+        continue;
+      }
       if (!this.queues.has(e.pool)) this.queues.set(e.pool, []);
       this.queues.get(e.pool)!.push(e.id);
       queued++;
@@ -1135,6 +1148,7 @@ export class Machine {
       targetAgent: "*",
       detail:
         `restored ${kept} held permit(s) from journal (${releasedDead} confirmed dead and released); re-queued ${queued} waiting request(s)` +
+        (paused ? `; kept ${paused} paused` : "") +
         (skipped ? `; skipped ${skipped} unrecognized journal entr${skipped === 1 ? "y" : "ies"} (newer format?)` : ""),
     });
     return { kept, releasedDead, queued, skipped, dropped };

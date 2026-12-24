@@ -38,12 +38,18 @@ Pick the tier your harness allows:
 ## Tier 1 — native plugin (best)
 
 For harnesses with an in-process extension API (this is what the OpenCode
-adapter does — see `src/adapters/opencode/plugin.ts` as the worked example):
+adapter does — see `src/adapters/opencode/plugin.ts` as the worked example).
+The tools themselves (names, descriptions, parameters, handlers) are defined
+once, in `src/tools/table.ts`: the MCP server and the OpenCode plugin register
+that table, and each brings its session identity, its wakeups and its
+rendering. Add or change a tool there; `src/test/hermes-plugin.test.ts` holds
+the Python copy of the Hermes plugin to the same names and parameters.
 
 - One module-level `LLClient` (it auto-spawns the daemon on first use; a
   machine typically runs one client per plugin host).
 - Register tools that translate your harness's tool-call format into
-  `client.request(...)`. Give the agent a stable identity (harness session
+  `client.request(...)`: in this repository, the shared table, with a
+  `ToolHost` per call. Give the agent a stable identity (harness session
   id) and pass the session's cwd at acquire time.
 - Subscribe `client.watch("*")` and route `offered` events to the owning
   session via the harness's wake/synthetic-message API. One call is enough:
@@ -54,6 +60,8 @@ adapter does — see `src/adapters/opencode/plugin.ts` as the worked example):
   A client of your own must do the same: `watch` ends with its connection, so
   send it again on each new one, then pull `events` from your cursor and epoch.
 - Inject `POLICY_BRIEF` on session start and after every compaction.
+- When the harness tells that a session is over, cancel what it still waits
+  for: `cancelWaiting` (`src/shared/cancel-waiting.ts`).
 - For heavy work, implement a `run_with_permit` helper following the
   lifecycle contract below — or teach agents to use the CLI
   (`load-lock run --permit ... -- <cmd>`), which already implements it.
@@ -98,8 +106,8 @@ daemon either way.
 
 What it registers:
 
-- 19 `load_lock_*` tools (full MCP surface minus `agent_guide`, which ships
-  as the bundled `load-lock:agent-guide` skill), wrapping the CLI with
+- 19 `load_lock_*` tools (the full MCP surface; `agent_guide` also ships as
+  the bundled `load-lock:agent-guide` skill), wrapping the CLI with
   `--agent hermes:<session_id>` derived from handler kwargs. CLI exit codes
   (68 not granted / 69 wait-resolution) map into structured JSON results — tools
   never raise.
@@ -153,7 +161,7 @@ normally touches:
 | --- | --- |
 | `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity (idempotent per agent+opKey; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client). Free text is stored bounded and cleaned: compare requests by `requestId`, not by the `opKey` sent |
 | `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work); send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
-| `release {permitToken, outcome?}` | idempotent |
+| `release {permitToken, outcome?}` | idempotent: `releasedNow` is false for a permit that had already ended, and `entry.endCause` says how (`released`, `job_ended`, `start_deadline`, `lease_expired`, `admin`) |
 | `cancel {requestId, agentId?, harness?, admin?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
 | `pending {agentId, harness?}` | the caller's offers/queue/holds (attach to every tool result) |
 | `status {pool?}` / `inspect` / `get_config` / `configure {expectedVersion, changes, reason, author}` | state + versioned CAS config |

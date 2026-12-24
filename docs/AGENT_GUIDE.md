@@ -6,7 +6,7 @@ wide capacity budget. Before resource-intensive work, acquire a permit. The
 whole thing is cooperative: you decide what is heavy; the budget only works
 if everyone participates.
 
-This guide is also available as the `agent_guide` MCP tool, as
+This guide is also available as the `agent_guide` tool, as
 `load-lock agent-guide`, and as a skill in supported harnesses.
 
 ## 0. How to reach load-lock
@@ -59,11 +59,11 @@ Judge by **expected** CPU/memory/IO cost, not by name:
 - **Light** (no permit): file edits, greps, reads, git status/diff, short
   shell snippets, install/status probes, anything bounded and cheap.
 
-If in doubt about the machine's headroom, call `inspect_machine` — it
-reports effective cores and memory *including container/cgroup limits*
-(the machine may have 8 logical cores but a 2-core cgroup quota — never
-assume "N cores means N jobs") plus current load and memory pressure. Use
-`get_config`/`configure` when the budget genuinely needs adjustment.
+When unsure, call `inspect_machine`: it shows the real capacity of the machine
+and its current pressure. Its cores and memory *include container/cgroup
+limits* (the machine may have 8 logical cores but a 2-core cgroup quota —
+never assume "N cores means N jobs"). Use `get_config`/`configure` when the
+budget genuinely needs adjustment.
 
 ## 2. Core flow
 
@@ -78,10 +78,11 @@ acquire(reason, op_key)
   └─ denied   → only with subscribe_if_busy: false: no capacity, and you
                 are not queued → retry later, or acquire to queue
 offer arrives (token, expiry) → claim(token) BEFORE the window closes
-claim → held → start the heavy work
+claim → held → start the heavy work, within the start deadline
   best:  run_with_permit(permit_token, command)   # daemon tracks the process
-  else:  attach_pid(permit_token, pid)            # you started it yourself
-  else:  mark_started(permit_token)               # lease-based, weaker
+  else:  attach_pid(permit_token, pid)            # right after starting it
+  else:  mark_started(permit_token)               # right before a blocking
+                                                  # command; lease, weaker
 work finishes → release(permit_token)
 no longer needed while queued → cancel(request_id)
 offer arrived but you won't make it → decline(offer_token)
@@ -93,15 +94,29 @@ Rules, in order of importance:
    long task.
 2. **While queued, continue useful light work** — read code, write plans,
    make edits. Do not sleep or spin; offers are delivered to you.
-3. **Claim before starting.** Heavy work starts only after `acquire`
-   returned granted (or `claim` succeeded). A notification alone never
-   authorizes work.
-4. **Hold until the process truly finishes** — including background
+3. **Claim before starting.** Heavy work starts only after `acquire` returned
+   granted (or `claim` succeeded). A notification alone never authorizes work.
+   Claim an offer promptly with `claim`: it expires (default 30s), then
+   capacity passes to the next waiter and your request pauses until you
+   `rejoin`.
+4. **Tell load-lock that it started.** Start the work through
+   `run_with_permit` (best). Otherwise call `attach_pid` right after starting
+   a background process, or `mark_started` right before a command that blocks
+   you until it ends: a permit not started within the start deadline (2
+   minutes by default) is taken back, even if the work is running. Another
+   heavy job may then overlap yours.
+5. **Hold until the process truly finishes** — including background
    execution. If the shell returned but the job still runs, you still hold
    the permit (that is the point).
-5. **Release promptly** — success or failure. Release is idempotent; calling
-   it twice is safe, calling it after a crash-recovery release is safe.
-6. **Cancel** queued requests you no longer need, so someone else can have
+6. **Release promptly.** Release with `release` as soon as the work is done,
+   success or failure; a permit started through `run_with_permit` or
+   `attach_pid` is released by itself once the processes it tracks have ended.
+   Releasing twice is safe. When the permit had been taken back before, the
+   answer says so (`end_cause`: `start_deadline`, `lease_expired` or `admin`):
+   other heavy work may have overlapped yours. After an hour or a daemon
+   restart, the release fails instead: the token is unknown, and the permit
+   may have been taken back.
+7. **Cancel** queued requests you no longer need, so someone else can have
    the capacity.
 
 Notes on the details:
@@ -110,13 +125,20 @@ Notes on the details:
   the same op already exists, `acquire` returns it instead of a second one.
   Use a stable key per distinct operation (e.g. `build/auth-module`), and
   different keys for different operations.
+- `wait_ms` makes `acquire` wait for capacity: default 0, capped at the
+  machine's `maxWaitMs`. `wait_for_turn` sleeps longer.
+- An `acquire` with an explicit `agent_id` (`--agent` on the CLI) makes the
+  request that agent's: give the same id to `claim`, `cancel`, `rejoin`,
+  `pending` and `wait_for_turn`, or they refuse it or do not find it. The
+  other tools of the MCP server and of OpenCode take it too, and then show that
+  agent's offers: without it, they show those of your session only.
 - The daemon keeps 500 characters of a `reason` and 200 of an `op_key` (a
   key it changes ends with a hash, and still finds its request), on one line. A
   wakeup message names your request by its id: `pending` shows its `op_key`
   and `reason`.
 - Offers have a **claim window** (default 30s). If it lapses, the request
   becomes **paused** — capacity moves on and your request waits until you
-  explicitly `rejoin(request_id)`. If you know you can't start in time,
+  explicitly `rejoin(request_id)`, for up to an hour: it is cancelled then. If you know you can't start in time,
   `decline` instead of letting it expire.
 
 ### Sleeping until your turn (`wait_for_turn`)
@@ -139,14 +161,14 @@ Every resolution is a structured result, never an opaque error:
 - `cancelled` — the request was cancelled meanwhile.
 - `reclaimed` — the permit was claimed elsewhere, then reclaimed meanwhile;
   acquire again.
-- `not_found` — the daemon does not know the request: it ended, or was paused
-  when the daemon restarted; acquire again.
+- `not_found` — the daemon does not know the request: it ended; acquire
+  again.
 
 The sleep is bounded and **safe by construction**: it holds no permit and
 no capacity, cancelling the tool call just stops the local sleep (nothing
 is orphaned — your request keeps its queue position), and it carries on
-through a daemon restart: queued and offered requests survive it under the
-same request id, while paused requests and offer tokens do not. `timeout_ms`
+through a daemon restart: the request survives it under the same request id,
+while offer tokens do not. `timeout_ms`
 defaults to 600000 (10 minutes) and is clamped to the machine's
 `maxTurnWaitMs` cap (`get_config` shows it; `configure` can set it, valid
 range 1000–3600000 ms). `timeout_ms: 0` means check-only. The CLI form is
@@ -155,9 +177,11 @@ range 1000–3600000 ms). `timeout_ms: 0` means check-only. The CLI form is
 ### Sleeping through execution (`wait_for_completion`)
 
 The queue phase has `wait_for_turn`; the execution phase has its counterpart.
-After you start a heavy job, do not guess sleeps or poll `job_status` in a
-loop — sleep honestly: one bounded call that **wakes promptly when the job
-finishes**. There are two mechanisms, and the identifier picks the right one:
+Out of light work while it runs? Sleep with `wait_for_completion`, which sees
+the work started through `run_with_permit` or `attach_pid` only; do not guess
+sleeps or poll `job_status` in a loop. It is one bounded call that **wakes
+promptly when the job finishes**. There are two mechanisms, and the identifier
+picks the right one:
 
 - **`job_id` of a `run_with_permit` job** (the job belongs to your adapter
   process): the wake is the child's exact `exit` event — no polling, prompt,
@@ -220,16 +244,16 @@ you — pick the best available:
    open that started the process (no job control), no group is found, or on
    Windows. With `pid`, the permit is released when that one process exits, even if its
    children still run: attach a process that lasts as long as the work.
-3. **`mark_started(permit_token)`** — no observable process (e.g. you call
-   an external service). The permit is held under a lease (default 15 min)
+3. **`mark_started(permit_token)`** — no process you can name: a command that
+   blocks your shell tool until it ends (call it before the command), or an
+   external service. The permit is held under a lease (default 15 min)
    that is kept alive by heartbeats from your harness integration. Honest
    limitation: if your agent process dies silently, the lease eventually
    frees the capacity, but during that window nobody can guarantee the
    unseen work has stopped. Prefer 1 or 2 whenever possible.
 
-If you `acquire` and get **granted** but then fail to start the work within
-the start deadline (default 120s), the permit is automatically reclaimed —
-nobody is stranded by a crashed claimant, and neither are you.
+One of the three is mandatory: running the command in your own shell tells the
+daemon nothing, and the permit is taken back at the start deadline.
 
 The equivalent CLI forms exist for shell-driven flows:
 
@@ -252,16 +276,17 @@ or a malformed value exits 64, names the flag and does nothing else;
 
 ## 4. Reading state
 
-- `status(pool?)` — snapshot of the whole machine: holders (with phase,
-  reason, age), outstanding offers, queue depth, paused requests.
+- `status(pool?)` — snapshot of the pools, not of the machine's load: holders
+  (with phase, reason, age), outstanding offers, queue depth, paused requests.
 - `pending()` — *your* requests and offers (with claim tokens).
 - `inspect_machine()` — cores/memory incl. cgroup limits, pressure.
-- `get_config()` / `configure(expected_version, changes, reason)` —
+- `get_config()` / `configure(expected_version, changes, reason, author)` —
   versioned CAS budget changes; every change is recorded with author and
   rationale. On `version_conflict`, re-read and retry with the fresh
   version.
-- Event ids increase from 1 in each daemon. After a reconnect or a restart,
-  run `load-lock events --since <id> --epoch <epoch>` rather than assuming,
+- `load-lock events` (CLI only, no tool): the event log. Event ids increase
+  from 1 in each daemon. After a reconnect or a restart, run
+  `load-lock events --since <id> --epoch <epoch>` rather than assuming,
   with the last id you saw and the `epoch` printed with it: after a restart
   it prints all the events of the new daemon. `truncated: true` means older
   events were left out; `status` and `pending` give the current state.

@@ -67,6 +67,8 @@ test("wait_for_turn: sleeper wakes granted with an auto-claimed permit after the
     assert.equal(rB.state, "granted");
     assert.equal(rB.autoClaimed, true, "the offer was auto-claimed inside the claim window");
     assert.ok(rB.entry?.permitToken, "granted result carries the permit token");
+    assert.match(rB.nextAction, /via run_with_permit/);
+    assert.doesNotMatch(rB.nextAction, /load_lock/);
     assert.ok((rB.entry as any).offerToken === undefined || !(rB.entry as any).offerToken, "claimed permit has no lingering offer token");
     assert.ok(rB.waitedMs >= 300);
 
@@ -330,7 +332,7 @@ for (const target of ["given", "default"]) {
   });
 }
 
-test("wait_for_turn: a request paused when the daemon restarts is not_found", async (t) => {
+test("wait_for_turn: a request paused when the daemon restarts is still paused, and can rejoin", async (t) => {
   const { d, cA, cB, permitToken, requestId } = await heldAndQueued(t);
   await cA.request("decline", { offerToken: await offerToB(cA, permitToken) });
 
@@ -338,8 +340,9 @@ test("wait_for_turn: a request paused when the daemon restarts is not_found", as
   await d.respawn();
 
   const r = await waitForTurn({ client: cB, agentId: "waitB", requestId, timeoutMs: 5_000 });
-  assert.equal(r.state, "not_found");
-  assert.match(r.nextAction, /acquire again/);
+  assert.equal(r.state, "paused");
+  assert.match(r.nextAction, /rejoin/);
+  assert.equal((await cB.request("rejoin", { requestId, agentId: "waitB" })).state, "offered");
 });
 
 test("wait_for_turn: a daemon unreachable at the deadline leaves the request still_queued as last seen", async (t) => {
