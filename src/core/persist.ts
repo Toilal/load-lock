@@ -47,6 +47,8 @@ export interface StoredConfig {
   history: ConfigHistoryEntry[];
   formatVersion: number;
   problems: string[];
+  /** The whole file was unusable and set aside. */
+  damaged: boolean;
 }
 
 export interface StoredJournal {
@@ -75,7 +77,7 @@ function readJson(path: string): unknown {
 function readConfig(dir: string): StoredConfig {
   const path = join(dir, "config.json");
   const raw = readJson(path);
-  if (raw === undefined) return { config: defaultConfig(), history: [], formatVersion: STATE_FORMAT_VERSION, problems: [] };
+  if (raw === undefined) return { config: defaultConfig(), history: [], formatVersion: STATE_FORMAT_VERSION, problems: [], damaged: false };
   if (!isJsonObject(raw) || !isJsonObject(raw.config)) throw new Error(`${path} holds no configuration`);
   // Unknown fields inside `config` ride along in memory and are written back by saveState.
   const { config, problems } = checkStoredConfig(raw.config, defaultConfig());
@@ -87,6 +89,7 @@ function readConfig(dir: string): StoredConfig {
     history: history as unknown as ConfigHistoryEntry[],
     formatVersion: typeof raw.formatVersion === "number" ? raw.formatVersion : 0,
     problems: problems.map((problem) => `${path}: ${problem}`),
+    damaged: false,
   };
 }
 
@@ -116,7 +119,7 @@ export function loadState(dir: string): StoredConfig {
     return readConfig(dir);
   } catch (err) {
     const problem = `${(err as Error).message}; ${setAside(join(dir, "config.json"))}, started with the default configuration`;
-    return { config: defaultConfig(), history: [], formatVersion: STATE_FORMAT_VERSION, problems: [problem] };
+    return { config: defaultConfig(), history: [], formatVersion: STATE_FORMAT_VERSION, problems: [problem], damaged: true };
   }
 }
 

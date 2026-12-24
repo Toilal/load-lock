@@ -267,6 +267,11 @@ test("status and doctor say a bad config value once", async (t) => {
   assert.match((await runCli(d, ["status"])).stdout, /warning: .*offerTimeoutMs must be an integer/);
   const { warnings } = JSON.parse((await runCli(d, ["doctor", "--json"])).stdout);
   assert.equal(warnings.filter((w: string) => w.includes("offerTimeoutMs")).length, 1);
+
+  const c = await connected(d);
+  await c.request("configure", { expectedVersion: 1, changes: { offerTimeoutMs: 60_000 }, reason: "r", author: "t" });
+  assert.deepEqual((await status(c)).warnings, [], "the saved file has no bad value");
+  c.close();
 });
 
 test("daemon.log: start and stop, one line each, rotated once at its size limit", async (t) => {

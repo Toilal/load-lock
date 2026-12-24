@@ -102,6 +102,8 @@ export class Daemon {
   private log: (message: string) => void;
   /** Problems met while restoring the state, for as long as this daemon runs. */
   private recoveryWarnings: string[] = [];
+  /** Bad values of config.json, there until the file is saved without them. */
+  private configWarnings: string[] = [];
   /** Failures of the last write of each state file, by file name. */
   private writeFailures = new Map<string, string>();
   /** Known runtime copies (issue #52), mirrored to runtimes.json. */
@@ -127,7 +129,7 @@ export class Daemon {
     const st = loadState(this.stateDirPath);
     this.machine = new Machine(Date.now, st.config);
     this.machine.history.push(...st.history);
-    this.reportRecovery(st.problems);
+    this.reportRecovery(st.problems, st.damaged ? this.recoveryWarnings : this.configWarnings);
     // Conservative restart reconciliation: keep permits whose job still
     // runs; release permits whose process is confirmed dead. Same permit
     // tokens remain valid, so a late explicit release after restart works.
@@ -146,9 +148,9 @@ export class Daemon {
 
   // ------------------------------------------------------- persistence trouble
 
-  private reportRecovery(problems: string[]): void {
+  private reportRecovery(problems: string[], warnings = this.recoveryWarnings): void {
     for (const problem of problems) {
-      this.recoveryWarnings.push(problem);
+      warnings.push(problem);
       this.machine.reportRecovery(problem);
       this.log(problem);
     }
@@ -585,7 +587,7 @@ export class Daemon {
       case "status": {
         const res = m.status(p.pool ? String(p.pool) : undefined);
         res.daemon.daemonVersion = DAEMON_VERSION;
-        res.warnings = [...this.recoveryWarnings, ...this.writeFailures.values()];
+        res.warnings = [...this.configWarnings, ...this.recoveryWarnings, ...this.writeFailures.values()];
         if (!trusted) res.daemon.sandbox = true;
         return [res, undefined];
       }
@@ -603,6 +605,7 @@ export class Daemon {
             throw new ProtocolError("internal", failure);
           }
         });
+        this.configWarnings = [];
         return [res, undefined];
       }
 
