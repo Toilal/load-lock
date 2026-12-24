@@ -154,25 +154,30 @@ function say(opts: { json?: boolean }, msg: string) {
 
 // ---------------------------------------------------------------- io helpers
 
+/** Read a config for install; a refusal gives the entry to add by hand. */
+function readForInstall<T>(read: () => T, entry: () => string): T {
+  try {
+    return read();
+  } catch (e) {
+    if (!(e instanceof ConfigFileError)) throw e;
+    throw new ConfigFileError(e.file, e.reason, `. Fix it and run this again, or add the load-lock entry by hand:\n${entry()}`);
+  }
+}
+
 /**
  * Read a JSON config and merge our entries into it; the returned function
  * writes the result. Preparing every config of a harness before writing the
  * first one keeps a refusal from leaving it half installed.
  */
 function prepareJson(file: string, merge: (cfg: Record<string, any>) => void): () => void {
-  let cfg: Record<string, any>;
-  try {
-    cfg = readJsonConfig(file) ?? {};
-  } catch (e) {
-    if (!(e instanceof ConfigFileError)) throw e;
-    const entry = {};
-    merge(entry);
-    throw new ConfigFileError(
-      e.file,
-      e.reason,
-      `. Fix it and run this again, or add the load-lock entry by hand:\n${JSON.stringify(entry, null, 2)}`,
-    );
-  }
+  const cfg = readForInstall(
+    () => readJsonConfig(file) ?? {},
+    () => {
+      const entry = {};
+      merge(entry);
+      return JSON.stringify(entry, null, 2);
+    },
+  );
   merge(cfg);
   return () => writeJsonConfig(file, cfg);
 }
@@ -533,7 +538,8 @@ function installCodex(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
     mergeEv("Stop", [hook("stop")]);
   });
   const tomlFile = path.join(codexHome, "config.toml");
-  const toml = readConfigText(tomlFile);
+  const block = `[mcp_servers.load-lock]\ncommand = ${JSON.stringify(P.node)}\nargs = [${JSON.stringify(P.mcp)}]\n`;
+  const toml = readForInstall(() => readConfigText(tomlFile), () => block);
   if (opts.check) return actions;
   writeHooks();
   actions.push(`hooks in ${hooksFile} (SessionStart/SubagentStart/Stop)`);
@@ -546,9 +552,7 @@ function installCodex(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
       tomlFile,
       toml +
         (toml.endsWith("\n") ? "" : "\n") +
-        `\n# load-lock (added by \`load-lock install\`)\n[mcp_servers.load-lock]\n` +
-        `command = ${JSON.stringify(P.node)}\n` +
-        `args = [${JSON.stringify(P.mcp)}]\n`,
+        `\n# load-lock (added by \`load-lock install\`)\n${block}`,
     );
     actions.push(`[mcp_servers.load-lock] appended to ${tomlFile}`);
   } else {
@@ -1041,7 +1045,8 @@ function gooseRemoveExtension(text: string): string {
 function installGoose(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): string[] {
   const actions: string[] = [];
   const cfgFile = gooseConfigFile();
-  const next = gooseUpsertExtension(readConfigText(cfgFile), P);
+  const prev = readForInstall(() => readConfigText(cfgFile), () => ["extensions:", ...gooseBlockLines(P)].join("\n"));
+  const next = gooseUpsertExtension(prev, P);
   if (opts.check) return actions;
   writeFileAtomic(cfgFile, next);
   actions.push(`extensions.load-lock (type: stdio) in ${cfgFile}`);
@@ -1343,22 +1348,21 @@ function installOmac(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): stri
   const actions: string[] = [];
   const file = omacProfileFile();
   const existed = fs.existsSync(file);
-  const profile = readJsonConfig(file) ?? {};
   const stateDir = resolveStateDir(process.platform, process.env);
-
-  const grants: string[] = [];
-  const fsSection = omacSection(profile, "filesystem");
-  grants.push(...omacMergeList(fsSection, "allow_unix_dir", [stateDir]));
   const readTree = omacReadGrant(P);
-  if (readTree) grants.push(...omacMergeList(fsSection, "read", [readTree]));
-  const envSection = omacSection(profile, "environment");
-  grants.push(...omacMergeList(envSection, "allow_vars", [OMAC_LL_ENV_ENTRY]));
 
+  let grants: string[] = [];
+  const writeProfile = prepareJson(file, (profile) => {
+    const fsSection = omacSection(profile, "filesystem");
+    grants = omacMergeList(fsSection, "allow_unix_dir", [stateDir]);
+    if (readTree) grants.push(...omacMergeList(fsSection, "read", [readTree]));
+    grants.push(...omacMergeList(omacSection(profile, "environment"), "allow_vars", [OMAC_LL_ENV_ENTRY]));
+  });
   if (opts.check) return actions;
 
   // merge-only: never rewrite the file when nothing changed (idempotent
   // re-install leaves the user's bytes untouched)
-  if (grants.length || !existed) writeJsonConfig(file, profile);
+  if (grants.length || !existed) writeProfile();
 
   if (!existed) actions.push(`created ${file} (omac's user-global sandbox profile)`);
   else if (grants.length) actions.push(`grants merged into ${file}`);

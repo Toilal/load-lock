@@ -1565,6 +1565,7 @@ for (const [harness, rel] of JSON_CONFIGS) {
       const output = r.stdout + r.stderr;
       assert.ok(output.includes(file), `${cmd} names the file: ${output}`);
       assert.match(output, /not valid JSON \(.+\)/, `${cmd} gives the parse error`);
+      if (cmd === "install") assert.match(output, /by hand:\n\{[^]*(load-lock|LOAD_LOCK_|dist\/cli|plugins)/, "install gives the entry");
       assert.doesNotMatch(output, /\n\s+at /, `${cmd} prints no stack trace`);
       assert.equal(readFileSync(file, "utf8"), broken, `${cmd} leaves the bytes alone`);
       assert.deepEqual(tree(home), [rel], `${cmd} writes no other file`);
@@ -1763,3 +1764,22 @@ test("cursor: uninstall gets past a null mcpServers (#2)", async () => {
   assert.deepEqual(tree(home), [".cursor/mcp.json"]);
   rmSync(home, { recursive: true, force: true });
 });
+
+for (const [harness, rel, entry] of [
+  ["codex", ".codex/config.toml", "[mcp_servers.load-lock]"],
+  ["goose", ".config/goose/config.yaml", "  load-lock:"],
+]) {
+  test(`${harness}: a ${rel} that is not UTF-8 is refused with the entry to add (#2)`, async () => {
+    const home = tempHome();
+    const file = join(home, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    const bytes = Buffer.from([0x23, 0xff, 0x0a]);
+    writeFileSync(file, bytes);
+    const r = await runCli(home, ["install", "--harness", harness], configEnv(home));
+    assert.equal(r.code, 65, r.stdout + r.stderr);
+    assert.ok(r.stderr.includes(`${file} is not valid UTF-8`) && r.stderr.includes(entry), r.stderr);
+    assert.deepEqual(readFileSync(file), bytes);
+    assert.deepEqual(tree(home), [rel]);
+    rmSync(home, { recursive: true, force: true });
+  });
+}
