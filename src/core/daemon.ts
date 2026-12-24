@@ -74,7 +74,8 @@ interface CompletionWaiter {
 }
 
 export class Daemon {
-  machine: Machine;
+  /** Set by start() unless given to the constructor. */
+  machine!: Machine;
   server: Server | null = null;
   /** Listens on the sandbox socket (POSIX); null when it is not open. */
   private sandboxServer: Server | null = null;
@@ -89,7 +90,8 @@ export class Daemon {
   /** hook_once keys (issue #54): in-memory only, never persisted. A key is
    *  live until expiresAt, or — when held — until its socket closes. */
   private hookKeys = new Map<string, { expiresAt: number; sock?: Socket }>();
-  private sentEventId: number;
+  private sentEventId = 0;
+  private recover: boolean;
   private stateDirPath: string;
   private socketPath: string;
   private sweepTimer: NodeJS.Timeout | null = null;
@@ -116,27 +118,26 @@ export class Daemon {
     if (!isWindows() && realLocation(this.socketPath) === realLocation(sandboxSocketPath(this.stateDirPath))) {
       this.socketPath = mainSocketPath(this.stateDirPath);
     }
-    if (opts.machine) {
-      this.machine = opts.machine;
-    } else {
-      mkdirSync(this.stateDirPath, { recursive: true });
-      const st = loadState(this.stateDirPath);
-      this.machine = new Machine(Date.now, st.config);
-      this.machine.history.push(...st.history);
-      this.reportRecovery(st.problems);
-      // Conservative restart reconciliation: keep permits whose job still
-      // runs; release permits whose process is confirmed dead. Same permit
-      // tokens remain valid, so a late explicit release after restart works.
-      if (opts.recover !== false) {
-        const { entries, problems } = loadJournal(this.stateDirPath);
-        this.reportRecovery(problems);
-        const { skipped } = this.machine.restore(entries, byEntry(livenessChecker()));
-        if (skipped > 0) {
-          this.reportRecovery([`${journalPath(this.stateDirPath)}: ${skipped} entr${skipped === 1 ? "y" : "ies"} malformed or of an unknown kind; skipped`]);
-        }
-      }
+    if (opts.machine) this.machine = opts.machine;
+    this.recover = opts.recover !== false;
+  }
+
+  /** Runs once the socket is owned: a daemon that loses the start race leaves the files alone. */
+  private restoreState(): void {
+    const st = loadState(this.stateDirPath);
+    this.machine = new Machine(Date.now, st.config);
+    this.machine.history.push(...st.history);
+    this.reportRecovery(st.problems);
+    // Conservative restart reconciliation: keep permits whose job still
+    // runs; release permits whose process is confirmed dead. Same permit
+    // tokens remain valid, so a late explicit release after restart works.
+    if (!this.recover) return;
+    const { entries, problems } = loadJournal(this.stateDirPath);
+    this.reportRecovery(problems);
+    const { skipped } = this.machine.restore(entries, byEntry(livenessChecker()));
+    if (skipped > 0) {
+      this.reportRecovery([`${journalPath(this.stateDirPath)}: ${skipped} entr${skipped === 1 ? "y" : "ies"} malformed or of an unknown kind; skipped`]);
     }
-    this.sentEventId = this.machine.latestEventId(); // don't replay history to watchers
   }
 
   // ------------------------------------------------------- persistence trouble
@@ -171,8 +172,12 @@ export class Daemon {
   // -------------------------------------------------------------------- start
 
   async start(): Promise<void> {
+    mkdirSync(this.stateDirPath, { recursive: true });
     await this.claimSocket(this.socketPath);
     this.server = await this.listen(this.socketPath, true);
+    // Clients are served as soon as this method yields, so what they need comes first.
+    if (!this.machine) this.restoreState();
+    this.sentEventId = this.machine.latestEventId(); // don't replay history to watchers
     const own = inspectPackageRoot(packageRoot());
     const info: DaemonInfo = {
       pid: process.pid,
@@ -181,7 +186,6 @@ export class Daemon {
       packageRoot: own?.path ?? packageRoot(),
       version: DAEMON_VERSION,
     };
-    // Clients are served as soon as this method yields, so what they need comes first.
     this.runtimes = loadRuntimes(this.stateDirPath);
     this.recordRuntime(packageRoot());
     this.log(`started v${DAEMON_VERSION} on ${this.socketPath}`);

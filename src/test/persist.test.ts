@@ -3,7 +3,7 @@
  * read, keeps the damaged file, and says so in `status`, an event, `doctor`
  * and daemon.log.
  */
-import { type DaemonHandle, daemonEnv, runCli, startDaemon, tempDir, until } from "./testutil.js";
+import { type DaemonHandle, daemonEnv, daemonMainPath, runCli, runNode, startDaemon, tempDir, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
@@ -248,4 +248,13 @@ test("daemon.log: start and stop, one line each, rotated once at its size limit"
   openLog(d.dir)("two\nlines");
   assert.match(logOf(d.dir), /^\S+Z \[\d+\] two lines\n$/);
   assert.equal(readFileSync(`${path}.1`, "utf8").length, LOG_MAX_BYTES);
+});
+
+test("a daemon that finds the socket taken leaves the state files alone", async (t) => {
+  const d = await startDaemon(t);
+  const config = join(d.dir, "config.json");
+  writeFileSync(config, "{");
+  const { code } = await runNode([daemonMainPath, "--state-dir", d.dir, "--socket", d.sock], { env: d.env });
+  assert.equal(code, 0);
+  assert.equal(readFileSync(config, "utf8"), "{");
 });
