@@ -417,8 +417,8 @@ export async function waitForLocalJob(job: WaitableAdapterJob, opts: WaitForLoca
     } else if (job.releaseError) {
       detail = `job exited; releasing the permit failed: ${job.releaseError.message}`;
       nextAction = "the job ended but the release of its permit is not confirmed — check status, and release the permit if it is still held";
-    } else if (!permitReleased && !stopped) {
-      nextAction = "job finished and its permit is being released — check status before counting on the capacity";
+    } else if (!permitReleased) {
+      nextAction = `${stopped ? "the job was stopped via job_stop" : "job finished"} and its permit is being released — check status before counting on the capacity`;
     }
     return {
       state: stopped ? "stopped_by_request" : "finished",

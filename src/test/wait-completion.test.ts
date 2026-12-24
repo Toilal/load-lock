@@ -515,7 +515,9 @@ test("waitForLocalJob: job_stop before exit classifies stopped_by_request; missi
   const r = await waitP;
   assert.equal(r.state, "stopped_by_request");
   assert.equal(r.exitCode, null);
-  assert.match(r.nextAction ?? "", /job_stop|re-run/i);
+  assert.match(r.nextAction ?? "", /stopped via job_stop and its permit is being released/);
+  job.permitReleased = true;
+  assert.match((await waitForLocalJob(job, { timeoutMs: 0 })).nextAction, /the permit is released/);
 
   const broken: WaitableAdapterJob = { id: "job_broken", startedAt: Date.now(), exited: false, output: [] };
   const u = await waitForLocalJob(broken, { timeoutMs: 100 });
