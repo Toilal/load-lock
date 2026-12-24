@@ -199,7 +199,7 @@ function discover(files: Files): { discovered: Discovered[]; skips: string[] } {
 
 /** The repo's git tree (tracked + untracked-not-ignored), as a GitHub zipball would carry it. */
 function repoTree(): Files | null {
-  const r = spawnSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: REPO_ROOT, encoding: "utf8" });
+  const r = spawnSync("git", ["-c", "safe.directory=*", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: REPO_ROOT, encoding: "utf8" });
   if (r.status !== 0) return null;
   const files: Files = new Map();
   for (const p of r.stdout.split("\0")) {
