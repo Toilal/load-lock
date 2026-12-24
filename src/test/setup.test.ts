@@ -500,6 +500,7 @@ test("setup --yes: a refusal comes before a harness's old hooks are removed (#2)
   const settings = join(sb.home, ".claude", "settings.json");
   const before = readFileSync(settings, "utf8");
   writeFileSync(join(sb.home, ".claude.json"), "{ // mine\n}\n");
+  assert.match((await setupOut(sb)).plan.steps.find((s: any) => s.harness === "claude-code").detail, /refused until fixed: .*\.claude\.json/);
   const r = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
   assert.notEqual(r.code, 0);
   assert.equal(readFileSync(settings, "utf8"), before);

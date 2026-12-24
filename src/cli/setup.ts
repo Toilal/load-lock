@@ -956,11 +956,12 @@ export function planConverge(inv: Inventory, opts: PlanOptions): Plan {
   for (const h of inv.harnesses) {
     const L = h.integrations;
     const broken = h.unreadable.filter((u) => u.mentionsLoadLock);
+    const refused = h.unreadable.length ? ` (refused until fixed: ${h.unreadable.map((u) => `${u.file} ${u.reason}`).join("; ")})` : "";
     if (broken.length && !(h.harness === "claude-code" && h.rung === "plugin")) {
       steps.push({
         harness: h.harness,
         action: "install",
-        detail: `load-lock install --harness ${h.harness} (refused until fixed: ${broken.map((u) => `${u.file} ${u.reason}`).join("; ")})`,
+        detail: `load-lock install --harness ${h.harness}${refused}`,
       });
       continue;
     }
@@ -978,7 +979,7 @@ export function planConverge(inv: Inventory, opts: PlanOptions): Plan {
           detail:
             `remove the loose ${kinds} from \`load-lock install\` ` +
             "(the plugin provides them; the skill stays). Undo: load-lock install --harness claude-code --legacy" +
-            (broken.length ? ` (refused until fixed: ${broken.map((u) => `${u.file} ${u.reason}`).join("; ")})` : ""),
+            (broken.length ? refused : ""),
         });
       }
       steps.push(...foreignSteps(h, false, "the plugin bundles its own MCP server and hooks"));
@@ -1016,7 +1017,7 @@ export function planConverge(inv: Inventory, opts: PlanOptions): Plan {
             `(npm i -g ${PKG_NAME}) and re-run \`load-lock setup\` to wire ${h.harness}`,
         });
       } else {
-        steps.push({ harness: h.harness, action: "install", detail: `load-lock install --harness ${h.harness}` });
+        steps.push({ harness: h.harness, action: "install", detail: `load-lock install --harness ${h.harness}${refused}` });
         installed = true;
       }
     }
