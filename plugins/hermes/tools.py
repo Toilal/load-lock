@@ -768,8 +768,14 @@ def h_job_stop(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
 
 
 def h_wait_for_completion(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
+    if not _as_str(args.get("job_id")) and not _as_str(args.get("request_id")):
+        return {
+            "state": "job_unknown",
+            "ok": False,
+            "next_action": "Pass job_id (a load_lock_run_with_permit job) or request_id (a daemon-tracked permit).",
+        }
     envelope = _wait_for_completion(args, kwargs)
-    offers = runtime.call_cli(["pending", "--agent", _caller(args, kwargs)], timeout_s=30.0).get("offers")
+    offers = runtime.call_cli(["pending", "--agent", _caller(args, kwargs)], timeout_s=5.0).get("offers")
     if offers:
         envelope["offers"] = offers
     return envelope
@@ -778,12 +784,6 @@ def h_wait_for_completion(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
 def _wait_for_completion(args: Dict[str, Any], kwargs: Dict[str, Any]) -> Dict[str, Any]:
     job_id = _as_str(args.get("job_id"))
     request_id = _as_str(args.get("request_id"))
-    if not job_id and not request_id:
-        return {
-            "state": "job_unknown",
-            "ok": False,
-            "next_action": "Pass job_id (a load_lock_run_with_permit job) or request_id (a daemon-tracked permit).",
-        }
     timeout_ms = _as_int(args.get("timeout_ms"))
     timeout_ms = 600_000 if timeout_ms is None else timeout_ms
     if job_id:

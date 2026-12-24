@@ -349,6 +349,8 @@ test("hermes plugin: release records its outcome and reason; wait_for_completion
   assert.equal(ended.state, "finished", JSON.stringify(ended));
   assert.deepEqual(ended.offers.map((o: any) => o.op_key), ["next"]);
   assert.equal((await call("h_wait_for_completion", { request_id, timeout_ms: 0 })).offers, undefined);
+  const unnamed = await call("h_wait_for_completion", { agent_id: "worker" });
+  assert.deepEqual([unnamed.state, unnamed.offers], ["job_unknown", undefined], "nothing to wait for: the CLI is not run");
 });
 
 test("hermes plugin: the permit token stays out of the arguments of load-lock run", { skip: noPython }, async (t) => {
