@@ -80,8 +80,17 @@ test("resolveStateDir: an empty HOME counts as unset", (t) => {
 });
 
 test("resolveSocketPath: win32 default is the named pipe", () => {
-  const env = { LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local" };
-  assert.equal(resolveSocketPath("win32", env), "\\\\.\\pipe\\load-lock");
+  const env = { LOCALAPPDATA: "C:\\Users\\u\\AppData\\Local", USERNAME: "u" };
+  assert.equal(resolveSocketPath("win32", env), "\\\\.\\pipe\\load-lock-u");
+});
+
+test("resolveSocketPath: each win32 user has a pipe of their own", () => {
+  const pipe = (USERNAME?: string) => resolveSocketPath("win32", { USERNAME });
+  assert.equal(pipe("Alice"), pipe("ALICE"), "user names ignore case");
+  assert.equal(pipe("Jo Do\\e"), "\\\\.\\pipe\\load-lock-jo=20=do=5c=e");
+  const names = ["alice", "bob", "josé", "josè", "jos_", "jos", "a b", "ab"];
+  assert.equal(new Set(names.map(pipe)).size, names.length);
+  assert.equal(pipe(), pipe(userInfo().username), "without USERNAME, the name the system gives");
 });
 
 test("resolveSocketPath: LOAD_LOCK_SOCKET override wins on every platform", () => {
@@ -96,11 +105,11 @@ test("resolveSocketPath: linux default is <state dir>/daemon.sock", () => {
 });
 
 test("resolveSocketPath: the sandbox socket inside omac, unless LOAD_LOCK_SOCKET is set", () => {
-  const env = { LOAD_LOCK_STATE_DIR: "/s", OMAC_SOCKET: "/x" };
+  const env = { LOAD_LOCK_STATE_DIR: "/s", OMAC_SOCKET: "/x", USERNAME: "u" };
   assert.equal(resolveSocketPath("linux", env), "/s/sandbox/daemon.sock");
   assert.equal(resolveSocketPath("darwin", { LOAD_LOCK_STATE_DIR: "/s", OMAC_FACADE_TOKEN: "t" }), "/s/sandbox/daemon.sock");
   assert.equal(resolveSocketPath("linux", { ...env, LOAD_LOCK_SOCKET: "/b/d.sock" }), "/b/d.sock");
-  assert.equal(resolveSocketPath("win32", env), "\\\\.\\pipe\\load-lock");
+  assert.equal(resolveSocketPath("win32", env), "\\\\.\\pipe\\load-lock-u");
 });
 
 test("resolveSocketPath: explicit override wins over everything", () => {

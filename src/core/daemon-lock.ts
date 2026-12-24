@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { PRIVATE_FILE_MODE } from "../shared/permissions.js";
 import { ProtocolError } from "../shared/protocol.js";
 import { isJsonObject } from "../shared/validate.js";
 import { rawHello } from "../shared/raw-hello.js";
@@ -68,7 +69,7 @@ export function lockHolder(stateDir: string): Holder | null {
 /** False when there is a lock already. */
 function createLock(path: string, content: string): boolean {
   try {
-    writeFileSync(path, content, { flag: "wx" });
+    writeFileSync(path, content, { flag: "wx", mode: PRIVATE_FILE_MODE });
     return true;
   } catch (err) {
     if (codeOf(err) === "EEXIST") return false;

@@ -127,7 +127,7 @@ def get_settings() -> Dict[str, Any]:
 # What the load-lock CLI (and the npx fallback) needs: locate node and the
 # user's dirs, keep the locale, honour load-lock's own overrides and proxies.
 _CLI_ENV_KEYS = frozenset({
-    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ", "TERM",
+    "PATH", "HOME", "USER", "USERNAME", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ", "TERM",
     "TMPDIR", "TMP", "TEMP",
     "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME",
     "LOCALAPPDATA", "APPDATA", "USERPROFILE", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT",
@@ -420,6 +420,16 @@ def run_cli(
         return EXIT_INTERNAL, "", f"load-lock: launcher not found: {argv[0]}"
     except OSError as exc:
         return EXIT_INTERNAL, "", f"load-lock: failed to run launcher: {exc}"
+
+
+def run_reads_permit_env() -> bool:
+    """Whether ``load-lock run`` takes its permit from LOAD_LOCK_PERMIT.
+
+    A runtime that does not would acquire a second permit, so its help is asked
+    each time: the copy may be replaced while Hermes runs.
+    """
+    code, stdout, _stderr = run_cli(["help", "run"], json_output=False, timeout_s=30.0)
+    return code == 0 and "LOAD_LOCK_PERMIT" in stdout
 
 
 def call_cli(

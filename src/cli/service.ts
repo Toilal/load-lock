@@ -28,6 +28,7 @@ import { rawHello } from "../shared/raw-hello.js";
 import { lockHolder } from "../core/daemon-lock.js";
 import { isProcessAlive } from "../core/daemon.js";
 import { stateDir } from "../core/persist.js";
+import { daemonElsewhere } from "../shared/runtimes.js";
 
 /** A service-phase failure with the exit code the CLI should use. */
 export class ServiceError extends Error {
@@ -109,10 +110,17 @@ async function stopSilentDaemon(dir: string, sock: string, timeoutMs: number): P
  */
 export async function serviceStop(timeoutMs: number): Promise<string> {
   const dir = stateDir();
-  const sock = await answeringSocket();
-  const answering = await probeTransport(sock);
+  let sock = await answeringSocket();
+  let answering = await probeTransport(sock);
+  const clientOnly = noSpawnReason();
+  if (!answering && !clientOnly && !process.env.LOAD_LOCK_SOCKET) {
+    const other = await daemonElsewhere(dir, sock);
+    if (other) {
+      sock = other.socket;
+      answering = true;
+    }
+  }
   if (!answering) {
-    const clientOnly = noSpawnReason();
     if (clientOnly) return `no daemon answers on ${sock}; nothing cleaned, this client is client-only (${clientOnly})`;
     const silent = await stopSilentDaemon(dir, sock, timeoutMs);
     // Nothing is listening: clean crash leftovers.
@@ -229,11 +237,13 @@ export async function serviceStart(timeoutMs: number): Promise<string> {
       }
       throw new ServiceError(`start refused: ${sock} is in use but nothing responsive owns it — run \`load-lock doctor\``);
     }
-    const holder = lockHolder(stateDir());
-    if (holder && holder.socket !== sock && isProcessAlive(holder.pid, holder.startTime)) {
+    const locked = lockHolder(stateDir());
+    const holder =
+      locked && locked.socket !== sock && isProcessAlive(locked.pid, locked.startTime) ? locked : await daemonElsewhere(stateDir(), sock);
+    if (holder) {
       throw new ServiceError(
         `start refused: daemon pid ${holder.pid} already serves ${stateDir()} on ${holder.socket}, not on ${sock} — ` +
-          `use that socket, or another state dir (LOAD_LOCK_STATE_DIR)`,
+          `use that socket, run \`load-lock service stop\` without LOAD_LOCK_SOCKET, or use another state dir (LOAD_LOCK_STATE_DIR)`,
       );
     }
     throw e;

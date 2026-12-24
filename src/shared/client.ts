@@ -3,7 +3,7 @@
  * MCP server, and harness hook scripts. The OpenCode plugin ships a
  * self-contained copy of this logic (see adapters/opencode).
  *
- * Transport: Unix-domain socket on POSIX, named pipe (`\\.\pipe\load-lock`)
+ * Transport: Unix-domain socket on POSIX, named pipe (`\\.\pipe\load-lock-<user>`)
  * on Windows — Node's `net` handles both transparently, so only endpoint
  * resolution differs (see shared/transport.ts).
  *
@@ -33,6 +33,7 @@ import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { MAX_LINE_BYTES, MAX_WAIT_MS, ProtocolError, type AcquireResult, type EventsResult, type MachineEvent } from "./protocol.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
+import { createStateDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./permissions.js";
 import { socketPath as defaultSocket, stateDir as defaultStateDir } from "../core/persist.js";
 import { isWindows, mainSocketPath, omacSandboxMarker, probeTransport, sandboxSocketPath } from "./transport.js";
 import { packageVersion, packageRoot } from "./version.js";
@@ -160,15 +161,17 @@ export class LLClient {
 
   private async establish(spawn: boolean): Promise<void> {
     const closes = this.closes;
+    let refused: string | undefined;
     for (const path of this.opts.socket ? [this.opts.socket] : defaultSockets()) {
       try {
         await this.tryConnect(path, closes);
         return;
-      } catch {
-        /* fall through to spawn */
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "EACCES") refused ??= path;
       }
       this.assertNotClosed(closes);
     }
+    if (refused) throw new ProtocolError("unavailable", accessDenied(refused));
     if (noSpawnRequested()) {
       throw new ProtocolError("unavailable", noSpawnError(this.socketPath()));
     }
@@ -504,6 +507,13 @@ export function envLabelPrefix(env: NodeJS.ProcessEnv = process.env): string | u
   return v || undefined;
 }
 
+function accessDenied(sockPath: string): string {
+  return (
+    `access to the load-lock socket ${sockPath} is denied: it belongs to another user, or a sandbox forbids it — ` +
+    `see "Sharing the daemon with a group" and "Sandboxes" in docs/OPERATIONS.md`
+  );
+}
+
 function noSpawnError(sockPath: string): string {
   return (
     `load-lock daemon is not reachable at ${sockPath} and auto-spawn is disabled (${noSpawnReason() ?? "LOAD_LOCK_NO_SPAWN is set"}): ` +
@@ -553,7 +563,7 @@ function removeSpawnLock(lockDir: string): void {
 /** True when this process now holds the lock, false when another one does. Throws when the state dir is not usable. */
 function takeSpawnLock(lockDir: string): boolean {
   try {
-    mkdirSync(lockDir); // atomic on POSIX and NTFS
+    mkdirSync(lockDir, { mode: PRIVATE_DIR_MODE }); // atomic on POSIX and NTFS
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     // Windows gives EPERM while another process is removing the directory.
@@ -562,7 +572,7 @@ function takeSpawnLock(lockDir: string): boolean {
     return false;
   }
   try {
-    writeFileSync(join(lockDir, "info"), JSON.stringify({ pid: process.pid, ts: Date.now() }));
+    writeFileSync(join(lockDir, "info"), JSON.stringify({ pid: process.pid, ts: Date.now() }), { mode: PRIVATE_FILE_MODE });
     return true;
   } catch (err) {
     // ENOENT: another client judged the previous lock stale and removed this one.
@@ -582,7 +592,7 @@ export async function ensureDaemon(stateDir: string, sockPath: string): Promise<
   const lockDir = join(stateDir, "spawn.lock");
   let holding = false;
   try {
-    mkdirSync(stateDir, { recursive: true });
+    createStateDir(stateDir);
     for (let i = 0; i < 60; i++) {
       holding = takeSpawnLock(lockDir);
       if (holding) break;

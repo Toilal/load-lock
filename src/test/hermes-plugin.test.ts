@@ -2,10 +2,11 @@ import { cliMainPath, onCleanup, startDaemon, trackChild, until } from "./testut
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 /**
  * Checks of the Hermes plugin (plugins/hermes).
@@ -190,6 +191,41 @@ test("hermes plugin: job results say what became of the command and its permit",
   assert.equal(unreachable.permit_released, false);
   assert.match(unreachable.next_action, /could not be asked/);
   python.stdin!.end();
+});
+
+test("hermes plugin: the permit token stays out of the arguments of load-lock run", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  // A CLI that notes its arguments; with OLD_CLI set, its help is that of a version without LOAD_LOCK_PERMIT.
+  const log = join(d.dir, "argv");
+  const cli = join(d.dir, "cli.mjs");
+  writeFileSync(
+    cli,
+    `import { appendFileSync } from "node:fs";
+     const args = process.argv.slice(2);
+     appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+     if (process.env.LOAD_LOCK_TEST_OLD_CLI && args[0] === "help") console.log("load-lock run");
+     else await import(${JSON.stringify(pathToFileURL(cliMainPath).href)});`,
+  );
+  const runWith = async (extra: Record<string, string>) => {
+    writeFileSync(log, "");
+    const permit = (await c.request("acquire", { agentId: "hermes", opKey: "op", reason: "test" })).entry.permitToken;
+    const env = { ...d.env, LOAD_LOCK_NO_SPAWN: "1", ...extra };
+    const python = trackChild(spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cli], { env, stdio: ["pipe", "pipe", "inherit"] }), t);
+    python.stdin!.end(JSON.stringify(["h_run_with_permit", { permit_token: permit, command: "exit 3", wait: true, wait_timeout_ms: 20_000 }]) + "\n");
+    const [line] = await once(createInterface({ input: python.stdout! }), "line");
+    const { exit_code, permit_released } = JSON.parse(line);
+    assert.deepEqual([exit_code, permit_released], [3, true]);
+    return { permit, args: readFileSync(log, "utf8") };
+  };
+
+  const current = await runWith({});
+  assert.match(current.args, /^\["run","--","exit 3"\]$/m);
+  assert.ok(!current.args.includes(current.permit), current.args);
+
+  const old = await runWith({ LOAD_LOCK_TEST_OLD_CLI: "1" });
+  assert.ok(old.args.includes(JSON.stringify(["run", "--permit", old.permit, "--", "exit 3"])), old.args);
 });
 
 const PUSH_DRIVER = `

@@ -9,10 +9,11 @@
  * permit tokens so late releases stay idempotent); queued requests are
  * re-queued FIFO with the same requestIds (see docs/ARCHITECTURE.md).
  */
-import { copyFileSync, mkdirSync, renameSync, readFileSync } from "node:fs";
+import { copyFileSync, renameSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MachineConfig, ConfigHistoryEntry, JournalEntry } from "../shared/protocol.js";
 import { defaultConfig } from "./state.js";
+import { createStateDir } from "../shared/permissions.js";
 import { replaceFile } from "../shared/replace-file.js";
 import { resolveStateDir, resolveSocketPath } from "../shared/transport.js";
 import { checkStoredConfig, isJsonObject } from "../shared/validate.js";
@@ -141,7 +142,7 @@ export function stateFileProblems(dir: string): string[] {
 }
 
 export function saveState(dir: string, config: MachineConfig, history: ConfigHistoryEntry[]): void {
-  mkdirSync(dir, { recursive: true });
+  createStateDir(dir);
   const path = join(dir, "config.json");
   // Preserve top-level fields written by a newer format (never rewrite
   // destructively). Best-effort: an unreadable file has nothing to keep.
