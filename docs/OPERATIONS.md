@@ -69,6 +69,12 @@ load-lock install --harness generic   # prints MCP snippets for other harnesses
 What each installer does (all merges are non-destructive; uninstall removes
 exactly the entries it added):
 
+The policy section in an instructions file (`CLAUDE.md`, `AGENTS.md`,
+`GEMINI.md`, `copilot-instructions.md`, `.goosehints`) sits between
+`<!-- load-lock:begin -->` and `<!-- load-lock:end -->`; removal cuts that
+span only. If the end marker is missing, the file is left untouched and the
+output says so: remove the section by hand.
+
 Hook-bearing installers (claude-code, codex, cursor) recognize their own
 hook entries by the JSON-quoted CLI path embedded in the hook command, so
 re-running an installer is idempotent and uninstall removes exactly our
