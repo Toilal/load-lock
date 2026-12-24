@@ -40,6 +40,7 @@ import { buildDashboardView, type DashboardInputs } from "../dashboard/view.js";
 import { renderFrame } from "../dashboard/frame.js";
 import {
   detectInstallDrift,
+  hostInstalls,
   pathInstall,
   resolveDaemonEntry,
   type InstallDrift,
@@ -308,6 +309,21 @@ test("pathInstall: resolves through the fixture PATH dir", () => {
     assert.equal(inst!.version, "99.0.0");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("pathInstall, hostInstalls: npm's Windows layout, the shim next to node_modules", () => {
+  const prefix = realpathSync(mkdtempSync(join(TMP_BASE, "ll-winprefix-")));
+  try {
+    const pkg = join(prefix, "node_modules", "@aron98", "load-lock");
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(prefix, "load-lock.cmd"), "@echo off\r\n");
+    assert.equal(pathInstall("win32", { PATH: prefix }), null, "a shim without a package");
+    writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@aron98/load-lock", version: "99.0.0" }));
+    assert.deepEqual(pathInstall("win32", { PATH: prefix }), { path: pkg, version: "99.0.0" });
+    assert.deepEqual(hostInstalls("win32", { PATH: prefix }), [{ path: pkg, version: "99.0.0" }]);
+  } finally {
+    rmSync(prefix, { recursive: true, force: true });
   }
 });
 

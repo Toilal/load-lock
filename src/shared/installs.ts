@@ -20,7 +20,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, posix as posixPath, win32 as winPath } from "node:path";
 import { isWindows } from "./transport.js";
 import { compareVersions, packageVersion } from "./version.js";
-import { enclosingPackage } from "./pkginfo.js";
+import { enclosingPackage, PKG_NAME } from "./pkginfo.js";
 
 /** All `load-lock` binaries found on PATH, in PATH order (files only). */
 export function pathBinCandidates(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
@@ -71,7 +71,12 @@ function installOf(binPath: string): PathInstall | null {
   // A shim/wrapper script is not itself the copy — resolve through its
   // enclosing package, falling back to the PATH dir (same logic the
   // doctor's multi-copy scan uses).
-  return enclosingPackage(dirname(realBin)) ?? enclosingPackage(dirname(binPath));
+  return (
+    enclosingPackage(dirname(realBin)) ??
+    enclosingPackage(dirname(binPath)) ??
+    // npm on Windows: <prefix>\load-lock.cmd next to <prefix>\node_modules.
+    enclosingPackage(join(dirname(binPath), "node_modules", PKG_NAME), 1)
+  );
 }
 
 /**
