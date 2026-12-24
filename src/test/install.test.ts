@@ -1901,10 +1901,14 @@ test("hook commands: each path is one shell word, and the commands of any versio
   const line = hookLine(pkg, "codex", "stop", "linux");
   assert.equal(line, "'/opt/my node/it'\\''s/node' '/opt/$(x) `y`/dist/cli/main.js' hook codex stop");
   const windows = { node: "C:\\Program Files\\nodejs\\node.exe", cli: "C:\\new\\dist\\cli\\main.js" } as Package;
+  assert.equal(hookLine(windows, "codex", "stop", "win32"), '"C:\\Program Files\\nodejs\\node.exe" "C:\\new\\dist\\cli\\main.js" hook codex stop');
+  const bare = hookLine({ ...windows, node: "C:\\nodejs\\node.exe" }, "codex", "stop", "win32");
+  assert.equal(bare, 'C:\\nodejs\\node.exe "C:\\new\\dist\\cli\\main.js" hook codex stop', "PowerShell runs it");
   const cli = "/gone/dist/cli/main.js";
   for (const [cmd, owner] of [
     [line, "installer"],
     [hookLine(windows, "codex", "stop", "win32"), "installer"],
+    [bare, "installer"],
     [`/usr/bin/node ${JSON.stringify(cli)} hook codex stop`, "installer"],
     [`/opt/my node/node ${JSON.stringify(cli)} hook codex stop`, "installer"],
     [`${windows.node} ${JSON.stringify(windows.cli)} hook codex stop`, "installer"],

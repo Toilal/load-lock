@@ -57,9 +57,14 @@ export function shellQuote(word: string, platform: NodeJS.Platform = process.pla
   return platform === "win32" ? `"${word}"` : `'${word.replaceAll("'", `'\\''`)}'`;
 }
 
-/** The command that runs `load-lock hook <harness> <sub>` from this copy; `hookCommand` recognises it. */
-export function hookLine(pkg: Package, harness: string, sub: string, platform?: NodeJS.Platform): string {
-  return `${shellQuote(pkg.node, platform)} ${shellQuote(pkg.cli, platform)} hook ${harness} ${sub}`;
+/**
+ * The command that runs `load-lock hook <harness> <sub>` from this copy;
+ * `hookCommand` recognises it. PowerShell takes a quoted first word for a
+ * string, not a program: on Windows the node path is quoted only when it has to be.
+ */
+export function hookLine(pkg: Package, harness: string, sub: string, platform: NodeJS.Platform = process.platform): string {
+  const node = platform === "win32" && /^[\w:\\/.~-]+$/.test(pkg.node) ? pkg.node : shellQuote(pkg.node, platform);
+  return `${node} ${shellQuote(pkg.cli, platform)} hook ${harness} ${sub}`;
 }
 
 /** Is `dir` inside `root` (or `root` itself)? */

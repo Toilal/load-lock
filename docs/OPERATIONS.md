@@ -103,7 +103,7 @@ line; removal cuts that span only. If the end marker is missing, `install` and
 
 Hook-bearing installers (claude-code, codex, cursor) recognize the hooks of any
 copy by their command, `<node> <…/dist/cli/main.js> hook <harness> <event>`,
-its two paths quoted for the shell (single quotes; double quotes on Windows) or
+its two paths quoted for the shell (single quotes; on Windows double quotes, and none around a node path without spaces, for PowerShell) or
 as load-lock 1.7.4 and before wrote them. So re-running an installer never
 duplicates a hook, and uninstall removes ours only, leaving a hook you added
 beside them. This is contract-tested via temp-HOME round-trips in
