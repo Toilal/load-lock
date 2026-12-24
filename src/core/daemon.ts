@@ -320,9 +320,11 @@ export class Daemon {
       }
       this.info = { ...this.info!, sandboxSocket: undefined, sandboxSocketError: undefined, ...sandbox };
       this.persistInfo();
-    } catch {
-      // The next sweep tries again, or leaves if another daemon has the path.
+    } catch (err) {
       this.socketInode ??= lost;
+      this.log(`${this.socketPath} had disappeared and cannot be listened on again: ${(err as Error).message}`);
+      // Nobody can reach this daemon any more: the next client starts another.
+      this.stop();
     } finally {
       this.reopening = false;
     }

@@ -183,6 +183,19 @@ test("a deleted socket file comes back, with the same daemon", { skip: !POSIX },
   before.close();
 });
 
+test("a daemon that cannot bind its deleted socket again stops, saying why, and gives the state dir up", { skip: !POSIX }, async (t) => {
+  const dir = tempDir("ll-single-", t);
+  const sockets = tempDir("ll-sockets-", t);
+  const sock = join(sockets, "d.sock");
+  const child = trackChild(spawn(process.execPath, [daemonMainPath, "--state-dir", dir, "--socket", sock], { stdio: "ignore", env: daemonEnv(dir) }), t);
+  await until("it listens", () => probe(sock));
+  await until("it serves", () => existsSync(join(dir, "journal.json")), 5_000, 20);
+  rmSync(sockets, { recursive: true });
+  await until("it exits", () => child.exitCode !== null, 5_000, 20);
+  assert.match(logOf(dir), /d\.sock had disappeared and cannot be listened on again: /);
+  assert.equal(existsSync(lockPath(dir)), false);
+});
+
 test("a state dir that is not writable is reported at once", { skip: (!POSIX || process.getuid?.() === 0) && "needs a user bound by permissions" }, async (t) => {
   for (const leftover of [false, true]) {
     const dir = tempDir("ll-single-", t);
