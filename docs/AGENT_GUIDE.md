@@ -227,6 +227,9 @@ load-lock wait --id <request-id> --timeout 120000                # sleep until y
 load-lock help                                                    # one-screen usage of every command
 ```
 
+`run` also takes the permit from the `LOAD_LOCK_PERMIT` environment variable,
+which keeps it out of the process list; the command does not inherit it.
+
 Flags come before the command given to `run`: `--`, or the first word that is
 not a flag, starts that command, which gets the rest as typed. An unknown flag
 or a malformed value exits 64, names the flag and does nothing else;

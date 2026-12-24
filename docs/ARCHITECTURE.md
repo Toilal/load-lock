@@ -42,7 +42,7 @@ and inherit unrelated constraints.
 
 **One daemon, one budget.** A single `load-lock` daemon process per machine
 owns all state. Every client — any harness, any repo, any worktree — talks to
-the same Unix-domain socket (named pipe `\\.\pipe\load-lock` on Windows),
+the same Unix-domain socket (named pipe `\\.\pipe\load-lock-<user>` on Windows),
 so all sessions share one capacity budget
 regardless of working directory. The default configuration is one pool
 `heavy` with capacity 1; pools, capacity, and timings are changed at runtime
@@ -422,6 +422,11 @@ and nothing else: the state files next to the main socket are host-only. A
 grant is made on the directory rather than on the socket
 file because the socket's inode changes at each daemon start; the daemon never
 removes the directory, so mounts on it stay valid.
+
+Both sockets and all the files are the user's alone (`0600`, directories
+`0700`; `src/shared/permissions.ts`). The umask is narrowed while a socket is
+bound, so it is never open to others, even before its mode is set.
+`LOAD_LOCK_SOCKET_MODE=0660` lets the group reach the sockets, never the files.
 
 The rule these follow: nothing sent through the sandbox socket, and nothing a
 sandbox can write, decides which file the host executes or which process it

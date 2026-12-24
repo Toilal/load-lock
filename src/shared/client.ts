@@ -3,7 +3,7 @@
  * MCP server, and harness hook scripts. The OpenCode plugin ships a
  * self-contained copy of this logic (see adapters/opencode).
  *
- * Transport: Unix-domain socket on POSIX, named pipe (`\\.\pipe\load-lock`)
+ * Transport: Unix-domain socket on POSIX, named pipe (`\\.\pipe\load-lock-<user>`)
  * on Windows — Node's `net` handles both transparently, so only endpoint
  * resolution differs (see shared/transport.ts).
  *
@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { MAX_LINE_BYTES, ProtocolError } from "./protocol.js";
+import { createStateDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./permissions.js";
 import { socketPath as defaultSocket, stateDir as defaultStateDir } from "../core/persist.js";
 import { isWindows, mainSocketPath, omacSandboxMarker, probeTransport, sandboxSocketPath } from "./transport.js";
 import { packageVersion, packageRoot } from "./version.js";
@@ -335,7 +336,7 @@ function removeSpawnLock(lockDir: string): void {
 /** True when this process now holds the lock, false when another one does. Throws when the state dir is not usable. */
 function takeSpawnLock(lockDir: string): boolean {
   try {
-    mkdirSync(lockDir); // atomic on POSIX and NTFS
+    mkdirSync(lockDir, { mode: PRIVATE_DIR_MODE }); // atomic on POSIX and NTFS
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     // Windows gives EPERM while another process is removing the directory.
@@ -344,7 +345,7 @@ function takeSpawnLock(lockDir: string): boolean {
     return false;
   }
   try {
-    writeFileSync(join(lockDir, "info"), JSON.stringify({ pid: process.pid, ts: Date.now() }));
+    writeFileSync(join(lockDir, "info"), JSON.stringify({ pid: process.pid, ts: Date.now() }), { mode: PRIVATE_FILE_MODE });
     return true;
   } catch (err) {
     // ENOENT: another client judged the previous lock stale and removed this one.
@@ -364,7 +365,7 @@ export async function ensureDaemon(stateDir: string, sockPath: string): Promise<
   const lockDir = join(stateDir, "spawn.lock");
   let holding = false;
   try {
-    mkdirSync(stateDir, { recursive: true });
+    createStateDir(stateDir);
     for (let i = 0; i < 60; i++) {
       holding = takeSpawnLock(lockDir);
       if (holding) break;
