@@ -14,7 +14,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { cpSync, mkdtempSync, rmSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { connect } from "node:net";
+import { connect, createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { LLClient } from "../shared/client.js";
 import { packageRoot } from "../shared/version.js";
@@ -301,6 +301,18 @@ export async function startDaemon(
     stop: () => terminate(handle.child),
   };
   return handle;
+}
+
+/** Restart the daemon of `d` as a client's next request is in flight: its connection drops with no answer. */
+export async function restartDuringNextRequest(d: DaemonHandle): Promise<void> {
+  await d.stop();
+  const server = createServer((socket) => {
+    socket.once("data", () => {
+      socket.destroy();
+      server.close(() => void d.respawn());
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(d.sock, resolve));
 }
 
 export function probe(sock: string): Promise<boolean> {

@@ -240,12 +240,12 @@ mechanisms, and labels exactly which apply per harness:
    plugin's `load_lock_wait_for_turn` tool: it polls light
    events+pending pulls on the local socket, auto-claims inside the
    offer window, returns structured results on every path (granted /
-   still_queued with position / paused / cancelled / not_found), is
+   still_queued with position / paused / cancelled / reclaimed / not_found), is
    bounded by `timeout_ms` (capped by the `maxTurnWaitMs` config), and —
    being purely client-side — holds no permit, consumes no capacity, and
    can never orphan a daemon-side waiter when the harness cancels the
-   tool mid-sleep. Daemon restarts are detected via the event cursor and
-   resolve bounded. No model-authored busy-polling required.
+   tool mid-sleep. A daemon restart resets the event cursor and the
+   wait carries on with the same request id. No model-authored busy-polling required.
    The execution phase has its mirror, `wait_for_completion`
    (`src/shared/wait-completion.ts`), surfaced as the same CLI `wait`
    command (`--job`), the MCP/OpenCode `wait_for_completion` tool and
@@ -329,6 +329,7 @@ any error means the hook acts exactly as before.
 | Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens |
 | Damaged `config.json` / `journal.json` | Kept as `<file>.corrupt`; the daemon starts on defaults / without the lost entries, and says so in `status`, `doctor` and `daemon.log` |
 | State dir not writable, disk full | The daemon keeps serving from memory; `status` reports the failed write until one succeeds; `configure` fails and changes nothing |
+| Daemon unreachable when an MCP session opens | The MCP server starts anyway; tool calls that need the daemon return an error naming the cause, and connect by themselves once the daemon is up |
 | Stale/forged token | Opaque tokens; wrong-owner claim/release rejected; expired offers rejected with a precise error |
 | Forgotten release | start deadline (claimed), process death (tracked), lease expiry (untracked), plus human `recover force-release` |
 | PID reuse | `/proc` start-time comparison |

@@ -9,8 +9,8 @@
 //     timeout) just stops the local loop — there is no daemon-side waiter
 //     to orphan, so daemon `pending` stays clean by construction;
 //   - it survives transient daemon unavailability (each iteration retries)
-//     and detects a daemon restart mid-wait, resolving bounded instead of
-//     hanging (queued requests do not outlive a daemon restart).
+//     and daemon restarts: the daemon restores queued and offered requests
+//     under the same ids, so the wait carries on within its budget.
 //
 // No-missed-wakeup registration: we capture the events cursor BEFORE the
 // first `pending` snapshot. Every machine transition emits exactly one
@@ -22,13 +22,15 @@ import {
   EntrySnapshot,
   EventsResult,
   GetConfigResult,
-  MachineEvent,
   OwnerEntrySnapshot,
   PendingResult,
+  ProtocolError,
   StatusResult,
   WaitForTurnResult,
+  WaitForTurnState,
 } from "./protocol.js";
 import { LLClient } from "./client.js";
+import { requestAtWaitStart } from "./wait-start.js";
 
 /** Thrown when the caller aborts the wait (AbortSignal). Benign — never an error surface. */
 export class WaitAbortedError extends Error {
@@ -78,8 +80,9 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
  * Bounded blocking wait for a queued request to reach this caller's turn.
  * Resolves with a STRUCTURED result on every path — granted (with the
  * permit auto-claimed), still_queued (timeout: position + holders), paused,
- * cancelled, or not_found (e.g. daemon restarted) — never with an opaque
- * error where a result is expressible.
+ * cancelled, reclaimed, or not_found — never with an opaque error where a
+ * result is expressible. Only a daemon unreachable when the wait starts
+ * rejects; an outage during the wait is ridden out.
  */
 export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnResult> {
   const client = opts.client;
@@ -92,9 +95,8 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
 
   // ---- resolve the target request (before anything time-consuming) ----
   let requestId = opts.requestId;
-  let targetPool: string | undefined;
   if (!requestId) {
-    const pending = (await client.request("pending", { agentId })) as PendingResult;
+    const pending = await requestAtWaitStart<PendingResult>(client, "pending", { agentId }, signal);
     // Priority: an outstanding offer (claim window is ticking!), then the
     // head-most queued entry, then the oldest paused entry.
     const offered = pending.offers[0];
@@ -109,20 +111,20 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       };
     }
     requestId = target.requestId;
-    targetPool = target.pool;
   }
 
   // ---- clamp the wait budget to the machine config ----
   let budget = opts.timeoutMs ?? opts.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
   let clamped = false;
   try {
-    const cfg = (await client.request("get_config", {})) as GetConfigResult;
+    const cfg = await requestAtWaitStart<GetConfigResult>(client, "get_config", {}, signal);
     const cap = cfg.config?.maxTurnWaitMs;
     if (typeof cap === "number" && budget > cap) {
       budget = cap;
       clamped = true;
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof ProtocolError && err.code === "unavailable") throw err;
     /* config unreadable right now — proceed with the caller's budget */
   }
   const deadline = budget > 0 ? start + budget : 0; // budget 0 = check-only
@@ -141,205 +143,137 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     /* transient — pending() below still gives us truth */
   }
 
-  let queuePosition: number | undefined;
-  let queueLength: number | undefined;
-  let holders: EntrySnapshot[] | undefined;
-
-  while (true) {
-    if (signal?.aborted) throw new WaitAbortedError();
-    if (deadline && Date.now() >= deadline) break;
-
-    // 1) Drain events addressed to us since the cursor. Cheap (local UDS).
-    try {
-      const r = (await client.request("events", { agentId, sinceEventId: cursor })) as EventsResult;
-      // New daemon instance: ids restart at 1, so a latestEventId below our
-      // cursor (or an explicit daemon_started/daemon_recovered event) means
-      // the wait crossed a restart. Queued requests do not survive it.
-      if (r.latestEventId < cursor) {
-        return {
-          state: "not_found",
-          requestId,
-          waitedMs: Date.now() - start,
-          ...(clamped ? { effectiveWaitMs: budget } : {}),
-          nextAction: "The load-lock daemon restarted mid-wait and queued requests do not survive restarts. acquire again, then wait_for_turn.",
-          detail: `daemon restart detected (event cursor went ${cursor} -> ${r.latestEventId})`,
-        };
-      }
-      for (const ev of r.events as MachineEvent[]) {
-        if (ev.id > cursor) cursor = ev.id;
-        if (ev.type === "daemon_started" || ev.type === "daemon_recovered") {
-          return {
-            state: "not_found",
-            requestId,
-            waitedMs: Date.now() - start,
-            ...(clamped ? { effectiveWaitMs: budget } : {}),
-            nextAction: "The load-lock daemon restarted mid-wait and queued requests do not survive restarts. acquire again, then wait_for_turn.",
-            detail: `daemon restart detected (${ev.type} event)`,
-          };
-        }
-        const evReq = (ev as any).entry?.requestId;
-        if (evReq !== requestId) continue;
-        if (ev.type === "cancelled" || ev.type === "declined" || ev.type === "reclaimed") {
-          return {
-            state: "cancelled",
-            requestId,
-            waitedMs: Date.now() - start,
-            ...(clamped ? { effectiveWaitMs: budget } : {}),
-            nextAction:
-              ev.type === "reclaimed"
-                ? "The permit was reclaimed (start deadline or lease exceeded). acquire again with a fresh op_key."
-                : "The request was cancelled. acquire again when you are ready.",
-            detail: `request ended via ${ev.type} event while waiting`,
-          };
-        }
-      }
-    } catch {
-      /* transient RPC failure — pending() below is the source of truth */
-    }
-
-    // 2) pending() is the authoritative per-iteration truth.
-    try {
-      const pending = (await client.request("pending", { agentId })) as PendingResult;
-      const entry =
-        pending.offers.find((e) => e.requestId === requestId) ??
-        pending.queue.find((e) => e.requestId === requestId) ??
-        pending.paused.find((e) => e.requestId === requestId) ??
-        pending.held.find((e) => e.requestId === requestId);
-
-      if (!entry) {
-        // Absent from the owner's own pending set — the request ended
-        // (released / cancelled / pruned) or the daemon restarted and the
-        // ephemeral queue is gone. Either way it will not come back.
-        return {
-          state: "not_found",
-          requestId,
-          waitedMs: Date.now() - start,
-          ...(clamped ? { effectiveWaitMs: budget } : {}),
-          nextAction: "Request not found — it ended, was cancelled, or the daemon restarted (queues are ephemeral). acquire again, then wait_for_turn.",
-          detail: "request disappeared from pending while waiting",
-        };
-      } else {
-        targetPool = entry.pool;
-        if (entry.state === "offered") {
-          // Our turn! Claim inside the offer window, explicitly on the caller's behalf.
-          try {
-            const claimed = (await client.request("claim", { offerToken: entry.offerToken })) as any;
-            return {
-              state: "granted",
-              requestId,
-              autoClaimed: true,
-              waitedMs: Date.now() - start,
-              ...(clamped ? { effectiveWaitMs: budget } : {}),
-              entry: claimed.entry as OwnerEntrySnapshot,
-              nextAction: "Permit claimed for you — start the heavy work now (mark_started / attach_pid, release when done).",
-            };
-          } catch {
-            /* claim raced (expiry or another claim) — fall through to truth */
-          }
-        } else if (entry.state === "held") {
-          // Already holding (e.g. granted between our registration and here).
-          return {
-            state: "granted",
-            requestId,
-            autoClaimed: false,
-            waitedMs: Date.now() - start,
-            ...(clamped ? { effectiveWaitMs: budget } : {}),
-            entry,
-            nextAction: "You already hold the permit — start the heavy work now (mark_started / attach_pid, release when done).",
-          };
-        } else if (entry.state === "paused") {
-          return {
-            state: "paused",
-            requestId,
-            waitedMs: Date.now() - start,
-            ...(clamped ? { effectiveWaitMs: budget } : {}),
-            entry,
-            nextAction: "The offer expired or was declined and the request is paused. rejoin (load_lock rejoin) when you are ready to wait again.",
-          };
-        } else if (entry.state === "queued") {
-          queuePosition = entry.position;
-          queueLength = pending.queue.length;
-        }
-      }
-    } catch {
-      /* transient — retry on next iteration */
-    }
-
-    // 3) Not our turn yet: light sleep, then loop.
-    if (checkOnly) break;
-    const remain = deadline ? deadline - Date.now() : pollMs;
-    if (remain <= 0) break;
-    await sleep(Math.min(pollMs, remain), signal);
-  }
-
-  // ---- timed out (or check-only): still_queued with position + holders ----
-  let entry: OwnerEntrySnapshot | undefined;
-  try {
-    const pending = (await client.request("pending", { agentId })) as PendingResult;
-    const found =
-      pending.queue.find((e) => e.requestId === requestId) ??
-      pending.paused.find((e) => e.requestId === requestId) ??
-      pending.held.find((e) => e.requestId === requestId);
-    if (found) {
-      entry = found;
-      targetPool = found.pool;
-      if (found.state === "held") {
-        return {
-          state: "granted",
-          requestId,
-          autoClaimed: false,
-          waitedMs: Date.now() - start,
-          ...(clamped ? { effectiveWaitMs: budget } : {}),
-          entry: found,
-          nextAction: "You already hold the permit — start the heavy work now (mark_started / attach_pid, release when done).",
-        };
-      }
-      if (found.state === "paused") {
-        return {
-          state: "paused",
-          requestId,
-          waitedMs: Date.now() - start,
-          ...(clamped ? { effectiveWaitMs: budget } : {}),
-          entry: found,
-          nextAction: "The offer expired or was declined and the request is paused. rejoin (load_lock rejoin) when you are ready to wait again.",
-        };
-      }
-      if (found.state === "queued") {
-        queuePosition = found.position;
-        queueLength = pending.queue.length;
-      }
-    }
-    if (targetPool) {
-      const st = (await client.request("status", { pool: targetPool })) as StatusResult;
-      const pool = st.pools.find((p) => p.pool === targetPool);
-      if (pool) {
-        holders = pool.holders;
-        queueLength = queueLength ?? pool.queue.length;
-      }
-    }
-  } catch {
-    /* best-effort enrichment */
-  }
-
-  if (!entry) {
-    return {
-      state: "not_found",
-      requestId,
-      waitedMs: Date.now() - start,
-      ...(clamped ? { effectiveWaitMs: budget } : {}),
-      nextAction: "Request not found — it may have ended or been cancelled, or the daemon restarted. acquire again.",
-    };
-  }
-
-  return {
-    state: "still_queued",
+  const outcome = (
+    state: WaitForTurnState,
+    nextAction: string,
+    extra: Partial<WaitForTurnResult> = {},
+  ): WaitForTurnResult => ({
+    state,
     requestId,
     waitedMs: Date.now() - start,
     ...(clamped ? { effectiveWaitMs: budget } : {}),
-    entry,
-    queuePosition,
-    queueLength,
-    holders,
-    nextAction: `Still queued at position ${queuePosition ?? "?"} of ${queueLength ?? "?"} — call wait_for_turn again to keep sleeping, or cancel to give up. This wait held no capacity.`,
+    ...extra,
+    nextAction,
+  });
+
+  /** How the request ended, when an event since the cursor says so. */
+  const endedByEvent = async (): Promise<WaitForTurnResult | undefined> => {
+    const pull = async () => (await client.request("events", { agentId, sinceEventId: cursor })) as EventsResult;
+    let r = await pull();
+    if (r.latestEventId < cursor) {
+      // Event ids restart at 1 with each daemon: read the new one's from the start.
+      cursor = 0;
+      r = await pull();
+    }
+    for (const ev of r.events) {
+      if (ev.id > cursor) cursor = ev.id;
+      if (ev.entry?.requestId !== requestId) continue;
+      const detail = `request ended via ${ev.type} event while waiting`;
+      if (ev.type === "cancelled") {
+        return outcome("cancelled", "The request was cancelled. acquire again when you are ready.", { detail });
+      }
+      if (ev.type === "reclaimed") {
+        return outcome("reclaimed", "The permit was reclaimed (start deadline or lease exceeded, or force-released). acquire again.", {
+          detail: ev.detail ? `${detail}: ${ev.detail}` : detail,
+        });
+      }
+    }
+    return undefined;
   };
+
+  let lastQueued: OwnerEntrySnapshot | undefined;
+
+  /** What the daemon's own state says of the request; undefined while it is still waiting its turn. */
+  const resolvedByState = async (): Promise<WaitForTurnResult | undefined> => {
+    // A claim that fails means the offer moved on since the snapshot: look once more.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const pending = (await client.request("pending", { agentId })) as PendingResult;
+      const entry = [...pending.offers, ...pending.queue, ...pending.paused, ...pending.held].find(
+        (e) => e.requestId === requestId,
+      );
+      if (!entry) {
+        const ended = await endedByEvent();
+        if (ended) return ended;
+        return outcome("not_found", "Request not found — it ended, or was dropped while paused by a daemon restart. acquire again, then wait_for_turn.", {
+          detail: "the daemon does not list this request for this agent",
+        });
+      }
+      if (entry.state === "held") {
+        return outcome("granted", "You already hold the permit — start the heavy work now (mark_started / attach_pid, release when done).", {
+          autoClaimed: false,
+          entry,
+        });
+      }
+      if (entry.state === "paused") {
+        return outcome("paused", "The offer expired or was declined and the request is paused. rejoin (load_lock rejoin) when you are ready to wait again.", {
+          entry,
+        });
+      }
+      if (entry.state !== "offered") {
+        lastQueued = entry;
+        return undefined;
+      }
+      if (signal?.aborted) throw new WaitAbortedError();
+      try {
+        const claimed = (await client.request("claim", { offerToken: entry.offerToken })) as { entry: OwnerEntrySnapshot };
+        return outcome("granted", "Permit claimed for you — start the heavy work now (mark_started / attach_pid, release when done).", {
+          autoClaimed: true,
+          entry: claimed.entry,
+        });
+      } catch (err) {
+        if (attempt > 0) throw err;
+      }
+    }
+    return undefined;
+  };
+
+  let failure: unknown;
+  while (true) {
+    if (signal?.aborted) throw new WaitAbortedError();
+
+    try {
+      const ended = await endedByEvent();
+      if (ended) return ended;
+    } catch {
+      /* transient — the daemon's state below is the source of truth */
+    }
+    try {
+      const resolved = await resolvedByState();
+      if (resolved) return resolved;
+      failure = undefined;
+    } catch (err) {
+      if (err instanceof WaitAbortedError) throw err;
+      failure = err;
+    }
+
+    const remain = deadline - Date.now();
+    if (checkOnly || remain <= 0) break;
+    await sleep(Math.min(pollMs, remain), signal);
+  }
+
+  // ---- timed out (or check-only) ----
+  if (failure || !lastQueued) {
+    return outcome("still_queued", "The daemon did not answer; a queued request survives its restart. Check load-lock status, then call wait_for_turn again.", {
+      entry: lastQueued,
+      queuePosition: lastQueued?.position,
+      detail: `state unknown at the end of the wait, any position is the last one seen: ${(failure as Error | undefined)?.message ?? "no answer"}`,
+    });
+  }
+  const entry = lastQueued;
+
+  let holders: EntrySnapshot[] | undefined;
+  let queueLength: number | undefined;
+  try {
+    const st = (await client.request("status", { pool: entry.pool })) as StatusResult;
+    const pool = st.pools.find((p) => p.pool === entry.pool);
+    holders = pool?.holders;
+    queueLength = pool?.queue.length;
+  } catch {
+    /* best-effort enrichment */
+  }
+  return outcome(
+    "still_queued",
+    `Still queued at position ${entry.position ?? "?"} of ${queueLength ?? "?"} — call wait_for_turn again to keep sleeping, or cancel to give up. This wait held no capacity.`,
+    { entry, queuePosition: entry.position, queueLength, holders },
+  );
 }

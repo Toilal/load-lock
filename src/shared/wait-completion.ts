@@ -31,6 +31,7 @@ import {
   WaitForCompletionResult,
 } from "./protocol.js";
 import { LLClient } from "./client.js";
+import { requestAtWaitStart } from "./wait-start.js";
 
 /**
  * What adapters expose for a run_with_permit job so it can be waited on.
@@ -161,7 +162,8 @@ function abortedResult(job: { id?: string; requestId?: string; startedAt?: numbe
  * server-side wait_for_completion hold when available; falls back to a light
  * client-side poll against the SAME wire events on old daemons; retries
  * through transient daemon unavailability (tracked permits survive
- * restarts via the journal). Returns a structured result on every path.
+ * restarts via the journal). Returns a structured result on every path,
+ * except that it rejects when the daemon is unreachable as the wait starts.
  */
 export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<WaitForCompletionResult> {
   const { client, requestId, signal } = opts;
@@ -172,13 +174,14 @@ export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<Wa
   let budget = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   let clamped = false;
   try {
-    const cfg = (await client.request("get_config", {})) as GetConfigResult;
+    const cfg = await requestAtWaitStart<GetConfigResult>(client, "get_config", {}, signal);
     const cap = cfg.config?.maxTurnWaitMs;
     if (typeof cap === "number" && budget > cap) {
       budget = cap;
       clamped = true;
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof ProtocolError && err.code === "unavailable") throw err;
     /* config unreadable right now — proceed with the caller's budget */
   }
   const deadline = budget > 0 ? start + budget : 0; // budget 0 = check-only
@@ -192,7 +195,7 @@ export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<Wa
     } catch (err) {
       // Synchronous connect failures surface here too — same retry path.
       if (isUnavailable(err)) {
-        if (deadline && Date.now() >= deadline) break;
+        if (Date.now() >= deadline) break;
         try {
           await sleep(RETRY_MS, signal);
         } catch {
@@ -212,7 +215,7 @@ export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<Wa
         return await waitForTrackedJobViaPoll(client, requestId, { start, deadline, pollMs, signal, effective });
       }
       if (isUnavailable(err)) {
-        if (deadline && Date.now() >= deadline) break;
+        if (Date.now() >= deadline) break;
         try {
           await sleep(RETRY_MS, signal);
         } catch {

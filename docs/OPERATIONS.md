@@ -69,6 +69,19 @@ load-lock install --harness generic   # prints MCP snippets for other harnesses
 What each installer does (all merges are non-destructive; uninstall removes
 exactly the entries it added):
 
+Every file is written through a temp file and a rename, beside the real
+file when the path is a symlink: the link and the file's mode are kept.
+A config that cannot be read, is not valid JSON (comments and trailing commas
+included), is not a JSON object, or holds something else where our entries go
+(an array as `mcpServers`, say) is never rewritten: `install` stops before
+writing anything, names the file and the error, prints the entry to add by
+hand, and exits 65. It does the same, without the entry for an instructions or
+rule file, when a file it has to change is read-only or cannot be replaced (a
+file mounted on its own, a directory it cannot write). `uninstall` leaves such a file, removes the rest, reports
+it and exits 65. An absent or empty file counts as an empty config. A file
+left with nothing but our entries is deleted by `uninstall`, unless it is a
+symlink: the link stays and our entries are removed from the file it points to.
+
 The policy section in an instructions file (`CLAUDE.md`, `AGENTS.md`,
 `GEMINI.md`, `copilot-instructions.md`, `.goosehints`) sits between
 `<!-- load-lock:begin -->` and `<!-- load-lock:end -->`, each alone on its
@@ -212,7 +225,8 @@ For each harness it reports:
 - **findings**: loose hooks next to an active plugin, the MCP server
   registered more than once (a Claude Code plugin's bundled server counts),
   hooks from more than one copy, duplicate hook entries, several skill
-  copies, stale entries, disabled plugins.
+  copies, stale entries, disabled plugins, a config file `install` would
+  refuse to rewrite.
 
 It ends with the runtime copies: those on disk (as in `doctor`), the copy
 the daemon runs (`daemon.json`), and the copies the daemon has seen.
@@ -227,8 +241,14 @@ it from there (#104, see [Installing via ACE](#installing-via-ace)), but
 After the inventory, `setup` prints a **plan** that brings every harness
 that already has some load-lock wiring to the recommended layout: the
 highest rung available, exactly one of each. Without `--yes` it is a dry
-run. `--yes` applies it (`--json` adds `plan` and `applied`). Harnesses with
-nothing installed are left alone; the plan names them once.
+run. `--yes` applies it (`--json` adds `plan`, `applied` and `failed`).
+Harnesses with nothing installed are left alone; the plan names them once.
+
+A harness whose config `install` refuses (see "What each installer does"
+above) is left as it is and listed under `failed`; the others are still
+converged, and the exit code is 65. When load-lock is not wired to that
+harness, as far as `setup` can tell (nothing found, and the broken file can be
+read and does not name load-lock), it is only a finding.
 
 The plan only uses moves the installers can reverse:
 
@@ -483,6 +503,7 @@ code. The **version handshake** closes that gap (v1.3.0+):
   re-queued FIFO with the same request ids (idempotent re-acquire keeps
   working). Offered entries restart as queued and are re-offered with fresh
   tokens — pre-restart offer tokens are invalid, exactly as for any restart.
+  Paused requests are not journaled: acquire again.
 - Skew is visible before it heals: `load-lock status`, `service status`,
   `doctor`, and the dashboards show "daemon vX, installed vY" and how to move
   the daemon; `doctor` actively waits a few seconds to see whether the
@@ -761,8 +782,8 @@ Recovery policy summary:
   whenever possible for real guarantees.
 - After a daemon restart, `journal.json` reconciles held permits against
   actual process liveness (dead ⇒ released, alive ⇒ kept with same tokens).
-  Queued/offered requests are not journaled — agents re-acquire; this is
-  intentional and safe.
+  Queued and offered requests are re-queued with the same request ids;
+  paused requests and offer tokens do not survive.
 
 ## Troubleshooting
 
@@ -972,7 +993,9 @@ Docker, seatbelt, WSL2). To allow spawning a daemon here instead, set
 LOAD_LOCK_NO_SPAWN=0. (code: unavailable)
 ```
 
-The CLI exits with code 70 for this failure (unavailable transport).
+The CLI exits with code 70 for this failure (unavailable transport). The MCP
+server stays up and lists its tools: each tool call that needs the daemon
+returns this error until the daemon is reachable.
 
 **Inside omac it is automatic** (issue #109, load-lock >= 1.7.3): omac's
 sandbox profile can only *allow* environment variables, not *set* them, so

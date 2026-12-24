@@ -7,7 +7,7 @@
 import { type CleanupScope, cliMainPath, type CliResult, homeEnv, runNode, tempDir } from "./testutil.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, symlinkSync, lstatSync, chmodSync, rmSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
@@ -463,4 +463,141 @@ test("setup: OpenCode path / exact-pin entries are the installer's; a stale path
 
   await uninstall(sb, "opencode");
   assert.deepEqual(JSON.parse(readFileSync(cfgFile, "utf8")).plugins, ["other"]);
+});
+
+test("setup --yes: an unparseable config is refused and named; the other harnesses are converged (#2)", async (t) => {
+  const sb = sandbox(t);
+  for (const h of ["claude-code", "gemini-cli", "cline", "opencode"]) await install(sb, h);
+  const claudeJson = join(sb.home, ".claude.json");
+  const openCode = join(sb.home, ".config", "opencode", "opencode.json");
+  for (const f of [claudeJson, openCode]) writeFileSync(f, readFileSync(f, "utf8").replace("{", "{ // mine"));
+  rmSync(join(sb.home, ".gemini", "GEMINI.md"));
+  rmSync(join(sb.home, ".cline", "rules", "load-lock.md"));
+  const settings = join(sb.home, ".claude", "settings.json");
+  const untouched = [claudeJson, openCode, settings].map((f) => [f, readFileSync(f, "utf8")]);
+
+  const dry = await setupOut(sb);
+  for (const [h, f] of [["claude-code", claudeJson], ["opencode", openCode]]) {
+    assert.ok(harness(dry.inventory, h).findings.some((x: string) => x.includes(f) && /not valid JSON/.test(x)), `${h}: finding`);
+    assert.match(dry.plan.steps.find((s: any) => s.harness === h).detail, /refused until fixed/);
+  }
+
+  const r = await runCli(sb, ["setup", "--yes", "--json", "--project", sb.project]);
+  assert.notEqual(r.code, 0);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.failed.length, 2, out.failed.join("\n"));
+  assert.ok(out.failed.some((x: string) => x.startsWith("claude-code: ") && x.includes(claudeJson)));
+  assert.ok(out.failed.some((x: string) => x.startsWith("opencode: ") && x.includes(openCode)));
+  for (const [f, text] of untouched) assert.equal(readFileSync(f, "utf8"), text, `${f} untouched`);
+  for (const h of ["gemini-cli", "cline"]) {
+    assert.ok(harness(out.inventory, h).integrations.some((i: any) => i.kind === "policy"), `${h} converged`);
+  }
+
+  const human = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
+  assert.notEqual(human.code, 0);
+  assert.match(human.stdout, /failed:\n  - .*claude-code: /);
+});
+
+test("setup --yes: a refusal comes before a harness's old hooks are removed (#2)", async (t) => {
+  const sb = sandbox(t);
+  await install(sb, "claude-code");
+  const settings = join(sb.home, ".claude", "settings.json");
+  const before = readFileSync(settings, "utf8");
+  writeFileSync(join(sb.home, ".claude.json"), "{ // mine\n}\n");
+  assert.match((await setupOut(sb)).plan.steps.find((s: any) => s.harness === "claude-code").detail, /refused until fixed: .*\.claude\.json/);
+  const r = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
+  assert.notEqual(r.code, 0);
+  assert.equal(readFileSync(settings, "utf8"), before);
+});
+
+test("setup --yes: with the plugin active, a .claude.json it cannot clean is refused, not skipped (#2)", async (t) => {
+  const sb = sandbox(t);
+  await install(sb, "claude-code");
+  const settings = join(sb.home, ".claude", "settings.json");
+  writeJsonFile(settings, { ...JSON.parse(readFileSync(settings, "utf8")), enabledPlugins: { "load-lock-plugin@load-lock": true } });
+  const claudeJson = join(sb.home, ".claude.json");
+  writeFileSync(claudeJson, readFileSync(claudeJson, "utf8") + "x");
+  const before = snapshot(sb.home);
+  const r = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
+  assert.notEqual(r.code, 0);
+  assert.ok(r.stdout.includes("failed:") && r.stdout.includes(".claude.json"), r.stdout);
+  assert.deepEqual(snapshot(sb.home), before);
+});
+
+test("setup --yes: a broken config of a harness load-lock is not wired to is a finding, not a failure (#2)", async (t) => {
+  const sb = sandbox(t);
+  const file = join(sb.home, ".config", "opencode", "opencode.json");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, '{ // mine\n  "theme": "x" }\n');
+  const r = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /! .*opencode\.json is not valid JSON/);
+  assert.equal(readFileSync(file, "utf8"), '{ // mine\n  "theme": "x" }\n');
+});
+
+test("setup --yes: re-installing hooks keeps a symlinked settings.json (#2)", async (t) => {
+  const sb = sandbox(t);
+  await install(sb, "claude-code");
+  const settings = join(sb.home, ".claude", "settings.json");
+  const real = join(sb.root, "settings.json");
+  writeFileSync(real, readFileSync(settings, "utf8"));
+  rmSync(settings);
+  symlinkSync(real, settings);
+  rmSync(join(sb.home, ".claude", "CLAUDE.md"));
+  assert.deepEqual(steps(await setupYes(sb), "claude-code"), ["install"]);
+  assert.ok(lstatSync(settings).isSymbolicLink());
+  assert.match(readFileSync(real, "utf8"), /hook claude-code stop/);
+});
+
+test("a config that cannot be read at all may hold our entries: plugin cleanup refuses (#2)", { skip: process.getuid?.() === 0 }, async (t) => {
+  const sb = sandbox(t);
+  await install(sb, "claude-code");
+  const settings = join(sb.home, ".claude", "settings.json");
+  writeJsonFile(settings, { ...JSON.parse(readFileSync(settings, "utf8")), enabledPlugins: { "load-lock-plugin@load-lock": true } });
+  const before = readFileSync(settings, "utf8");
+  const claudeJson = join(sb.home, ".claude.json");
+  chmodSync(claudeJson, 0o000);
+  const r = await runCli(sb, ["install", "--harness", "claude-code"]);
+  assert.equal(r.code, 65, r.stdout + r.stderr);
+  assert.ok(r.stderr.includes(claudeJson));
+  assert.equal(readFileSync(settings, "utf8"), before);
+});
+
+test("setup --yes: a project path naming load-lock in a broken .claude.json is no wiring (#2)", async (t) => {
+  const sb = sandbox(t);
+  writeFileSync(join(sb.home, ".claude.json"), '{ "projects": { "/home/u/load-lock": {} }, }\n');
+  const r = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /! .*\.claude\.json is not valid JSON/);
+});
+
+test("setup: a config.toml or config.yaml install would refuse is a finding (#2)", async (t) => {
+  const sb = sandbox(t);
+  for (const [h, rel] of [["codex", ".codex/config.toml"], ["goose", ".config/goose/config.yaml"]]) {
+    const file = join(sb.home, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, Buffer.from([0x23, 0xff, 0x0a]));
+    const { findings } = harness(await setupJson(sb), h);
+    assert.ok(findings.some((x: string) => x.includes(`${file} is not valid UTF-8`)), findings.join("\n"));
+  }
+});
+
+test("setup --yes: a read-only file it has to clean stops the harness before its hooks are removed (#2)", { skip: process.getuid?.() === 0 }, async (t) => {
+  const sb = sandbox(t);
+  await install(sb, "codex");
+  await install(sb, "claude-code");
+  const gone = join(sb.root, "gone", "dist");
+  const toStale = (text: string) => text.replaceAll(join(repoRoot, "dist"), gone);
+  const toml = join(sb.home, ".codex", "config.toml");
+  writeFileSync(toml, toStale(readFileSync(toml, "utf8")));
+  const settings = join(sb.home, ".claude", "settings.json");
+  const project = join(sb.project, ".claude", "settings.json");
+  writeJsonFile(project, { mine: 1, ...JSON.parse(toStale(readFileSync(settings, "utf8"))) });
+  for (const f of [toml, project]) chmodSync(f, 0o444);
+  const before = snapshot(sb.root);
+  const r = await runCli(sb, ["setup", "--yes", "--json", "--project", sb.project]);
+  assert.equal(r.code, 65, r.stdout + r.stderr);
+  const { failed } = JSON.parse(r.stdout);
+  for (const f of [toml, project]) assert.ok(failed.some((x: string) => x.includes(`${f} is read-only`)), failed.join("\n"));
+  assert.deepEqual(snapshot(sb.root), before);
 });
