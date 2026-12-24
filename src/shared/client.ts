@@ -94,7 +94,7 @@ export class LLClient {
   private acquires = new Map<string, number>();
   /** Optional disconnect notifications (dashboard feeds and other watchers). */
   private disconnectCbs: Array<() => void> = [];
-  private connecting: Promise<void> | null = null;
+  private connecting: { promise: Promise<void>; spawn: boolean } | null = null;
   /** How many times close() was called. */
   private closes = 0;
   private opts: Required<Omit<ClientOptions, "stateDir">> & { stateDir?: string };
@@ -113,14 +113,34 @@ export class LLClient {
 
   /** Connect, spawning the daemon if allowed. Concurrent callers share one attempt. */
   connect(): Promise<void> {
-    if (this.sock && !this.sock.destroyed) return Promise.resolve();
-    this.connecting ??= this.establish().finally(() => {
-      this.connecting = null;
-    });
-    return this.connecting;
+    return this.reach(true);
   }
 
-  private async establish(): Promise<void> {
+  /** Connect. `spawn` false never starts a daemon, but joins an attempt that may. */
+  private async reach(spawn: boolean): Promise<void> {
+    const closes = this.closes;
+    while (!this.sock || this.sock.destroyed) {
+      const current = this.connecting;
+      if (!current) {
+        const attempt = {
+          spawn,
+          promise: this.establish(spawn).finally(() => {
+            if (this.connecting === attempt) this.connecting = null;
+          }),
+        };
+        this.connecting = attempt;
+        return attempt.promise;
+      }
+      try {
+        return await current.promise;
+      } catch (err) {
+        if (current.spawn || !spawn) throw err;
+        this.assertNotClosed(closes);
+      }
+    }
+  }
+
+  private async establish(spawn: boolean): Promise<void> {
     const closes = this.closes;
     for (const path of this.opts.socket ? [this.opts.socket] : defaultSockets()) {
       try {
@@ -134,7 +154,7 @@ export class LLClient {
     if (noSpawnRequested()) {
       throw new ProtocolError("unavailable", noSpawnError(this.socketPath()));
     }
-    if (!this.opts.spawnDaemon) {
+    if (!spawn || !this.opts.spawnDaemon) {
       throw new ProtocolError("unavailable", `load-lock daemon is not running on ${this.socketPath()}`);
     }
     await ensureDaemon(this.stateDirPath(), this.socketPath());
@@ -310,6 +330,8 @@ export class LLClient {
    * drops, the client reconnects by itself and delivers the events it missed.
    * Those come from an `events` pull, so `offered` ones carry no token for "*"
    * (see shared/offers.ts). A `watch_started` push opens each connection.
+   * Only the first attempt may start a daemon: one that was stopped stays so
+   * until a request.
    *
    * Resolves once subscribed, however long the daemon takes to be reachable;
    * rejects when the daemon refuses, or on close().
@@ -323,7 +345,7 @@ export class LLClient {
   private async subscribe(sub: Subscription, first: boolean): Promise<void> {
     for (let wait = RECONNECT_BASE_MS; this.subscription === sub; wait = Math.min(wait * 2, RECONNECT_MAX_MS)) {
       try {
-        return await this.trySubscribe(sub);
+        return await this.trySubscribe(sub, first && wait === RECONNECT_BASE_MS);
       } catch (err) {
         const unreachable = err instanceof ProtocolError ? err.code === "unavailable" : true;
         if (first && !(unreachable && sub.reconnect)) {
@@ -336,8 +358,8 @@ export class LLClient {
     throw new ProtocolError("unavailable", "the subscription was closed");
   }
 
-  private async trySubscribe(sub: Subscription): Promise<void> {
-    await this.connect();
+  private async trySubscribe(sub: Subscription, spawn: boolean): Promise<void> {
+    await this.reach(spawn);
     const sock = this.sock;
     const assertCurrent = (): void => {
       if (this.subscription !== sub || !sock || this.sock !== sock || sock.destroyed) {

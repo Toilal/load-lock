@@ -1,5 +1,5 @@
 /** LLClient: its connection, its subscription across daemon restarts, and late answers. */
-import { cliMainPath, daemonEnv, type DaemonHandle, onCleanup, setEnv, startDaemon, tempDir, trackChild, until, type CleanupScope } from "./testutil.js";
+import { cliMainPath, daemonEnv, type DaemonHandle, daemonMainPath, daemonsIn, delay, onCleanup, setEnv, startDaemon, tempDir, trackChild, until, type CleanupScope } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -78,6 +78,30 @@ test("watch: subscribes once the daemon is reachable when the first connect fail
   await watching;
   await clientOf(d, t).request("acquire", ACQ("a"));
   await until("event received", () => events.some((e) => e.type === "granted"));
+});
+
+test("watch: a stopped daemon stays stopped until a request, which starts one", async (t) => {
+  const d = await startDaemon(t);
+  setEnv({ LOAD_LOCK_DAEMON_BIN: daemonMainPath, LOAD_LOCK_NO_SPAWN: "0" }, t);
+  const c = new LLClient({ socket: d.sock, stateDir: d.dir });
+  onCleanup(t, () => c.close());
+  let subscriptions = 0;
+  await c.watch("*", (ev) => void (ev.type === "watch_started" && subscriptions++));
+  await d.stop();
+  await delay(1_500);
+  assert.deepEqual(daemonsIn([d.dir]), []);
+  await c.request("status");
+  await until("subscribed again", () => subscriptions === 2);
+});
+
+test("client: a request made during a background reconnection starts the daemon", async (t) => {
+  const dir = tempDir("ll-join-", t);
+  setEnv({ LOAD_LOCK_DAEMON_BIN: daemonMainPath, LOAD_LOCK_NO_SPAWN: "0" }, t);
+  const c = new LLClient({ socket: join(dir, "daemon.sock"), stateDir: dir });
+  onCleanup(t, () => c.close());
+  const background = assert.rejects((c as unknown as { reach(spawn: boolean): Promise<void> }).reach(false), /not running/);
+  await c.request("hello");
+  await background;
 });
 
 test("watch: a refusal is reported, and close() ends a subscription still being made", async (t) => {
