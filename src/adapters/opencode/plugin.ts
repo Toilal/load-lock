@@ -386,7 +386,7 @@ export default Plugin.define({
 
       add(
         "mark_started",
-        "Tell load-lock you started the work when no process can be associated. Weaker guarantee: heartbeat lease applies (see docs). Prefer run_with_permit.",
+        "Tell load-lock that the work starts when no process can be associated: right before a command that blocks you, since the start deadline may have passed once it ends. Weaker guarantee: heartbeat lease applies (see docs). Prefer run_with_permit.",
         { permit_token: { type: "string" } },
         async (input, context) => answer(context, await request(context, "mark_started", { permitToken: input.permit_token })),
       );

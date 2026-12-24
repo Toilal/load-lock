@@ -379,7 +379,7 @@ def _hoist_entry(envelope: Dict[str, Any], *keys: str) -> Dict[str, Any]:
     return envelope
 
 
-_START_WORK = "Start the heavy work now via load_lock_run_with_permit (best: it releases the permit itself), or start it yourself, call load_lock_attach_pid or load_lock_mark_started before the start deadline, and release when done."
+_START_WORK = "Start the heavy work now via load_lock_run_with_permit (best: it releases the permit itself), or start it yourself with load_lock_attach_pid right after starting a background process, or load_lock_mark_started right before a command that blocks you, then release when done."
 
 _ACQUIRE_NEXT_ACTION = {
     "granted": "You hold the permit. " + _START_WORK,

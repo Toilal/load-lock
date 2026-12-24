@@ -98,11 +98,11 @@ current pressure.
    Claim an offer promptly with `claim`: it expires (default 30s), then
    capacity passes to the next waiter and your request pauses until you
    `rejoin`.
-4. Only after `granted`/`claim` succeeds, start the heavy work.
-   Start the work through `run_with_permit` (best), or start it yourself and
-   call `attach_pid` or `mark_started` right after: a permit not started
-   within the start deadline (2 minutes by default) is taken back, even if the
-   work is running.
+4. Only after `granted`/`claim` succeeds, start the heavy work. Start the work
+   through `run_with_permit` (best). Otherwise call `attach_pid` right after
+   starting a background process, or `mark_started` right before a command
+   that blocks you until it ends: a permit not started within the start
+   deadline (2 minutes by default) is taken back, even if the work is running.
    - `run_with_permit(permit_token, command)` — best: spawns it, tracks the
      process group, auto-releases on exit; do NOT release manually.
    - `attach_pid(permit_token, pid)` — for a process you already started

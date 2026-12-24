@@ -7,7 +7,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "../cli/args.js";
-import { START_WORK } from "../shared/next-action.js";
+import { releaseNote, START_WORK } from "../shared/next-action.js";
+import type { EntrySnapshot } from "../shared/protocol.js";
 import { AGENT_TOOLS, POLICY_BRIEF, policyBrief, sharedRules, shortPolicy } from "../policy/text.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -55,6 +56,16 @@ test("policy: the brief of the Hermes plugin is the shared one, with the names o
   assert.ok(read("plugins/hermes/tools.py").includes(`_START_WORK = "${startWork}"`), startWork);
   const schemas = [...read("plugins/hermes/schemas.py").matchAll(/^ {4}"(load_lock_[a-z_]+)": \{/gm)].map((m) => m[1]);
   assert.deepEqual(toolsIn(hermesBrief()).filter((name) => !schemas.includes(name)), []);
+});
+
+test("policy: no text has a blocking command marked as started only once it has ended", () => {
+  const takenBack = releaseNote({ releasedNow: false, entry: { endCause: "start_deadline" } as EntrySnapshot });
+  const files = ["docs/AGENT_GUIDE.md", "skills/load-lock/SKILL.md", "plugins/hermes/skills/load-lock/SKILL.md", "plugins/hermes/policy.py", "plugins/hermes/tools.py"];
+  for (const text of [POLICY_BRIEF, shortPolicy(), START_WORK, takenBack, ...files.map(read)]) {
+    assert.match(flat(text), /attach_pid`? right after starting a background process/);
+    assert.match(flat(text), /mark_started`? right before a command that blocks you/);
+    assert.doesNotMatch(flat(text), /mark_started`? (right after|before the start deadline)/);
+  }
 });
 
 const COPIES: [file: string, tool?: (name: string) => string][] = [

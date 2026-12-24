@@ -2,7 +2,7 @@ import type { AcquireResult, EndCause, ReleaseResult } from "./protocol.js";
 
 /** What to do with a permit just obtained. */
 export const START_WORK =
-  "Start the heavy work now via run_with_permit (best: it releases the permit itself), or start it yourself, call attach_pid or mark_started before the start deadline, and release when done.";
+  "Start the heavy work now via run_with_permit (best: it releases the permit itself), or start it yourself with attach_pid right after starting a background process, or mark_started right before a command that blocks you, then release when done.";
 
 const ACQUIRE: Record<AcquireResult["state"], string> = {
   granted: `You hold the permit. ${START_WORK}`,
@@ -28,5 +28,5 @@ export function releaseNote({ releasedNow, entry }: ReleaseResult): string {
   if (releasedNow) return "Permit released; queued agents will be offered capacity.";
   const why = entry?.endCause && TAKEN_BACK[entry.endCause];
   if (!why) return "Already released (idempotent).";
-  return `This permit had already been taken back: ${why}. Other heavy work may have overlapped yours since. Next time, start the work via run_with_permit, or call attach_pid or mark_started right after starting it.`;
+  return `This permit had already been taken back: ${why}. Other heavy work may have overlapped yours since. Next time, start the work via run_with_permit, or call attach_pid right after starting a background process, or mark_started right before a command that blocks you.`;
 }

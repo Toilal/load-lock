@@ -80,8 +80,9 @@ acquire(reason, op_key)
 offer arrives (token, expiry) → claim(token) BEFORE the window closes
 claim → held → start the heavy work, within the start deadline
   best:  run_with_permit(permit_token, command)   # daemon tracks the process
-  else:  attach_pid(permit_token, pid)            # you started it yourself
-  else:  mark_started(permit_token)               # lease-based, weaker
+  else:  attach_pid(permit_token, pid)            # right after starting it
+  else:  mark_started(permit_token)               # right before a blocking
+                                                  # command; lease, weaker
 work finishes → release(permit_token)
 no longer needed while queued → cancel(request_id)
 offer arrived but you won't make it → decline(offer_token)
@@ -99,9 +100,10 @@ Rules, in order of importance:
    capacity passes to the next waiter and your request pauses until you
    `rejoin`.
 4. **Tell load-lock that it started.** Start the work through
-   `run_with_permit` (best), or start it yourself and call `attach_pid` or
-   `mark_started` right after: a permit not started within the start deadline
-   (2 minutes by default) is taken back, even if the work is running. Another
+   `run_with_permit` (best). Otherwise call `attach_pid` right after starting
+   a background process, or `mark_started` right before a command that blocks
+   you until it ends: a permit not started within the start deadline (2
+   minutes by default) is taken back, even if the work is running. Another
    heavy job may then overlap yours.
 5. **Hold until the process truly finishes** — including background
    execution. If the shell returned but the job still runs, you still hold
@@ -233,8 +235,9 @@ you — pick the best available:
    open that started the process (no job control), no group is found, or on
    Windows. With `pid`, the permit is released when that one process exits, even if its
    children still run: attach a process that lasts as long as the work.
-3. **`mark_started(permit_token)`** — no observable process (e.g. you call
-   an external service). The permit is held under a lease (default 15 min)
+3. **`mark_started(permit_token)`** — no process you can name: a command that
+   blocks your shell tool until it ends (call it before the command), or an
+   external service. The permit is held under a lease (default 15 min)
    that is kept alive by heartbeats from your harness integration. Honest
    limitation: if your agent process dies silently, the lease eventually
    frees the capacity, but during that window nobody can guarantee the

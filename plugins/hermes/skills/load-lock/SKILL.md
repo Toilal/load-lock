@@ -105,11 +105,12 @@ and its current pressure.
    Claim an offer promptly with `load_lock_claim`: it expires (default 30s),
    then capacity passes to the next waiter and your request pauses until you
    `load_lock_rejoin`.
-4. Only after `granted`/`claim` succeeds, start the heavy work.
-   Start the work through `load_lock_run_with_permit` (best), or start it
-   yourself and call `load_lock_attach_pid` or `load_lock_mark_started` right
-   after: a permit not started within the start deadline (2 minutes by
-   default) is taken back, even if the work is running.
+4. Only after `granted`/`claim` succeeds, start the heavy work. Start the work
+   through `load_lock_run_with_permit` (best). Otherwise call
+   `load_lock_attach_pid` right after starting a background process, or
+   `load_lock_mark_started` right before a command that blocks you until it
+   ends: a permit not started within the start deadline (2 minutes by default)
+   is taken back, even if the work is running.
    - `load_lock_run_with_permit(permit_token, command)` — best: spawns it,
      tracks the process group, auto-releases on exit; do NOT release
      manually.

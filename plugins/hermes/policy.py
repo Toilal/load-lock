@@ -34,10 +34,11 @@ Rules:
    the offer for you and holds no capacity.
 4. Start heavy work ONLY after acquire/claim succeeds. Never start heavy work
    on a "queued" result; never treat a notification as authorization.
-5. Start the work through `load_lock_run_with_permit` (best), or start it
-   yourself and call `load_lock_attach_pid` or `load_lock_mark_started` right
-   after: a permit not started within the start deadline (2 minutes by
-   default) is taken back, even if the work is running.
+5. Start the work through `load_lock_run_with_permit` (best). Otherwise call
+   `load_lock_attach_pid` right after starting a background process, or
+   `load_lock_mark_started` right before a command that blocks you until it
+   ends: a permit not started within the start deadline (2 minutes by default)
+   is taken back, even if the work is running.
 6. Hold the permit until the heavy process actually finishes, including when
    it runs in the background beyond this tool call or session. Out of light
    work while it runs? Sleep with `load_lock_wait_for_completion`; do not

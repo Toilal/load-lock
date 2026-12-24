@@ -405,7 +405,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     {
       title: "Mark execution started (untracked)",
       description:
-        "Tell load-lock you started the heavy work when you cannot associate a process (no run_with_permit, no attach_pid). The permit then runs on a heartbeat lease: this MCP server heartbeats automatically while your session lives; if your agent dies, the lease reclaims the permit. WEAKER GUARANTEE: if your process survives your dead session, another heavy job may overlap it. Prefer run_with_permit whenever possible.",
+        "Tell load-lock that the heavy work starts when you cannot associate a process (no run_with_permit, no attach_pid). Call it right before a command that blocks you: called after it, the start deadline may have passed. The permit then runs on a heartbeat lease: this MCP server heartbeats automatically while your session lives; if your agent dies, the lease reclaims the permit. WEAKER GUARANTEE: if your process survives your dead session, another heavy job may overlap it. Prefer run_with_permit whenever possible.",
       inputSchema: { permit_token: z.string() },
     },
     async (input) => answer(defaultAgent, await request("mark_started", { permitToken: input.permit_token })),

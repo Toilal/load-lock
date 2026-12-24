@@ -53,7 +53,7 @@ export function sharedRules(tool: ToolName = (name) => name) {
   return {
     machine: `When unsure, call ${t("inspect_machine")}: it shows the real capacity of the machine and its current pressure.`,
     claim: `Claim an offer promptly with ${t("claim")}: it expires (default 30s), then capacity passes to the next waiter and your request pauses until you ${t("rejoin")}.`,
-    start: `Start the work through ${t("run_with_permit")} (best), or start it yourself and call ${t("attach_pid")} or ${t("mark_started")} right after: a permit not started within the start deadline (2 minutes by default) is taken back, even if the work is running.`,
+    start: `Start the work through ${t("run_with_permit")} (best). Otherwise call ${t("attach_pid")} right after starting a background process, or ${t("mark_started")} right before a command that blocks you until it ends: a permit not started within the start deadline (2 minutes by default) is taken back, even if the work is running.`,
     sleep: `Out of light work while it runs? Sleep with ${t("wait_for_completion")}; do not guess sleeps or poll ${t("job_status")} in a loop.`,
     release: `Release with ${t("release")} as soon as the work is done, success or failure; a permit started through ${t("run_with_permit")} or ${t("attach_pid")} is released by itself once the processes it tracks have ended.`,
   };
