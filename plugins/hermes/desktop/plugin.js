@@ -362,7 +362,7 @@ function PoolCard({ pool, now }) {
       }, h('div', {
         className: 'hermes-ll-bar-fill',
         'data-tone': tone,
-        style: { width: (cap > 0 ? Math.min(100, (used / cap) * 100) : 0) + '%' }
+        style: { width: (used < cap ? (used / cap) * 100 : used > 0 ? 100 : 0) + '%' }
       })),
       idle ? h('div', { className: 'hermes-ll-empty' }, 'idle — full capacity available for heavy work') : null,
       holders.length ? h(SectionLabel, { children: 'Holders' }) : null,

@@ -174,6 +174,15 @@ test("hermes dashboards: a full pool is normal, one over its capacity is not (#2
   }
 });
 
+test("hermes dashboards: the bar of a pool is filled as it is used (#21)", async () => {
+  for (const [used, capacity, width] of [[0, 4, "0%"], [1, 4, "25%"], [4, 4, "100%"], [5, 4, "100%"], [0, 0, "0%"], [1, 0, "100%"]] as const) {
+    for (const [name, tree] of await surfaces(snapshot({ used, capacity }))) {
+      const [fill] = withClass(tree, name === "web" ? "ll-bar-fill" : "hermes-ll-bar-fill");
+      assert.equal(fill.props.style.width, width, `${name}: ${used} of ${capacity}`);
+    }
+  }
+});
+
 test("hermes dashboards: the feed names agents as the pools do (#21)", async () => {
   const events = [
     { id: 1, ts: 1, type: "config_changed", targetAgent: "*", detail: "capacity" },

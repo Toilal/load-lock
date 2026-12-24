@@ -272,7 +272,7 @@
           "aria-valuetext": inUse,
           title: inUse
         },
-          h("div", { className: "ll-bar-fill ll-fill-" + tone, style: { width: (cap > 0 ? Math.min(100, used / cap * 100) : 0) + "%" } })
+          h("div", { className: "ll-bar-fill ll-fill-" + tone, style: { width: (used < cap ? used / cap * 100 : used > 0 ? 100 : 0) + "%" } })
         ),
         idle
           ? h("div", { className: "ll-empty" }, "idle — full capacity available for heavy work")
