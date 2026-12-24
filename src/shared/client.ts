@@ -10,8 +10,8 @@
  * Auto-spawn: if the daemon endpoint is absent, exactly one client becomes
  * the spawner (serialized by a mkdir-based lock — atomic on POSIX and on
  * NTFS) and starts a detached daemon; losers wait for the endpoint to
- * appear. The freshly spawned daemon itself re-checks the endpoint before
- * binding, so a double-spawn is harmless (the loser exits).
+ * appear. The daemon itself takes `daemon.lock` before anything else, so a
+ * double-spawn is harmless (the loser exits).
  *
  * Client-only mode (LOAD_LOCK_NO_SPAWN): sandboxed clients must be thin
  * clients of the HOST daemon. A sandbox-local daemon is useless (it cannot
@@ -26,7 +26,7 @@
  * explicit override.
  */
 import { connect, Socket } from "node:net";
-import { existsSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, rmSync, statSync, writeFileSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
@@ -507,6 +507,52 @@ function daemonMainPath(): string {
   return resolveDaemonEntry(own);
 }
 
+/** Age of a spawn lock whose holder is taken for dead. */
+const SPAWN_LOCK_STALE_MS = 15_000;
+
+function spawnLockIsStale(lockDir: string): boolean {
+  let since: unknown;
+  try {
+    since = JSON.parse(readFileSync(join(lockDir, "info"), "utf8"))?.ts;
+  } catch {
+    /* its holder has not written it yet, or died before it did */
+  }
+  const from = typeof since === "number" ? since : statSync(lockDir, { throwIfNoEntry: false })?.mtimeMs;
+  return from !== undefined && Date.now() - from > SPAWN_LOCK_STALE_MS;
+}
+
+function removeSpawnLock(lockDir: string): void {
+  try {
+    rmSync(lockDir, { recursive: true, force: true });
+  } catch (err) {
+    // Others remove or fill the directory at the same time; the next attempt settles it.
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code !== "ENOTEMPTY" && code !== "ENOENT" && !isWindows()) throw err;
+  }
+}
+
+/** True when this process now holds the lock, false when another one does. Throws when the state dir is not usable. */
+function takeSpawnLock(lockDir: string): boolean {
+  try {
+    mkdirSync(lockDir); // atomic on POSIX and NTFS
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    // Windows gives EPERM while another process is removing the directory.
+    if (code !== "EEXIST" && !(isWindows() && code === "EPERM")) throw err;
+    if (spawnLockIsStale(lockDir)) removeSpawnLock(lockDir);
+    return false;
+  }
+  try {
+    writeFileSync(join(lockDir, "info"), JSON.stringify({ pid: process.pid, ts: Date.now() }));
+    return true;
+  } catch (err) {
+    // ENOENT: another client judged the previous lock stale and removed this one.
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    removeSpawnLock(lockDir);
+    throw err;
+  }
+}
+
 /** Idempotently ensure a daemon is running and listening on `sockPath`. */
 export async function ensureDaemon(stateDir: string, sockPath: string): Promise<void> {
   if (noSpawnRequested()) {
@@ -515,25 +561,17 @@ export async function ensureDaemon(stateDir: string, sockPath: string): Promise<
   }
   if (await probe(sockPath)) return;
   const lockDir = join(stateDir, "spawn.lock");
-  mkdirSync(stateDir, { recursive: true });
   let holding = false;
-  for (let i = 0; i < 60; i++) {
-    try {
-      mkdirSync(lockDir); // atomic on POSIX
-      holding = true;
-      writeFileSync(join(lockDir, "info"), JSON.stringify({ pid: process.pid, ts: Date.now() }));
-      break;
-    } catch {
-      // Someone else is spawning. Clean up stale locks (older than 15s).
-      try {
-        const st = existsSync(join(lockDir, "info")) ? JSON.parse(readFileSync(join(lockDir, "info"), "utf8")) : null;
-        if (!st || Date.now() - st.ts > 15_000) rmSync(lockDir, { recursive: true, force: true });
-      } catch {
-        /* ignore */
-      }
+  try {
+    mkdirSync(stateDir, { recursive: true });
+    for (let i = 0; i < 60; i++) {
+      holding = takeSpawnLock(lockDir);
+      if (holding) break;
       if (await probe(sockPath)) return;
       await delay(250);
     }
+  } catch (err) {
+    throw new ProtocolError("unavailable", `cannot start the load-lock daemon, its state dir ${stateDir} is not usable: ${(err as Error).message}`);
   }
   try {
     if (holding) {
@@ -557,7 +595,7 @@ export async function ensureDaemon(stateDir: string, sockPath: string): Promise<
     }
     throw new ProtocolError("unavailable", "load-lock daemon did not come up within 10s; run `load-lock doctor`");
   } finally {
-    if (holding) rmSync(lockDir, { recursive: true, force: true });
+    if (holding) removeSpawnLock(lockDir);
   }
 }
 
