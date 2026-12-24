@@ -3,7 +3,7 @@
  * (independent OS processes, as a real agent would spawn them) against a real
  * daemon; exit codes and automatic release semantics.
  */
-import { type DaemonHandle, delay, runCli, startDaemon } from "./testutil.js";
+import { type DaemonHandle, delay, onCleanup, runCli, startDaemon } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -131,4 +131,23 @@ test("wait: bounded blocking offer-watcher for scriptable flows", async (t) => {
   } finally {
     await d.stop();
   }
+});
+
+test("run: a command of any length runs, and the daemon stores a bounded description of it", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const files = Array.from({ length: 6 }, () => "f".repeat(100_000));
+  for (const command of [["true"], ["true", ...files], ["true", ...files, "other"]]) {
+    const r = await runCli(d, ["run", "--", ...command]);
+    assert.equal(r.code, 0, r.stderr);
+  }
+  const { events } = (await c.request("events", { sinceEventId: 0 })) as any;
+  const reasons = events.filter((e: any) => e.type === "granted").map((e: any) => e.entry.reason);
+  assert.equal(reasons.length, 3);
+  assert.equal(reasons[0], "true", "a short command is stored as it is");
+  for (const long of reasons.slice(1)) {
+    assert.ok(long.startsWith("true ffff") && long.length < 1_100, `${long.length} characters`);
+  }
+  assert.notEqual(reasons[1], reasons[2], "commands that start alike are told apart");
 });
