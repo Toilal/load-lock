@@ -43,8 +43,6 @@ const RPC_PARAMS = new Map<string, ParamSpec>([
         weight: positiveInteger,
         subscribeIfBusy: flag,
         waitMs: finite,
-        pid: positiveInteger,
-        pidStartTime: text,
       },
     },
   ],
