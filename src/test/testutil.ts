@@ -158,11 +158,11 @@ export function isRunning(pid: number): boolean {
   return process.platform !== "linux" || !/^\d+ \(.*\) [ZX] /s.test(readProcFile(pid, "stat"));
 }
 
-/** Kill `child` when the scope ends, if it still runs. */
-export function trackChild<C extends ChildProcess>(child: C, scope: CleanupScope = fileScope): C {
+/** Ends `child` with `signal` when the scope ends, if it still runs. */
+export function trackChild<C extends ChildProcess>(child: C, scope: CleanupScope = fileScope, signal: NodeJS.Signals = "SIGKILL"): C {
   liveChildren.add(child);
   child.once("exit", () => liveChildren.delete(child));
-  onCleanup(scope, () => terminate(child, "SIGKILL"));
+  onCleanup(scope, () => terminate(child, signal));
   return child;
 }
 
@@ -294,6 +294,7 @@ export async function startDaemon(
     const child = trackChild(
       spawn(process.execPath, [entry, "--state-dir", dir, "--socket", sock], { stdio: "ignore", env }),
       scope,
+      "SIGTERM", // a killed process leaves no coverage
     );
     await until("daemon listens", () => probe(sock), 15_000, 50);
     return child;
