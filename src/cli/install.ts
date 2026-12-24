@@ -52,8 +52,8 @@
  *  - generic      : prints an MCP stdio config snippet (any MCP-capable harness).
  *  - omac         : merges load-lock grants into omac's user-global sandbox
  *                   profile (~/.config/omac/sandbox-profiles/default.json):
- *                   filesystem.allow_unix_dir += the state dir (host-daemon
- *                   socket bridge), filesystem.read += the installed package
+ *                   filesystem.allow_unix_dir += <state dir>/sandbox (the
+ *                   sandbox socket's own directory), filesystem.read += the installed package
  *                   tree when load-lock lives outside any granted workdir
  *                   (global bun/npm installs; gotcha verified live), and
  *                   environment.allow_vars += "LOAD_LOCK_*". omac parses
@@ -65,7 +65,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { POLICY_BRIEF } from "../policy/text.js";
-import { resolveStateDir } from "../shared/transport.js";
+import { resolveStateDir, sandboxDir } from "../shared/transport.js";
 import { npxCacheRoot, opencodeCacheDir } from "../shared/pkginfo.js";
 import { describeMdRemoval, hasMdSection } from "./md-section.js";
 import { activePlugin, inventoryHarness, isInstallerOpenCodeEntry, removeClaudeLoose, skillDirOwner, type Integration } from "./setup.js";
@@ -1324,7 +1324,8 @@ function omacReadGrant(P: ReturnType<typeof pkgPaths>): string | null {
 }
 
 /**
- * Remove our entries (match-own-entries style: exact current state dir,
+ * Remove our entries (match-own-entries style: the current sandbox socket
+ * directory, or the whole state dir (a wider grant a profile may still hold),
  * the "LOAD_LOCK_*" prefix entry, and read entries pointing at the
  * current package root or at a global `node_modules/@aron98/load-lock`
  * tree — the shape the installer writes). Keys whose lists we emptied are
@@ -1352,7 +1353,7 @@ function uninstallOmac(): string[] {
     if (kept.length) (section as Record<string, unknown>)[key] = kept;
     else delete (section as Record<string, unknown>)[key];
   };
-  drop("filesystem", "allow_unix_dir", (e) => e === stateDir);
+  drop("filesystem", "allow_unix_dir", (e) => e === stateDir || e === sandboxDir(stateDir));
   drop("filesystem", "read", (e) => (readTree !== null && e === readTree) || e.endsWith(globalPkgSuffix));
   drop("environment", "allow_vars", (e) => e === OMAC_LL_ENV_ENTRY);
 
@@ -1387,7 +1388,11 @@ function installOmac(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): stri
 
   const grants: string[] = [];
   const fsSection = omacSection(profile, "filesystem");
-  grants.push(...omacMergeList(fsSection, "allow_unix_dir", [stateDir]));
+  const socketDir = sandboxDir(stateDir);
+  grants.push(...omacMergeList(fsSection, "allow_unix_dir", [socketDir]));
+  const unixDirs = fsSection.allow_unix_dir as string[];
+  const narrowed = unixDirs.includes(stateDir);
+  if (narrowed) fsSection.allow_unix_dir = unixDirs.filter((e) => e !== stateDir);
   const readTree = omacReadGrant(P);
   if (readTree) grants.push(...omacMergeList(fsSection, "read", [readTree]));
   const envSection = omacSection(profile, "environment");
@@ -1395,21 +1400,22 @@ function installOmac(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): stri
 
   // merge-only: never rewrite the file when nothing changed (idempotent
   // re-install leaves the user's bytes untouched)
-  if (grants.length || !existed) writeJson(file, profile);
+  if (grants.length || narrowed || !existed) writeJson(file, profile);
 
   if (!existed) actions.push(`created ${file} (omac's user-global sandbox profile)`);
-  else if (grants.length) actions.push(`grants merged into ${file}`);
+  else if (grants.length || narrowed) actions.push(`grants merged into ${file}`);
   else actions.push(`all grants already present in ${file} — nothing to do`);
 
   for (const g of grants) {
     if (g === OMAC_LL_ENV_ENTRY) {
       actions.push(`environment.allow_vars += "${OMAC_LL_ENV_ENTRY}" (prefix pattern; passes all four LOAD_LOCK_* vars through the sandbox env filter)`);
-    } else if (g === stateDir) {
-      actions.push(`filesystem.allow_unix_dir += ${stateDir} (AF_UNIX connect to the host daemon socket + read/write on the state dir)`);
+    } else if (g === socketDir) {
+      actions.push(`filesystem.allow_unix_dir += ${socketDir} (the sandbox socket's own directory; the rest of the state dir is not granted)`);
     } else {
       actions.push(`filesystem.read += ${g} (installed package tree — the bin-dir grant alone is not enough; without this the CLI dies with ERR_MODULE_NOT_FOUND before reaching the socket)`);
     }
   }
+  if (narrowed) actions.push(`filesystem.allow_unix_dir -= ${stateDir} (replaced by ${socketDir})`);
   if (!readTree) {
     actions.push(`skipped filesystem.read: load-lock lives in a repo checkout (${P.root}) — the omac workdir grant already covers it`);
   }
@@ -1422,7 +1428,11 @@ function installOmac(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): stri
   actions.push(
     "optional, set in the shell that launches omac (the grants only allow the names through): " +
       "LOAD_LOCK_LABEL_PREFIX=omac (dashboard shows holders as omac:<label>); " +
-      "LOAD_LOCK_SOCKET only if the default <state dir>/daemon.sock is not what the sandbox sees",
+      "LOAD_LOCK_SOCKET only if the default <state dir>/sandbox/daemon.sock is not what the sandbox sees",
+  );
+  actions.push(
+    "the host daemon must be one that opens the sandbox socket: after upgrading load-lock, run " +
+      "`load-lock service restart` on the host before starting the sandbox",
   );
   actions.push(
     "label prefixes need load-lock >= 1.2.0 on BOTH ends: a daemon started before v1.2.0 " +
@@ -1431,7 +1441,8 @@ function installOmac(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): stri
   actions.push(
     "verified live against omac 0.11.0 (Linux, bubblewrap + Landlock): sandboxed client -> host daemon " +
       "round-trip, prefixed labels, LOAD_LOCK_NO_SPAWN error contract; and against omac 0.14.0 " +
-      "(macOS, seatbelt): round-trip through the granted socket, automatic client-only error with the host daemon stopped",
+      "(macOS, seatbelt): round-trip through the granted socket, automatic client-only error with the host daemon stopped " +
+      "(both with the whole state dir granted; the sandbox-directory grant was checked with plain bubblewrap)",
   );
   return actions;
 }

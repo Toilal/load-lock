@@ -81,6 +81,14 @@ test("resolveSocketPath: linux default is <state dir>/daemon.sock", () => {
   assert.equal(resolveSocketPath("linux", env), "/home/u/.local/state/load-lock/daemon.sock");
 });
 
+test("resolveSocketPath: the sandbox socket inside omac, unless LOAD_LOCK_SOCKET is set", () => {
+  const env = { LOAD_LOCK_STATE_DIR: "/s", OMAC_SOCKET: "/x" };
+  assert.equal(resolveSocketPath("linux", env), "/s/sandbox/daemon.sock");
+  assert.equal(resolveSocketPath("darwin", { LOAD_LOCK_STATE_DIR: "/s", OMAC_FACADE_TOKEN: "t" }), "/s/sandbox/daemon.sock");
+  assert.equal(resolveSocketPath("linux", { ...env, LOAD_LOCK_SOCKET: "/b/d.sock" }), "/b/d.sock");
+  assert.equal(resolveSocketPath("win32", env), "\\\\.\\pipe\\load-lock");
+});
+
 test("resolveSocketPath: explicit override wins over everything", () => {
   const env = { LOAD_LOCK_SOCKET: "/from-env", LOAD_LOCK_STATE_DIR: "/s" };
   assert.equal(resolveSocketPath("linux", env, "/explicit"), "/explicit");

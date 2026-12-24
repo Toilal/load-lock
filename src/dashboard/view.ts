@@ -376,7 +376,7 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
     installDriftNote,
     versionSkewNote:
       d && typeof d.daemonVersion === "string" && compareVersions(d.daemonVersion, packageVersion()) < 0
-        ? `daemon v${d.daemonVersion} is older than installed v${packageVersion()} — it self-restarts on newer-client contact`
+        ? `run \`load-lock service restart\`${d.sandbox ? " on the host" : ""}: daemon v${d.daemonVersion} is older than installed v${packageVersion()}`
         : undefined,
     daemon: d
       ? {

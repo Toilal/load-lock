@@ -123,8 +123,8 @@ same request ids (idempotent re-acquire keeps working), entries offered at
 crash time restart as queued and are re-offered with fresh tokens — so a
 restart no longer silently drops a queue position. The daemon auto-spawns on
 the next client connection, and a *self-ordered* restart (version handshake:
-a newer client than the daemon) persists state and respawns onto the newer
-client's copy (#53; same argv when that copy can't be validated) — see the update lifecycle in
+a newer client than the daemon) persists state and respawns onto the daemon's
+own updated copy or the PATH install, when one is at least that new — see the update lifecycle in
 [OPERATIONS.md](OPERATIONS.md#update-lifecycle).
 
 **Persisted format compatibility (issue #51).** Several runtime copies may
@@ -161,7 +161,7 @@ multiplicity:
 
 | Layer | Per machine | What it is | Rule |
 | --- | --- | --- | --- |
-| **Daemon** | exactly 1 (one socket, one state dir) | the long-lived process that owns all state, started on demand by whichever client connects first (`src/shared/client.ts`) | the newest copy runs it |
+| **Daemon** | exactly 1 (one socket, one state dir) | the long-lived process that owns all state, started on demand by whichever client connects first (`src/shared/client.ts`) | one copy runs it, whatever contacts it |
 | **Runtime copies** | many | installed copies of the npm package: global npm/bun, the npx cache, OpenCode's plugin cache, a git checkout; the Claude Code plugin's launcher picks one of them | copies interoperate in both directions; none "owns" the daemon |
 | **Harness wiring** | ideally 1 per harness, possibly several | MCP registrations, hooks, policy text, skill copies, written by a plugin, ACE, `load-lock install` or by hand | duplicates are **harmless**, not merely discouraged |
 
@@ -188,9 +188,9 @@ Correctness never depends on running it.
 different versions talk to one daemon and one state dir:
 
 - every client envelope carries its version and package root; a strictly
-  newer client makes the daemon persist state and respawn onto that
-  client's copy (#52/#53, see "Runtime copies and the restart hint"
-  below), with one attempt per version;
+  newer client makes the daemon persist state and respawn onto its own copy
+  or the PATH install when one of them is at least that new, and keep
+  running otherwise (see "Runtime copies and restarts" below);
 - the persisted files are versioned and additive in both directions, so
   an older daemon started after a newer one died reads the newer files
   safely (#51, "Persisted format compatibility" above);
@@ -317,21 +317,60 @@ any error means the hook acts exactly as before.
 | Config change while offers outstanding | Capacity increase admits queued agents immediately; capacity decrease lets holders finish and delays new admissions; outstanding offers keep their reservations |
 | Duplicate claims/releases | Idempotent or precise `stale_token`/`offer_expired` errors, never double effects |
 
-### Runtime copies and the restart hint
+### Runtime copies and restarts
 
 `daemon.json` records the daemon's package root and version, and
-`runtimes.json` the copies seen via the handshake (#52). When a strictly
-newer client connects, the daemon respawns onto that client's copy (#53)
-if the envelope's `clientRoot` names a `@aron98/load-lock` package whose
-on-disk version equals the claimed `clientVersion` and which ships
-`dist/core/daemon-main.js`; otherwise it reruns its own argv. The
-`LOAD_LOCK_RESTARTED_FOR` marker keeps one restart per version either way.
+`runtimes.json` the copies seen via the handshake (#52) on the main socket.
+Both carry a `formatVersion`; the daemon, `doctor` and the plugin launchers
+take no path from a file without one, which an earlier version wrote.
 
-Security: the hint arrives over the daemon's socket, which only the same
-user can reach. Following it grants no privilege the client did not
-already have — that client could run the same file itself. The checks
-exist to avoid respawning onto garbage (wrong package, mismatched version,
-missing entry), not as a trust boundary.
+When a strictly newer client connects, the daemon looks for code at least as
+new as the version the client announces, in this order:
+
+1. its own argv, when the copy that argv names has been updated in place;
+2. the first host-wide `load-lock` install on the daemon's PATH that is new
+   enough and ships `dist/core/daemon-main.js`. Entries that depend on where
+   the daemon was launched from are skipped: relative ones, and
+   `node_modules/.bin` directories (a project's, or npx's cache).
+
+It respawns onto the first that qualifies. When none does, it keeps running
+and `doctor` shows the skew; `load-lock service restart` from the newer copy
+moves the daemon onto that copy. The envelope's `clientRoot` is recorded as a
+known copy and is **never executed by the daemon**: only the host's own files
+decide what it runs. The `LOAD_LOCK_RESTARTED_FOR` marker, set to the version
+respawned onto, keeps a restart from repeating.
+
+### Sockets and what each is trusted for
+
+| Socket | For | `clientVersion` / `clientRoot` |
+| --- | --- | --- |
+| `<state dir>/daemon.sock` | clients on the host | used for the restart check and `runtimes.json` |
+| `<state dir>/sandbox/daemon.sock` | sandboxed clients | ignored |
+
+```
+<state dir>/
+  daemon.sock      main socket
+  config.json  journal.json  daemon.json  runtimes.json
+  sandbox/
+    daemon.sock    sandbox socket, alone in its directory
+```
+
+Both are served by the same daemon and share one budget. The sandbox socket
+has a directory of its own so that a sandbox can be granted that directory,
+and nothing else: the state files next to the main socket are host-only. A
+grant is made on the directory rather than on the socket
+file because the socket's inode changes at each daemon start; the daemon never
+removes the directory, so mounts on it stay valid.
+
+The rule these follow: nothing sent through the sandbox socket, and nothing a
+sandbox can write, decides which file the host executes or which process it
+signals. `service stop` accordingly signals only the pid the answering daemon
+gives in `hello`; `daemon.json` is informative.
+
+A sandbox socket that cannot be opened (a path over the Unix-socket length
+limit, for instance) is recorded in `daemon.json`, shown by `doctor`, and
+leaves the main socket serving. Windows has no sandbox socket: no sandbox
+recipe uses its named pipe.
 
 ## Extension points
 

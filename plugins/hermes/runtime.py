@@ -284,19 +284,22 @@ def _path_copy() -> Optional[str]:
 
 
 def _state_copy() -> Optional[Tuple[str, str]]:
-    """Newest known runtime copy >= PIN from runtimes.json / daemon.json."""
+    """Newest known runtime copy >= PIN from runtimes.json / daemon.json.
+
+    Same formatVersion rule as src/shared/runtimes.ts.
+    """
     roots: List[str] = []
     sdir = state_dir()
     try:
         raw = json.loads((sdir / "runtimes.json").read_text(encoding="utf-8"))
-        for copy in raw.get("copies") or []:
+        for copy in (raw.get("copies") or []) if raw.get("formatVersion", 0) >= 1 else []:
             if isinstance(copy, dict) and isinstance(copy.get("path"), str):
                 roots.append(copy["path"])
     except Exception:
         pass
     try:
         d = json.loads((sdir / "daemon.json").read_text(encoding="utf-8"))
-        if isinstance(d.get("packageRoot"), str):
+        if d.get("formatVersion", 0) >= 1 and isinstance(d.get("packageRoot"), str):
             roots.append(d["packageRoot"])
     except Exception:
         pass
