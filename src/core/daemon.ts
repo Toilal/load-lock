@@ -232,9 +232,9 @@ export class Daemon {
         isAlive: (pid, startTime) => isProcessAlive(pid, startTime),
       });
     } catch (err) {
-      // Clients of this socket would wait for it in vain, so this one is no ordinary start race.
+      // Unless it is an ordinary start race, clients of this socket would wait for it in vain.
       const held = err instanceof ProtocolError ? (err.details as { socket?: string } | undefined)?.socket : undefined;
-      if (held !== undefined && held !== this.socketPath) this.log(`not started on ${this.socketPath}: ${(err as Error).message}`);
+      if (err instanceof ProtocolError && held !== this.socketPath) this.log(`not started on ${this.socketPath}: ${(err as Error).message}`);
       throw err;
     }
     try {

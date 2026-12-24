@@ -67,9 +67,10 @@ function createLock(path: string, content: string): boolean {
   }
 }
 
+/** A time in the future, left by a clock set back, counts as that long ago. */
 function readLock(path: string): { text: string; ageMs: number } | null {
   try {
-    return { text: readFileSync(path, "utf8"), ageMs: Date.now() - statSync(path).mtimeMs };
+    return { text: readFileSync(path, "utf8"), ageMs: Math.abs(Date.now() - statSync(path).mtimeMs) };
   } catch (err) {
     if (codeOf(err) === "ENOENT") return null;
     throw err;
