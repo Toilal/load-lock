@@ -75,15 +75,17 @@ function writeTarget(file: string): string {
   throw new Error(`${file}: too many symbolic links`);
 }
 
-/** Write through a temp file and a rename, keeping the file's symlink and mode. */
+/** Write through a temp file and a rename, keeping the file's symlink, mode and, as root, owner. */
 export function writeFileAtomic(file: string, data: string | Uint8Array): void {
   const target = writeTarget(file);
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  const mode = fs.statSync(target, { throwIfNoEntry: false })?.mode;
+  const stat = fs.statSync(target, { throwIfNoEntry: false });
+  const mode = stat?.mode;
   const tmp = `${target}.tmp-ll-${process.pid}`;
   fs.rmSync(tmp, { force: true });
   try {
     fs.writeFileSync(tmp, data, { flag: "wx", mode: mode === undefined ? 0o666 : mode & 0o777 });
+    if (stat && process.getuid?.() === 0) fs.chownSync(tmp, stat.uid, stat.gid);
     if (mode !== undefined) fs.chmodSync(tmp, mode & 0o7777);
     fs.renameSync(tmp, target);
   } catch (e) {
