@@ -26,6 +26,9 @@ const processAgent = sessionIdentity({ env: {}, startPid: process.pid, fallback:
 /** The agent a session acquires under, as its hooks derive it. */
 const agentOf = (harness: string, sessionId: string) => (harness === "claude-code" ? `claude-code:${sessionId}` : processAgent);
 
+/** What a watcher of a Claude Code session holds its key under. */
+const watcherKey = (sessionId: string) => (processAgent === "no-harness-process" ? sessionId : processAgent);
+
 const stopInput = (harness: string, sessionId: string | undefined, cwd: string) =>
   harness === "cursor" ? { conversation_id: sessionId, workspace_roots: [cwd], loop_count: 0 } : { session_id: sessionId, cwd };
 
@@ -171,7 +174,10 @@ test("hooks: claude-code await-offer wakes (exit 2 + stderr, no token leak) on o
     assert.equal(r.stdout, "");
 
     // timeout path: no offer in window -> exit 0, silent
-    const idle = await runHook(d, ["claude-code", "await-offer"], { session_id: "s1", cwd: "/nowhere" }, { LOAD_LOCK_AWAIT_MS: "500" });
+    const [{ offerToken }] = (await c.request("pending", { agentId: "claude-code:s1" })).offers;
+    await c.request("claim", { offerToken, agentId: "claude-code:s1" });
+    await c.request("acquire", { agentId: "claude-code:s1", opKey: "w3", reason: "waiting", cwd });
+    const idle = await runHook(d, ["claude-code", "await-offer"], { session_id: "s1", cwd }, { LOAD_LOCK_AWAIT_MS: "500" });
     assert.equal(idle.code, 0);
     assert.equal(idle.stderr, "");
   } finally {
@@ -238,8 +244,10 @@ test("hooks: of two sessions sharing a cwd, only the one offered capacity is wok
   const cwd = tempDir("ll-hook-wt-", t);
   const holder = await c.request("acquire", { agentId: "holder", opKey: "h", reason: "holding" });
   await c.request("acquire", { agentId: "claude-code:mine", opKey: "w", reason: "waiting", cwd });
-  const watch = (session_id: string, ms: string) => runHook(d, ["claude-code", "await-offer"], { session_id, cwd }, { LOAD_LOCK_AWAIT_MS: ms });
-  const watching = Promise.all([watch("mine", "8000"), watch("other", "2500")]);
+  const argv = [cliMainPath, "hook", "claude-code", "await-offer"];
+  const watch = (session_id: string, args: string[]) =>
+    runNode(args, { env: { ...d.env, LOAD_LOCK_AWAIT_MS: "8000" }, input: JSON.stringify({ session_id, cwd }) });
+  const watching = Promise.all([watch("mine", argv), watch("other", inOtherHarness(argv))]);
   await delay(1_000);
   await c.request("release", { permitToken: holder.entry.permitToken });
   const [mine, other] = await watching;
@@ -275,7 +283,7 @@ test("hooks: a session whose MCP server has another agent id is told of its offe
     const other = await runNode(inOtherHarness([cliMainPath, "hook", harness, "stop"]), { env, input });
     assert.deepEqual([other.code, other.stdout], [0, ""], `${what}: silent in another harness process`);
     const own = await runNode([cliMainPath, "hook", harness, "stop"], { env, input });
-    assert.ok(own.stdout.includes(offer.offerToken), what);
+    assert.equal(own.stdout.includes(offer.offerToken), !watching, `${what}: told once`);
     const claimed = await mcp.callTool({ name: "claim", arguments: { offer_token: offer.offerToken } });
     assert.equal(claimed.isError, undefined, what);
   }
@@ -515,10 +523,10 @@ test("dedupe: duplicate await-offer watchers -> one live watcher; key freed when
     assert.deepEqual(rs.map((r) => r.code).sort(), [0, 2], "exactly one watcher woke the session");
 
     // the winner exited -> its connection closed -> the key is free again
-    const next = await runHook(d, ["claude-code", "await-offer"], { session_id: "dup-w", cwd: "/nowhere" }, { LOAD_LOCK_AWAIT_MS: "600" });
-    assert.equal(next.code, 0);
+    const next = await runHook(d, ["claude-code", "await-offer"], { session_id: "dup-w", cwd }, { LOAD_LOCK_AWAIT_MS: "600" });
+    assert.equal(next.code, 0, "the offer still there was told");
     await until("the watchers' hold is released", async () => {
-      const r = (await c.request("hook_once", { harness: "claude-code", sessionId: "dup-w", event: "await-offer", hold: true })) as any;
+      const r = (await c.request("hook_once", { harness: "claude-code", sessionId: watcherKey("dup-w"), event: "await-offer", hold: true })) as any;
       return r.first === true;
     });
     c.close();

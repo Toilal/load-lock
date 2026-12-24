@@ -246,7 +246,26 @@ install of the tarball contains no devDependencies.
 - **await-offer** (Claude Code, `async: true, asyncRewake: true`) → watches
   daemon events; on such an offer exits 2 with a message that wakes an
   idle Claude. The token is deliberately NOT in that message (stderr may be
-  shown); the agent claims via `pending`/`claim`.
+  shown); the agent claims via `pending`/`claim`. Exiting is what wakes
+  Claude, so a watcher tells of one offer. One is started, unless one runs, by
+  `SessionStart`, after the tools `acquire` and `rejoin` (`PostToolUse`), and at
+  the end of every turn (`Stop`).
+  - **Lifetime**: it ends at once when the session has nothing queued or
+    offered, and as soon as that becomes so; else 4 hours after it started
+    (`LOAD_LOCK_AWAIT_MS`, see [OPERATIONS](OPERATIONS.md#claude-code-idle-wakeup)),
+    or with the Claude Code session. A daemon restart does not end it.
+  - **Not covered**: a request queued with the CLI, whose offer expires before
+    the turn ends; or in a turn that you interrupt or that ends on an API error,
+    which fires no `Stop`, until a later turn ends.
+  - **`claude -p`**: a run of one prompt keeps no watcher. Claude Code 2.1.358
+    waits for such a hook to end before it exits, but is no longer woken by it.
+    The `Stop` hook still continues it. A run fed with
+    `--input-format stream-json` (Agent SDK, IDE extensions) has its watcher.
+  - Claude Code's documentation does not say that `asyncRewake` works on
+    `Stop`. Observed on 2.1.358 with a stub model, streamed and interactive:
+    the hook wakes the idle session, `Stop` fires again after the woken turn
+    (with `stop_hook_active: true`), `/clear` leaves the watcher running, and an
+    interactive session that exits stops it.
 - **SessionEnd** (Claude Code) → cancels the queued, offered and paused
   requests of the session, never a held permit. It runs on exit, `/clear` and
   interactive `/resume`, within the 1.5 s that all `SessionEnd` hooks share by
