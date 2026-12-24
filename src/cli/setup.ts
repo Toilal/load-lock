@@ -17,6 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { findInstalledCopies, npxCacheRoot, opencodeCacheDir, thisCopy, type InstalledCopy } from "./copies.js";
+import { describeMdRemoval, hasMdSection } from "./md-section.js";
 import { loadRuntimes, readDaemonInfo, type RuntimeCopy } from "../shared/runtimes.js";
 import { resolveStateDir } from "../shared/transport.js";
 import { PKG_NAME } from "../shared/pkginfo.js";
@@ -28,7 +29,6 @@ import { PKG_NAME } from "../shared/pkginfo.js";
  */
 export const CLAUDE_PLUGIN_NAME = "load-lock-plugin";
 
-const MD_MARKER = "<!-- load-lock:begin -->";
 const GOOSE_BEGIN = "# load-lock:begin (managed by `load-lock install`)";
 const CODEX_TOML_TAG = "# load-lock (added by `load-lock install`)";
 
@@ -246,7 +246,7 @@ function mcpServersIn(file: string, key: string, scope: Integration["scope"], cf
 
 function policyIn(file: string, scope: Integration["scope"], what: string): Integration[] {
   const text = readText(file);
-  if (text === undefined || !text.includes(MD_MARKER)) return [];
+  if (text === undefined || !hasMdSection(text)) return [];
   return [{ kind: "policy", scope, file, detail: what, owner: "installer" }];
 }
 
@@ -988,19 +988,6 @@ function stripCodexBlock(file: string): boolean {
   return true;
 }
 
-/** Remove a marked section the way the installer's uninstall does. */
-function removeMdSection(file: string): boolean {
-  const text = readText(file);
-  if (text === undefined) return false;
-  const idx = text.indexOf(MD_MARKER);
-  if (idx === -1) return false;
-  const next = text.indexOf(MD_MARKER, idx + MD_MARKER.length);
-  const end = next === -1 ? text.length : next;
-  const start = idx > 0 && text[idx - 1] === "\n" ? idx - 1 : idx;
-  fs.writeFileSync(file, text.slice(0, start) + text.slice(end));
-  return true;
-}
-
 /**
  * Drop the loose Claude Code wiring (installer-shaped entries only); keep
  * the skill. Shared by `setup --yes` (`remove-loose`) and `install` when
@@ -1020,7 +1007,7 @@ export function removeClaudeLoose(h: HarnessInventory): string[] {
     } else if (i.kind === "hooks") {
       if (stripInstallerHooks(i.file, "claude-code")) done.push(`removed load-lock hooks from ${i.file}`);
     } else if (i.kind === "policy") {
-      if (removeMdSection(i.file)) done.push(`removed the load-lock section from ${i.file}`);
+      done.push(...describeMdRemoval(i.file, `removed the load-lock section from ${i.file}`));
     }
   }
   return done;

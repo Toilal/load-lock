@@ -67,6 +67,7 @@ import path from "node:path";
 import { POLICY_BRIEF } from "../policy/text.js";
 import { resolveStateDir } from "../shared/transport.js";
 import { npxCacheRoot, opencodeCacheDir } from "../shared/pkginfo.js";
+import { describeMdRemoval, hasMdSection } from "./md-section.js";
 import { activePlugin, inventoryHarness, isInstallerOpenCodeEntry, removeClaudeLoose, skillDirOwner, type Integration } from "./setup.js";
 
 export interface InstallOptions {
@@ -165,28 +166,16 @@ function writeText(file: string, text: string) {
 }
 
 /**
- * Append a marked section to a markdown file once. The section must start with
- * `marker`; exactly one newline separates the user's existing bytes from it, so
- * a removeMdSection round-trip restores the original bytes exactly.
+ * Append a marked section to a markdown file once. Exactly one newline
+ * separates the user's existing bytes from it, so a removeMdSection
+ * round-trip restores the original bytes exactly.
  */
-function mdSection(file: string, marker: string, section: string): boolean {
+function mdSection(file: string, section: string): boolean {
   const existing = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-  if (existing.includes(marker)) return false;
+  if (hasMdSection(existing)) return false;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, existing === "" ? section : existing + "\n" + section);
+  fs.appendFileSync(file, existing === "" ? section : "\n" + section);
   return true;
-}
-
-function removeMdSection(file: string, marker: string) {
-  if (!fs.existsSync(file)) return;
-  const text = fs.readFileSync(file, "utf8");
-  const idx = text.indexOf(marker);
-  if (idx === -1) return;
-  const next = text.indexOf(marker, idx + marker.length);
-  const end = next === -1 ? text.length : next;
-  // mdSection put exactly one newline before our section; take it back.
-  const start = idx > 0 && text[idx - 1] === "\n" ? idx - 1 : idx;
-  fs.writeFileSync(file, text.slice(0, start) + text.slice(end));
 }
 
 /**
@@ -407,7 +396,6 @@ function installClaudeCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
   if (
     mdSection(
       md,
-      marker,
       `${marker}\n## load-lock: machine-wide heavy-work budget\n\n` +
         `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine:\n\n` +
         `1. Call the load-lock \`acquire\` tool (reason + op_key) — it grants a permit or queues you.\n` +
@@ -473,8 +461,7 @@ function uninstallClaudeCode(opts: UninstallOptions): string[] {
     }
   }
   const md = path.join(HOME, ".claude", "CLAUDE.md");
-  removeMdSection(md, "<!-- load-lock:begin -->");
-  actions.push(`removed CLAUDE.md section`);
+  actions.push(...describeMdRemoval(md, "removed CLAUDE.md section"));
   const skillDir = claudeSkillDir();
   const owner = skillDirOwner(skillDir, skillDir);
   if (!fs.existsSync(skillDir)) {
@@ -551,7 +538,6 @@ function installCodex(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
   if (
     mdSection(
       agentsMd,
-      "<!-- load-lock:begin -->",
       `<!-- load-lock:begin -->\n## load-lock: machine-wide heavy-work budget\n\n` +
         `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine via the \`load-lock\` MCP tools (acquire / claim / release / run_with_permit / pending / status / inspect_machine / configure). ` +
         `Acquire before heavy work, keep doing light work while queued, claim offers promptly (they expire), release when done. Full guide: \`load-lock agent-guide\`.\n<!-- load-lock:end -->\n`,
@@ -604,8 +590,7 @@ function uninstallCodex(): string[] {
     }
   }
   const agentsMd = path.join(codexHome, "AGENTS.md");
-  removeMdSection(agentsMd, "<!-- load-lock:begin -->");
-  actions.push("removed AGENTS.md section");
+  actions.push(...describeMdRemoval(agentsMd, "removed AGENTS.md section"));
   return actions;
 }
 
@@ -633,7 +618,6 @@ function installGeminiCli(opts: InstallOptions, P: ReturnType<typeof pkgPaths>):
   if (
     mdSection(
       geminiMd,
-      marker,
       `${marker}\n## load-lock: machine-wide heavy-work budget\n\n` +
         `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine:\n\n` +
         `1. Call the \`load-lock\` MCP \`acquire\` tool (reason + op_key) — it grants a permit or queues you. Pass \`wait_ms\` for a bounded blocking wait, or keep doing light work while queued.\n` +
@@ -665,8 +649,7 @@ function uninstallGeminiCli(): string[] {
     actions.push(`removed MCP server from ${settingsFile}`);
   }
   const geminiMd = path.join(HOME, ".gemini", "GEMINI.md");
-  removeMdSection(geminiMd, "<!-- load-lock:begin -->");
-  actions.push("removed GEMINI.md section");
+  actions.push(...describeMdRemoval(geminiMd, "removed GEMINI.md section"));
   return actions;
 }
 
@@ -767,7 +750,6 @@ function installCopilotCli(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
   if (
     mdSection(
       instructions,
-      marker,
       `${marker}\n` +
         fallbackSection(
           `Copilot CLI hook support is ecosystem-reported but NOT verified in official docs — load-lock installs no hooks here; there is no idle wakeup. You discover offers at your next tool call or via a bounded \`wait_ms\`.`,
@@ -790,8 +772,7 @@ function uninstallCopilotCli(): string[] {
   const actions: string[] = [];
   const cfgFile = path.join(HOME, ".copilot", "mcp-config.json");
   actions.push(...removeMcpServer(cfgFile, `removed MCP server from ${cfgFile}`));
-  removeMdSection(path.join(HOME, ".copilot", "copilot-instructions.md"), "<!-- load-lock:begin -->");
-  actions.push("removed copilot-instructions.md section");
+  actions.push(...describeMdRemoval(path.join(HOME, ".copilot", "copilot-instructions.md"), "removed copilot-instructions.md section"));
   return actions;
 }
 
@@ -1072,7 +1053,7 @@ function installGoose(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
   // 2. marked section in the global hints file (~/.config/goose/.goosehints)
   const hints = path.join(configHome(), "goose", ".goosehints");
   const marker = "<!-- load-lock:begin -->";
-  if (mdSection(hints, marker, `${marker}\n` + fallbackSection(NO_WAKEUP_NOTE("Goose")) + `<!-- load-lock:end -->\n`))
+  if (mdSection(hints, `${marker}\n` + fallbackSection(NO_WAKEUP_NOTE("Goose")) + `<!-- load-lock:end -->\n`))
     actions.push(`marked section in ${hints} (global hints)`);
 
   // 3. be honest about the tier
@@ -1091,13 +1072,12 @@ function uninstallGoose(): string[] {
     if (next.trim() === "") {
       fs.rmSync(cfgFile);
       actions.push(`removed ${cfgFile} (nothing else was in it)`);
-    } else {
+    } else if (next !== prev) {
       actions.push(`removed extensions.load-lock from ${cfgFile}`);
     }
   }
   const hints = path.join(configHome(), "goose", ".goosehints");
-  removeMdSection(hints, "<!-- load-lock:begin -->");
-  actions.push("removed hints section");
+  actions.push(...describeMdRemoval(hints, "removed hints section"));
   if (fs.existsSync(hints) && fs.readFileSync(hints, "utf8").trim() === "") {
     fs.rmSync(hints);
     actions.push(`removed ${hints} (nothing else was in it)`);
@@ -1564,6 +1544,7 @@ export async function uninstallCommand(opts: UninstallOptions): Promise<void> {
     default:
       throw new Error(`uninstall: unknown harness "${opts.harness}"`);
   }
+  if (actions.length === 0) actions.push("nothing to remove");
   process.stdout.write(`\nload-lock uninstalled for ${opts.harness}:\n`);
   for (const a of actions) process.stdout.write("  - " + a + "\n");
   process.stdout.write("\n");

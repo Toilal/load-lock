@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync, existsSync, cpSync, symlinkSync, lstatSync, realpathSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { removeMdSection } from "../cli/md-section.js";
 import { inPrunableCache, openCodeEntry, stableNodePath } from "../cli/install.js";
 import { opencodeCacheDir, opencodeCacheRoot } from "../shared/pkginfo.js";
 
@@ -120,6 +121,128 @@ test("gemini-cli: aliases `gemini` map to the same installer", async (t) => {
   const r = await runCli(home, ["install", "--harness", "gemini"]);
   assert.equal(r.code, 0, `install failed: ${r.stderr}`);
   assert.ok(existsSync(join(home, ".gemini", "settings.json")));
+});
+
+// ------------------------------------------- marked instructions sections
+
+const SECTION_FILES: Record<string, string> = {
+  "claude-code": join(".claude", "CLAUDE.md"),
+  codex: join(".codex", "AGENTS.md"),
+  "gemini-cli": join(".gemini", "GEMINI.md"),
+  "copilot-cli": join(".copilot", "copilot-instructions.md"),
+  goose: join(".config", "goose", ".goosehints"),
+};
+const USER_BEFORE = "# My rules\n\nBe terse.\n";
+const USER_AFTER = "\n# Added later\n\nNever push.\n";
+
+for (const [harness, rel] of Object.entries(SECTION_FILES)) {
+  const setup = (t: CleanupScope) => {
+    const home = tempHome(t);
+    const file = join(home, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, USER_BEFORE);
+    const env = { XDG_CONFIG_HOME: join(home, ".config"), CODEX_HOME: join(home, ".codex") };
+    const cli = async (cmd: string) => {
+      const r = await runCli(home, [cmd, "--harness", harness], env);
+      assert.equal(r.code, 0, `${cmd} failed: ${r.stderr}`);
+      return r.stdout;
+    };
+    return { file, cli };
+  };
+
+  test(`${harness}: uninstall keeps the user's text before and after the section`, async (t) => {
+    const { file, cli } = setup(t);
+    await cli("install");
+    writeFileSync(file, readFileSync(file, "utf8") + USER_AFTER);
+    assert.match(await cli("uninstall"), /removed .*section/);
+    assert.equal(readFileSync(file, "utf8"), USER_BEFORE + USER_AFTER);
+  });
+
+  test(`${harness}: uninstall reports no section removal when there is none`, async (t) => {
+    const { file, cli } = setup(t);
+    const out = await cli("uninstall");
+    assert.doesNotMatch(out, /section/);
+    assert.match(out, /nothing to remove/);
+    assert.equal(readFileSync(file, "utf8"), USER_BEFORE);
+  });
+
+  test(`${harness}: uninstall leaves a section without its end marker and says so`, async (t) => {
+    const { file, cli } = setup(t);
+    await cli("install");
+    const text = readFileSync(file, "utf8").replace(MARKER_END + "\n", "") + USER_AFTER;
+    writeFileSync(file, text);
+    const out = await cli("uninstall");
+    assert.match(out, /left the load-lock section in .*file unchanged.* line 5 has no end marker/);
+    assert.doesNotMatch(out, /removed .*section/);
+    assert.equal(readFileSync(file, "utf8"), text);
+  });
+}
+
+test("gemini-cli: markers quoted in the user's text neither block install nor get removed", async (t) => {
+  const home = tempHome(t);
+  const file = join(home, ".gemini", "GEMINI.md");
+  mkdirSync(dirname(file), { recursive: true });
+  const quoted = `The policy sits between \`${MARKER_BEGIN}\` and \`${MARKER_END}\`.\n`;
+  writeFileSync(file, quoted);
+  await runCli(home, ["install", "--harness", "gemini-cli"]);
+  assert.equal(count(readFileSync(file, "utf8"), MARKER_BEGIN), 2, "the section is installed");
+  await runCli(home, ["uninstall", "--harness", "gemini-cli"]);
+  assert.equal(readFileSync(file, "utf8"), quoted);
+});
+
+test("gemini-cli: text that is not valid UTF-8 survives install and uninstall", async (t) => {
+  const home = tempHome(t);
+  const file = join(home, ".gemini", "GEMINI.md");
+  mkdirSync(dirname(file), { recursive: true });
+  const before = Buffer.concat([Buffer.from("caf\u00e9\n", "latin1"), Buffer.from("caf\u00e9 \u2713\n", "utf8")]);
+  writeFileSync(file, before);
+  await runCli(home, ["install", "--harness", "gemini-cli"]);
+  const installed = readFileSync(file);
+  assert.deepEqual(installed.subarray(0, before.length), before);
+  writeFileSync(file, Buffer.concat([installed, before]));
+  await runCli(home, ["uninstall", "--harness", "gemini-cli"]);
+  assert.deepEqual(readFileSync(file), Buffer.concat([before, before]));
+});
+
+test("goose: uninstall reports no extension removal when config.yaml holds none", async (t) => {
+  const home = tempHome(t);
+  const file = join(home, ".config", "goose", "config.yaml");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, "GOOSE_MODE: auto\n");
+  const r = await runCli(home, ["uninstall", "--harness", "goose"], { XDG_CONFIG_HOME: join(home, ".config") });
+  assert.doesNotMatch(r.stdout, /removed/);
+  assert.equal(readFileSync(file, "utf8"), "GOOSE_MODE: auto\n");
+});
+
+test("removeMdSection: exact bytes around one or several sections", (t) => {
+  const home = tempHome(t);
+  const file = join(home, "f.md");
+  const S = `${MARKER_BEGIN}\npolicy\n${MARKER_END}`;
+  const cases: [name: string, text: string, outcome: string, result: string, line?: number][] = [
+    ["section alone", `${S}\n`, "removed", ""],
+    ["section first", `${S}\nafter\n`, "removed", "after\n"],
+    ["no newline at the end of the file", `before\n\n${S}`, "removed", "before\n"],
+    ["user text without a final newline", `before\n${S}\n`, "removed", "before"],
+    ["lines are never joined", `before\n${S}\nafter\n`, "removed", "before\nafter\n"],
+    ["blank line after the section", `before\n${S}\n\nafter\n`, "removed", "before\nafter\n"],
+    ["several sections", `a\n\n${S}\nb\n\n${S}\nc\n`, "removed", "a\nb\nc\n"],
+    ["CRLF", `a\r\n\r\n${S}\r\nb\r\n`, "removed", "a\r\nb\r\n"],
+    ["end marker only", `a\n${MARKER_END}\nb\n`, "absent", `a\n${MARKER_END}\nb\n`],
+    ["end marker before the begin one", `${MARKER_END}\n${MARKER_BEGIN}\nb\n`, "left", `${MARKER_END}\n${MARKER_BEGIN}\nb\n`, 2],
+    ["markers quoted in prose", `between \`${MARKER_BEGIN}\` and \`${MARKER_END}\`\n`, "absent", `between \`${MARKER_BEGIN}\` and \`${MARKER_END}\`\n`],
+    ["begin marker quoted above a section", `see \`${MARKER_BEGIN}\`\n\n${S}\nafter\n`, "removed", `see \`${MARKER_BEGIN}\`\nafter\n`],
+    ["markers quoted inside a section", `${MARKER_BEGIN}\nsee ${MARKER_END} and ${MARKER_BEGIN}\n${MARKER_END}\nafter\n`, "removed", "after\n"],
+    ["spaces after the markers", `before\n\n${MARKER_BEGIN} \npolicy\n${MARKER_END}\t\nafter\n`, "removed", "before\nafter\n"],
+    ["unterminated then complete", `${MARKER_BEGIN}\nuser\n${S}\nb\n`, "left", `${MARKER_BEGIN}\nuser\n${S}\nb\n`, 1],
+    ["complete then unterminated", `${S}\nuser\n${MARKER_BEGIN}\nb\n`, "left", `${S}\nuser\n${MARKER_BEGIN}\nb\n`, 5],
+  ];
+  for (const [name, text, outcome, result, line] of cases) {
+    writeFileSync(file, text);
+    assert.deepEqual(removeMdSection(file), line === undefined ? { outcome } : { outcome, line }, name);
+    assert.equal(readFileSync(file, "utf8"), result, name);
+  }
+  assert.deepEqual(removeMdSection(join(home, "missing.md")), { outcome: "absent" });
+  assert.ok(!existsSync(join(home, "missing.md")));
 });
 
 // ------------------------------------------------------------- copilot-cli
@@ -688,6 +811,27 @@ test("claude-code: loose → plugin migration, --legacy, uninstall; doctor repor
   assert.equal(readFileSync(claudeMd, "utf8"), "# My rules\n");
   assert.ok(!existsSync(skill), "our skill removed");
   assert.equal((await doctorMode(home)).mode, "plugin");
+});
+
+test("claude-code: the plugin migration keeps text around the section, and leaves one without its end marker", async (t) => {
+  const home = tempHome(t);
+  const claudeMd = join(home, ".claude", "CLAUDE.md");
+  mkdirSync(dirname(claudeMd), { recursive: true });
+  writeFileSync(claudeMd, USER_BEFORE);
+  await runCli(home, ["install", "--harness", "claude-code"]);
+  const installed = readFileSync(claudeMd, "utf8");
+  enablePlugin(home, true);
+
+  const unterminated = installed.replace(MARKER_END + "\n", "") + USER_AFTER;
+  writeFileSync(claudeMd, unterminated);
+  let r = await runCli(home, ["install", "--harness", "claude-code"]);
+  assert.match(r.stdout, /left the load-lock section in .*file unchanged.* line 5 has no end marker/);
+  assert.equal(readFileSync(claudeMd, "utf8"), unterminated);
+
+  writeFileSync(claudeMd, installed + USER_AFTER);
+  r = await runCli(home, ["install", "--harness", "claude-code"]);
+  assert.match(r.stdout, /removed the load-lock section/);
+  assert.equal(readFileSync(claudeMd, "utf8"), USER_BEFORE + USER_AFTER);
 });
 
 test("claude-code: a disabled plugin doesn't stop the loose install", async (t) => {

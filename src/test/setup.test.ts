@@ -295,6 +295,26 @@ test("setup converge: Claude Code plugin + loose install -> loose removed (skill
   assert.deepEqual(snapshot(sb.root), original);
 });
 
+test("setup converge: remove-loose keeps text around the CLAUDE.md section, and leaves one without its end marker", async (t) => {
+  const sb = sandbox(t);
+  const claudeMd = join(sb.home, ".claude", "CLAUDE.md");
+  writeJsonFile(join(sb.home, ".claude", "settings.json"), { enabledPlugins: { "load-lock-plugin@load-lock": true } });
+  writeFileSync(claudeMd, "# My rules\n");
+  await install(sb, "claude-code", "--legacy");
+  const installed = readFileSync(claudeMd, "utf8");
+
+  const unterminated = installed.replace("<!-- load-lock:end -->\n", "") + "\n# Added later\n";
+  writeFileSync(claudeMd, unterminated);
+  let out = await setupYes(sb);
+  assert.ok(out.applied.some((a: string) => /left the load-lock section in .*file unchanged.* line 3 has no end marker/.test(a)), out.applied.join("\n"));
+  assert.equal(readFileSync(claudeMd, "utf8"), unterminated);
+
+  writeFileSync(claudeMd, installed + "\n# Added later\n");
+  out = await setupYes(sb);
+  assert.ok(out.applied.some((a: string) => a.includes("removed the load-lock section")), out.applied.join("\n"));
+  assert.equal(readFileSync(claudeMd, "utf8"), "# My rules\n\n# Added later\n");
+});
+
 test("setup converge: codex with a second copy's hooks and a stale MCP block -> one current set; uninstall restores", async (t) => {
   const sb = sandbox(t);
   const codexDir = join(sb.home, ".codex");
