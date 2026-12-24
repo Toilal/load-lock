@@ -757,7 +757,7 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
     if (job.signal) process.stderr.write(`load-lock: command killed by ${job.signal}\n`);
     if (job.heldByBackground) {
       process.stderr.write(
-        `load-lock: permit still held by background processes of the command (request ${job.requestId}); it is released when they end\n`,
+        `load-lock: permit still held by background processes of the command (request ${job.requestId}, process group ${job.pid}); it is released when they end\n`,
       );
     }
     if (job.releaseError) throw job.releaseError;
