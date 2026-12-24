@@ -357,6 +357,9 @@ counting it as an active plugin.
   `LOAD_LOCK_NO_SPAWN` to any non-empty value except `0` to forbid
   spawning (client-only mode for sandboxes — see
   [Sandboxes](#sandboxes)).
+- `LOAD_LOCK_SWEEP_MS`: interval of the liveness sweep in whole milliseconds,
+  50 to 60000 (default 5000; any other value means the default). Meant for
+  tests.
 - Also honored by the shared client: `LOAD_LOCK_LABEL_PREFIX` (prefix for
   holder labels; see Sandboxes).
 - Files: `config.json` (settings + history), `journal.json` (held permits +

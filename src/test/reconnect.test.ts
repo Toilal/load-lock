@@ -27,11 +27,10 @@
  *    probe ("did not come up") instead of crashing the host process with an
  *    uncaught ENOENT (subprocess test).
  */
+import { type CleanupScope, daemonEnv, type DaemonHandle, daemonMainPath, runNode, startDaemon, tempDir, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type * as P from "../shared/protocol.js";
 import { DashboardFeed, type FeedClient } from "../dashboard/feed.js";
@@ -45,30 +44,11 @@ import {
   type InstallDrift,
 } from "../shared/installs.js";
 import { packageVersion } from "../shared/version.js";
-import { daemonMainPath, delay, startDaemon, until, type DaemonHandle } from "./testutil.js";
-
-const TMP_BASE = process.env.LL_TEST_TMP ?? join(tmpdir(), "opencode");
-
-/** Kill whatever daemon currently owns the state dir (respawned daemons are not our child). */
-function killDaemonFromJson(dir: string): void {
-  try {
-    const info = JSON.parse(readFileSync(join(dir, "daemon.json"), "utf8"));
-    if (typeof info.pid === "number") {
-      try {
-        process.kill(info.pid, "SIGKILL");
-      } catch {
-        /* already gone */
-      }
-    }
-  } catch {
-    /* no daemon.json — nothing to kill */
-  }
-}
 
 // ---------------------------------------------------------------- H3 regression
 
-test("feed: failed initial connect recovers once the daemon appears (issue #39 H3)", async () => {
-  const dir = mkdtempSync(join(TMP_BASE, "ll-h3-"));
+test("feed: failed initial connect recovers once the daemon appears (issue #39 H3)", async (t) => {
+  const dir = tempDir("ll-h3-", t);
   const sock = join(dir, "daemon.sock");
   // spawnDaemon:false so the FIRST connect fails hard (no daemon, no spawn).
   const client = new LLClient({ socket: sock, stateDir: dir, spawnDaemon: false });
@@ -88,9 +68,7 @@ test("feed: failed initial connect recovers once the daemon appears (issue #39 H
   // Daemon shows up LATE. Before the fix, the feed stayed wedged in
   // "connecting" forever (no socket ever attached → no close event →
   // handleDisconnect never fired → no reconnect loop).
-  const child = spawn(process.execPath, [daemonMainPath, "--state-dir", dir, "--socket", sock], {
-    stdio: "ignore",
-  });
+  const d = await startDaemon(t, dir);
   try {
     await until("feed goes live after late daemon spawn", () => feed.currentState() === "live");
     const v = feed.view();
@@ -98,16 +76,14 @@ test("feed: failed initial connect recovers once the daemon appears (issue #39 H
     assert.ok(v.daemon!.pid > 0);
   } finally {
     await feed.stop();
-    child.kill("SIGKILL");
-    await delay(200);
-    rmSync(dir, { recursive: true, force: true });
+    await d.stop();
   }
 });
 
 // ---------------------------------------------------------------- H1 repro
 
-test("feed: SIGKILL daemon under live feed → auto-respawn and live again (issue #39 H1 repro)", async () => {
-  const d: DaemonHandle = await startDaemon();
+test("feed: SIGKILL daemon under live feed → auto-respawn and live again (issue #39 H1 repro)", async (t) => {
+  const d: DaemonHandle = await startDaemon(t);
   let feed: DashboardFeed | null = null;
   try {
     // spawnDaemon defaults to true: the client auto-spawns a replacement.
@@ -139,8 +115,6 @@ test("feed: SIGKILL daemon under live feed → auto-respawn and live again (issu
     assert.equal(v.daemon!.daemonVersion, packageVersion(), "respawned daemon runs the current code");
   } finally {
     await feed?.stop();
-    // The respawned daemon is nobody's child — kill via its state dir.
-    killDaemonFromJson(d.dir);
     await d.stop();
   }
 });
@@ -259,10 +233,10 @@ test("resync: pre-handshake daemon (no version) never gets an 'onto' note", asyn
 // ---------------------------------------------------------------- install drift
 
 /** Fixture PATH dir containing a fake `load-lock` install of `version`. */
-function pathFixture(version: string | null): string {
+function pathFixture(version: string | null, t: CleanupScope): string {
   // realpath'd: pathInstall resolves the bin through symlinks, and on macOS
   // tmpdir() lives under /var -> /private/var (issue #108)
-  const dir = realpathSync(mkdtempSync(join(TMP_BASE, "ll-pathfix-")));
+  const dir = realpathSync(tempDir("ll-pathfix-", t));
   if (version === null) return dir; // empty dir: no bin, no package
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@aron98/load-lock", version }));
   const bin = join(dir, "load-lock");
@@ -271,44 +245,31 @@ function pathFixture(version: string | null): string {
   return dir;
 }
 
-test("detectInstallDrift: PATH CLI newer than this copy ⇒ stale", () => {
-  const dir = pathFixture("99.0.0");
-  try {
-    const drift = detectInstallDrift(process.platform, { PATH: dir });
-    assert.equal(drift.pathVersion, "99.0.0");
-    assert.ok(drift.stale, "99.0.0 > " + drift.ownVersion);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("detectInstallDrift: PATH CLI newer than this copy ⇒ stale", (t) => {
+  const dir = pathFixture("99.0.0", t);
+  const drift = detectInstallDrift(process.platform, { PATH: dir });
+  assert.equal(drift.pathVersion, "99.0.0");
+  assert.ok(drift.stale, "99.0.0 > " + drift.ownVersion);
 });
 
-test("detectInstallDrift: same version ⇒ not stale; no PATH install ⇒ null", () => {
-  const same = pathFixture(packageVersion());
-  const empty = pathFixture(null);
-  try {
-    const drift = detectInstallDrift(process.platform, { PATH: same });
-    assert.equal(drift.pathVersion, packageVersion());
-    assert.ok(!drift.stale);
+test("detectInstallDrift: same version ⇒ not stale; no PATH install ⇒ null", (t) => {
+  const same = pathFixture(packageVersion(), t);
+  const empty = pathFixture(null, t);
+  const drift = detectInstallDrift(process.platform, { PATH: same });
+  assert.equal(drift.pathVersion, packageVersion());
+  assert.ok(!drift.stale);
 
-    const none = detectInstallDrift(process.platform, { PATH: empty });
-    assert.equal(none.pathVersion, null);
-    assert.ok(!none.stale);
-  } finally {
-    rmSync(same, { recursive: true, force: true });
-    rmSync(empty, { recursive: true, force: true });
-  }
+  const none = detectInstallDrift(process.platform, { PATH: empty });
+  assert.equal(none.pathVersion, null);
+  assert.ok(!none.stale);
 });
 
-test("pathInstall: resolves through the fixture PATH dir", () => {
-  const dir = pathFixture("99.0.0");
-  try {
-    const inst = pathInstall(process.platform, { PATH: dir });
-    assert.ok(inst, "fixture install found");
-    assert.equal(inst!.path, dir);
-    assert.equal(inst!.version, "99.0.0");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("pathInstall: resolves through the fixture PATH dir", (t) => {
+  const dir = pathFixture("99.0.0", t);
+  const inst = pathInstall(process.platform, { PATH: dir });
+  assert.ok(inst, "fixture install found");
+  assert.equal(inst!.path, dir);
+  assert.equal(inst!.version, "99.0.0");
 });
 
 function viewInputs(drift: InstallDrift | null, surface?: "cli" | "opencode"): DashboardInputs {
@@ -357,35 +318,27 @@ test("resolveDaemonEntry: own entry wins when it exists", () => {
   assert.equal(resolveDaemonEntry(daemonMainPath, process.platform, { PATH: "" }), daemonMainPath);
 });
 
-test("resolveDaemonEntry: vanished own entry falls back to the PATH install", () => {
-  const dir = pathFixture("99.0.0");
-  try {
-    const nested = join(dir, "dist", "core");
-    mkdirSync(nested, { recursive: true });
-    const entry = join(nested, "daemon-main.js");
-    writeFileSync(entry, "// fixture daemon entry\n");
-    const own = join(dir, "does-not-exist", "daemon-main.js");
-    assert.ok(!existsSync(own));
-    assert.equal(resolveDaemonEntry(own, process.platform, { PATH: dir }), entry);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+test("resolveDaemonEntry: vanished own entry falls back to the PATH install", (t) => {
+  const dir = pathFixture("99.0.0", t);
+  const nested = join(dir, "dist", "core");
+  mkdirSync(nested, { recursive: true });
+  const entry = join(nested, "daemon-main.js");
+  writeFileSync(entry, "// fixture daemon entry\n");
+  const own = join(dir, "does-not-exist", "daemon-main.js");
+  assert.ok(!existsSync(own));
+  assert.equal(resolveDaemonEntry(own, process.platform, { PATH: dir }), entry);
 });
 
-test("resolveDaemonEntry: vanished own entry with no usable PATH install → own unchanged", () => {
-  const empty = pathFixture(null);
-  try {
-    const own = join(empty, "gone", "daemon-main.js");
-    assert.equal(resolveDaemonEntry(own, process.platform, { PATH: empty }), own);
-  } finally {
-    rmSync(empty, { recursive: true, force: true });
-  }
+test("resolveDaemonEntry: vanished own entry with no usable PATH install → own unchanged", (t) => {
+  const empty = pathFixture(null, t);
+  const own = join(empty, "gone", "daemon-main.js");
+  assert.equal(resolveDaemonEntry(own, process.platform, { PATH: empty }), own);
 });
 
 // --------------------------------------------------------------------- H2
 
-test("ensureDaemon: unreadable daemon entry fails the probe, does not crash the host (issue #39 H2)", async () => {
-  const dir = mkdtempSync(join(TMP_BASE, "ll-h2-"));
+test("ensureDaemon: unreadable daemon entry fails the probe, does not crash the host (issue #39 H2)", async (t) => {
+  const dir = tempDir("ll-h2-", t);
   const sock = join(dir, "daemon.sock");
   // The child imports the COMPILED client and calls ensureDaemon with a
   // daemon entry that cannot spawn (ENOENT). Without the spawn error
@@ -398,34 +351,10 @@ test("ensureDaemon: unreadable daemon entry fails the probe, does not crash the 
       new URL("../shared/client.js", import.meta.url).href,
     )};\ntry {\n  await ensureDaemon(${JSON.stringify(dir)}, ${JSON.stringify(sock)});\n  console.log("unexpected: spawned");\n} catch (e) {\n  console.log("code=" + (e && e.code) + " msg=" + (e && e.message));\n}\n`,
   );
-  const child = spawn(process.execPath, ["--no-warnings", script], {
-    env: {
-      ...process.env,
-      LOAD_LOCK_DAEMON_BIN: "/nonexistent/load-lock-daemon-main.js",
-      LOAD_LOCK_STATE_DIR: dir,
-      LOAD_LOCK_SOCKET: sock,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
+  const { code, stdout: out, stderr: err } = await runNode(["--no-warnings", script], {
+    env: { ...daemonEnv(dir), LOAD_LOCK_DAEMON_BIN: "/nonexistent/load-lock-daemon-main.js" },
   });
-  let out = "";
-  child.stdout!.on("data", (b) => (out += b));
-  let err = "";
-  child.stderr!.on("data", (b) => (err += b));
-  const code: number | null = await new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      resolve(-1);
-    }, 30_000);
-    child.once("exit", (c) => {
-      clearTimeout(timer);
-      resolve(c);
-    });
-  });
-  try {
-    assert.equal(code, 0, `child must exit cleanly (stderr: ${err})`);
-    assert.match(out, /unavailable/);
-    assert.match(out, /did not come up/);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  assert.equal(code, 0, `child must exit cleanly (stderr: ${err})`);
+  assert.match(out, /unavailable/);
+  assert.match(out, /did not come up/);
 });

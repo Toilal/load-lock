@@ -86,6 +86,7 @@ export class Daemon {
   private stateDirPath: string;
   private socketPath: string;
   private sweepTimer: NodeJS.Timeout | null = null;
+  private sweepMs: number;
   private expiryTimer: NodeJS.Timeout | null = null;
   private restartTimer: NodeJS.Timeout | null = null;
   private stopped = false;
@@ -94,7 +95,8 @@ export class Daemon {
   /** clientRoot hints already resolved this run: raw hint -> real path (null = invalid). */
   private runtimeHints = new Map<string, string | null>();
 
-  constructor(opts: { stateDir?: string; socket?: string; machine?: Machine; recover?: boolean } = {}) {
+  constructor(opts: { stateDir?: string; socket?: string; machine?: Machine; recover?: boolean; sweepMs?: number } = {}) {
+    this.sweepMs = opts.sweepMs ?? sweepIntervalMs(process.env.LOAD_LOCK_SWEEP_MS);
     this.stateDirPath = defaultStateDir(opts.stateDir);
     this.socketPath = defaultSocket(opts.socket);
     if (opts.machine) {
@@ -136,7 +138,7 @@ export class Daemon {
     this.recordRuntime(packageRoot());
     process.once("SIGTERM", () => this.stop());
     process.once("SIGINT", () => this.stop());
-    this.sweepTimer = setInterval(() => this.sweep(), 5_000);
+    this.sweepTimer = setInterval(() => this.sweep(), this.sweepMs);
     this.sweepTimer.unref?.();
     this.sweep(); // catch anything that expired while we were down
   }
@@ -869,6 +871,12 @@ export class Daemon {
 }
 
 // --------------------------------------------------------------------- helpers
+
+/** Liveness sweep interval from LOAD_LOCK_SWEEP_MS: whole milliseconds from 50 to 60000, else 5 s. */
+export function sweepIntervalMs(raw: string | undefined): number {
+  const ms = Number(raw);
+  return Number.isInteger(ms) && ms >= 50 && ms <= 60_000 ? ms : 5_000;
+}
 
 /**
  * Liveness via signal 0 — the /proc-less fallback (macOS, Windows).

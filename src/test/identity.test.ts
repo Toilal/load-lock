@@ -5,21 +5,17 @@
  * same session → one id (op-key dedupe, `pending`), different sessions →
  * distinct ids.
  */
+import { type DaemonHandle, runCli, startDaemon, tempDir } from "./testutil.js";
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { sessionIdentity, harnessAncestor, readProc, psReader, type PsRunner } from "../shared/identity.js";
-import { startDaemon, runCli, type DaemonHandle } from "./testutil.js";
-
-const TMP_BASE = process.env.LL_TEST_TMP ?? join(tmpdir(), "opencode");
-mkdirSync(TMP_BASE, { recursive: true });
 
 /** Plant /proc/<pid>/{stat,cmdline} entries: [pid, ppid, comm, startTime, argv]. */
 function plantProc(rows: [number, number, string, number, string[]][]): string {
-  const root = mkdtempSync(join(TMP_BASE, "ll-proc-"));
+  const root = tempDir("ll-proc-");
   for (const [pid, ppid, comm, start, argv] of rows) {
     mkdirSync(join(root, String(pid)));
     // Fields after comm: state ppid pgrp session tty tpgid flags minflt
@@ -48,8 +44,6 @@ const tree = plantProc([
   [400, 1, "bash", 8000, ["bash"]],
 ]);
 
-after(() => rmSync(tree, { recursive: true, force: true }));
-
 const resolve = (startPid: number, env: NodeJS.ProcessEnv = {}, override?: string) =>
   sessionIdentity({ fallback: "cli:u@h", env, startPid, procRoot: tree, platform: "linux", override });
 
@@ -73,13 +67,9 @@ test("identity: different harness sessions resolve to different ids", () => {
 
 test("identity: a reused pid with a new start time is a different session", () => {
   const reused = plantProc([[100, 1, "claude", 9999, ["claude"]], [110, 100, "bash", 10000, ["bash"]]]);
-  try {
-    const id = sessionIdentity({ fallback: "f", env: {}, startPid: 110, procRoot: reused, platform: "linux" }).id;
-    assert.equal(id, "proc:100:9999");
-    assert.notEqual(id, resolve(110).id);
-  } finally {
-    rmSync(reused, { recursive: true, force: true });
-  }
+  const id = sessionIdentity({ fallback: "f", env: {}, startPid: 110, procRoot: reused, platform: "linux" }).id;
+  assert.equal(id, "proc:100:9999");
+  assert.notEqual(id, resolve(110).id);
 });
 
 test("identity: falls back when the walk reaches init, /proc is missing, or on another platform", () => {
@@ -163,8 +153,6 @@ let d: DaemonHandle;
 
 before(async () => {
   d = await startDaemon();
-  // The test runner itself may be running inside a harness session.
-  for (const k of ["LOAD_LOCK_AGENT", "CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID"]) delete d.env[k];
 });
 
 after(async () => {

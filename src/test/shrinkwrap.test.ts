@@ -3,10 +3,10 @@
  * scripts/shrinkwrap.mjs derives it from package-lock.json at prepack.
  * Light: no daemon, files only (planted temp roots + this repo's lock).
  */
+import { tempDir } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync, readFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -22,7 +22,7 @@ const sw = (await import(pathToFileURL(SCRIPT).href)) as ShrinkwrapModule;
 type Json = Record<string, unknown>;
 
 function plant(pkg: Json, lock: Json): string {
-  const root = mkdtempSync(join(tmpdir(), "ll-shrinkwrap-"));
+  const root = tempDir("ll-shrinkwrap-");
   writeFileSync(join(root, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
   writeFileSync(join(root, "package-lock.json"), JSON.stringify(lock, null, 2) + "\n");
   return root;
@@ -54,25 +54,16 @@ function lockFor(pkg: Json): Json {
 
 test("shrinkwrap: keeps prod/optional entries, drops dev and devOptional", () => {
   const root = plant(PKG, lockFor(PKG));
-  try {
-    const out = JSON.parse(sw.deriveShrinkwrap(root)) as { packages: Json; version: string };
-    assert.deepEqual(Object.keys(out.packages).sort(), ["", "node_modules/fsevents", "node_modules/zod"]);
-    assert.equal(out.version, "1.0.0");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  const out = JSON.parse(sw.deriveShrinkwrap(root)) as { packages: Json; version: string };
+  assert.deepEqual(Object.keys(out.packages).sort(), ["", "node_modules/fsevents", "node_modules/zod"]);
+  assert.equal(out.version, "1.0.0");
 });
 
 test("shrinkwrap: a stale lock (dependency range or version) is refused", () => {
   const bumpedDep = plant({ ...PKG, dependencies: { zod: "^3.25.0" } }, lockFor(PKG));
   const bumpedVersion = plant({ ...PKG, version: "1.0.1" }, lockFor(PKG));
-  try {
-    assert.throws(() => sw.deriveShrinkwrap(bumpedDep), /stale.*dependencies differ/s);
-    assert.throws(() => sw.deriveShrinkwrap(bumpedVersion), /stale.*version: package.json has 1.0.1/s);
-  } finally {
-    rmSync(bumpedDep, { recursive: true, force: true });
-    rmSync(bumpedVersion, { recursive: true, force: true });
-  }
+  assert.throws(() => sw.deriveShrinkwrap(bumpedDep), /stale.*dependencies differ/s);
+  assert.throws(() => sw.deriveShrinkwrap(bumpedVersion), /stale.*version: package.json has 1.0.1/s);
 });
 
 test("shrinkwrap: this repo's lock derives one, without devDependencies", () => {
