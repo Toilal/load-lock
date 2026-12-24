@@ -645,9 +645,16 @@ function installerJsonFiles(h: Harness, c: Ctx): string[] {
   }
 }
 
-/** Text that cannot be read may hold our entries. */
-function mentionsLoadLock(text: string | undefined): boolean {
-  return text === undefined || /load-lock/.test(text);
+/**
+ * Text that cannot be read may hold our entries. Claude Code's files also
+ * name project paths, so only the shapes of an entry count there. An
+ * OpenCode entry may be the bare path of this copy, whatever its name.
+ */
+function mentionsLoadLock(h: Harness, text: string | undefined): boolean {
+  if (text === undefined) return true;
+  const self = thisCopy()?.path;
+  if (h === "opencode" && self && text.includes(self)) return true;
+  return (h === "claude-code" ? /"load-lock"\s*:|@aron98\/load-lock|dist[\\/]+(mcp|cli)[\\/]+main\.js/ : /load-lock|LOAD_LOCK_/).test(text);
 }
 
 function unreadableConfigs(h: Harness, c: Ctx): UnreadableConfig[] {
@@ -657,7 +664,7 @@ function unreadableConfigs(h: Harness, c: Ctx): UnreadableConfig[] {
       readJsonConfig(file);
     } catch (e) {
       if (!(e instanceof ConfigFileError)) throw e;
-      out.push({ file, reason: e.reason, mentionsLoadLock: mentionsLoadLock(readText(file)) });
+      out.push({ file, reason: e.reason, mentionsLoadLock: mentionsLoadLock(h, readText(file)) });
     }
   }
   return out;

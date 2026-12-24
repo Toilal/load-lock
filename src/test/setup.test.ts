@@ -562,3 +562,12 @@ test("a config that cannot be read at all may hold our entries: plugin cleanup r
   assert.equal(readFileSync(settings, "utf8"), before);
   rmSync(sb.root, { recursive: true, force: true });
 });
+
+test("setup --yes: a project path naming load-lock in a broken .claude.json is no wiring (#2)", async () => {
+  const sb = sandbox();
+  writeFileSync(join(sb.home, ".claude.json"), '{ "projects": { "/home/u/load-lock": {} }, }\n');
+  const r = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /! .*\.claude\.json is not valid JSON/);
+  rmSync(sb.root, { recursive: true, force: true });
+});
