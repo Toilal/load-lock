@@ -327,7 +327,7 @@ class JobManager:
         """SIGTERM the CLI run (it forwards to the job's process group),
         escalating to SIGKILL after 5s (then the daemon's process-group
         liveness watch still releases the permit when the job dies)."""
-        if job.running and not job.stop_requested:
+        if job.proc.poll() is None and not job.stop_requested:
             job.stop_requested = True
             try:
                 job.proc.terminate()  # SIGTERM -> CLI forwards to job pgroup
@@ -762,7 +762,7 @@ def h_job_stop(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         return {"ok": False, "error": "unknown job_id"}
     stopping = JOBS.stop(job)
     envelope = job.snapshot()
-    envelope.update({"ok": True, "stopping": stopping or job.running})
+    envelope.update({"ok": True, "stopping": stopping or (job.stop_requested and job.running)})
     if not envelope["stopping"]:
         job.refresh_permit()
         envelope["permit_released"] = job.permit_released
