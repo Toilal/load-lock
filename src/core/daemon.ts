@@ -1223,32 +1223,30 @@ export function livenessChecker(opts: LivenessOptions = {}): JobLiveness {
   const table = (): Map<number, ProcRow> | null =>
     snapshot !== undefined ? snapshot : (snapshot = psProcessTable(opts.ps ?? runPs));
 
-  const processAlive = (pid: number, expectedStartTime?: string): boolean => {
-    if (isWindows(platform)) return aliveBySignalZero(pid);
+  const processState = (pid: number, expectedStartTime?: string): "alive" | "dead" | "reused" => {
+    const signaled = () => (aliveBySignalZero(pid) ? "alive" : "dead");
+    if (isWindows(platform)) return signaled();
     if (platform === "darwin") {
       const row = table()?.get(pid);
       // Absent from the snapshot (or ps failed): ask the kernel. A pid that
       // is absent but signalable was (re)spawned after the snapshot or is
       // hidden from ps — never the attached process when a start time was
       // recorded, but without one we cannot tell (fallback semantics).
-      if (!row) return expectedStartTime !== undefined && table() !== null ? false : aliveBySignalZero(pid);
-      return expectedStartTime === undefined || row.startTime === expectedStartTime;
+      if (!row) return expectedStartTime !== undefined && table() !== null ? "dead" : signaled();
+      return expectedStartTime === undefined || row.startTime === expectedStartTime ? "alive" : "reused";
     }
     try {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
       const close = stat.lastIndexOf(")");
       const fields = stat.slice(close + 2).split(" ");
+      if (expectedStartTime !== undefined && fields[19] !== expectedStartTime) return "reused"; // field 22 overall (1-based), minus pid + comm
       // Exited but never reaped, which a container's init may leave for good.
       // With threads left (field 20), only the main one has exited.
-      if ((fields[0] === "Z" || fields[0] === "X") && Number(fields[17]) <= 1) return false;
-      if (expectedStartTime !== undefined) {
-        const starttime = fields[19]; // field 22 overall (1-based), minus pid + comm
-        if (starttime !== expectedStartTime) return false; // pid was reused
-      }
-      return true;
+      if ((fields[0] === "Z" || fields[0] === "X") && Number(fields[17]) <= 1) return "dead";
+      return "alive";
     } catch {
       // /proc unavailable: signal 0, no pid-reuse defense.
-      return aliveBySignalZero(pid);
+      return signaled();
     }
   };
 
@@ -1264,7 +1262,10 @@ export function livenessChecker(opts: LivenessOptions = {}): JobLiveness {
   };
 
   return (pid, pgid, pidStartTime) => {
-    if (pid !== undefined && processAlive(pid, pidStartTime)) return true;
+    const state = pid === undefined ? undefined : processState(pid, pidStartTime);
+    if (state === "alive") return true;
+    // A pid is not given again while its group exists: the group this one led is gone.
+    if (state === "reused" && pid === pgid) return false;
     if (pgid !== undefined) {
       const scan = groupAlive(pgid);
       if (scan !== null) return scan;
