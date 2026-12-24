@@ -121,7 +121,8 @@ current pressure.
    — never release just because a tool call returned a background-task id.
 
 An `acquire` with an explicit `agent_id` makes the request that agent's: give
-the same id to `claim`, `cancel`, `rejoin`, `pending` and `wait_for_turn`.
+the same id to `claim`, `cancel`, `rejoin`, `pending` and `wait_for_turn`. The
+other tools show the offers of that agent only when they get it too.
 
 ## Cleanup rules (why you still see permits released)
 
@@ -142,8 +143,8 @@ the same id to `claim`, `cancel`, `rejoin`, `pending` and `wait_for_turn`.
 ## Machine awareness and config
 
 - `inspect_machine` — cores, memory, cgroup/container limits, current pressure.
-- `get_config` / `configure(expected_version, changes, reason)` — compare-and-swap
-  capacity and timing changes; read the version first, always explain why.
+- `get_config` / `configure(expected_version, changes, reason, author)` —
+  compare-and-swap capacity and timing changes; read the version first, always explain why.
 - `status` — machine-wide snapshot: holders, offers, queue.
 - Anyone may adjust the budget; changes are persisted with rationale+author.
 

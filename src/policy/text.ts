@@ -18,11 +18,11 @@
  * between backticks here for a tool or a command.
  *
  * Deliberately SHORT (spec: no noisy reminders). The detailed playbook lives
- * in docs/AGENT_GUIDE.md, served by the MCP agent_guide tool, the skill and
+ * in docs/AGENT_GUIDE.md, served by the agent_guide tool, the skill and
  * `load-lock agent-guide`.
  */
 
-/** The tools of the MCP server. */
+/** The tools of the adapters (src/tools/table.ts). */
 export const AGENT_TOOLS = [
   "acquire",
   "claim",
@@ -94,7 +94,7 @@ export const POLICY_BRIEF = policyBrief({
   tool: (name) => name,
   cli: true,
   offers: 'in the "offers" of a load-lock tool result, or in a wakeup message where the harness has one; else call `pending` between light tasks',
-  guide: 'the `agent_guide` tool (MCP), else the "load-lock" skill or `load-lock agent-guide` (CLI) where installed.',
+  guide: 'the `agent_guide` tool, else the "load-lock" skill or `load-lock agent-guide` (CLI) where installed.',
 });
 
 /** The policy in short, for the instructions files the installers write. `note` says what is particular to the harness. */
@@ -116,7 +116,8 @@ Full guide: \`load-lock agent-guide\`.
 
 /**
  * The one upgrade hint every rung carries (#47 ladder, #59): appended after
- * the brief in the MCP instructions and the session-start hook output.
+ * the brief in the MCP instructions, the session-start hook output and the
+ * context the OpenCode plugin injects.
  */
 export const SETUP_HINT =
   "Wiring: `load-lock setup` lists this machine's load-lock integrations per harness; `load-lock setup --yes` converges them to the recommended layout (hooks for idle wakeups, policy that survives compaction).";

@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import type { EndCause, EntrySnapshot } from "../shared/protocol.js";
 import { releaseNote } from "../shared/next-action.js";
 import { withOffers } from "../shared/offers.js";
+import { TOOLS } from "../tools/table.js";
 
 interface Surface {
   call: CallTool;
@@ -13,17 +14,19 @@ interface Surface {
   tools: string[];
 }
 
+const jsonTools = (tools: { name: string }[]) => tools.map((tool) => tool.name).filter((name) => name !== "agent_guide");
+
 const SURFACES: Record<string, (t: CleanupScope, d: DaemonHandle) => Promise<Surface>> = {
   mcp: async (t, d) => {
     const c = await connectMcp(t, d, { LOAD_LOCK_NO_SPAWN: "1" });
     return {
       call: async (name, input = {}) => JSON.parse(((await c.callTool({ name, arguments: input as Record<string, unknown> })).content as any)[0].text),
-      tools: (await c.listTools()).tools.map((tool) => tool.name).filter((name) => name !== "agent_guide"),
+      tools: jsonTools((await c.listTools()).tools),
     };
   },
   opencode: async (t, d) => {
     const call = await openCodeTools(t, d);
-    return { call, tools: call.names };
+    return { call, tools: jsonTools(call.registered) };
   },
 };
 
@@ -104,8 +107,7 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     assert.equal(offers.length, 6);
     const offerOf = (op: string) => ({ offer_token: offers.find((o: any) => o.requestId === requests[op]).offerToken });
 
-    if (tools.includes("decline")) await show("decline", offerOf("dropped"));
-    else await d.client().request("decline", { offerToken: offerOf("dropped").offer_token });
+    await show("decline", offerOf("dropped"));
     await show("rejoin", { request_id: requests.dropped });
     await show("cancel", { request_id: requests.dropped });
     await show("acquire", { reason: "r", op_key: "turn" });
@@ -154,6 +156,60 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     assert.deepEqual(opKeys(await call("cancel", { request_id: spare.requestId, agent_id: "other" })), ["theirs-offered"]);
   });
 
+  test(`${name}: every tool given the agent_id of acquire shows the offers of that agent (#19)`, async (t) => {
+    const d = await startDaemon(t);
+    const { call, tools } = await connect(t, d);
+    const as = (tool: string, input = {}) => call(tool, { ...input, agent_id: "worker" });
+    const held = await as("acquire", { reason: "r", op_key: "held" });
+    await as("acquire", { reason: "r", op_key: "standing" });
+    await as("acquire", { reason: "r", op_key: "dropped" });
+    await as("release", { permit_token: held.permit_token });
+    const { config } = await call("get_config");
+    const grown = await as("configure", { expected_version: config.version, changes: { pools: { heavy: { capacity: 3 } } }, reason: "r", author: "test" });
+    assert.deepEqual(opKeys(grown), ["dropped", "standing"]);
+    const dropped = grown.offers.find((o: any) => o.opKey === "dropped");
+
+    assert.deepEqual(opKeys(await as("decline", { offer_token: dropped.offerToken })), ["standing"]);
+    const start = async (opKey: string) => {
+      const { permit_token } = await as("acquire", { reason: "r", op_key: opKey });
+      return permit_token;
+    };
+    const marked = await start("marked");
+    const inputs: Record<string, object> = {
+      mark_started: { permit_token: marked },
+      release: { permit_token: marked },
+      run_with_permit: { permit_token: "prm_unknown", command: "true" },
+      job_status: { job_id: "job_unknown" },
+      job_stop: { job_id: "job_unknown" },
+    };
+    for (const [tool, input] of Object.entries({ status: {}, inspect_machine: {}, get_config: {}, ...inputs })) {
+      assert.ok(tools.includes(tool));
+      assert.deepEqual(opKeys(await as(tool, input)), ["standing"], tool);
+      if (tool !== "mark_started" && tool !== "release") assert.ok(!("offers" in (await call(tool, input))), `${tool} without agent_id`);
+    }
+    const tracked = await as("attach_pid", { permit_token: await start("tracked"), pid: spawnSleep(60, t).pid });
+    assert.deepEqual(opKeys(tracked), ["standing"]);
+  });
+
+  test(`${name}: mark_started says when the lease of the permit is not renewed (#19)`, async (t) => {
+    const d = await startDaemon(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    const { call } = await connect(t, d);
+    const mark = async (acquired: object, marked: object) => {
+      const { permit_token, entry } = await call("acquire", { reason: "r", op_key: "op", ...acquired });
+      const { note } = await call("mark_started", { permit_token, ...marked });
+      await call("release", { permit_token });
+      return { note, entry };
+    };
+    const own = await mark({}, {});
+    assert.equal(own.note, undefined);
+    assert.equal((await mark({ agent_id: own.entry.agentId }, {})).note, undefined, "named as the session itself");
+    for (const marked of [{}, { agent_id: "worker" }]) {
+      assert.match((await mark({ agent_id: "worker" }, marked)).note, /not renewed.*leaseDeadline/);
+    }
+  });
+
   test(`${name}: job tools answer without the offers when the daemon is unreachable (#18)`, async (t) => {
     const d = await startDaemon(t);
     const { call } = await connect(t, d);
@@ -164,6 +220,14 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     assert.equal((await call("job_stop", { job_id })).stopping, true);
   });
 }
+
+test("mark_started succeeds when the daemon does not say whose permit it is (#19)", async () => {
+  const entry = { requestId: "req_1", agentId: "worker" };
+  const client = { request: async (method: string) => (method === "mark_started" ? { entry } : Promise.reject(new Error("daemon connection closed"))) };
+  const markStarted = TOOLS.find((tool) => tool.name === "mark_started")!;
+  const host = { client: client as any, agentId: "A", cwd: "/", jobs: new Map(), outlivingGroups: () => [] };
+  assert.deepEqual(await markStarted.run({ permit_token: "prm_1" }, host), { entry });
+});
 
 test("a tool result does not wait long for a daemon that does not answer (#18)", async () => {
   const result = { running: true };
