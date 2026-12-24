@@ -106,9 +106,9 @@ test("any other LOAD_LOCK_SOCKET_MODE leaves the sockets 0600, and status says s
   assert.deepEqual(warnings, ['LOAD_LOCK_SOCKET_MODE is "0666", neither 0600 nor 0660; the sockets are 0600']);
 });
 
-test("the sockets are closed to others from their creation, and the umask is put back", { skip }, async (t) => {
+test("the sockets have their mode from their creation, no chmod goes through their paths, and the umask is put back", { skip }, async (t) => {
   const dir = tempDir("ll-perm-", t);
-  const created = new Map<string, string>();
+  const changed: string[] = [];
   const { chmodSync: chmod } = fs;
   const umask = process.umask(0);
   onCleanup(t, () => {
@@ -117,18 +117,15 @@ test("the sockets are closed to others from their creation, and the umask is put
     syncBuiltinESMExports();
   });
   fs.chmodSync = (path, mode) => {
-    created.set(String(path), modeOf(String(path)));
+    changed.push(String(path));
     chmod(path, mode);
   };
   syncBuiltinESMExports();
   const daemon = new Daemon({ stateDir: dir, socket: join(dir, "daemon.sock") });
   onCleanup(t, () => daemon.stop());
   await daemon.start();
-  for (const name of ["daemon.sock", "sandbox/daemon.sock"]) {
-    assert.equal(created.get(join(dir, name)), "0700", name);
-    assert.equal(modeOf(join(dir, name)), "0600", name);
-  }
-  assert.deepEqual([...created.keys()].sort(), ["daemon.sock", "sandbox/daemon.sock"].map((name) => join(dir, name)), "all else is created with its mode");
+  assert.deepEqual(changed, [], "everything is created with its mode");
+  for (const [name, mode] of Object.entries(modesIn(dir))) assert.equal(mode, name === "sandbox" ? "0700" : "0600", name);
   assert.equal(process.umask(), 0);
 });
 

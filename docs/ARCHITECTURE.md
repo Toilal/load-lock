@@ -424,8 +424,9 @@ file because the socket's inode changes at each daemon start; the daemon never
 removes the directory, so mounts on it stay valid.
 
 Both sockets and all the files are the user's alone (`0600`, directories
-`0700`; `src/shared/permissions.ts`). The umask is narrowed while a socket is
-bound, so it is never open to others, even before its mode is set.
+`0700`; `src/shared/permissions.ts`). A socket takes its mode from the umask
+set while it is bound: it is never open to others, and no `chmod` goes through
+a path that a sandbox can replace.
 `LOAD_LOCK_SOCKET_MODE=0660` lets the group reach the sockets, never the files.
 
 The rule these follow: nothing sent through the sandbox socket, and nothing a

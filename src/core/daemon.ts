@@ -345,17 +345,11 @@ export class Daemon {
     return new Promise((resolve, reject) => {
       const server = createServer((sock) => this.onConnection(sock, trusted));
       server.on("error", reject);
-      if (isWindows()) {
-        server.listen(path, () => resolve(server));
-        return;
-      }
-      // listen() binds before it returns, so the socket is never open to others.
-      const umask = process.umask(0o077);
+      // listen() binds before it returns. The umask gives the socket its mode: a
+      // chmod would follow whatever a sandbox puts in place of the socket.
+      const umask = process.umask(0o777 & ~socketMode().mode);
       try {
-        server.listen(path, () => {
-          this.reportAccess(setMode(path, socketMode().mode));
-          resolve(server);
-        });
+        server.listen(path, () => resolve(server));
       } finally {
         process.umask(umask);
       }
