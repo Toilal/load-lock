@@ -66,6 +66,12 @@ function defaultAgent(): string {
   return sessionId().id;
 }
 
+/** Who acts: the agent of `--agent`, else the session. */
+function caller(): { agentId: string; harness?: string } {
+  const named = args.values.agent as string | undefined;
+  return named === undefined ? { agentId: defaultAgent(), harness: sessionId().harness } : { agentId: named };
+}
+
 /** Readable holder label for a session-derived id (explicit ids label themselves). */
 function defaultLabel(): string | undefined {
   if (S("agent")) return undefined;
@@ -77,7 +83,7 @@ function defaultLabel(): string | undefined {
 function acquireParams(own: { agentLabel?: string; opKey: string; reason: string; waitMs: number }) {
   return {
     pool: S("pool", "heavy"),
-    agentId: S("agent", defaultAgent()),
+    ...caller(),
     labelPrefix: S("label-prefix") || undefined,
     cwd: resolve(S("cwd")),
     subscribeIfBusy: !B("no-queue"),
@@ -226,7 +232,7 @@ async function main(): Promise<void> {
     }
 
     case "pending": {
-      const r = await withClient((c) => c.request("pending", { agentId: S("agent", defaultAgent()) }));
+      const r = await withClient((c) => c.request("pending", caller()));
       out(r);
       return;
     }
@@ -269,7 +275,7 @@ async function main(): Promise<void> {
 
     case "claim": {
       const token = S("offer") || fail("claim: --offer <token> required");
-      const r = await withClient((c) => c.request("claim", { offerToken: token }));
+      const r = await withClient((c) => c.request("claim", { offerToken: token, ...caller() }));
       out(r);
       return;
     }
@@ -283,7 +289,7 @@ async function main(): Promise<void> {
 
     case "cancel": {
       const id = S("id") || fail("cancel: --id <request-id> required");
-      const r = await withClient((c) => c.request("cancel", { requestId: id, admin: B("admin") }));
+      const r = await withClient((c) => c.request("cancel", { requestId: id, ...caller(), admin: B("admin") }));
       out(r);
       return;
     }
@@ -299,7 +305,7 @@ async function main(): Promise<void> {
 
     case "rejoin": {
       const id = S("id") || fail("rejoin: --id <request-id> required");
-      out(await withClient((c) => c.request("rejoin", { requestId: id })));
+      out(await withClient((c) => c.request("rejoin", { requestId: id, ...caller() })));
       return;
     }
 
@@ -322,7 +328,7 @@ async function main(): Promise<void> {
     // call this periodically so their sessions' mark_started permits
     // survive; a dead adapter lets the lease lapse and the daemon reclaims.
     case "heartbeat": {
-      out(await withClient((c) => c.request("heartbeat", { agentId: S("agent", defaultAgent()) })));
+      out(await withClient((c) => c.request("heartbeat", caller())));
       return;
     }
 
@@ -360,8 +366,7 @@ async function main(): Promise<void> {
           fail(`wait: job is ${r.state.replace(/_/g, " ")} — ${r.nextAction}`, 69);
         }
         const id = S("id") || fail("wait: --id <request-id> (queue wait) or --job <request-id> (job wait) required");
-        const agent = S("agent", defaultAgent());
-        const r = await waitForTurn({ client: c, agentId: agent, requestId: id, timeoutMs });
+        const r = await waitForTurn({ client: c, ...caller(), requestId: id, timeoutMs });
         if (r.state === "granted" && r.entry?.permitToken) {
           out({ permit_token: r.entry.permitToken, state: r.state, request_id: r.requestId, auto_claimed: r.autoClaimed ?? false });
           return;
@@ -723,7 +728,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
         fail(
           left === "nothing left"
             ? `run: pool "${request.pool}" is busy; the command was not started and its request was cancelled. Give it an --op-key <key> to keep its place in the queue and be told how to wait for its turn`
-            : `${notGranted(entry)}\n  or cancel it: load-lock cancel --id ${entry.requestId}`,
+            : `${notGranted(entry)}\n  or cancel it: load-lock cancel --id ${entry.requestId}${agentFlag(entry)}`,
           68,
         );
       }
@@ -792,7 +797,7 @@ async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: 
       if (!entry) return "nothing left";
       if (entry.state !== "held") {
         if (named) return entry;
-        await client.request("cancel", { requestId: entry.requestId });
+        await client.request("cancel", { requestId: entry.requestId, agentId });
       } else if (entry.phase === "claimed" && entry.since >= at) {
         await client.request("release", { permitToken: entry.permitToken, outcome: "failure" });
       }
@@ -804,12 +809,13 @@ async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: 
   return "unknown";
 }
 
-/** A flag given to this command, for the commands its output suggests. */
-function sameFlag(name: "agent" | "cwd"): string {
-  if (!S(name)) return "";
-  const value = name === "cwd" ? resolve(S(name)) : S(name);
-  return ` --${name} '${value.replaceAll("'", `'\\''`)}'`;
-}
+const quoted = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
+
+/** Names the owner of the request: a command run from another process may derive another id. */
+const agentFlag = (entry: OwnerEntrySnapshot) => ` --agent ${quoted(entry.agentId)}`;
+
+/** The `--cwd` given to this command, for the commands its output suggests. */
+const cwdFlag = () => (S("cwd") ? ` --cwd ${quoted(resolve(S("cwd")))}` : "");
 
 /** What to do about a request that waits for its turn, or missed it. */
 function notGranted(entry: OwnerEntrySnapshot): string {
@@ -819,9 +825,9 @@ function notGranted(entry: OwnerEntrySnapshot): string {
     paused
       ? `request ${id} is paused: its offer expired or was declined; the command was not started. Put it back in the queue, then sleep until its turn:`
       : `queued at position ${entry.position ?? "?"} (request ${id}); the command was not started. Sleep until its turn, then run the command under the permit it prints:`,
-    ...(paused ? [`  load-lock rejoin --id ${id}`] : []),
-    `  load-lock wait --id ${id}${sameFlag("agent")}`,
-    `  load-lock run --permit <permit_token>${sameFlag("cwd")} -- <cmd>`,
+    ...(paused ? [`  load-lock rejoin --id ${id}${agentFlag(entry)}`] : []),
+    `  load-lock wait --id ${id}${agentFlag(entry)}`,
+    `  load-lock run --permit <permit_token>${cwdFlag()} -- <cmd>`,
   ].join("\n");
 }
 
@@ -830,7 +836,7 @@ function alreadyRunning(entry: OwnerEntrySnapshot): string {
   const next =
     entry.phase === "running_tracked"
       ? `sleep until it finishes: load-lock wait --job ${entry.requestId}`
-      : `release it once its work is done: load-lock pending${sameFlag("agent")} shows its permit token`;
+      : `release it once its work is done: load-lock pending${agentFlag(entry)} shows its permit token`;
   return `permit already in use: request ${entry.requestId} has the same --op-key and is ${entry.phase}; the command was not started; ${next}`;
 }
 

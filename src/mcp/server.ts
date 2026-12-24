@@ -59,9 +59,11 @@ export function buildServer(opts: McpServerOptions): McpServer {
   // Session-derived (issue #50): two registrations in one harness session
   // (plugin-bundled + standalone) resolve to the same id; the per-process
   // random id remains the fallback when no session can be found.
-  const defaultAgent =
-    opts.agentId ??
-    sessionIdentity({ fallback: "agt_" + process.pid.toString(36) + Math.random().toString(36).slice(2, 8) }).id;
+  const session = sessionIdentity({
+    override: opts.agentId,
+    fallback: "agt_" + process.pid.toString(36) + Math.random().toString(36).slice(2, 8),
+  });
+  const defaultAgent = session.id;
   // Drift notice (issue #38): one clear notice naming the exact command when
   // this adapter copy is newer than the PATH-installed CLI. Notify only —
   // never auto-install. Printed to stderr at init and embedded in the
@@ -77,6 +79,8 @@ export function buildServer(opts: McpServerOptions): McpServer {
     content: [{ type: "text" as const, text: JSON.stringify(v, null, 2) }],
   });
 
+  const callerOf = (input: { agent_id?: string }) =>
+    input.agent_id?.trim() ? { agentId: input.agent_id.trim() } : { agentId: defaultAgent, harness: session.harness };
   const answer = async (agentId: string, result: Record<string, unknown>, pending?: PendingResult) =>
     json(await withOffers(client, agentId, result, pending));
   /** The answer has the `pending` of this server's agent, whoever the permit or the request is of. */
@@ -84,7 +88,9 @@ export function buildServer(opts: McpServerOptions): McpServer {
   const relay = async (method: string, params: Record<string, unknown>) =>
     json(await requestWithOffers(client, defaultAgent, method, params));
 
-  const agentIdOf = (input: { agent_id?: string }) => input.agent_id?.trim() || defaultAgent;
+  /** For the tools that act on a request of the caller: the answer has the `pending` of the agent they act as. */
+  const requestAs = (input: { agent_id?: string }, method: string, params: Record<string, unknown>) =>
+    client.request(method, { ...params, ...callerOf(input) }, undefined, callerOf(input).agentId);
 
   server.registerTool(
     "acquire",
@@ -104,7 +110,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
     async (input) => {
       const res = await client.request("acquire", {
         pool: input.pool,
-        agentId: agentIdOf(input),
+        ...callerOf(input),
         labelPrefix: input.label_prefix,
         cwd: process.cwd(),
         opKey: input.op_key,
@@ -113,7 +119,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
         subscribeIfBusy: input.subscribe_if_busy,
       });
       const e = res.entry ?? {};
-      return answer(agentIdOf(input), {
+      return answer(callerOf(input).agentId, {
         state: res.state,
         request_id: e.requestId,
         pool: e.pool ?? input.pool ?? "heavy",
@@ -135,13 +141,16 @@ export function buildServer(opts: McpServerOptions): McpServer {
     {
       title: "Claim offered permit",
       description: CLAIM_DESC,
-      inputSchema: { offer_token: z.string().describe("Token from your offer") },
+      inputSchema: {
+        offer_token: z.string().describe("Token from your offer"),
+        agent_id: z.string().optional().describe("The agent_id given to acquire, if any"),
+      },
     },
     async (input) => {
-      const res = await request("claim", { offerToken: input.offer_token });
+      const res = await requestAs(input, "claim", { offerToken: input.offer_token });
       const e = res.entry ?? {};
       return answer(
-        defaultAgent,
+        callerOf(input).agentId,
         {
           state: "held",
           request_id: e.requestId,
@@ -186,9 +195,9 @@ export function buildServer(opts: McpServerOptions): McpServer {
     {
       title: "Cancel queued request",
       description: "Cancel a queued/offered/paused request you no longer need. Held permits must be released instead.",
-      inputSchema: { request_id: z.string() },
+      inputSchema: { request_id: z.string(), agent_id: z.string().optional().describe("The agent_id given to acquire, if any") },
     },
-    async (input) => answer(defaultAgent, await request("cancel", { requestId: input.request_id })),
+    async (input) => answer(callerOf(input).agentId, await requestAs(input, "cancel", { requestId: input.request_id })),
   );
 
   server.registerTool(
@@ -206,12 +215,12 @@ export function buildServer(opts: McpServerOptions): McpServer {
     {
       title: "Rejoin queue after pause",
       description: "Rejoin the FIFO queue after your offer expired or you declined. Paused requests never auto-recycle — rejoining is your explicit choice.",
-      inputSchema: { request_id: z.string() },
+      inputSchema: { request_id: z.string(), agent_id: z.string().optional().describe("The agent_id given to acquire, if any") },
     },
     async (input) => {
-      const res = await request("rejoin", { requestId: input.request_id });
+      const res = await requestAs(input, "rejoin", { requestId: input.request_id });
       return answer(
-        defaultAgent,
+        callerOf(input).agentId,
         {
           state: res.state,
           request_id: res.entry?.requestId,
@@ -250,12 +259,12 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
       try {
         const r = await waitForTurn({
           client,
-          agentId: agentIdOf(input),
+          ...callerOf(input),
           requestId: input.request_id,
           timeoutMs: input.timeout_ms,
           signal: extra?.signal,
         });
-        return answer(agentIdOf(input), {
+        return answer(callerOf(input).agentId, {
           state: r.state,
           request_id: r.requestId,
           auto_claimed: r.autoClaimed,
@@ -271,7 +280,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         });
       } catch (err) {
         if (err instanceof WaitAbortedError) {
-          return answer(agentIdOf(input), { state: "aborted", detail: "wait cancelled by the harness/caller; the request keeps its queue position" });
+          return answer(callerOf(input).agentId, { state: "aborted", detail: "wait cancelled by the harness/caller; the request keeps its queue position" });
         }
         throw err;
       }
@@ -285,7 +294,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
       description: "List your outstanding offers (claim these NOW — they expire), queue positions, paused and held requests.",
       inputSchema: { agent_id: z.string().optional() },
     },
-    async (input) => json(await client.request("pending", { agentId: agentIdOf(input) })),
+    async (input) => json(await client.request("pending", callerOf(input))),
   );
 
   server.registerTool(
@@ -507,7 +516,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
     },
     async (input, extra) => {
       if (!input.job_id && !input.request_id) {
-        return answer(agentIdOf(input), {
+        return answer(callerOf(input).agentId, {
           state: "job_unknown",
           waited_ms: 0,
           next_action: "Pass job_id (a run_with_permit job) or request_id (a daemon-tracked permit).",
@@ -517,7 +526,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
       if (input.job_id && jobs.has(input.job_id)) {
         const job = jobs.get(input.job_id)!;
         const r = await waitForLocalJob(job, { timeoutMs: input.timeout_ms, signal: extra?.signal });
-        return answer(agentIdOf(input), {
+        return answer(callerOf(input).agentId, {
           state: r.state,
           job_id: job.id,
           request_id: job.requestId,
@@ -541,7 +550,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
         timeoutMs: input.timeout_ms,
         signal: extra?.signal,
       });
-      return answer(agentIdOf(input), {
+      return answer(callerOf(input).agentId, {
         state: r.state,
         request_id: r.requestId ?? requestId,
         exit_code: r.exitCode,
@@ -558,12 +567,12 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
   );
 
   // Automatic adapter heartbeat: while this server process lives, untracked
-  // permits of this agent keep their lease; if the harness session dies, the
+  // permits of this session keep their lease; if the harness session dies, the
   // lease lapses and the daemon reclaims. The model never has to remember.
   // Servers sharing a session identity each renew the same lease; heartbeats
   // are idempotent, so that is harmless.
   const heartbeat = setInterval(() => {
-    void client.request("heartbeat", { agentId: defaultAgent }).catch(() => {
+    void client.request("heartbeat", callerOf({})).catch(() => {
       /* daemon unreachable; next tool call reconnects */
     });
   }, 30_000);

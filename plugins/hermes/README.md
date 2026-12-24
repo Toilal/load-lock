@@ -67,6 +67,10 @@ automatically when the job exited.
    hermes plugins enable load-lock
    ```
 
+Update the two together: a CLI newer than 1.7.4 refuses the claim, cancel and
+rejoin of a plugin copy that does not pass `--agent` (`belongs to another
+agent`).
+
 That's it. The CLI auto-spawns a small local daemon on first use — no
 service to manage (see `load-lock doctor` if you want to check the wiring).
 

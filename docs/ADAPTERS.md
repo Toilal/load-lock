@@ -65,7 +65,8 @@ to the CLI:
 - `load-lock hook <harness> session-start` → prints `POLICY_BRIEF` +
   machine summary for context injection (register for post-compaction too,
   if the harness has a compact matcher).
-- `load-lock hook <harness> stop` → checks cwd-matched offers and, if one
+- `load-lock hook <harness> stop` → checks the offers of the
+  session (by cwd when the harness gives no session id) and, if one
   exists, prints the harness's "continue the session" JSON with the claim
   token. Honors any stop-loop flags the harness provides.
 - See `src/cli/hook.ts` for the implementation pattern and
@@ -144,18 +145,18 @@ normally touches:
 
 | Method | Purpose |
 | --- | --- |
-| `acquire {pool?, agentId, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity (idempotent per agent+opKey; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client) |
-| `claim {offerToken}` | offer → permit (before starting heavy work) |
+| `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity (idempotent per agent+opKey; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client) |
+| `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work); send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
 | `release {permitToken, outcome?}` | idempotent |
-| `cancel {requestId}` / `rejoin {requestId}` / `decline {offerToken}` | queue hygiene |
-| `pending {agentId}` | the caller's offers/queue/holds (attach to every tool result) |
+| `cancel {requestId, agentId?, harness?, admin?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
+| `pending {agentId, harness?}` | the caller's offers/queue/holds (attach to every tool result) |
 | `status {pool?}` / `inspect` / `get_config` / `configure {expectedVersion, changes, reason, author}` | state + versioned CAS config |
 | `permit_info {permitToken}` | read-only `{held, startable, requestId?, phase?}`: whether `start_job` would accept the permit |
 | `start_job {permitToken, pid, pgid?}` | atomic permit↔process association (tracked) |
 | `mark_started {permitToken}` | untracked lease fallback |
-| `heartbeat {agentId}` | keep untracked leases alive |
+| `heartbeat {agentId, harness?}` | keep untracked leases alive |
 | `watch {agentId\|*}` / `events {sinceEventId, epoch?, agentId?, limit?}` | push/pull event streams (see below) |
-| `offers_for_cwd {cwd}` | for hook scripts without session identity |
+| `offers_for_cwd {cwd}` | the offers of any agent whose request has this cwd, for hook scripts without session identity |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
 
 To get the `pending` of the agent asking in any result, name that agent beside

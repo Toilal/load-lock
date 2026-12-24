@@ -3,8 +3,8 @@
  * server (the way harnesses launch it) and exercise the tool round trips,
  * including the run_with_permit lifecycle.
  */
-import { cliMainPath, daemonEnv, type DaemonHandle, delay, spawnSleep, startDaemon, tempDir } from "./testutil.js";
-import { connectMcp } from "./surfaces.js";
+import { cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, mcpMainPath, onCleanup, spawnSleep, startDaemon, tempDir } from "./testutil.js";
+import { connectMcp, openCodeTools } from "./surfaces.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -133,9 +133,20 @@ test("mcp: tool listing + acquire/release/configure round trip", async (t) => {
     assert.ok(pend.offers[0].offerToken, "offer carries token");
 
     // claim it
-    const claimed = await callJson(c, "claim", { offer_token: pend.offers[0].offerToken });
+    const stolen = await c.callTool({ name: "claim", arguments: { offer_token: pend.offers[0].offerToken } });
+    assert.equal(stolen.isError, true, "the server's own identity does not own the offer");
+    assert.match((stolen.content as any)[0].text, /belongs to another agent/);
+    const claimed = await callJson(c, "claim", { offer_token: pend.offers[0].offerToken, agent_id: "mcpAgentB" });
     assert.equal(claimed.state, "held");
     assert.ok(claimed.permit_token);
+
+    const acqC = await callJson(c, "acquire", { reason: "lint", op_key: "mcp-c", agent_id: "mcpAgentC" });
+    assert.equal(acqC.state, "queued");
+    for (const name of ["cancel", "rejoin"]) {
+      const refused = await c.callTool({ name, arguments: { request_id: acqC.request_id } });
+      assert.match((refused.content as any)[0].text, /belongs to another agent/, name);
+    }
+    assert.equal((await callJson(c, "cancel", { request_id: acqC.request_id, agent_id: "mcpAgentC" })).entry.state, "cancelled");
 
     // duplicate claim must fail cleanly (expired/stale token), not corrupt state
     const dup = await c.callTool({ name: "claim", arguments: { offer_token: pend.offers[0].offerToken } });
@@ -389,7 +400,7 @@ test("mcp: two server processes from one harness session share an identity (issu
   // ancestor, like a plugin-bundled + a standalone registration.
   const c1 = await connectMcp(t, d);
   const c2 = await connectMcp(t, d);
-  const other = await connectMcp(t, d, { CLAUDE_CODE_SESSION_ID: "other-session" });
+  const other = await connectMcp(t, d, { CLAUDE_CODE_SESSION_ID: "other-session" }, inOtherHarness([mcpMainPath]));
   try {
     const filler = await callJson(other, "acquire", { reason: "other build", op_key: "fill" });
     assert.equal(filler.state, "granted");
@@ -490,4 +501,29 @@ test("mcp: acquire with subscribe_if_busy: false on a busy pool is denied, witho
   assert.equal(denied.next_action, acquireNextAction("denied"));
   assert.doesNotMatch(JSON.stringify(denied), /rejoin/);
   assert.deepEqual((await callJson(c, "status", {})).pools[0].queue, []);
+});
+
+test("mcp and opencode: cancel, claim and rejoin for a named agent answer with the offers of that agent", async (t) => {
+  for (const surface of ["mcp", "opencode"]) {
+    const d = await startDaemon(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    const mcp = surface === "mcp" ? await connectMcp(t, d) : undefined;
+    const call = mcp ? (name: string, args: Record<string, unknown>) => callJson(mcp, name, args) : await openCodeTools(t, d);
+    const { config } = await c.request("get_config");
+    const holder = await c.request("acquire", { agentId: "holder", opKey: "h", reason: "test" });
+    const [first, second, third] = await Promise.all(
+      ["1", "2", "3"].map(async (opKey) => (await c.request("acquire", { agentId: "worker", opKey, reason: "test" })).entry.requestId),
+    );
+    await c.request("release", { permitToken: holder.entry.permitToken });
+    const told = async (name: string, args: Record<string, unknown>) =>
+      (await call(name, { ...args, agent_id: "worker" })).offers?.map((o: any) => o.requestId);
+    assert.deepEqual(await told("cancel", { request_id: third }), [first], surface);
+
+    await c.request("configure", { expectedVersion: config.version, changes: { pools: { heavy: { capacity: 2 } } }, reason: "test", author: "test" });
+    const { offers } = await c.request("pending", { agentId: "worker" });
+    assert.deepEqual(await told("claim", { offer_token: offers[0].offerToken }), [second], surface);
+    await c.request("decline", { offerToken: offers[1].offerToken });
+    assert.deepEqual(await told("rejoin", { request_id: second }), [second], surface);
+  }
 });

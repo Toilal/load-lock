@@ -2,7 +2,7 @@
  * The OpenCode plugin's tools, run against a real daemon through the plugin
  * API surface OpenCode gives it.
  */
-import { startDaemon } from "./testutil.js";
+import { onCleanup, startDaemon } from "./testutil.js";
 import { openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -42,4 +42,30 @@ test("opencode: acquire with subscribe_if_busy: false on a busy pool is denied, 
   assert.equal(denied.next_action, acquireNextAction("denied"));
   assert.doesNotMatch(JSON.stringify(denied), /rejoin/);
   assert.deepEqual((await call("status")).pools[0].queue, []);
+});
+
+test("opencode: claim, cancel and rejoin act as the session", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = await openCodeTools(t, d);
+  const held = await c.request("acquire", { agentId: "other", opKey: "h", reason: "test" });
+  const others = await c.request("acquire", { agentId: "other", opKey: "q", reason: "test" });
+  const denied = { code: "denied" };
+  await assert.rejects(call("cancel", { request_id: others.entry.requestId }), denied);
+  await assert.rejects(call("rejoin", { request_id: others.entry.requestId }), denied);
+  const own = await call("acquire", { reason: "test", op_key: "k" });
+  await c.request("release", { permitToken: held.entry.permitToken });
+  const [offer] = (await c.request("pending", { agentId: "other" })).offers;
+  await assert.rejects(call("claim", { offer_token: offer.offerToken }), denied);
+  const named = await call("claim", { offer_token: offer.offerToken, agent_id: "other" });
+  assert.equal(named.state, "held", "acquired under an id the agent gives");
+  await call("release", { permit_token: named.permit_token });
+
+  const [mine] = (await call("pending")).offers;
+  await c.request("decline", { offerToken: mine.offerToken });
+  const rejoined = await call("rejoin", { request_id: own.request_id });
+  assert.equal((await call("claim", { offer_token: rejoined.entry.offerToken })).state, "held");
+  const queued = await call("acquire", { reason: "test", op_key: "k2" });
+  assert.equal((await call("cancel", { request_id: queued.request_id })).entry.state, "cancelled");
 });
