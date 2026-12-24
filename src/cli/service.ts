@@ -5,7 +5,8 @@
  * hardened stop + honest start paths instead of duplicating them.
  *
  *  - stop (hardened): SIGTERM → bounded wait → SIGKILL → verify the
- *    socket is actually free; crash leftovers cleaned either way.
+ *    socket is actually free; crash leftovers cleaned either way. Only the
+ *    pid the answering daemon gives in `hello` is ever signalled.
  *  - start (honest): auto-spawn via connect, hello confirmation;
  *    refusals name the conflicting pid.
  *  - restart: stop then start, reporting both phases; any failure names
@@ -92,10 +93,10 @@ async function waitSocketFree(sockPath: string, timeoutMs: number): Promise<bool
 }
 
 /**
- * After ordering a self-restart, wait for the daemon to come back running
- * at least `installed` (the version of this CLI copy). Resolves its hello
- * result, or null if it did not come back (or an older/pre-handshake
- * daemon answered again — e.g. the daemon's copy is not actually updated).
+ * After contacting an older daemon, wait for it to come back running at
+ * least `installed` (the version of this CLI copy). Resolves its hello
+ * result, or null if it still runs older code (neither its own copy nor the
+ * PATH install is that new).
  */
 export async function awaitDaemonUpgraded(
   sockPath: string,
@@ -121,7 +122,6 @@ export async function awaitDaemonUpgraded(
 export async function serviceStop(timeoutMs: number): Promise<string> {
   const dir = stateDir();
   const sock = socketPath();
-  const info = readDaemonInfo(dir);
   const answering = await probeTransport(sock);
   if (!answering) {
     // Nothing is listening: no daemon to stop. Clean crash leftovers.
@@ -137,23 +137,21 @@ export async function serviceStop(timeoutMs: number): Promise<string> {
     }
     return "no running daemon found (stale files cleaned)";
   }
-  // Identify the daemon: prefer daemon.json, else ask it directly
-  // (version-less hello — stopping must not order a self-restart).
-  let pid = typeof info?.pid === "number" ? info.pid : undefined;
-  if (!pid) {
-    const hello = await rawHello(sock, 1500);
-    if (hello && typeof hello.pid === "number") pid = hello.pid;
-  }
-  if (!pid) {
+  // Only the pid the answering daemon gives is signalled. The hello carries
+  // no version: stopping must not make the daemon look for newer code.
+  const pid = (await rawHello(sock, Math.max(1500, timeoutMs)))?.pid;
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
+    const named = readDaemonInfo(dir)?.pid;
     throw new ServiceError(
-      `the socket ${sock} answers but no pid could be identified (daemon did not respond and daemon.json names none) ` +
-        `— cannot stop safely; run \`load-lock doctor\``,
+      `the socket ${sock} answers but the daemon did not give its pid, so nothing was signalled` +
+        (typeof named === "number" ? ` (daemon.json names pid ${named}: check that it is a load-lock daemon before stopping it yourself)` : "") +
+        ` — run \`load-lock doctor\``,
     );
   }
   let how = "SIGTERM";
   let stopped = false;
   try {
-    process.kill(pid!, "SIGTERM");
+    process.kill(pid, "SIGTERM");
   } catch (e: any) {
     if (e?.code === "ESRCH") stopped = true; // already gone
     else throw new ServiceError(`cannot signal daemon pid ${pid}: ${e?.message ?? e}`);
@@ -162,7 +160,7 @@ export async function serviceStop(timeoutMs: number): Promise<string> {
   if (!stopped) {
     how = "SIGKILL";
     try {
-      process.kill(pid!, "SIGKILL");
+      process.kill(pid, "SIGKILL");
     } catch {
       /* already dead */
     }
@@ -197,15 +195,15 @@ export async function serviceStart(timeoutMs: number): Promise<string> {
     const r = (await withClient((c) => c.request("hello", {}, timeoutMs))) as any;
     const dv = typeof r.daemonVersion === "string" ? r.daemonVersion : undefined;
     if (dv && compareVersions(dv, installed) < 0) {
-      // The handshake just ordered this old daemon to self-restart;
-      // confirm it comes back on updated code.
+      // The handshake lets this old daemon self-restart if it finds newer
+      // code; see whether it does.
       const up = await awaitDaemonUpgraded(sock, 8000, installed);
       if (up) {
         return `daemon self-restarted ${r.pid} -> ${up.pid} (v${dv} -> v${up.daemonVersion}), running on ${sock}`;
       }
       return (
-        `daemon running on pid ${r.pid} (${sock}), daemon v${dv} — older than this CLI v${installed}; ` +
-        `self-restart ordered but not confirmed (its copy may not be updated in place — see docs/OPERATIONS.md)`
+        `daemon running on pid ${r.pid} (${sock}), daemon v${dv} — older than this CLI v${installed}, and neither its own ` +
+        `copy nor the PATH install is newer; run \`load-lock service restart\` from this copy to move it (see docs/OPERATIONS.md)`
       );
     }
     return `daemon running on pid ${r.pid} (${sock})${dv ? `, daemon v${dv}` : ""}`;
@@ -223,7 +221,7 @@ export async function serviceStart(timeoutMs: number): Promise<string> {
       if (info && typeof info.pid === "number") {
         throw new ServiceError(
           `socket ${sock} answers but the daemon did not respond (daemon.json names pid ${info.pid}) — likely hung; ` +
-            `run \`load-lock service stop\``,
+            `check that this pid is a load-lock daemon, then stop it yourself`,
         );
       }
       throw new ServiceError(`start refused: ${sock} is in use but nothing responsive owns it — run \`load-lock doctor\``);

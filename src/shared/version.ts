@@ -6,14 +6,19 @@
  * to its compiled dist/ tree. That version takes part in the client→daemon
  * handshake: clients stamp every request envelope with it
  * (`clientVersion`), the daemon stamps every hello with it
- * (`daemonVersion`), and a strictly-newer client triggers a daemon
- * self-restart (see core/daemon.ts).
+ * (`daemonVersion`), and a strictly-newer client makes the daemon look
+ * for code that new to restart onto (see core/daemon.ts).
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 let cached: string | undefined;
+
+/** What to tell a user whose daemon is older than the running copy. */
+export const DAEMON_SKEW_HINT =
+  "it restarts by itself only onto its own updated copy or the PATH install, when one is new enough; " +
+  "otherwise run `load-lock service restart` from the newer copy";
 
 /**
  * Package root of THIS copy (the directory holding its package.json):

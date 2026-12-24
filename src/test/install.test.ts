@@ -1025,14 +1025,14 @@ test("omac: install/uninstall round-trip on a populated profile; re-install is b
   // -- install
   let r = await runCli(home, ["install", "--harness", "omac"], env);
   assert.equal(r.code, 0, `install failed: ${r.stderr}`);
-  // honesty: live-verified claim, the env prefix entry, and the state-dir grant
+  // honesty: live-verified claim, the env prefix entry, and the socket grant
   assert.match(r.stdout, /live-verified.*omac 0\.11\.0|verified live against omac 0\.11\.0/i, "installer output must state the verification status");
   assert.match(r.stdout, /LOAD_LOCK_\*/, "installer output must mention the LOAD_LOCK_* allow_vars entry");
   // issue #109: client-only is automatic inside omac; NO_SPAWN=1 is no longer a manual step
   assert.match(r.stdout, /client-only is automatic inside omac/, "installer output must say client-only is automatic");
   assert.match(r.stdout, /LOAD_LOCK_NO_SPAWN=0/, "installer output must name the explicit override");
   assert.doesNotMatch(r.stdout, /harness env[^\n]*LOAD_LOCK_NO_SPAWN=1/, "NO_SPAWN=1 must not be a required step any more");
-  assert.match(r.stdout, /allow_unix_dir \+=/, "installer output must mention the state-dir grant");
+  assert.match(r.stdout, /allow_unix_dir \+=/, "installer output must mention the socket grant");
   assert.match(r.stdout, /skipped filesystem\.read.*repo checkout/, "installer output must honestly note the skipped read grant (CLI runs from a repo checkout)");
 
   const p = JSON.parse(readFileSync(profileFile, "utf8"));
@@ -1045,9 +1045,8 @@ test("omac: install/uninstall round-trip on a populated profile; re-install is b
   assert.deepEqual(p.filesystem.read, ["/docs"], "read untouched — repo checkout needs no package-tree grant");
   assert.deepEqual(p.someFutureField, { nested: true }, "unknown (newer-omac) field preserved");
   // our grants, exactly once, alongside the user's
-  assert.deepEqual(p.filesystem.allow_unix_dir, ["/tmp/other-socks", stateDir], "state dir appended to allow_unix_dir");
+  assert.deepEqual(p.filesystem.allow_unix_dir, ["/tmp/other-socks", join(stateDir, "sandbox")], "only the sandbox socket's directory appended to allow_unix_dir");
   assert.deepEqual(p.environment.allow_vars, ["ANTHROPIC_API_KEY", "MY_*", "LOAD_LOCK_*"], "LOAD_LOCK_* appended to allow_vars");
-  assert.equal(p.filesystem.allow_unix_dir.filter((e: string) => e === stateDir).length, 1, "state dir granted exactly once");
 
   // -- idempotent re-install: the file is not rewritten at all
   const afterInstall = readFileSync(profileFile, "utf8");
@@ -1060,7 +1059,7 @@ test("omac: install/uninstall round-trip on a populated profile; re-install is b
   r = await runCli(home, ["uninstall", "--harness", "omac"], env);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   const u = JSON.parse(readFileSync(profileFile, "utf8"));
-  assert.deepEqual(u.filesystem.allow_unix_dir, ["/tmp/other-socks"], "our state dir removed, user entry kept");
+  assert.deepEqual(u.filesystem.allow_unix_dir, ["/tmp/other-socks"], "our grant removed, user entry kept");
   assert.ok(!u.filesystem.read.includes(stateDir), "no stray read grant");
   assert.deepEqual(u.filesystem.read, ["/docs"], "user read entry kept");
   assert.deepEqual(u.environment.allow_vars, ["ANTHROPIC_API_KEY", "MY_*"], "our env entry removed, user entries kept");
@@ -1085,7 +1084,7 @@ test("omac: install on a missing profile creates a minimal valid one (XDG_STATE_
   // minimal valid profile: only known fields, no empty arrays, no read grant (repo checkout)
   assert.deepEqual(p, {
     environment: { allow_vars: ["LOAD_LOCK_*"] },
-    filesystem: { allow_unix_dir: [join(xdgState, "load-lock")] },
+    filesystem: { allow_unix_dir: [join(xdgState, "load-lock", "sandbox")] },
   }, "created profile holds exactly our grants");
   // XDG_STATE_HOME honored: default state dir, not ~/.local/state off the real HOME
   assert.ok(p.filesystem.allow_unix_dir[0].startsWith(xdgState), "state dir derived from XDG_STATE_HOME");
@@ -1136,7 +1135,7 @@ test("omac: a global-style install (package outside any repo) adds the package-t
   // the installer realpaths the package root (macOS: tmpdir() is under the /var -> /private/var symlink)
   const pkgReal = realpathSync(pkgMock);
   assert.deepEqual(p.filesystem.read, [pkgReal], "read grant is the realpath of the package root");
-  assert.ok(p.filesystem.allow_unix_dir.includes(stateDir), "state dir granted too");
+  assert.deepEqual(p.filesystem.allow_unix_dir, [join(stateDir, "sandbox")], "socket directory granted too");
 
   // idempotent re-install from the global copy: byte-identical
   const bytes = readFileSync(profileFile, "utf8");
@@ -1149,6 +1148,35 @@ test("omac: a global-style install (package outside any repo) adds the package-t
   r = await runCli(home, ["uninstall", "--harness", "omac"], env);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
   assert.ok(!existsSync(profileFile), "profile held only our grants — removed");
+
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("omac: re-install replaces a grant on the whole state dir; uninstall removes either", async () => {
+  const home = tempHome();
+  const profileFile = omacProfilePath(home);
+  mkdirSync(dirname(profileFile), { recursive: true });
+  const stateDir = join(home, "ll-state");
+  const env = { XDG_CONFIG_HOME: join(home, ".config"), LOAD_LOCK_STATE_DIR: stateDir };
+  const wide = { filesystem: { allow_unix_dir: [stateDir, "/tmp/other-socks"] }, environment: { allow_vars: ["LOAD_LOCK_*"] } };
+  const unixDirs = () => JSON.parse(readFileSync(profileFile, "utf8")).filesystem.allow_unix_dir;
+
+  writeFileSync(profileFile, JSON.stringify(wide));
+  let r = await runCli(home, ["install", "--harness", "omac"], env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(unixDirs(), ["/tmp/other-socks", join(stateDir, "sandbox")]);
+  assert.match(r.stdout, /allow_unix_dir -= /, "the replacement is reported");
+
+  // Both present: the wide one still goes.
+  writeFileSync(profileFile, JSON.stringify({ ...wide, filesystem: { allow_unix_dir: [stateDir, join(stateDir, "sandbox")] } }));
+  r = await runCli(home, ["install", "--harness", "omac"], env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(unixDirs(), [join(stateDir, "sandbox")]);
+
+  writeFileSync(profileFile, JSON.stringify({ filesystem: { allow_unix_dir: [stateDir, "/tmp/other-socks", join(stateDir, "sandbox")] } }));
+  r = await runCli(home, ["uninstall", "--harness", "omac"], env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(unixDirs(), ["/tmp/other-socks"]);
 
   rmSync(home, { recursive: true, force: true });
 });

@@ -356,8 +356,8 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
       restarted: false,
       restart_error: reason,
       next_action:
-        "the update IS applied; the daemon still runs old code — the version handshake will self-restart it on the " +
-        "next client contact, or run `load-lock service restart` manually (see docs/OPERATIONS.md)",
+        "the update IS applied; the daemon still runs old code — the version handshake restarts it on the " +
+        "next client contact if its own copy or the PATH install is the updated one, or run `load-lock service restart` manually (see docs/OPERATIONS.md)",
     };
     out(report, () => `load-lock: updated v${own} -> v${latest}, but the service restart failed: ${reason}`);
     process.stderr.write(`load-lock: ${reason}\n`);

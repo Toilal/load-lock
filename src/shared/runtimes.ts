@@ -33,6 +33,10 @@ export interface DaemonInfo {
   packageRoot?: string;
   /** Package version the daemon runs (since #52). */
   version?: string;
+  /** The listening sandbox socket (POSIX). */
+  sandboxSocket?: string;
+  /** Why the sandbox socket could not be opened. */
+  sandboxSocketError?: string;
 }
 
 /** Cap on remembered copies; the least recently seen are dropped first. */
@@ -73,6 +77,13 @@ export function loadRuntimes(stateDir: string): RuntimeCopy[] {
   } catch {
     return [];
   }
+}
+
+/** Replaces daemon.json atomically: readers never see a partial file. */
+export function saveDaemonInfo(stateDir: string, info: DaemonInfo): void {
+  const tmp = join(stateDir, ".daemon.json.tmp-" + process.pid);
+  writeFileSync(tmp, JSON.stringify(info, null, 2) + "\n");
+  renameSync(tmp, join(stateDir, "daemon.json"));
 }
 
 export function saveRuntimes(stateDir: string, copies: RuntimeCopy[]): void {

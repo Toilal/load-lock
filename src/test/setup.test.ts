@@ -188,6 +188,22 @@ test("setup: flags loose + plugin double install and MCP registered more than on
   rmSync(sb.root, { recursive: true, force: true });
 });
 
+test("setup: an omac grant on the whole state dir is flagged and planned for a re-install", async () => {
+  const sb = sandbox();
+  await install(sb, "omac");
+  const clean = await setupOut(sb);
+  assert.ok(!clean.plan.steps.some((s: any) => s.harness === "omac"), "nothing to converge after install");
+
+  const file = join(sb.home, ".config", "omac", "sandbox-profiles", "default.json");
+  const p = JSON.parse(readFileSync(file, "utf8"));
+  p.filesystem.allow_unix_dir = p.filesystem.allow_unix_dir.map((d: string) => dirname(d));
+  writeJsonFile(file, p);
+  const wide = await setupOut(sb);
+  assert.ok(harness(wide.inventory, "omac").findings.some((f: string) => f.includes("whole state dir")));
+  assert.deepEqual(wide.plan.steps.filter((s: any) => s.harness === "omac").map((s: any) => s.action), ["install"]);
+  rmSync(sb.root, { recursive: true, force: true });
+});
+
 test("setup: hooks from a second (missing) copy are flagged as stale duplicates", async () => {
   const sb = sandbox();
   await install(sb, "codex");

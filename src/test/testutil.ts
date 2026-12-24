@@ -2,12 +2,13 @@
  * Shared helpers for integration tests (not matched by the test-file pattern).
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, mkdirSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, realpathSync, rmSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 import { LLClient } from "../shared/client.js";
+import { packageRoot } from "../shared/version.js";
 
 // Tests must never touch the user's real state dir. LL_TEST_TMP lets the
 // suite run on machines where /tmp/opencode is not writable (same override
@@ -28,7 +29,28 @@ export interface DaemonHandle {
   stop(): Promise<void>;
 }
 
-export async function startDaemon(): Promise<DaemonHandle> {
+/**
+ * Plant a runnable load-lock copy: the built dist/ (minus tests), the real
+ * package.json with a different version, node_modules symlinked to ours.
+ */
+export function plantRuntime(base: string, name: string, version: string): string {
+  const root = realpathSync(packageRoot());
+  const dir = join(base, name);
+  mkdirSync(dir, { recursive: true });
+  cpSync(join(root, "dist"), join(dir, "dist"), { recursive: true, filter: (src) => !src.startsWith(join(root, "dist", "test")) });
+  symlinkSync(join(root, "node_modules"), join(dir, "node_modules"));
+  setCopyVersion(dir, version);
+  return realpathSync(dir);
+}
+
+/** Write a planted copy's package.json with `version`, as an in-place update would. */
+export function setCopyVersion(copy: string, version: string): void {
+  const pkg = JSON.parse(readFileSync(join(packageRoot(), "package.json"), "utf8"));
+  writeFileSync(join(copy, "package.json"), JSON.stringify({ ...pkg, version }));
+}
+
+/** `copy`: run the daemon from a planted copy instead of the build under test. */
+export async function startDaemon(copy?: string): Promise<DaemonHandle> {
   const dir = mkdtempSync(join(TMP_BASE, "ll-daemon-"));
   const sock = join(dir, "daemon.sock");
   const env = {
@@ -36,7 +58,7 @@ export async function startDaemon(): Promise<DaemonHandle> {
     LOAD_LOCK_STATE_DIR: dir,
     LOAD_LOCK_SOCKET: sock,
   } as Record<string, string>;
-  const child = spawn(process.execPath, [daemonMainPath, "--state-dir", dir, "--socket", sock], {
+  const child = spawn(process.execPath, [copy ? join(copy, "dist", "core", "daemon-main.js") : daemonMainPath, "--state-dir", dir, "--socket", sock], {
     stdio: ["ignore", "pipe", "pipe"],
     env,
   });

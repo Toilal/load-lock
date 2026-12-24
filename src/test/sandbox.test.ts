@@ -6,15 +6,18 @@
  *    loudly, pointing at the Sandboxes section of docs/OPERATIONS.md.
  *  - Holder-label prefixing (labelPrefix / LOAD_LOCK_LABEL_PREFIX) so
  *    sandboxed clients are identifiable in the dashboard.
+ *  - The sandbox socket (<state dir>/sandbox/daemon.sock): alone in its
+ *    directory, served by the same daemon as the main one, and all the
+ *    bubblewrap recipe gives a sandbox.
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { LLClient, ensureDaemon, noSpawnReason, noSpawnRequested } from "../shared/client.js";
 import { ProtocolError } from "../shared/protocol.js";
-import { startDaemon, delay, probe, cliMainPath } from "./testutil.js";
+import { startDaemon, delay, probe, until, runCli, cliMainPath, daemonMainPath } from "./testutil.js";
 
 const ACQ = (agentId: string, opKey: string, extra: Record<string, unknown> = {}) => ({
   agentId,
@@ -258,6 +261,164 @@ test("LOAD_LOCK_LABEL_PREFIX env is injected by the shared client; explicit para
     assert.ok(String(e2.entry.agentLabel).startsWith("bwrap:"), `fallback label was ${e2.entry.agentLabel}`);
   } finally {
     delete process.env.LOAD_LOCK_LABEL_PREFIX;
+    await d.stop();
+  }
+});
+
+// ---- the sandbox socket ---------------------------------------------------
+
+const POSIX = process.platform !== "win32";
+
+/** The sandbox socket of a state dir, once it listens. */
+async function sandboxSock(dir: string): Promise<string> {
+  const path = join(dir, "sandbox", "daemon.sock");
+  await until("sandbox socket up", () => probe(path));
+  return path;
+}
+
+test("both sockets reach the same daemon and budget; the sandbox one is alone in its directory", { skip: !POSIX }, async () => {
+  const d = await startDaemon();
+  try {
+    const path = await sandboxSock(d.dir);
+    assert.deepEqual(readdirSync(join(d.dir, "sandbox")), ["daemon.sock"]);
+    const main = d.client();
+    const boxed = new LLClient({ socket: path, stateDir: d.dir, spawnDaemon: false });
+    assert.equal(((await main.request("hello")) as any).pid, d.child.pid);
+    assert.equal(((await boxed.request("hello")) as any).pid, d.child.pid);
+    assert.equal(((await boxed.request("acquire", ACQ("boxed", "b1"))) as any).state, "granted");
+    assert.equal(((await main.request("acquire", ACQ("host", "h1"))) as any).state, "queued", "one budget");
+    main.close();
+    boxed.close();
+    d.child.kill("SIGTERM");
+    await until("daemon exits", () => d.child.exitCode !== null || d.child.signalCode !== null);
+    assert.equal(existsSync(path), false, "removed on stop");
+    assert.equal(existsSync(join(d.dir, "sandbox")), true, "its directory stays, a sandbox may hold a mount on it");
+  } finally {
+    await d.stop();
+  }
+});
+
+test("a leftover sandbox socket file is replaced at start", { skip: !POSIX }, async () => {
+  const d = await startDaemon();
+  try {
+    const path = await sandboxSock(d.dir);
+    d.child.kill("SIGKILL");
+    await until("daemon killed", async () => !(await probe(path)));
+    assert.ok(existsSync(path));
+    const again = spawn(process.execPath, [daemonMainPath, "--state-dir", d.dir, "--socket", d.sock], { stdio: "ignore" });
+    try {
+      await sandboxSock(d.dir);
+    } finally {
+      again.kill("SIGTERM");
+    }
+  } finally {
+    await d.stop();
+  }
+});
+
+test("a sandbox socket that cannot be opened is reported and the daemon still serves", { skip: !POSIX }, async () => {
+  const base = mkdtempSync(join(process.env.LL_TEST_TMP ?? "/tmp", "ll-long-"));
+  const cases = {
+    "path too long": join(base, "x".repeat(110)),
+    "directory not usable": join(base, "file"),
+  };
+  mkdirSync(cases["directory not usable"]);
+  writeFileSync(join(cases["directory not usable"], "sandbox"), "");
+  try {
+    for (const [name, dir] of Object.entries(cases)) {
+      const sock = join(base, "d.sock");
+      const env = { ...process.env, LOAD_LOCK_STATE_DIR: dir, LOAD_LOCK_SOCKET: sock } as Record<string, string>;
+      const child = spawn(process.execPath, [daemonMainPath, "--state-dir", dir, "--socket", sock], { stdio: "ignore", env });
+      try {
+        await until("daemon up", () => probe(sock));
+        await until("failure recorded", () => /sandboxSocketError/.test(readFileSync(join(dir, "daemon.json"), "utf8")));
+        const r = await runCli({ env } as any, ["doctor", "--json"]);
+        const report = JSON.parse(r.stdout);
+        assert.equal(report.hello.pid, child.pid, name);
+        assert.ok(report.warnings.some((w: string) => w.includes("cannot open the sandbox socket")), `${name}: ${report.warnings}`);
+      } finally {
+        child.kill("SIGTERM");
+        await until("daemon gone", async () => !(await probe(sock)));
+      }
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("inside omac the client uses the sandbox socket, and the main one when only that is served", { skip: !POSIX }, async () => {
+  const d = await startDaemon();
+  try {
+    const path = await sandboxSock(d.dir);
+    await withEnv({ OMAC_SOCKET: "/tmp/omac-x/bridge.sock", LOAD_LOCK_STATE_DIR: d.dir, LOAD_LOCK_SOCKET: "" }, async () => {
+      rmSync(d.sock); // only the sandbox socket is reachable
+      const boxed = new LLClient();
+      assert.equal(((await boxed.request("hello")) as any).pid, d.child.pid);
+      boxed.close();
+    });
+    const e = await startDaemon();
+    try {
+      rmSync(await sandboxSock(e.dir));
+      await withEnv({ OMAC_SOCKET: "/tmp/omac-x/bridge.sock", LOAD_LOCK_STATE_DIR: e.dir, LOAD_LOCK_SOCKET: "" }, async () => {
+        const c = new LLClient();
+        assert.equal(((await c.request("hello")) as any).pid, e.child.pid);
+        c.close();
+      });
+    } finally {
+      await e.stop();
+    }
+    assert.ok(existsSync(path));
+  } finally {
+    await d.stop();
+  }
+});
+
+test("a daemon given the sandbox path as its socket serves the main path too", { skip: !POSIX }, async () => {
+  const { dir, sock, cleanup } = freshDir("ll-swap-");
+  mkdirSync(dir);
+  const boxed = join(dir, "sandbox", "daemon.sock");
+  const child = spawn(process.execPath, [daemonMainPath, "--state-dir", dir, "--socket", boxed], { stdio: "ignore" });
+  try {
+    await sandboxSock(dir);
+    assert.equal(await probe(sock), true);
+  } finally {
+    child.kill("SIGTERM");
+    await until("daemon gone", async () => !(await probe(sock)));
+    cleanup();
+  }
+});
+
+const BWRAP = spawnSync("bwrap", ["--ro-bind", "/", "/", "--unshare-pid", "--unshare-net", "true"]).status === 0;
+
+test("bubblewrap recipe: the sandbox reaches the daemon and has no access to the state files", { skip: !BWRAP && "bwrap not usable here" }, async () => {
+  const d = await startDaemon();
+  try {
+    await sandboxSock(d.dir);
+    const setup = d.client();
+    await setup.request("configure", { reason: "write config.json", author: "test", config: {} }).catch(() => undefined);
+    setup.close();
+    const files = ["runtimes.json", "daemon.json", "config.json"];
+    for (const f of files) if (!existsSync(join(d.dir, f))) writeFileSync(join(d.dir, f), "{}\n");
+    const before = files.map((f) => readFileSync(join(d.dir, f), "utf8"));
+    const inside = (...cmd: string[]) =>
+      spawnSync(
+        "bwrap",
+        [
+          "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--unshare-pid",
+          "--tmpfs", d.dir, "--bind", join(d.dir, "sandbox"), join(d.dir, "sandbox"),
+          "--setenv", "LOAD_LOCK_SOCKET", join(d.dir, "sandbox", "daemon.sock"),
+          "--setenv", "LOAD_LOCK_NO_SPAWN", "1",
+          ...cmd,
+        ],
+        { env: d.env, encoding: "utf8" },
+      );
+    const status = inside(process.execPath, cliMainPath, "status", "--json");
+    assert.equal(status.status, 0, status.stderr);
+    assert.equal(JSON.parse(status.stdout).daemon.pid, d.child.pid);
+    assert.equal(inside("ls", "-A", d.dir).stdout, "sandbox\n", "only the socket directory is visible");
+    for (const f of files) inside("sh", "-c", 'echo changed > "$0"', join(d.dir, f));
+    assert.deepEqual(files.map((f) => readFileSync(join(d.dir, f), "utf8")), before);
+  } finally {
     await d.stop();
   }
 });

@@ -17,9 +17,9 @@
  * others; start_job is therefore atomic wrt reclamation.
  */
 import { createServer, Server, Socket } from "node:net";
-import { existsSync, mkdirSync, unlinkSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { spawn } from "node:child_process";
 
 import { Machine } from "./state.js";
@@ -27,17 +27,18 @@ import { loadState, saveState, loadJournal, saveJournal, socketPath as defaultSo
 import { inspectMachine } from "./sysinfo.js";
 import { AcquireParams, MachineEvent, OwnerEntrySnapshot, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
-import { isWindows, probeTransport } from "../shared/transport.js";
+import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
+import { pathInstall } from "../shared/installs.js";
 import { psProcessTable, psReader, runPs, type ProcRow, type PsRunner } from "../shared/identity.js";
 import { packageVersion, packageRoot, compareVersions } from "../shared/version.js";
-import { DaemonInfo, RuntimeCopy, inspectPackageRoot, loadRuntimes, mergeRuntime, saveRuntimes } from "../shared/runtimes.js";
+import { DaemonInfo, RuntimeCopy, inspectPackageRoot, loadRuntimes, mergeRuntime, saveDaemonInfo, saveRuntimes } from "../shared/runtimes.js";
 
 /** Package version of the copy of load-lock this daemon process runs from. */
 const DAEMON_VERSION = packageVersion();
 /**
- * Env marker set on the respawned daemon: the version this process already
- * restarted for. Prevents restart loops when a newer client pings twice —
- * only one respawn per version bump.
+ * Env marker set on the respawned daemon: the on-disk version it was
+ * respawned onto. Clients up to that version never order another respawn,
+ * even if the code turns out to report an older one.
  */
 const RESTARTED_FOR_ENV = "LOAD_LOCK_RESTARTED_FOR";
 /** Re-persist a known copy's lastSeen at most this often (issue #52). */
@@ -71,6 +72,8 @@ interface CompletionWaiter {
 export class Daemon {
   machine: Machine;
   server: Server | null = null;
+  /** Listens on the sandbox socket (POSIX); null when it is not open. */
+  private sandboxServer: Server | null = null;
   private watchers = new Set<Watcher>();
   /** All open client connections — destroyed on stop() so a graceful
    *  shutdown cuts waiting clients loose (they reconnect + detect the
@@ -97,6 +100,10 @@ export class Daemon {
   constructor(opts: { stateDir?: string; socket?: string; machine?: Machine; recover?: boolean } = {}) {
     this.stateDirPath = defaultStateDir(opts.stateDir);
     this.socketPath = defaultSocket(opts.socket);
+    // The main socket carries trusted hints, so it never sits on the sandbox path.
+    if (!isWindows() && resolvePath(this.socketPath) === resolvePath(sandboxSocketPath(this.stateDirPath))) {
+      this.socketPath = mainSocketPath(this.stateDirPath);
+    }
     if (opts.machine) {
       this.machine = opts.machine;
     } else {
@@ -117,12 +124,8 @@ export class Daemon {
   // -------------------------------------------------------------------- start
 
   async start(): Promise<void> {
-    await this.claimSocket();
-    await new Promise<void>((resolve, reject) => {
-      this.server = createServer((sock) => this.onConnection(sock));
-      this.server.on("error", reject);
-      this.server.listen(this.socketPath, () => resolve());
-    });
+    await this.claimSocket(this.socketPath);
+    this.server = await this.listen(this.socketPath, true);
     const own = inspectPackageRoot(packageRoot());
     const info: DaemonInfo = {
       pid: process.pid,
@@ -131,7 +134,8 @@ export class Daemon {
       packageRoot: own?.path ?? packageRoot(),
       version: DAEMON_VERSION,
     };
-    writeFileSync(join(this.stateDirPath, "daemon.json"), JSON.stringify(info, null, 2) + "\n");
+    saveDaemonInfo(this.stateDirPath, info);
+    if (!isWindows()) saveDaemonInfo(this.stateDirPath, { ...info, ...(await this.openSandboxSocket()) });
     this.runtimes = loadRuntimes(this.stateDirPath);
     this.recordRuntime(packageRoot());
     process.once("SIGTERM", () => this.stop());
@@ -141,25 +145,55 @@ export class Daemon {
     this.sweep(); // catch anything that expired while we were down
   }
 
+  private listen(path: string, trusted: boolean): Promise<Server> {
+    return new Promise((resolve, reject) => {
+      const server = createServer((sock) => this.onConnection(sock, trusted));
+      server.on("error", reject);
+      server.listen(path, () => resolve(server));
+    });
+  }
+
+  /**
+   * Open the socket sandboxed clients are given. Failing is reported in
+   * daemon.json (shown by `doctor`) and on stderr, and leaves the main
+   * socket serving.
+   */
+  private async openSandboxSocket(): Promise<Pick<DaemonInfo, "sandboxSocket" | "sandboxSocketError">> {
+    const path = sandboxSocketPath(this.stateDirPath);
+    try {
+      // Node 20 and 22 truncate a longer path and bind elsewhere.
+      const max = maxSocketPathBytes();
+      if (Buffer.byteLength(path) > max) throw new Error(`path is longer than the ${max} bytes a Unix socket allows`);
+      mkdirSync(sandboxDir(this.stateDirPath), { recursive: true });
+      await this.claimSocket(path);
+      this.sandboxServer = await this.listen(path, false);
+      return { sandboxSocket: path };
+    } catch (err) {
+      const sandboxSocketError = `cannot open the sandbox socket ${path}: ${(err as Error).message}`;
+      process.stderr.write(`load-lock daemon: ${sandboxSocketError}\n`);
+      return { sandboxSocketError };
+    }
+  }
+
   /**
    * Bind the endpoint, replacing it only if it is verifiably stale.
    * Windows: named pipes are kernel objects — no stale file can exist, so
    * just refuse if another daemon owns the pipe.
    */
-  private async claimSocket(): Promise<void> {
+  private async claimSocket(path: string): Promise<void> {
     if (isWindows()) {
-      if (await probeTransport(this.socketPath)) {
-        throw new ProtocolError("denied", `another daemon is already listening on ${this.socketPath}`);
+      if (await probeTransport(path)) {
+        throw new ProtocolError("denied", `another daemon is already listening on ${path}`);
       }
       return;
     }
-    if (existsSync(this.socketPath)) {
-      const live = await probeTransport(this.socketPath);
+    if (existsSync(path)) {
+      const live = await probeTransport(path);
       if (live) {
-        throw new ProtocolError("denied", `another daemon is already listening on ${this.socketPath}`);
+        throw new ProtocolError("denied", `another daemon is already listening on ${path}`);
       }
       try {
-        unlinkSync(this.socketPath);
+        unlinkSync(path);
       } catch {
         /* ignore */
       }
@@ -204,6 +238,14 @@ export class Daemon {
       } catch {
         /* ignore */
       }
+      if (this.sandboxServer) {
+        this.sandboxServer.close();
+        try {
+          rmSync(sandboxSocketPath(this.stateDirPath), { force: true });
+        } catch {
+          /* ignore */
+        }
+      }
     }
     try {
       rmSync(join(this.stateDirPath, "daemon.json"), { force: true });
@@ -214,7 +256,8 @@ export class Daemon {
 
   // ----------------------------------------------------------------- framing
 
-  private onConnection(sock: Socket): void {
+  /** `trusted` is false for connections through the sandbox socket. */
+  private onConnection(sock: Socket, trusted: boolean): void {
     this.conns.add(sock);
     let buf = "";
     sock.on("data", (chunk) => {
@@ -223,7 +266,7 @@ export class Daemon {
       while ((idx = buf.indexOf("\n")) !== -1) {
         const line = buf.slice(0, idx);
         buf = buf.slice(idx + 1);
-        if (line.trim()) void this.handleLine(sock, line);
+        if (line.trim()) void this.handleLine(sock, line, trusted);
       }
     });
     sock.on("error", () => sock.destroy());
@@ -238,7 +281,7 @@ export class Daemon {
     if (!sock.destroyed) sock.write(JSON.stringify(obj) + "\n");
   }
 
-  private async handleLine(sock: Socket, lineText: string): Promise<void> {
+  private async handleLine(sock: Socket, lineText: string, trusted: boolean): Promise<void> {
     let msg: { id: number; method: string; params?: Record<string, unknown>; clientVersion?: unknown; clientRoot?: unknown };
     try {
       msg = JSON.parse(lineText);
@@ -247,8 +290,8 @@ export class Daemon {
       return;
     }
     // Version handshake: remember the client's version for skew detection.
-    const clientVersion = typeof msg.clientVersion === "string" ? msg.clientVersion : undefined;
-    if (typeof msg.clientRoot === "string") this.recordRuntime(msg.clientRoot);
+    const clientVersion = trusted && typeof msg.clientVersion === "string" ? msg.clientVersion : undefined;
+    if (trusted && typeof msg.clientRoot === "string") this.recordRuntime(msg.clientRoot);
     let result: unknown;
     let agentId: string | undefined;
     try {
@@ -265,7 +308,7 @@ export class Daemon {
       }
       // Respond first, then consider a self-restart — even on errors, a
       // newer client means this daemon is running stale on-disk code.
-      this.maybeScheduleSelfRestart(clientVersion, msg.clientRoot);
+      this.maybeScheduleSelfRestart(clientVersion);
       return;
     }
     // Tool-boundary delivery: surface this agent's outstanding offers/queue
@@ -274,7 +317,7 @@ export class Daemon {
       (result as Record<string, unknown>).pending = this.machine.pending(agentId);
     }
     this.send(sock, { id: msg.id, ok: true, result });
-    this.maybeScheduleSelfRestart(clientVersion, msg.clientRoot);
+    this.maybeScheduleSelfRestart(clientVersion);
   }
 
   // -------------------------------------------------------- version handshake
@@ -309,20 +352,20 @@ export class Daemon {
 
   /**
    * Self-restart handshake (issue #34): if a client identifies a NEWER
-   * package version than this daemon runs, schedule a respawn so the daemon
-   * picks up the updated on-disk code (e.g. after `npm i -g
-   * @aron98/load-lock` while the daemon kept running). Skew detection is
-   * entirely daemon-side and best-effort: pre-handshake clients that send
-   * no version never trigger a restart.
+   * package version than this daemon runs, look for code at least that new
+   * on this machine (see restartTarget) and respawn onto it, e.g. after
+   * `npm i -g @aron98/load-lock` while the daemon kept running. With none,
+   * the daemon keeps running and the next contact looks again.
    */
-  private maybeScheduleSelfRestart(clientVersion: string | undefined, clientRoot?: unknown): void {
+  private maybeScheduleSelfRestart(clientVersion: string | undefined): void {
     if (this.stopped || this.restartTimer || !clientVersion) return;
     if (compareVersions(clientVersion, DAEMON_VERSION) <= 0) return;
     const restartedFor = process.env[RESTARTED_FOR_ENV];
     if (restartedFor && compareVersions(clientVersion, restartedFor) <= 0) return; // already tried
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null;
-      this.selfRestart(clientVersion, typeof clientRoot === "string" ? clientRoot : undefined);
+      const target = restartTarget(clientVersion, ["--state-dir", this.stateDirPath, "--socket", this.socketPath]);
+      if (target) this.selfRestart(target);
     }, 250);
     this.restartTimer.unref?.();
   }
@@ -331,13 +374,8 @@ export class Daemon {
    * Drain + respawn onto the updated on-disk code. Persists state and the
    * journal FIRST, then stops (destroying all client connections — they
    * reconnect to the fresh daemon), then spawns the replacement and exits.
-   *
-   * The replacement runs the newer client's copy when its package root
-   * (clientRoot, issue #53) checks out — see restartEntry(). Otherwise it
-   * reruns the exact same argv, which picks up an in-place update of the
-   * daemon's own copy (e.g. `npm i -g`).
    */
-  private selfRestart(clientVersion: string, clientRoot?: string): void {
+  private selfRestart(target: RestartTarget): void {
     if (this.stopped) return;
     // Best-effort persistence; a failed save must not block the restart.
     try {
@@ -348,13 +386,11 @@ export class Daemon {
     }
     this.stop();
     try {
-      const entry = restartEntry(clientRoot, clientVersion);
-      const args = entry ? [entry, "--state-dir", this.stateDirPath, "--socket", this.socketPath] : process.argv.slice(1);
-      const child = spawn(process.execPath, args, {
+      const child = spawn(process.execPath, target.args, {
         detached: true,
         stdio: "ignore",
         cwd: process.cwd(),
-        env: { ...process.env, [RESTARTED_FOR_ENV]: clientVersion },
+        env: { ...process.env, [RESTARTED_FOR_ENV]: target.version },
       });
       child.unref();
     } catch {
@@ -1036,18 +1072,39 @@ export function processStartTime(pid: number, platform: NodeJS.Platform = proces
   }
 }
 
+/** Code to respawn the daemon onto, with the version read from its package.json. */
+export interface RestartTarget {
+  /** Arguments for `node`. */
+  args: string[];
+  version: string;
+}
+
 /**
- * Daemon entry point of the newer client's copy (issue #53), or null to
- * fall back to the same-argv respawn. The hint must name a load-lock
- * package root whose on-disk version equals the version the client
- * claimed, with a dist/core/daemon-main.js. The hint arrives over the
- * same-user socket, so following it grants no privilege the client did
- * not already have (it could run that file itself).
+ * Where a self-restart goes: the daemon's own argv when the copy it names is
+ * at least `wanted`, else the PATH install when that one is, else null (keep
+ * running). Only the host's own files are consulted, never a path that came
+ * over a socket.
  */
-export function restartEntry(clientRoot: string | undefined, clientVersion: string): string | null {
-  if (!clientRoot) return null;
-  const found = inspectPackageRoot(clientRoot);
-  if (!found || found.version !== clientVersion) return null;
-  const entry = join(found.path, "dist", "core", "daemon-main.js");
-  return existsSync(entry) ? entry : null;
+export function restartTarget(
+  wanted: string,
+  daemonArgs: string[],
+  argv: string[] = process.argv.slice(1),
+  env: NodeJS.ProcessEnv = process.env,
+): RestartTarget | null {
+  const own = copyOfEntry(argv[0]);
+  if (own && compareVersions(own.version, wanted) >= 0) return { args: argv, version: own.version };
+  const inst = pathInstall(process.platform, env);
+  if (!inst?.version || compareVersions(inst.version, wanted) < 0) return null;
+  const entry = join(inst.path, "dist", "core", "daemon-main.js");
+  return existsSync(entry) ? { args: [entry, ...daemonArgs], version: inst.version } : null;
+}
+
+/** The load-lock copy a dist/core/daemon-main.js path currently resolves to. */
+function copyOfEntry(entry: string | undefined): { path: string; version: string } | null {
+  if (!entry) return null;
+  try {
+    return inspectPackageRoot(join(dirname(realpathSync(entry)), "..", ".."));
+  } catch {
+    return null;
+  }
 }

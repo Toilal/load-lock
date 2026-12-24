@@ -4,6 +4,8 @@
  *
  * POSIX (Linux/macOS): Unix-domain socket at `<state dir>/daemon.sock`,
  * stale-socket cleanup by unlink, process groups via kill(-pgid, sig).
+ * A second socket for sandboxed clients is alone in `<state dir>/sandbox/`,
+ * so a sandbox can be granted that directory and nothing else.
  *
  * Windows: named pipe `\\.\pipe\load-lock` (Node's `net` module accepts
  * `\\.\pipe\...` paths in connect/listen transparently, so client and
@@ -57,11 +59,55 @@ export function resolveStateDir(
 }
 
 /**
+ * Environment variables omac (oh-my-agentic-coder) sets ONLY for the
+ * sandboxed inner process of `omac start` / `omac serve`, never for a
+ * skill sidecar (sidecars run on the host and must keep auto-spawning).
+ * Verified against omac v0.14.0 source:
+ *  - set for the sandbox child: internal/cli/start.go:902 (OMAC_SOCKET),
+ *    :947 (OMAC_FACADE_TOKEN); internal/cli/serve.go:1852, :1859;
+ *  - sidecar env is built from scratch, not inherited
+ *    (internal/supervisor/supervisor.go:279 `cmd.Env = s.buildEnv(...)`,
+ *    :340-389): host passthrough of PATH/HOME/USER/LANG/LC_ALL/LC_CTYPE/
+ *    TMPDIR plus the skill's own passthrough/config/secrets and
+ *    SIDECAR_PORT, SIDECAR_SKILL, OMAC_WORKDIR, OMAC_HARNESS_SKILLS_DIR —
+ *    neither marker.
+ * A bare `omac sandbox run` sets neither marker (it is the low-level
+ * primitive; agent sessions go through start/serve).
+ */
+export const OMAC_SANDBOX_MARKERS = ["OMAC_FACADE_TOKEN", "OMAC_SOCKET"] as const;
+
+/** The omac sandbox marker present in `env`, if any. */
+export function omacSandboxMarker(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return OMAC_SANDBOX_MARKERS.find((k) => !!env[k]);
+}
+
+/** The state dir's main socket (POSIX). */
+export function mainSocketPath(stateDir: string): string {
+  return posixPath.join(stateDir, "daemon.sock");
+}
+
+/** The directory sandbox recipes grant: it holds the sandbox socket only. */
+export function sandboxDir(stateDir: string): string {
+  return posixPath.join(stateDir, "sandbox");
+}
+
+/** The socket sandboxed clients use (POSIX). */
+export function sandboxSocketPath(stateDir: string): string {
+  return posixPath.join(sandboxDir(stateDir), "daemon.sock");
+}
+
+/** Longest AF_UNIX path the platform accepts (sun_path minus its NUL). */
+export function maxSocketPathBytes(platform: NodeJS.Platform = process.platform): number {
+  return platform === "linux" ? 107 : 103;
+}
+
+/**
  * Resolve the transport endpoint. Precedence: explicit override >
  * LOAD_LOCK_SOCKET > platform default (Windows: named pipe; POSIX:
- * <state dir>/daemon.sock). The same precedence rules are used by every
- * caller, so the CLI, MCP server, hooks, and the daemon all agree on the
- * endpoint without further coordination.
+ * <state dir>/daemon.sock, or the sandbox socket inside an omac sandbox).
+ * The same precedence rules are used by every caller, so the CLI, MCP
+ * server, hooks, and the daemon all agree on the endpoint without further
+ * coordination.
  */
 export function resolveSocketPath(
   platform: NodeJS.Platform,
@@ -71,7 +117,8 @@ export function resolveSocketPath(
   if (override) return override;
   if (env.LOAD_LOCK_SOCKET) return env.LOAD_LOCK_SOCKET;
   if (isWindows(platform)) return namedPipePath();
-  return pathJoin(platform, resolveStateDir(platform, env), "daemon.sock");
+  const dir = resolveStateDir(platform, env);
+  return omacSandboxMarker(env) ? sandboxSocketPath(dir) : mainSocketPath(dir);
 }
 
 /**
