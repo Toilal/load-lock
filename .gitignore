@@ -9,3 +9,4 @@ __pycache__/
 verify-artifacts-claude/
 verify-artifacts-claude-plugin/
 npm-shrinkwrap.json
+/.pacenotes/prototype/
