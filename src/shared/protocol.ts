@@ -23,6 +23,8 @@
  */
 
 export const DAEMON_PROTOCOL_VERSION = 1;
+/** Longest line a client may send, its newline excluded. */
+export const MAX_LINE_BYTES = 1024 * 1024;
 
 // ---------------------------------------------------------------------------
 // Errors

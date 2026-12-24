@@ -25,6 +25,7 @@ import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 import { waitForTurn, WaitAbortedError } from "../shared/wait-turn.js";
 import { waitForLocalJob, waitForTrackedJob, type WaitableAdapterJob } from "../shared/wait-completion.js";
 import { killProcessGroup } from "../shared/transport.js";
+import { toConfigChanges } from "../shared/configure.js";
 import { detectCliDrift, type CliDrift } from "../shared/drift.js";
 import { packageVersion } from "../shared/version.js";
 import { sessionIdentity } from "../shared/identity.js";
@@ -328,9 +329,10 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         "Compare-and-swap config update so concurrent agents never silently overwrite each other. Read get_config, pass its version as expected_version, describe changes and a reason. Capacity decreases let current holders finish; increases admit queued requests immediately.",
       inputSchema: {
         expected_version: z.number().int(),
+        // passthrough: the daemon refuses unknown keys, which zod would drop in silence.
         changes: z
           .object({
-            pools: z.record(z.string(), z.object({ capacity: z.number().int() })).optional(),
+            pools: z.record(z.string(), z.object({ capacity: z.number().int() }).passthrough()).optional(),
             offer_timeout_ms: z.number().int().optional(),
             max_wait_ms: z.number().int().optional(),
             max_turn_wait_ms: z.number().int().optional(),
@@ -342,10 +344,13 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
                 notes: z.string().optional(),
                 agent: z
                   .object({ id: z.string(), parallelism: z.string().optional(), note: z.string().optional() })
+                  .passthrough()
                   .optional(),
               })
+              .passthrough()
               .optional(),
-          }),
+          })
+          .passthrough(),
         reason: z.string().describe("Why this change is right for this machine"),
         author: z.string().describe("Who you are, e.g. 'opencode session abc123'"),
       },
@@ -354,20 +359,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
       json(
         await client.request("configure", {
           expectedVersion: input.expected_version,
-          changes: {
-            ...input.changes,
-            offerTimeoutMs: input.changes.offer_timeout_ms,
-            maxWaitMs: input.changes.max_wait_ms,
-            maxTurnWaitMs: input.changes.max_turn_wait_ms,
-            startTimeoutMs: input.changes.start_timeout_ms,
-            untrackedLeaseMs: input.changes.untracked_lease_ms,
-            guidance: input.changes.guidance
-              ? {
-                  ...input.changes.guidance,
-                  heavyWorkHeuristic: input.changes.guidance.heavy_work_heuristic,
-                }
-              : undefined,
-          },
+          changes: toConfigChanges(input.changes),
           reason: input.reason,
           author: input.author,
         }),

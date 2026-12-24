@@ -3,10 +3,11 @@
  * load-lock CLI: inspection, recovery, scriptable flows, execution helper.
  *
  * Exit codes: 0 ok; 1 update available (`update --check`); 64 usage; 65
- * protocol/data error; 68 not granted yet (queued/registered); 69
+ * protocol/data error, config file left as it is; 68 not granted yet (queued/registered); 69
  * offer/claim failed; 70 internal.
  */
 import { spawn, ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -20,6 +21,7 @@ import { isWindows, probeTransport, killProcessGroup } from "../shared/transport
 import { packageVersion, compareVersions, skewHint } from "../shared/version.js";
 import { findInstalledCopies } from "./copies.js";
 import { installCommand, uninstallCommand } from "./install.js";
+import { ConfigFileError } from "./md-section.js";
 import { hookCommand } from "./hook.js";
 import { topCommand } from "./top.js";
 import { awaitDaemonUpgraded, serviceRestart, serviceStart, serviceStop, ServiceError } from "./service.js";
@@ -175,7 +177,7 @@ function usage(): void {
   }
   lines.push(
     "",
-    "exit codes: 0 ok, 1 update available (update --check), 64 usage, 65 protocol, 68 not granted yet, 69 offer/claim failed, 70 internal",
+    "exit codes: 0 ok, 1 update available (update --check), 64 usage, 65 protocol error or a config file left as it is, 68 not granted yet, 69 offer/claim failed, 70 internal",
   );
   process.stdout.write(lines.join("\n") + "\n");
 }
@@ -642,7 +644,7 @@ async function main(): Promise<void> {
       });
       return;
     case "uninstall":
-      await uninstallCommand({ harness: S("harness"), project: S("project", process.cwd()) });
+      if (!(await uninstallCommand({ harness: S("harness"), project: S("project", process.cwd()) }))) process.exitCode = 65;
       return;
 
     case "setup": {
@@ -656,7 +658,8 @@ async function main(): Promise<void> {
       const binDir = import.meta.dirname ? join(import.meta.dirname, "..") : undefined;
       const applied = await applyPlan(inv, plan, { project, binDir });
       const after = inventory({ project });
-      out({ inventory: after, plan, applied }, () => formatInventory(after) + "\n" + formatPlan(plan, applied));
+      out({ inventory: after, plan, applied: applied.done, failed: applied.failed }, () => formatInventory(after) + "\n" + formatPlan(plan, applied));
+      if (applied.failed.length) process.exitCode = 65;
       return;
     }
 
@@ -688,6 +691,13 @@ async function main(): Promise<void> {
 
 // ------------------------------------------------------------------ run helper
 
+/** The command as the daemon stores it: a long one, such as a list of files, is cut and told apart by its digest. */
+function describeCommand(command: string): string {
+  if (command.length <= 1_000) return command;
+  const digest = createHash("sha256").update(command).digest("hex").slice(0, 12);
+  return `${command.slice(0, 1_000)}… (sha256 ${digest})`;
+}
+
 /**
  * `load-lock run [--permit TOKEN | acquire flags] -- cmd...`
  *
@@ -700,7 +710,7 @@ async function main(): Promise<void> {
  * real process exit.
  */
 async function runWithPermit(jobArgv: string[]): Promise<void> {
-  const command = jobArgv.join(" ");
+  const described = describeCommand(jobArgv.join(" "));
   const client = new LLClient();
   await client.connect();
   try {
@@ -712,8 +722,8 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
         agentLabel: S("label") || "load-lock run",
         labelPrefix: S("label-prefix") || undefined,
         cwd: process.cwd(),
-        opKey: S("op-key") || `run/${command}/${Date.now()}`,
-        reason: S("reason") || command,
+        opKey: S("op-key") || `run/${described}/${Date.now()}`,
+        reason: S("reason") || described,
         waitMs: N("wait-ms", 5_000),
       })) as any;
       if (acq.state === "queued") {
@@ -772,5 +782,6 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
 
 main().catch((e) => {
   if (e instanceof ProtocolError) fail(e.message, e.code === "unavailable" ? 70 : 65);
+  if (e instanceof ConfigFileError) fail(e.message, 65);
   fail((e as Error)?.stack ?? String(e), 70);
 });
