@@ -958,9 +958,10 @@ export class Machine {
       if (c.guidance.notes !== undefined) next.guidance.notes = c.guidance.notes;
       if (c.guidance.agent) {
         const { id, remove, parallelism, note } = c.guidance.agent;
-        const { [id]: prev, ...others } = next.guidance.agents ?? {};
+        const agents = next.guidance.agents ?? {};
+        const prev = Object.hasOwn(agents, id) ? agents[id] : undefined;
         if (remove && !prev) throw new ProtocolError("invalid", `there is no guidance for agent "${id}"`);
-        const kept = Object.entries(others);
+        const kept = Object.entries(agents).filter(([other]) => other !== id);
         if (!remove) {
           kept.sort(([, a], [, b]) => (a.updatedAt ?? 0) - (b.updatedAt ?? 0)).splice(0, kept.length + 1 - MAX_AGENT_GUIDANCE);
           kept.push([id, { parallelism: parallelism ?? prev?.parallelism, note: note ?? prev?.note, updatedBy: p.author, updatedAt: this.now() }]);

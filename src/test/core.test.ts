@@ -591,6 +591,7 @@ const badChanges: [string, unknown, RegExp][] = [
   ["a new pool without a capacity", { pools: { gpu: { create: true } } }, /capacity must be a non-negative integer/],
   ["a create that is not a boolean", { pools: { gpu: { capacity: 1, create: "yes" } } }, /create must be a boolean/],
   ["the removal of guidance that does not exist", { guidance: { agent: { id: "a", remove: true } } }, /no guidance for agent "a"/],
+  ["the removal of guidance for an id that names an Object.prototype member", { guidance: { agent: { id: "constructor", remove: true } } }, /no guidance for agent "constructor"/],
   ["a removal of guidance that also says something", { guidance: { agent: { id: "a", note: "x", remove: true } } }, /remove goes with neither/],
   ["a pool named __proto__", { pools: JSON.parse('{"__proto__":{"capacity":2}}') }, /pool name cannot be/],
   ["empty guidance", { guidance: {} }, /guidance is empty; valid keys: heavyWorkHeuristic, notes, agent/],
