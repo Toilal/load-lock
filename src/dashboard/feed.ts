@@ -14,7 +14,7 @@
  * Read-only: it never acquires a permit; dashboards are light work.
  */
 import type * as P from "../shared/protocol.js";
-import { pullNewEvents, type EventCursor } from "../shared/event-cursor.js";
+import { pullNewEvents, type EventCursor, type NewEvents } from "../shared/event-cursor.js";
 import { buildDashboardView, type DashboardView, type FeedState } from "./view.js";
 import { detectInstallDrift, type InstallDrift } from "../shared/installs.js";
 
@@ -66,8 +66,12 @@ const DEFAULTS = {
 export class DashboardFeed {
   private client: FeedClient;
   private opts: Required<FeedOptions>;
+  /** The history up to `cursor`, all from one daemon. */
   private events: P.MachineEvent[] = [];
   private cursor: EventCursor = { id: 0 };
+  /** Events pushed while the history is not known up to them: applied after the next pull. Null once synced. */
+  private pushed: P.MachineEvent[] | null = [];
+  private syncing: Promise<void> = Promise.resolve();
   private status: P.StatusResult | null = null;
   private inspect: P.InspectResult | null = null;
   private inspectAt = 0;
@@ -175,30 +179,47 @@ export class DashboardFeed {
   private async connectAndSync(): Promise<void> {
     this.setState("connecting");
     await this.client.connect();
+    this.pushed = [];
     await this.client.watch("*", (ev) => this.handleEvent(ev));
     await this.resync();
     this.setState("live");
   }
 
+  /** Full snapshot: status + events since cursor (+ inspect if stale). One runs at a time. */
+  resync(): Promise<void> {
+    const run = this.syncing.then(() => this.sync());
+    this.syncing = run.catch(() => {});
+    return run;
+  }
+
   /**
-   * Full snapshot: status + events since cursor (+ inspect if stale).
    * A daemon restart shows in the event pull, or in `startedAt` for a daemon
-   * that gives no epoch; the history is then the new daemon's only.
+   * that gives no epoch; the history is then the new daemon's only. Nothing
+   * changes until every pull has succeeded.
    */
-  async resync(): Promise<void> {
+  private async sync(): Promise<void> {
     if (this.stopped) return;
-    const [status, sinceCursor] = await Promise.all([
-      this.client.request<P.StatusResult>("status", {}),
-      pullNewEvents(this.client, this.cursor),
-    ]);
-    const daemonStartChanged =
-      status.daemon != null && this.daemonStartedAt !== 0 && status.daemon.startedAt !== this.daemonStartedAt;
+    const wasSynced = this.pushed === null;
+    this.pushed ??= [];
+    let status: P.StatusResult;
+    let pulled: NewEvents;
+    try {
+      [status, pulled] = await Promise.all([
+        this.client.request<P.StatusResult>("status", {}),
+        pullNewEvents(this.client, this.cursor),
+      ]);
+      const startedAt = status.daemon?.startedAt;
+      if (!pulled.restarted && this.daemonStartedAt !== 0 && startedAt !== undefined && startedAt !== this.daemonStartedAt) {
+        pulled = { ...(await pullNewEvents(this.client, { id: 0 })), restarted: true };
+      }
+    } catch (e) {
+      if (wasSynced) this.applyPushed();
+      throw e;
+    }
     this.status = status;
     this.daemonStartedAt = status.daemon?.startedAt ?? 0;
     let restartNote: string | undefined;
-    let pulled = sinceCursor;
-    if (daemonStartChanged || pulled.restarted) {
-      if (!pulled.restarted) pulled = await pullNewEvents(this.client, { id: 0 });
+    if (pulled.restarted) {
       const pid = status.daemon?.pid ?? "?";
       const newVersion = status.daemon?.daemonVersion;
       // Issue #39 (deliverable d): when the v1.3.0 handshake reports a
@@ -210,9 +231,9 @@ export class DashboardFeed {
         restartNote = `daemon restarted (pid ${pid}); event history re-synced`;
       }
       this.events = [];
-      this.cursor = { id: 0 };
     }
-    this.mergeEvents(pulled.events, pulled.cursor);
+    this.append(pulled.events, pulled.cursor);
+    this.applyPushed();
     this.lastDaemonVersion = status.daemon?.daemonVersion;
     this.restartNote = restartNote;
     if (this.inspectAt === 0 || Date.now() - this.inspectAt > this.opts.inspectEveryMs) {
@@ -249,27 +270,12 @@ export class DashboardFeed {
   }
 
   private handleEvent(raw: Record<string, unknown>): void {
-    // The daemon confirms a watch subscription with a `watch_started` push
-    // (not a MachineEvent): {event:true, type, latestEventId}.
-    if (raw.type === "watch_started") {
-      // Confirmation push carrying the daemon's current event-id upper
-      // bound. Deliberately NOT adopted as our cursor: the cursor only
-      // advances when events are actually observed (pushed or pulled),
-      // so the initial `events since 0` fetches full history and a
-      // reconnect pulls the whole gap since the last seen id. Adopting
-      // the bound here would skip everything between cursor and now.
-      // Daemon restarts are caught in resync().
-      return;
-    }
+    // Not an event, but the confirmation of the subscription. The bound it
+    // carries is not a cursor: the events before it are still to be pulled.
+    if (raw.type === "watch_started") return;
     const ev = raw as unknown as P.MachineEvent;
-    if (typeof ev.id === "number" && ev.id > this.cursor.id) {
-      // Before the first pull, moving the cursor would skip the history.
-      if (this.cursor.id > 0) this.cursor = { ...this.cursor, id: ev.id };
-      this.events.push(ev);
-      if (this.events.length > this.opts.eventHistory) {
-        this.events.splice(0, this.events.length - this.opts.eventHistory);
-      }
-    }
+    if (this.pushed) this.pushed.push(ev);
+    else this.applyPush(ev);
     // Coalesce bursts: one status pull per debounce window.
     if (!this.refreshTimer) {
       this.refreshTimer = setTimeout(() => {
@@ -283,21 +289,24 @@ export class DashboardFeed {
     this.emitChange();
   }
 
-  private mergeEvents(evs: P.MachineEvent[], cursor: EventCursor): void {
-    const seen = new Set(this.events.map((e) => e.id));
-    for (const e of evs) {
-      if (seen.has(e.id)) continue;
-      seen.add(e.id);
-      this.events.push(e);
-    }
-    this.events.sort((a, b) => a.id - b.id);
-    if (this.events.length > this.opts.eventHistory) {
-      this.events.splice(0, this.events.length - this.opts.eventHistory);
-    }
-    this.cursor = { ...cursor, id: Math.max(cursor.id, this.cursor.id) };
+  private applyPushed(): void {
+    const pushed = this.pushed ?? [];
+    this.pushed = null;
+    for (const ev of pushed) this.applyPush(ev);
+  }
+
+  private applyPush(ev: P.MachineEvent): void {
+    if (typeof ev.id === "number" && ev.id > this.cursor.id) this.append([ev], { ...this.cursor, id: ev.id });
+  }
+
+  private append(evs: P.MachineEvent[], cursor: EventCursor): void {
+    this.events = [...this.events, ...evs].slice(-this.opts.eventHistory);
+    this.cursor = cursor;
   }
 
   private handleDisconnect(): void {
+    // The next daemon to answer may not be the one that pushed them.
+    if (this.pushed) this.pushed = [];
     if (this.stopped || this.state === "reconnecting") return;
     this.setState("reconnecting");
     void this.reconnectLoop();
