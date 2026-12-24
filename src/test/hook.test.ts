@@ -73,7 +73,7 @@ test("hooks: claude-code stop with a matching offer -> decision block carrying t
     assert.equal(out.decision, "block", "Stop hook continues the session");
     assert.ok(out.reason.includes(offer.offerToken), "reason tells the agent which offer_token to claim");
     assert.ok(out.reason.includes("claim"), "reason instructs claiming");
-    assert.ok(out.reason.includes(offer.requestId));
+    assert.ok(out.reason.includes(`reserved for you (request ${offer.requestId}`));
     // issue #55: tool names differ per wiring (loose MCP vs plugin-bundled)
     assert.ok(out.reason.includes("load-lock claim tool"), "reason names the claim tool neutrally");
     assert.ok(!out.reason.includes("mcp__"), "reason hard-codes no MCP tool prefix");
@@ -324,7 +324,9 @@ test("hooks: without a session id, offers are matched by cwd", async (t) => {
   const offer = await outstandingOffer(d, cwd, "someone");
   for (const harness of ["claude-code", "codex", "cursor"]) {
     const stop = (where: string) => runHook(d, [harness, "stop"], stopInput(harness, undefined, where));
-    assert.ok((await stop(cwd)).stdout.includes(offer.offerToken), harness);
+    const { stdout } = await stop(cwd);
+    assert.ok(stdout.includes(offer.offerToken), harness);
+    assert.match(stdout, /a request from this directory .*unless it is another agent's/, harness);
     assert.equal((await stop(elsewhere)).stdout, "", `${harness}: another cwd`);
   }
 

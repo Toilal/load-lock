@@ -103,10 +103,11 @@ async function firstHook(
 }
 
 /** Read by the model as a prompt: only fixed words and what the daemon generated, never the text of a request. */
-function claimInstruction(offer: OwnerEntrySnapshot, seconds: number): string {
+function claimInstruction(offer: OwnerEntrySnapshot, seconds: number, matchedByCwd: boolean): string {
   return (
-    `load-lock: capacity is now reserved for you (request ${offer.requestId}; the load-lock pending tool ` +
-    `shows its op_key and reason). Claim it NOW with the load-lock claim tool ` +
+    `load-lock: capacity is now reserved for ${matchedByCwd ? "a request from this directory" : "you"} ` +
+    `(request ${offer.requestId}; the load-lock pending tool shows its op_key and reason` +
+    `${matchedByCwd ? ", unless it is another agent's: leave it then" : ""}). Claim it NOW with the load-lock claim tool ` +
     `passing offer_token "${offer.offerToken}" — the reservation expires in ~${seconds}s and passes to the next ` +
     `agent if unused. After claiming, start your heavy work immediately (run_with_permit / attach_pid / mark_started).`
   );
@@ -153,7 +154,7 @@ async function deliverOffer(
       // Occurrence = the offer: each offer is delivered once per session.
       if (!(await firstHook(c, harness, event, sessionId, { occurrence: o.offerToken }))) continue;
       const seconds = Math.max(0, Math.round(((o.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
-      process.stdout.write(JSON.stringify(answer(claimInstruction(o, seconds))) + "\n");
+      process.stdout.write(JSON.stringify(answer(claimInstruction(o, seconds, !sessionId))) + "\n");
       return;
     }
   } catch {
