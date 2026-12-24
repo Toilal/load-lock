@@ -1,14 +1,17 @@
+import { cliMainPath, onCleanup, startDaemon, trackChild } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 /**
- * Static consistency checks for the Hermes plugin (plugins/hermes).
+ * Checks of the Hermes plugin (plugins/hermes).
  *
- * The plugin is Python + JSON + browser JS, so it can't run under the
- * compiled TS test suite; these layout checks keep the parts that MUST
+ * The plugin is Python + JSON + browser JS: its jobs run here where python3 is
+ * installed, and the layout checks keep the parts that MUST
  * agree from drifting: the manifest's declared tools, the registered
  * handlers, the tool schemas, the dashboard manifest, and the launcher
  * version pins (verified against package.json via scripts/check-pins.mjs).
@@ -77,6 +80,113 @@ test("hermes plugin: run_with_permit refuses a non-local terminal backend", () =
   assert.match(read("runtime.py"), /\bdef terminal_backend\(/, "runtime.terminal_backend missing");
   assert.match(tools, /runtime\.terminal_backend\(\)/, "h_run_with_permit must check the terminal backend");
   assert.match(tools, /if backend != "local":/, "non-local backends must be refused");
+});
+
+test("hermes plugin: run_with_permit recognizes what `load-lock run` says", () => {
+  const tools = read("tools.py");
+  const cli = ["shared/run-job.ts", "cli/main.ts"].map((rel) => readFileSync(join(here, "..", "..", "src", rel), "utf8")).join("\n");
+  for (const text of ["cannot start command", "permit no longer startable", "permit already in use", "permit not associated"]) {
+    assert.ok(tools.includes(`"${text}"`), `tools.py does not look for "${text}"`);
+    assert.ok(cli.includes(text), `load-lock run does not say "${text}"`);
+  }
+});
+
+/** Runs h_* calls, one [name, args] per line on stdin, one JSON answer per line on stdout. */
+const DRIVER = `
+import json, sys, types
+root, node, cli = sys.argv[1:4]
+package = types.ModuleType("hermes"); package.__path__ = [root]; sys.modules["hermes"] = package
+from hermes import runtime, tools
+runtime.resolve_runtime = lambda *a, **k: ([node, cli], "test")
+call_cli = runtime.call_cli
+def fail_pending(args):
+    runtime.call_cli = lambda a, **k: {"ok": False, "exit_code": 70, "stderr": "pending failed"} if args["on"] and a[0] == "pending" else call_cli(a, **k)
+tools.fail_pending = fail_pending
+runtime.terminal_backend = lambda: "local"
+tools.HEARTBEAT.touch = lambda *a: None
+for line in sys.stdin:
+    name, args = json.loads(line)
+    print(json.dumps(getattr(tools, name)(args)), flush=True)
+`;
+
+const noPython = spawnSync("python3", ["--version"]).status !== 0 && "python3 is not installed";
+
+test("hermes plugin: job results say what became of the command and its permit", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const acquire = async (opKey: string): Promise<string> =>
+    (await c.request("acquire", { agentId: "hermes", opKey, reason: "test" })).entry.permitToken;
+  const holders = async (): Promise<any[]> => (await c.request("status")).pools[0].holders;
+
+  const python = trackChild(
+    spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cliMainPath], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: "1" }, stdio: ["pipe", "pipe", "inherit"] }),
+    t,
+  );
+  const lines = createInterface({ input: python.stdout! })[Symbol.asyncIterator]();
+  const call = async (name: string, args: unknown): Promise<any> => {
+    python.stdin!.write(JSON.stringify([name, args]) + "\n");
+    return JSON.parse((await lines.next()).value as string);
+  };
+  const run = async (permit: string, command: string, more = {}) =>
+    call("h_run_with_permit", { permit_token: permit, command, wait: true, wait_timeout_ms: 20_000, ...more });
+  const outcome = (r: any) => [r.state, r.ok, r.exit_code, r.permit_released];
+
+  assert.deepEqual(outcome(await run("prm_bogus", "true")), ["failed", false, 69, true], "unknown permit");
+  assert.deepEqual(outcome(await run(await acquire("ok"), "exit 3")), ["finished", true, 3, true]);
+  assert.deepEqual(outcome(await run(await acquire("signal"), "kill -TERM $$")), ["finished", true, 143, true]);
+
+  const missing = join(d.dir, "missing");
+  const cwd = await run(await acquire("cwd"), "true", { cwd: missing });
+  assert.deepEqual(outcome(cwd), ["failed", false, 65, true]);
+  assert.ok(cwd.error.includes(missing), cwd.error);
+  assert.deepEqual(await holders(), []);
+
+  const dots = await run(await acquire("dots"), "echo first; for i in $(seq 300); do printf .; sleep 0.002; done");
+  assert.match(dots.output_tail, /^first\n\.{300}$/, "small writes all stay in the tail");
+
+  const permit = await acquire("background");
+  const bg = await run(permit, "printf unterminated >&2; sleep 60 >/dev/null 2>&1 & true");
+  const [holder] = await holders();
+  onCleanup(t, () => process.kill(-holder.pgid, "SIGKILL"));
+  assert.deepEqual(outcome(bg), ["finished", true, 0, false]);
+  assert.ok(bg.next_action.includes(`request ${holder.requestId}, process group ${holder.pgid}`), bg.next_action);
+  const stop = await call("h_job_stop", { job_id: bg.job_id });
+  assert.deepEqual([stop.stopping, stop.permit_released], [false, false]);
+  assert.ok(stop.note.includes(`process group ${holder.pgid}`), stop.note);
+
+  const busy = await run(permit, "true");
+  assert.deepEqual(outcome(busy), ["failed", false, 69, false]);
+  assert.match(busy.error, /permit already in use/);
+  await call("fail_pending", { on: true });
+  const unasked = await run(permit, "true");
+  assert.equal(unasked.permit_released, false);
+  assert.match(unasked.next_action, /could not be asked \(pending failed\)/);
+  await call("fail_pending", { on: false });
+
+  await c.request("release", { permitToken: permit });
+  for (const [tool, input] of [["h_wait_for_completion", { job_id: bg.job_id }], ["h_job_stop", { job_id: bg.job_id }]] as const) {
+    assert.equal((await call(tool, input)).permit_released, true, `${tool} asks again`);
+  }
+
+  const cut = await run(await acquire("cut"), "printf 'compilingload-lock: permit no longer startable (gone)' >&2; exit 69");
+  assert.deepEqual([cut.state, cut.error], ["failed", "load-lock: permit no longer startable (gone)"], "no line break before the refusal");
+
+  const inner = "echo 'load-lock: permit already in use (permit is running_tracked; cannot start)' >&2";
+  assert.deepEqual(outcome(await run(await acquire("inner"), `${inner}; true`)), ["finished", true, 0, true], "the command's own notes");
+
+  const killed = await run(await acquire("killed"), "kill -KILL $PPID; exec sleep 60");
+  const [orphan] = await holders();
+  onCleanup(t, () => process.kill(-orphan.pgid, "SIGKILL"));
+  assert.deepEqual(outcome(killed), ["finished", true, -9, false], "load-lock run killed, its command alive");
+  await c.request("release", { permitToken: (await c.request("pending", { agentId: "hermes" })).held[0].permitToken });
+
+  const lost = await acquire("lost");
+  await d.stop();
+  const unreachable = await run(lost, "true");
+  assert.equal(unreachable.permit_released, false);
+  assert.match(unreachable.next_action, /could not be asked/);
+  python.stdin!.end();
 });
 
 test("hermes plugin: dashboard surface is coherent", () => {

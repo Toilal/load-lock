@@ -51,6 +51,7 @@ import {
   MachineConfig,
   MachineEvent,
   OwnerEntrySnapshot,
+  PermitInfoResult,
   PermitPhase,
   PoolStatus,
   ProtocolError,
@@ -453,6 +454,13 @@ export class Machine {
   }
 
   // -------------------------------------------------------------- start / run
+
+  /** Whether the token is held and startJob() would accept it. Changes nothing. */
+  permitInfo(permitToken: string): PermitInfoResult {
+    const e = this.heldByPermit(permitToken);
+    if (!e) return { held: false, startable: false };
+    return { held: true, startable: e.phase === "claimed", requestId: e.id, phase: e.phase };
+  }
 
   /**
    * Associate a claimed permit with a real process. Atomic with respect to

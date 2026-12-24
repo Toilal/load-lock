@@ -6,15 +6,16 @@
  * protocol/data error, config file left as it is; 68 not granted yet (queued/registered); 69
  * offer/claim failed; 70 internal.
  */
-import { spawn, ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { constants } from "node:os";
 import { join } from "node:path";
 
 import { LLClient, answeringSocket, withClient } from "../shared/client.js";
 import { cursorAt } from "../shared/event-cursor.js";
 import { ProtocolError, type EventsResult, type StatusResult } from "../shared/protocol.js";
 import { waitForTurn } from "../shared/wait-turn.js";
+import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
 import { stateDir, stateFileProblems } from "../core/persist.js";
 import { loadRuntimes, readDaemonInfo } from "../shared/runtimes.js";
@@ -741,49 +742,35 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
       }
       permitToken = acq.entry.permitToken;
     }
-    // Spawn in its own process group so subprocesses/background jobs count.
-    // If the job was given as a single shell string, run it through a shell;
-    // if it was given as explicit argv (multiple args after --), exec directly
-    // so quoting survives.
-    const single = jobArgv.length === 1;
-    const spawnOpts = { detached: true, stdio: "inherit" as const, cwd: S("cwd", process.cwd()), env: process.env };
-    const child = (single
-      ? spawn(jobArgv[0], { ...spawnOpts, shell: true })
-      : spawn(jobArgv[0], jobArgv.slice(1), spawnOpts)) as ChildProcess;
-    const pgid = child.pid!;
-    // Register the exit watcher BEFORE any await: if the job exits while we
-    // are still associating the permit, the otherwise-unobserved exit event
-    // would be lost and this helper would hang forever.
-    const exited = new Promise<number | null>((resolveExit, rejectExit) => {
-      child.on("exit", (c, sig) => resolveExit(c ?? (sig ? 70 /* killed by signal */ : 0)));
-      child.on("error", (e) => rejectExit(e));
-    });
-    // Atomic association: if the permit was reclaimed in the interim, kill
-    // the freshly spawned job before it does meaningful work.
-    try {
-      await client.request("start_job", { permitToken, pid: child.pid, pgid });
-    } catch (err) {
-      killProcessGroup(pgid, "SIGKILL");
-      fail(`permit no longer startable (${(err as Error).message}); job not started`, 69);
-    }
-    const forward = (sig: "SIGTERM" | "SIGINT") => {
-      killProcessGroup(pgid, sig);
+    // A single argument is a shell command line; several are an argv, executed as is so quoting survives.
+    let pid: number | undefined;
+    const forward = (signal: "SIGTERM" | "SIGINT") => {
+      if (pid === undefined) process.exit(128 + constants.signals[signal]);
+      killProcessGroup(pid, signal);
     };
-    process.on("SIGTERM", () => forward("SIGTERM"));
-    process.on("SIGINT", () => forward("SIGINT"));
-    let code: number | null;
+    process.on("SIGTERM", forward);
+    process.on("SIGINT", forward);
+    let job: PermitJob;
     try {
-      code = await exited;
-    } catch (e) {
-      fail(`failed to run command: ${(e as Error).message}`, 65);
-    }
-    await client
-      .request("release", { permitToken, outcome: code === 0 ? "success" : "failure" })
-      .catch((e) => {
-        if (e instanceof ProtocolError && e.code === "stale_token") return; // already auto-released
-        throw e;
+      job = await startJobUnderPermit(client, permitToken!, jobArgv.length === 1 ? jobArgv[0] : jobArgv, {
+        cwd: S("cwd", process.cwd()),
+        stdio: "inherit",
+        onSpawn: (started) => (pid = started),
       });
-    process.exit(code === null ? 1 : code);
+    } catch (err) {
+      if (err instanceof JobStartError) fail(err.message, err.reason === "cannot_start" ? 65 : 69);
+      throw err;
+    }
+    const code = await job.exitPromise;
+    await job.releasePromise;
+    if (job.signal) process.stderr.write(`load-lock: command killed by ${job.signal}\n`);
+    if (job.heldByBackground) {
+      process.stderr.write(
+        `load-lock: permit still held by background processes of the command (request ${job.requestId}, process group ${job.pid}); it is released when they end\n`,
+      );
+    }
+    if (job.releaseError) throw job.releaseError;
+    process.exit(code ?? 1);
   } finally {
     client.close();
   }

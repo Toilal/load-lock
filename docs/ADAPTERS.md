@@ -149,6 +149,7 @@ normally touches:
 | `cancel {requestId}` / `rejoin {requestId}` / `decline {offerToken}` | queue hygiene |
 | `pending {agentId}` | the caller's offers/queue/holds (attach to every tool result) |
 | `status {pool?}` / `inspect` / `get_config` / `configure {expectedVersion, changes, reason, author}` | state + versioned CAS config |
+| `permit_info {permitToken}` | read-only `{held, startable, requestId?, phase?}`: whether `start_job` would accept the permit |
 | `start_job {permitToken, pid, pgid?}` | atomic permit↔process association (tracked) |
 | `mark_started {permitToken}` | untracked lease fallback |
 | `heartbeat {agentId}` | keep untracked leases alive |
@@ -174,13 +175,27 @@ closed.
 
 ## Lifecycle contract (the part that must not be improvised)
 
+- TypeScript adapters start jobs with `startJobUnderPermit`
+  (`src/shared/run-job.ts`), others through `load-lock run`; both implement
+  the rules below.
+- Check the permit with `permit_info` *before* spawning, so that nothing runs
+  under a token the daemon refuses. `start_job` still decides. An older daemon
+  answers `unknown method`: go on without the check.
+- A command that cannot start (missing working directory or binary) is an
+  error naming the cause, and its permit is released.
 - Associate a permit with real execution **atomically**: spawn the job in
   its own process group, then `start_job` with pid+pgid; if association
   fails, kill the group immediately. Register exit listeners *before*
   awaiting the association RPC (a fast-exiting job can otherwise lose its
   release event — this was a real bug here).
 - Never release because the shell returned a background-task id; release
-  (or auto-release) on actual process-group completion.
+  (or auto-release) on actual process-group completion. When processes of the
+  group outlive the command, do not send `release`: the daemon's sweep does it.
+- Report a job killed by a signal with exit code 128 + the signal's number,
+  and name the signal.
+- Tell the refusals apart: after `stale_token`, acquire again; after
+  `wrong_state` the permit already covers other work, and acquiring again
+  returns that same permit.
 - Do not auto-release on agent disconnect; that's the whole point of the
   daemon holding ownership.
 - Untracked (`mark_started`) permits are only as good as your heartbeats;
