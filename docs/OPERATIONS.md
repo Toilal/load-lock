@@ -388,7 +388,11 @@ counting it as an active plugin.
 - Files: `config.json` (settings + history), `journal.json` (held permits +
   queued requests), `daemon.json` (pid, plus since #52 the daemon's
   `packageRoot` and `version`), `runtimes.json` (known runtime copies, see
-  below), `spawn.lock` (bootstrap race guard).
+  below), `spawn.lock` (bootstrap race guard), `daemon.log` (one line per
+  start, stop, damaged file or failed write; becomes `daemon.log.1` at 1 MiB),
+  `config.json.corrupt` / `journal.json.corrupt` (the latest damaged file the
+  daemon set aside at start, or a copy of the journal when it left entries
+  out).
 - **Known runtime copies** (since #52): every client envelope carries its
   package root (`clientRoot`); the daemon ignores it on the sandbox socket,
   else validates it (a package.json
@@ -484,7 +488,7 @@ code. The **version handshake** closes that gap (v1.3.0+):
 - When a **newer** client contacts an older daemon, the daemon finishes
   answering, then looks for code at least that new: its **own copy**, if it
   was updated in place, else the **PATH install**. If one qualifies it
-  **self-restarts** onto it: it persists state + journal, drains all
+  **self-restarts** onto it: it persists the journal, drains all
   connections, respawns, and exits. The respawn inherits a
   `LOAD_LOCK_RESTARTED_FOR` marker, so it cannot loop.
 - When neither qualifies (the newer client is, say, an npx copy) the daemon
@@ -790,6 +794,8 @@ Recovery policy summary:
 | Agent got "undefined" wakeup / no offer | Offers match the cwd recorded at acquire time; verify with `load-lock pending`. Claude Code/Codex wakeups require cwd match between hook session and acquire call. |
 | Capacity seems stuck | `status` + `recover list`: look for untracked leases (`[untracked, leased]`), long holds, or dead holders awaiting sweep (runs every 5s). Use `force-release` with the printed request id. |
 | Codex hooks never fire | Run `/hooks` in Codex and trust the load-lock entries; check `[features] hooks` is not disabled. |
+| Settings are back to defaults, or permits vanished after a restart | A state file was damaged. `load-lock status` and `load-lock doctor` name it (`warnings`), `daemon.log` in the state dir keeps the trace. A `journal.json` with entries the daemon had to leave out is copied to `journal.json.corrupt`. Repair `config.json.corrupt`, stop the daemon, put it back as `config.json`; or set the values again with `load-lock configure`. |
+| `status` warns that `journal.json` cannot be written | Disk full or state dir not writable. Permits still work, but a restart would restore the last journal written. The warning goes at the first write that succeeds. |
 | Claude Code doesn't wake when idle | The async `await-offer` hook must be in `~/.claude/settings.json` with `async: true, asyncRewake: true` — verify with `load-lock doctor` / inspect the file. |
 | Config change lost | Configuration is CAS-versioned: fetch `get_config`, retry with the fresh `version` on `version_conflict`. |
 | After OS reboot | Nothing to do: state dir persists config; daemon respawns on first use; journal reconciliation releases permits whose processes died. |

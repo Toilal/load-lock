@@ -117,12 +117,12 @@ test("compat: unknown journal entry kinds don't break restore; unknown fields ro
   writeFileSync(join(dir, "journal.json"), JSON.stringify(newerJournal(now)));
   const st = loadState(dir);
   const m = new Machine(Date.now, st.config);
-  const res = m.restore(loadJournal(dir), () => null);
+  const res = m.restore(loadJournal(dir).entries, () => null);
   assert.equal(res.kept, 2, "held + unknown-phase held");
   assert.equal(res.queued, 1);
-  assert.equal(res.skipped, 2, "unknown kind + malformed entry");
+  assert.equal(res.skipped, 3, "unknown kind + two malformed entries");
   const ev = m.eventsSince(0).find((e) => e.type === "daemon_recovered");
-  assert.match(String(ev?.detail), /skipped 2 unrecognized/, "skips are reported in the recovery event");
+  assert.match(String(ev?.detail), /skipped 3 unrecognized/, "skips are reported in the recovery event");
 
   // unknown phase: kept, conservatively as untracked with a lease
   const out = m.journalEntries();
@@ -132,7 +132,7 @@ test("compat: unknown journal entry kinds don't break restore; unknown fields ro
 
   // unknown per-entry fields are written back while the entry lives
   saveJournal(dir, out);
-  const back = loadJournal(dir) as Array<JournalEntry & Record<string, unknown>>;
+  const back = loadJournal(dir).entries as Array<JournalEntry & Record<string, unknown>>;
   assert.deepEqual(back.find((e) => e.requestId === "req_held")!.futureEntryField, { x: 1 });
   assert.equal(back.find((e) => e.requestId === "req_q")!.futureQueued, "q");
   assert.ok(back.every((e) => e.formatVersion === STATE_FORMAT_VERSION));

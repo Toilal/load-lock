@@ -57,7 +57,7 @@ import {
   StatusResult,
 } from "../shared/protocol.js";
 import { withoutAdapterCopies } from "../shared/configure.js";
-import { checkConfigChanges } from "../shared/validate.js";
+import { checkConfigChanges, readJournalEntry } from "../shared/validate.js";
 
 import { randomBytes } from "node:crypto";
 
@@ -828,6 +828,11 @@ export class Machine {
     return out;
   }
 
+  /** Announces a problem met while restoring the persisted state. */
+  reportRecovery(problem: string): void {
+    this.pushEvent({ type: "state_recovered", targetAgent: "*", detail: problem });
+  }
+
   // ------------------------------------------------------------------- config
 
   get_config(): GetConfigResult {
@@ -837,7 +842,8 @@ export class Machine {
     };
   }
 
-  configure(p: ConfigureParams): ConfigureResult {
+  /** `save` gets the next config and history before they apply: when it throws, nothing changes. */
+  configure(p: ConfigureParams, save: (config: MachineConfig, history: ConfigHistoryEntry[]) => void = () => {}): ConfigureResult {
     const c: unknown = withoutAdapterCopies(p.changes);
     checkConfigChanges(c);
     if (p.expectedVersion !== this.config.version) {
@@ -847,25 +853,26 @@ export class Machine {
         { currentVersion: this.config.version },
       );
     }
-    this.config.version += 1;
+    const next = structuredClone(this.config);
+    next.version += 1;
     if (c.pools) {
       // Spread the previous pool config so fields from a newer format survive (issue #51).
-      for (const [name, pc] of Object.entries(c.pools)) this.config.pools[name] = { ...this.config.pools[name], capacity: pc.capacity };
+      for (const [name, pc] of Object.entries(c.pools)) next.pools[name] = { ...next.pools[name], capacity: pc.capacity };
     }
-    if (c.offerTimeoutMs !== undefined) this.config.offerTimeoutMs = c.offerTimeoutMs;
-    if (c.maxWaitMs !== undefined) this.config.maxWaitMs = c.maxWaitMs;
-    if (c.maxTurnWaitMs !== undefined) this.config.maxTurnWaitMs = c.maxTurnWaitMs;
-    if (c.startTimeoutMs !== undefined) this.config.startTimeoutMs = c.startTimeoutMs;
-    if (c.untrackedLeaseMs !== undefined) this.config.untrackedLeaseMs = c.untrackedLeaseMs;
-    this.config.guidance = this.config.guidance ?? {};
+    if (c.offerTimeoutMs !== undefined) next.offerTimeoutMs = c.offerTimeoutMs;
+    if (c.maxWaitMs !== undefined) next.maxWaitMs = c.maxWaitMs;
+    if (c.maxTurnWaitMs !== undefined) next.maxTurnWaitMs = c.maxTurnWaitMs;
+    if (c.startTimeoutMs !== undefined) next.startTimeoutMs = c.startTimeoutMs;
+    if (c.untrackedLeaseMs !== undefined) next.untrackedLeaseMs = c.untrackedLeaseMs;
+    next.guidance = next.guidance ?? {};
     if (c.guidance) {
-      if (c.guidance.heavyWorkHeuristic !== undefined) this.config.guidance.heavyWorkHeuristic = c.guidance.heavyWorkHeuristic;
-      if (c.guidance.notes !== undefined) this.config.guidance.notes = c.guidance.notes;
+      if (c.guidance.heavyWorkHeuristic !== undefined) next.guidance.heavyWorkHeuristic = c.guidance.heavyWorkHeuristic;
+      if (c.guidance.notes !== undefined) next.guidance.notes = c.guidance.notes;
       if (c.guidance.agent) {
         const a = c.guidance.agent;
-        this.config.guidance.agents = this.config.guidance.agents ?? {};
-        const prev = this.config.guidance.agents[a.id] ?? {};
-        this.config.guidance.agents[a.id] = {
+        next.guidance.agents = next.guidance.agents ?? {};
+        const prev = next.guidance.agents[a.id] ?? {};
+        next.guidance.agents[a.id] = {
           parallelism: a.parallelism ?? prev.parallelism,
           note: a.note ?? prev.note,
           updatedBy: p.author,
@@ -874,14 +881,18 @@ export class Machine {
       }
     }
 
-    this.history.push({
+    const entry: ConfigHistoryEntry = {
       ts: this.now(),
       author: p.author,
       reason: p.reason,
       changes: JSON.parse(JSON.stringify(c)) as ConfigChange,
-      resultingVersion: this.config.version,
-    });
-    if (this.history.length > MAX_HISTORY) this.history.splice(0, this.history.length - MAX_HISTORY);
+      resultingVersion: next.version,
+    };
+    const history = [...this.history, entry].slice(-MAX_HISTORY);
+
+    save(next, history);
+    this.config = next;
+    this.history = history;
 
     this.pushEvent({
       type: "config_changed",
@@ -949,38 +960,36 @@ export class Machine {
   /**
    * Restore state after a daemon restart (conservative reconciliation):
    *  - queued (incl. previously offered): re-queued FIFO by original enqueue
-   *    time, same requestIds so idempotent re-acquire still works; pools no
-   *    longer in the config are dropped. Offered entries restart as queued
+   *    time, same requestIds so idempotent re-acquire still works; requests
+   *    of pools no longer in the config are dropped and counted. Offered entries restart as queued
    *    and get a fresh offer (old offer tokens are invalid after restart).
    *  - tracked: re-check liveness via the supplied probe; dead => release,
    *    alive => keep (same token, so a late explicit release still works).
    *  - claimed: keep the start deadline (reclaimed by tick if already past).
    *  - untracked: keep, with a FRESH lease window from restore time.
    *  - forward compatibility (issue #51): entries of an unknown `state`
-   *    (written by a newer daemon) or missing required fields are skipped
-   *    and reported, never fatal; a held entry with an unknown `phase` is
-   *    kept as untracked with a fresh lease (capacity stays accounted, but
-   *    the lease reclaims it if nobody heartbeats). Unknown fields are kept
-   *    and written back to the journal while the entry lives.
+   *    (written by a newer daemon) or without a sound id, owner, weight, token or time are
+   *    skipped and reported, never fatal; a held entry with an unknown `phase`,
+   *    or tracked without a process, is kept as untracked with a fresh lease
+   *    (capacity stays accounted, but the lease reclaims it if nobody
+   *    heartbeats). Unknown fields are kept and written back to the journal
+   *    while the entry lives.
    */
-  restore(journal: JournalEntry[], liveness: (e: { pid?: number; pgid?: number; pidStartTime?: string }) => boolean | null): {
+  restore(journal: unknown[], liveness: (e: { pid?: number; pgid?: number; pidStartTime?: string }) => boolean | null): {
     kept: number;
     releasedDead: number;
     queued: number;
     skipped: number;
+    /** Waiting requests of pools the config does not have. */
+    dropped: number;
   } {
     let kept = 0;
     let releasedDead = 0;
     let skipped = 0;
     const queuedEntries: Array<{ j: JournalEntry; at: number }> = [];
-    for (const j of journal) {
-      const st: unknown = j.state;
-      if (
-        (st !== undefined && st !== "held" && st !== "queued") ||
-        typeof j.requestId !== "string" ||
-        typeof j.pool !== "string" ||
-        typeof j.agentId !== "string"
-      ) {
+    for (const stored of journal) {
+      const j = readJournalEntry(stored);
+      if (!j) {
         skipped++;
         continue;
       }
@@ -1008,7 +1017,8 @@ export class Machine {
         lastSeen: this.now(),
         journalExtra: journalExtra(j),
       };
-      if (!KNOWN_PHASES.has(e.phase as string)) e.phase = "running_untracked";
+      const unobservable = e.phase === "running_tracked" && e.pid === undefined && e.pgid === undefined;
+      if (unobservable || !KNOWN_PHASES.has(e.phase as string)) e.phase = "running_untracked";
       if (e.phase === "claimed") {
         e.startDeadline = j.claimedAt + this.config.startTimeoutMs;
       } else if (e.phase === "running_untracked") {
@@ -1034,8 +1044,12 @@ export class Machine {
     // Re-queue queued requests, oldest first, preserving FIFO fairness.
     queuedEntries.sort((a, b) => a.at - b.at);
     let queued = 0;
+    let dropped = 0;
     for (const { j } of queuedEntries) {
-      if (!this.config.pools[j.pool]) continue; // pool removed while down
+      if (!Object.hasOwn(this.config.pools, j.pool)) {
+        dropped++;
+        continue;
+      }
       const e: Entry = {
         id: j.requestId,
         pool: j.pool,
@@ -1065,6 +1079,6 @@ export class Machine {
         `restored ${kept} held permit(s) from journal (${releasedDead} confirmed dead and released); re-queued ${queued} waiting request(s)` +
         (skipped ? `; skipped ${skipped} unrecognized journal entr${skipped === 1 ? "y" : "ies"} (newer format?)` : ""),
     });
-    return { kept, releasedDead, queued, skipped };
+    return { kept, releasedDead, queued, skipped, dropped };
   }
 }

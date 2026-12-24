@@ -11,9 +11,10 @@
  * lists, never a throw. A client's path hint is never trusted for the
  * version — it is re-read from the copy's own package.json on disk.
  */
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { PKG_NAME } from "./pkginfo.js";
+import { replaceFile } from "./replace-file.js";
 
 /**
  * Written in runtimes.json and daemon.json, whose paths launchers may run.
@@ -86,18 +87,12 @@ export function loadRuntimes(stateDir: string): RuntimeCopy[] {
   }
 }
 
-/** Replaces daemon.json atomically: readers never see a partial file. */
 export function saveDaemonInfo(stateDir: string, info: DaemonInfo): void {
-  const tmp = join(stateDir, ".daemon.json.tmp-" + process.pid);
-  writeFileSync(tmp, JSON.stringify({ formatVersion: FORMAT_VERSION, ...info }, null, 2) + "\n");
-  renameSync(tmp, join(stateDir, "daemon.json"));
+  replaceFile(join(stateDir, "daemon.json"), { formatVersion: FORMAT_VERSION, ...info });
 }
 
 export function saveRuntimes(stateDir: string, copies: RuntimeCopy[]): void {
-  const path = runtimesPath(stateDir);
-  const tmp = join(stateDir, ".runtimes.json.tmp-" + process.pid);
-  writeFileSync(tmp, JSON.stringify({ formatVersion: FORMAT_VERSION, copies }, null, 2) + "\n", { mode: 0o644 });
-  renameSync(tmp, path);
+  replaceFile(runtimesPath(stateDir), { formatVersion: FORMAT_VERSION, copies });
 }
 
 /**
