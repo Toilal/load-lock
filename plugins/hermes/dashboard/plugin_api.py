@@ -159,6 +159,7 @@ def _push_loop() -> None:
                 env=_runtime().child_env(),
             )
             assert proc.stdout is not None
+            following = False  # the backlog printed first is no change
             for line in proc.stdout:
                 if _PUSH_STOP.is_set():
                     break
@@ -169,7 +170,10 @@ def _push_loop() -> None:
                     ev = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(ev, dict):
+                if not isinstance(ev, dict):
+                    continue
+                following = following or ev.get("type") == "watch_started"
+                if following:
                     _broadcast(
                         int(ev.get("id") or 0), str(ev.get("type") or "event")
                     )

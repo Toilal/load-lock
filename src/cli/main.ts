@@ -13,7 +13,8 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { LLClient, answeringSocket, withClient } from "../shared/client.js";
-import { type AcquireResult, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type StatusResult } from "../shared/protocol.js";
+import { cursorAt } from "../shared/event-cursor.js";
+import { type AcquireResult, type EventsResult, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type StatusResult } from "../shared/protocol.js";
 import { waitForTurn } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
@@ -231,18 +232,20 @@ async function main(): Promise<void> {
     }
 
     case "events": {
-      const r = await withClient((c) => c.request("events", { sinceEventId: N("since") ?? 0, epoch: N("epoch"), agentId: S("agent") || undefined }));
+      const agentId = S("agent") || undefined;
+      const pull = (c: LLClient): Promise<EventsResult> =>
+        c.request("events", { sinceEventId: N("since") ?? 0, epoch: N("epoch"), agentId });
       if (B("follow")) {
         const c = new LLClient();
-        await c.connect();
-        await new Promise<void>(() => {
-          void c.watch("*", (ev) => {
-            process.stdout.write(JSON.stringify(ev) + "\n");
-          });
-        });
-        return;
+        const print = (ev: object): void => void process.stdout.write(JSON.stringify({ ...ev, event: true }) + "\n");
+        c.onDisconnect(() => process.stderr.write("load-lock: daemon connection lost, reconnecting\n"));
+        const backlog = await pull(c);
+        if (backlog.truncated) process.stderr.write("load-lock: older events were left out\n");
+        backlog.events.forEach(print);
+        await c.watch(agentId ?? "*", print, { after: cursorAt(backlog) });
+        await new Promise<void>(() => {});
       }
-      out(r);
+      out(await withClient(pull));
       return;
     }
 

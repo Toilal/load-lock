@@ -373,10 +373,11 @@ export interface AcquireParams {
   pidStartTime?: string;
 }
 
+/** `created`: the request is this call's, not a live one it found. Older daemons never say. */
 export type AcquireResult =
-  | { state: "granted"; entry: OwnerEntrySnapshot }
+  | { state: "granted"; entry: OwnerEntrySnapshot; created?: true }
   | { state: "offered"; entry: OwnerEntrySnapshot } // queued earlier; an offer is waiting for claim()
-  | { state: "queued"; entry: OwnerEntrySnapshot }
+  | { state: "queued"; entry: OwnerEntrySnapshot; created?: true }
   | { state: "paused"; entry: OwnerEntrySnapshot }
   | { state: "denied"; entry: null };
 
