@@ -272,6 +272,19 @@ test("hermes plugin: the note of a late release names the tools of Hermes", { sk
   assert.match(late.note, /taken back.*via load_lock_run_with_permit.*load_lock_attach_pid.*load_lock_mark_started/);
 });
 
+test("hermes plugin: configure creates and removes a pool", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const call = hermesTools(d, t);
+  const configure = async (gpu: unknown) => {
+    const { config } = await call("h_get_config", {});
+    return call("h_configure", { expected_version: config.version, reason: "r", author: "t", changes: { pools: { gpu } } });
+  };
+  assert.match(JSON.stringify(await configure({ capacity: 2 })), /unknown pool/);
+  assert.deepEqual((await configure({ capacity: 2, create: true })).config.pools, { heavy: { capacity: 1 }, gpu: { capacity: 2 } });
+  assert.match((await configure({ capacity: "two", remove: true })).error, /capacity must be an integer/);
+  assert.deepEqual((await configure({ remove: true })).config.pools, { heavy: { capacity: 1 } });
+});
+
 test("hermes plugin: claim, cancel and rejoin act as the agent that acquired", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const c = d.client();

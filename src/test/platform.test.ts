@@ -7,7 +7,7 @@
  * Windows machine was available for live verification — see
  * docs/COMPATIBILITY.md (platform matrix).
  */
-import { deadPids, setEnv, spawnSleep, tempDir, trackChild, until } from "./testutil.js";
+import { deadPids, onCleanup, setEnv, spawnSleep, startDaemon, tempDir, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -386,4 +386,18 @@ test("macOS liveness (#116): real processes — reuse check and leader-exited gr
   const deadline = Date.now() + 5000;
   while (jobAlive(pgid, pgid, st, "darwin") !== false && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
   assert.equal(jobAlive(pgid, pgid, st, "darwin"), false, "whole group gone => dead");
+});
+
+test("the permit of a tracked process that exited and was never reaped is released", { skip: process.platform !== "linux" }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const parent = trackChild(spawn("sh", ["-c", "exec 3<&0; sh -c 'read go <&3' & echo $!; exec sleep 60"], { stdio: ["pipe", "pipe", "ignore"] }), t);
+  const [line] = await once(parent.stdout!, "data");
+  const pid = Number(String(line));
+  const { entry } = await c.request("acquire", { agentId: "A", opKey: "k", reason: "test" });
+  await c.request("start_job", { permitToken: entry.permitToken, pid });
+  parent.stdin!.end("go\n");
+  await until("the permit is released", async () => (await c.request("status")).pools[0].holders.length === 0, 5_000, 50);
+  assert.match(readFileSync(`/proc/${pid}/stat`, "utf8"), / Z /);
 });

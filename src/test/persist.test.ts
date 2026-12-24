@@ -142,6 +142,7 @@ test("journal entries without a sound weight, owner, token or time are skipped",
   const bad = [
     { weight: "1" },
     { weight: 0 },
+    { pool: "__proto__" },
     { opKey: undefined },
     { permitToken: undefined },
     { permitToken: 3 },
@@ -307,9 +308,8 @@ test("waiting requests of a pool lost with config.json are reported and kept asi
   const journal = join(dir, "journal.json");
   const waiting = (id: string, pool: string) => held(id, { pool, state: "queued", permitToken: undefined, phase: undefined });
   const content = JSON.stringify([
-    held("running", { pool: "gpu" }),
     held("holder"),
-    waiting("lost1", "gpu"),
+    waiting("lost1", "net"),
     waiting("lost2", "constructor"),
     waiting("kept", "heavy"),
   ]);
@@ -324,7 +324,66 @@ test("waiting requests of a pool lost with config.json are reported and kept asi
     `${journal}: dropped 2 waiting requests of pools that are not configured; the file as it was is kept as ${journal}.corrupt`,
   );
   assert.equal(readFileSync(`${journal}.corrupt`, "utf8"), content);
+  c.close();
+});
+
+test("a permit held in a pool lost with config.json brings the pool back with capacity 0, saying so", async (t) => {
+  const dir = tempDir("ll-persist-", t);
+  writeFileSync(
+    join(dir, "journal.json"),
+    JSON.stringify([held("running", { pool: "gpu" }), held("next", { pool: "gpu", state: "queued", permitToken: undefined, phase: undefined })]),
+  );
+  const c = await connected(await startDaemon(t, dir));
+
+  const st = await status(c);
+  assert.deepEqual(
+    st.pools.map((p) => [p.pool, p.capacity, p.holders.map((h) => h.requestId), p.queue.map((q) => q.requestId)]),
+    [
+      ["heavy", 1, [], []],
+      ["gpu", 0, ["running"], ["next"]],
+    ],
+  );
+  assert.match(st.warnings!.join(), /pool "gpu" was not configured but had a held permit: it is back with capacity 0/);
+  assert.equal((await recoveries(c)).filter((detail) => detail.startsWith('pool "gpu"')).length, 1);
   assert.equal((await c.request("release", { permitToken: "prm_running" })).releasedNow, true);
+  assert.equal((await status(c)).pools[1].queue.length, 1, "nothing is admitted before the capacity is set");
+
+  const other = await c.request("configure", { expectedVersion: st.config.version, changes: { maxWaitMs: 1 }, reason: "r", author: "t" });
+  assert.match((await status(c)).warnings!.join(), /pool "gpu"/, "another change leaves the warning");
+  await c.request("configure", { expectedVersion: other.config.version, changes: { pools: { gpu: { capacity: 2 } } }, reason: "r", author: "t" });
+  assert.deepEqual((await status(c)).warnings, []);
+  c.close();
+});
+
+test("a config.json with a bad value is left as it is when a pool is brought back for a held permit", async (t) => {
+  const dir = tempDir("ll-persist-", t);
+  const config = join(dir, "config.json");
+  const content = JSON.stringify({ config: { version: 3, pools: [{ gpu: { capacity: 4 } }] }, history: [] });
+  writeFileSync(config, content);
+  writeFileSync(join(dir, "journal.json"), JSON.stringify([held("running", { pool: "gpu" })]));
+  const c = await connected(await startDaemon(t, dir));
+  assert.deepEqual((await status(c)).pools.map((p) => [p.pool, p.capacity]), [["heavy", 1], ["gpu", 0]]);
+  assert.equal(readFileSync(config, "utf8"), content);
+  c.close();
+});
+
+test("the queue of a pool brought back for a held permit survives the next restart", async (t) => {
+  const dir = tempDir("ll-persist-", t);
+  writeFileSync(
+    join(dir, "journal.json"),
+    JSON.stringify([held("running", { pool: "gpu" }), held("next", { pool: "gpu", state: "queued", permitToken: undefined, phase: undefined })]),
+  );
+  const first = await startDaemon(t, dir);
+  let c = await connected(first);
+  const st = await status(c);
+  await c.request("release", { permitToken: "prm_running" });
+  c.close();
+  await first.stop();
+  c = await connected(await startDaemon(t, dir));
+  assert.deepEqual((await status(c)).pools[1].queue.map((q) => q.requestId), ["next"], "it waits over a restart too");
+  const { config } = await c.request("configure", { expectedVersion: st.config.version, changes: { pools: { gpu: { capacity: 1 } } }, reason: "r", author: "t" });
+  assert.deepEqual(config.pools, { heavy: { capacity: 1 }, gpu: { capacity: 1 } });
+  assert.equal((await status(c)).pools[1].offers.length, 1);
   c.close();
 });
 

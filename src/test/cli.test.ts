@@ -252,3 +252,43 @@ test("a hook is never refused for its flags", async () => {
   const r = await runCli(d, ["hook", "--later-flag", "no-harness", "no-event", "--timeout"], "{}");
   assert.equal(r.code, 0, r.stderr);
 });
+
+test("configure: --create makes a pool, --remove takes it away, and a mistyped name does neither", async (t) => {
+  const own = await startDaemon(t);
+  const configure = (...flags: string[]) => runCli(own, ["configure", "--reason", "r", ...flags]);
+  const pools = async () => JSON.parse((await runCli(own, ["config"])).stdout).config.pools;
+
+  const typo = await configure("--pool", "hevy", "--capacity", "2");
+  assert.notEqual(typo.code, 0);
+  assert.match(typo.stderr, /unknown pool "hevy"; the pools are: heavy.*--create/);
+  assert.deepEqual(await pools(), { heavy: { capacity: 1 } });
+
+  assert.equal((await configure("--pool", "gpu", "--capacity", "2", "--create")).code, 0);
+  assert.deepEqual(await pools(), { heavy: { capacity: 1 }, gpu: { capacity: 2 } });
+  assert.match((await runCli(own, ["inspect"])).stdout, /Lock capacity per pool, each a budget of its own: heavy 1, gpu 2\./);
+
+  for (const [flags, message] of [
+    [["--remove"], /--remove needs the --pool/],
+    [["--pool", "gpu", "--remove", "--capacity", "1"], /--remove goes with neither/],
+    [["--pool", "gpu", "--create"], /--create needs the --pool to create and its --capacity/],
+  ] as const) {
+    const refused = await configure(...flags);
+    assert.equal(refused.code, 64);
+    assert.match(refused.stderr, message);
+  }
+  assert.equal((await configure("--pool", "gpu", "--remove")).code, 0);
+  assert.deepEqual(await pools(), { heavy: { capacity: 1 } });
+});
+
+test("status says which queued request the capacity no longer lets in", async (t) => {
+  const own = await startDaemon(t);
+  const c = own.client();
+  await c.request("configure", { expectedVersion: 1, changes: { pools: { heavy: { capacity: 2 } } }, reason: "r", author: "t" });
+  await c.request("acquire", { agentId: "A", opKey: "k", reason: "holding" });
+  await c.request("acquire", { agentId: "B", opKey: "k", reason: "big", weight: 2 });
+  await c.request("acquire", { agentId: "C", opKey: "k", reason: "small" });
+  await c.request("configure", { expectedVersion: 2, changes: { pools: { heavy: { capacity: 1 } } }, reason: "r", author: "t" });
+  c.close();
+  const { stdout } = await runCli(own, ["status"]);
+  assert.match(stdout, /queued #1: .*big.*\(weight 2: not admitted before the capacity is raised\)\n  queued #2: .*small[^(\n]*(\n|$)/);
+});

@@ -191,7 +191,7 @@ test("hooks: a wakeup message carries no text of the request, only the ids the d
   onCleanup(t, () => c.close());
   const cwd = tempDir("ll-hook-wt-", t);
   const { config } = await c.request("get_config", {});
-  await c.request("configure", { expectedVersion: config.version, changes: { pools: { "pool-text": { capacity: 1 } } }, reason: "test", author: "test" });
+  await c.request("configure", { expectedVersion: config.version, changes: { pools: { "pool-text": { capacity: 1, create: true } } }, reason: "test", author: "test" });
   const holder = await c.request("acquire", { pool: "pool-text", agentId: "holder", opKey: "h", reason: "holding" });
   const texts = { opKey: "op-key-text", reason: "reason-text", agentLabel: "label-text" };
   const { entry } = await c.request("acquire", { pool: "pool-text", agentId: "someone", cwd, ...texts });

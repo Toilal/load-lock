@@ -88,11 +88,11 @@ export function inspectMachine(config?: MachineConfig): InspectResult {
   const memPressure = memUsedFrac > 0.85 ? "high" : memUsedFrac > 0.6 ? "moderate" : "low";
 
   const pools: Record<string, PoolConfig> = config?.pools ?? { heavy: { capacity: 1 } };
-  const totalCapacity = Object.values(pools).reduce((a, p) => a + p.capacity, 0);
+  const capacities = Object.entries(pools).map(([name, { capacity }]) => `${name} ${capacity}`);
   const suggestion =
     `Machines vary: this one exposes ~${effectiveCores} effective core(s) and ~` +
     `${(effectiveLimitBytes / 1024 ** 3).toFixed(1)} GiB effective memory (including container limits). ` +
-    `Current total lock capacity across pools is ${totalCapacity}. Judge heavy vs light by expected ` +
+    `Lock capacity per pool, each a budget of its own: ${capacities.join(", ")}. Judge heavy vs light by expected ` +
     `CPU/memory/IO impact; adjust capacity via load-lock configure when warranted — this is a ` +
     `cooperative budget, not an enforced one.`;
 
