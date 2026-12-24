@@ -19,17 +19,23 @@ const GOOSE_BEGIN = "# load-lock:begin (managed by `load-lock install`)";
 const GOOSE_END = "# load-lock:end";
 const GOOSE_HEADER_TAG = "# load-lock-created (managed by `load-lock install`)";
 
-function gooseBlockLines(pkg: Package): string[] {
+function gooseBlockLines(pkg: Package, indent = "  "): string[] {
   return [
-    `  ${GOOSE_BEGIN}`,
-    "  load-lock:",
-    "    type: stdio",
-    "    name: load-lock",
-    "    enabled: true",
-    `    cmd: ${JSON.stringify(pkg.node)}`,
-    `    args: [${JSON.stringify(pkg.mcp)}]`,
-    `  ${GOOSE_END}`,
-  ];
+    GOOSE_BEGIN,
+    "load-lock:",
+    "  type: stdio",
+    "  name: load-lock",
+    "  enabled: true",
+    `  cmd: ${JSON.stringify(pkg.node)}`,
+    `  args: [${JSON.stringify(pkg.mcp)}]`,
+    GOOSE_END,
+  ].map((line) => indent + line);
+}
+
+/** The indent of the extensions already there: YAML wants the same for all. */
+function gooseChildIndent(lines: string[], extIdx: number): string | undefined {
+  const next = lines.slice(extIdx + 1).find((l) => /^\s*[^\s#]/.test(l));
+  return next === undefined ? undefined : /^ +/.exec(next)?.[0];
 }
 
 /** Remove our marked child block(s) from a goose config.yaml text. */
@@ -108,16 +114,15 @@ function gooseUpsertExtension(file: string, text: string, pkg: Package): string 
   let lines = gooseRemoveMarked(text.split("\n"));
   lines = gooseDropChildlessTaggedHeader(lines);
 
-  const block = gooseBlockLines(pkg);
   const extIdx = lines.findIndex((l) => /^extensions:\s*(#.*)?$/.test(l));
   if (extIdx === -1) {
     // no extensions key yet → append one, tagged as ours
     if (lines.length && lines[lines.length - 1] === "") lines.pop(); // normalize trailing newline
     if (lines.length) lines.push(""); // separator blank (ours; removed on uninstall)
-    lines.push(`extensions: ${GOOSE_HEADER_TAG}`, ...block, "");
+    lines.push(`extensions: ${GOOSE_HEADER_TAG}`, ...gooseBlockLines(pkg), "");
   } else {
     lines = gooseRemoveCollidingChild(lines, extIdx);
-    lines.splice(extIdx + 1, 0, ...block);
+    lines.splice(extIdx + 1, 0, ...gooseBlockLines(pkg, gooseChildIndent(lines, extIdx)));
   }
   return lines.join("\n");
 }

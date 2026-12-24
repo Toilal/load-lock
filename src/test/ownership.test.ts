@@ -356,3 +356,21 @@ test("codex: uninstall removes our table with the keys and the subtables added t
     assert.equal(existsSync(join(home, rel)) ? read(rel) : undefined, left, text);
   }
 });
+
+test("goose: the block takes the indent of the extensions already there", async (t) => {
+  const { ok, write, read } = sandbox(t);
+  const rel = ".config/goose/config.yaml";
+  for (const indent of [" ", "  ", "    "]) {
+    for (const lead of ["", "\n", "# mine\n"]) {
+      const theirs = `extensions:\n${lead}${indent}developer:\n${indent}  enabled: true\nGOOSE_MODE: auto\n`;
+      write(rel, theirs);
+      await ok(["install", "--harness", "goose"]);
+      await ok(["install", "--harness", "goose"]);
+      const lines = read(rel).split("\n");
+      assert.deepEqual(lines.filter((l) => /^\s+(load-lock|developer):$/.test(l)), [`${indent}load-lock:`, `${indent}developer:`]);
+      assert.ok(lines.includes(`${indent}  type: stdio`));
+      await ok(["uninstall", "--harness", "goose"]);
+      assert.equal(read(rel), theirs);
+    }
+  }
+});
