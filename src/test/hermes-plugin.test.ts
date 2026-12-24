@@ -189,6 +189,39 @@ test("hermes plugin: job results say what became of the command and its permit",
   python.stdin!.end();
 });
 
+const PUSH_DRIVER = `
+import json, sys, types
+path, node, cli = sys.argv[1:4]
+fastapi = types.ModuleType("fastapi")
+class APIRouter:
+    def get(self, *a, **k): return lambda f: f
+fastapi.APIRouter = APIRouter; sys.modules["fastapi"] = fastapi
+api = types.ModuleType("plugin_api"); api.__file__ = path
+exec(compile(open(path).read(), path, "exec"), api.__dict__)
+api._runtime().resolve_runtime = lambda *a, **k: ([node, cli], "test")
+api._runtime().child_env = lambda: None
+api._broadcast = lambda id, type: print(type, flush=True)
+api._push_loop()
+`;
+
+test("hermes plugin: the dashboard pushes the changes, not the events before them", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  await c.request("acquire", { agentId: "a", opKey: "before", reason: "test" });
+  const python = trackChild(
+    spawn("python3", ["-B", "-c", PUSH_DRIVER, join(pluginDir, "dashboard", "plugin_api.py"), process.execPath, cliMainPath], {
+      env: { ...d.env, LOAD_LOCK_NO_SPAWN: "1" },
+      stdio: ["ignore", "pipe", "inherit"],
+    }),
+    t,
+  );
+  const lines = createInterface({ input: python.stdout! })[Symbol.asyncIterator]();
+  assert.equal((await lines.next()).value, "watch_started");
+  await c.request("acquire", { agentId: "a", opKey: "after", reason: "test" });
+  assert.equal((await lines.next()).value, "queued");
+});
+
 test("hermes plugin: dashboard surface is coherent", () => {
   const dashboard = JSON.parse(read("dashboard/manifest.json"));
   assert.equal(dashboard.name, "load-lock");
