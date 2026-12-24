@@ -120,8 +120,9 @@ and its current pressure.
    - `load_lock_mark_started(permit_token)` — last resort, no process
      association (heartbeat lease applies instead; this plugin heartbeats).
 5. Out of light work while it runs? Sleep with
-   `load_lock_wait_for_completion`; do not guess sleeps or poll
-   `load_lock_job_status` in a loop.
+   `load_lock_wait_for_completion`, which sees the work started through
+   `load_lock_run_with_permit` or `load_lock_attach_pid` only; do not guess
+   sleeps or poll `load_lock_job_status` in a loop.
 6. Release with `load_lock_release` as soon as the work is done, success or
    failure; a permit started through `load_lock_run_with_permit` or
    `load_lock_attach_pid` is released by itself once the processes it tracks

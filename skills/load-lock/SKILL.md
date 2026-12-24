@@ -110,8 +110,9 @@ current pressure.
      group exits, or that process alone if the result says `tracks: pid`.
    - `mark_started(permit_token)` — last resort, no process association
      (heartbeat lease applies instead).
-5. Out of light work while it runs? Sleep with `wait_for_completion`; do not
-   guess sleeps or poll `job_status` in a loop.
+5. Out of light work while it runs? Sleep with `wait_for_completion`, which
+   sees the work started through `run_with_permit` or `attach_pid` only; do
+   not guess sleeps or poll `job_status` in a loop.
 6. Release with `release` as soon as the work is done, success or failure; a
    permit started through `run_with_permit` or `attach_pid` is released by
    itself once the processes it tracks have ended.

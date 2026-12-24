@@ -41,12 +41,14 @@ Rules:
    is taken back, even if the work is running.
 6. Hold the permit until the heavy process actually finishes, including when
    it runs in the background beyond this tool call or session. Out of light
-   work while it runs? Sleep with `load_lock_wait_for_completion`; do not
-   guess sleeps or poll `load_lock_job_status` in a loop. It takes the job_id
-   of a job run under the permit, or the request_id of an attached one, and
-   wakes promptly when the job finishes; the permit is freed before you are
-   woken, unless permit_released is false: background processes of the job
-   still hold it. On still_running it is a checkpoint: call again.
+   work while it runs? Sleep with `load_lock_wait_for_completion`, which sees
+   the work started through `load_lock_run_with_permit` or
+   `load_lock_attach_pid` only; do not guess sleeps or poll
+   `load_lock_job_status` in a loop. It takes the job_id of a job run under
+   the permit, or the request_id of an attached one, and wakes promptly when
+   the job finishes; the permit is freed before you are woken, unless
+   permit_released is false: background processes of the job still hold it. On
+   still_running it is a checkpoint: call again.
 7. Release with `load_lock_release` as soon as the work is done, success or
    failure; a permit started through `load_lock_run_with_permit` or
    `load_lock_attach_pid` is released by itself once the processes it tracks

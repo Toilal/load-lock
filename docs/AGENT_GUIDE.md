@@ -169,10 +169,11 @@ range 1000–3600000 ms). `timeout_ms: 0` means check-only. The CLI form is
 ### Sleeping through execution (`wait_for_completion`)
 
 The queue phase has `wait_for_turn`; the execution phase has its counterpart.
-Out of light work while it runs? Sleep with `wait_for_completion`; do not
-guess sleeps or poll `job_status` in a loop. It is one bounded call that
-**wakes promptly when the job finishes**. There are two mechanisms, and the
-identifier picks the right one:
+Out of light work while it runs? Sleep with `wait_for_completion`, which sees
+the work started through `run_with_permit` or `attach_pid` only; do not guess
+sleeps or poll `job_status` in a loop. It is one bounded call that **wakes
+promptly when the job finishes**. There are two mechanisms, and the identifier
+picks the right one:
 
 - **`job_id` of a `run_with_permit` job** (the job belongs to your adapter
   process): the wake is the child's exact `exit` event — no polling, prompt,
