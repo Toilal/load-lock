@@ -64,6 +64,8 @@ test("load-lock help <command> prints one line; unknown topic fails", async () =
   assert.equal(alias.code, 0);
   assert.equal(alias.stdout, r.stdout, "alias resolves to the same command");
 
+  assert.match((await runCli(d, ["help", "setup"])).stdout, /\[--yes\] \[--json\]/);
+
   const bad = await runCli(d, ["help", "frobnicate"]);
   assert.equal(bad.code, 64);
   assert.ok(bad.stderr.includes("load-lock help"), "points back to help");

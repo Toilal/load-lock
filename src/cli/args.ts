@@ -52,7 +52,7 @@ export type BooleanFlag = FlagOf<"boolean">;
 export type NumberFlag = FlagOf<"number">;
 export type StringFlag = FlagOf<"string">;
 
-/** Accepted by every command. */
+/** Accepted by every command; `json` is listed by those whose output it changes. */
 const COMMON_FLAGS: FlagName[] = ["help", "version", "json"];
 
 export interface Command {
@@ -92,7 +92,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
   {
     title: "read-only",
     items: [
-      { names: ["status"], desc: "pools, holders, offers, queue — the machine-wide view", optional: ["pool"] },
+      { names: ["status"], desc: "pools, holders, offers, queue — the machine-wide view", optional: ["pool", "json"] },
       { names: ["pending"], desc: "your outstanding offers, queue entries and paused requests", optional: ["agent"] },
       { names: ["events"], desc: "event log of the running daemon", optional: ["since", "epoch", "agent", "follow"] },
       { names: ["inspect", "machine"], desc: "machine resources (incl. cgroup limits) and current pressure" },
@@ -110,10 +110,10 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
   {
     title: "service & diagnostics",
     items: [
-      { names: ["service"], desc: "daemon lifecycle: start | stop | restart | status (--timeout is for the stop phase)", optional: ["timeout"] },
-      { names: ["update"], desc: "check npm for a newer version, install it via the detected package manager, then `service restart` (--check is a dry run; refuses repo checkouts / opencode-managed copies)", optional: ["check"] },
-      { names: ["doctor"], desc: "health report: state dir, socket, daemon, versions + copies, machine" },
-      { names: ["recover"], desc: "list held permits with diagnostics; recover force-release releases the one of --id", optional: ["id"] },
+      { names: ["service"], desc: "daemon lifecycle: start | stop | restart | status (--timeout is for the stop phase)", optional: ["timeout", "json"] },
+      { names: ["update"], desc: "check npm for a newer version, install it via the detected package manager, then `service restart` (--check is a dry run; refuses repo checkouts / opencode-managed copies)", optional: ["check", "json"] },
+      { names: ["doctor"], desc: "health report: state dir, socket, daemon, versions + copies, machine", optional: ["json"] },
+      { names: ["recover"], desc: "list held permits with diagnostics; recover force-release releases the one of --id", optional: ["id", "json"] },
     ],
   },
   {
@@ -121,7 +121,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
     items: [
       { names: ["install"], desc: "install the load-lock adapter for a harness (claude-code: with the plugin enabled, moves the loose wiring out; --legacy keeps it; opencode: --pin defaults to path = this copy's directory)", required: ["harness"], optional: ["project", "legacy", "pin"] },
       { names: ["uninstall"], desc: "remove what install added", required: ["harness"], optional: ["project"] },
-      { names: ["setup"], desc: "inventory every load-lock integration across all harnesses and plan the recommended layout (dry run); --yes applies it", optional: ["project", "yes"] },
+      { names: ["setup"], desc: "inventory every load-lock integration across all harnesses and plan the recommended layout (dry run); --yes applies it", optional: ["project", "yes", "json"] },
       { names: ["hook"], desc: "harness hook handlers (called by integrations, not humans)", lenient: true },
       { names: ["mcp"], desc: "run the MCP stdio server (same as the load-lock-mcp binary; started by harnesses, not humans)" },
       { names: ["agent-guide"], desc: "print the full agent guide" },
@@ -219,7 +219,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
 
   const command = findCommand(parsed.name ?? "status");
   if (command?.lenient) return parsed;
-  const accepted = command && [...COMMON_FLAGS, ...(command.required ?? []), ...(command.optional ?? [])];
+  const accepted = command && [...new Set([...COMMON_FLAGS, ...(command.required ?? []), ...(command.optional ?? [])])];
   const unknown = given.find(({ name }) => (accepted ? !(accepted as string[]).includes(name) : !isKnown(name)));
   if (unknown) {
     const near = accepted && closest(unknown.name, accepted);
