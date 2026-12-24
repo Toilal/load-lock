@@ -25,7 +25,7 @@
 import { isAbsolute, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { LLClient } from "../shared/client.js";
-import { HARNESS_SESSION_ENV, harnessProcess, sessionIdentity } from "../shared/identity.js";
+import { HARNESS_SESSION_ENV, harnessArgv, harnessProcess, sessionIdentity } from "../shared/identity.js";
 import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { MAX_CWD, boundedText } from "../shared/text.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
@@ -93,7 +93,7 @@ async function firstHook(
   harness: string,
   event: string,
   sessionId: string | undefined,
-  opts: { occurrence?: string; hold?: boolean } = {},
+  opts: { occurrence?: string; hold?: boolean; ttlMs?: number } = {},
   undecided = true,
 ): Promise<boolean> {
   if (!sessionId) return undecided;
@@ -154,10 +154,28 @@ function sameWorkspace(a: string, b: string): boolean {
   return inside(relative(a, b)) || inside(relative(b, a));
 }
 
+/**
+ * What tells of offers once: the session, or the process of a harness that
+ * runs one at a time. Its session id changes on `/clear`, and is taken again
+ * by the session that resumes a killed one.
+ */
+function offerKey(harness: string, sessionId: string | undefined): string | undefined {
+  const oneSession = HARNESS_SESSION_ENV.find((h) => h.harness === harness)?.oneSessionPerProcess;
+  return sessionId && ((oneSession && harnessProcess()?.id) || sessionId);
+}
+
+function secondsLeft(offer: OwnerEntrySnapshot): number {
+  return Math.max(0, Math.round(((offer.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
+}
+
+/** The Stop hook and the watcher share the key: an offer is told by one of them, once as long as it stands. */
+function firstToTell(c: LLClient, harness: string, key: string | undefined, offer: OwnerEntrySnapshot): Promise<boolean> {
+  return firstHook(c, harness, "stop", key, { occurrence: offer.offerToken, ttlMs: (secondsLeft(offer) + 60) * 1000 });
+}
+
 /** Continues a stopping session with its oldest offer it was not told of, if any. */
 async function deliverOffer(
   harness: string,
-  event: string,
   sessionId: string | undefined,
   cwd: string,
   answer: (instruction: string) => object,
@@ -166,10 +184,8 @@ async function deliverOffer(
   try {
     await c.connect();
     for (const o of (await sessionWait(c, harness, sessionId, cwd)).offers) {
-      // Occurrence = the offer: each offer is delivered once per session.
-      if (!(await firstHook(c, harness, event, sessionId, { occurrence: o.offerToken }))) continue;
-      const seconds = Math.max(0, Math.round(((o.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
-      process.stdout.write(JSON.stringify(answer(claimInstruction(o, seconds, !sessionId))) + "\n");
+      if (!(await firstToTell(c, harness, offerKey(harness, sessionId), o))) continue;
+      process.stdout.write(JSON.stringify(answer(claimInstruction(o, secondsLeft(o), !sessionId))) + "\n");
       return;
     }
   } catch {
@@ -182,23 +198,31 @@ async function deliverOffer(
 /** After these, a request no longer waits for an offer. */
 const WAIT_ENDED = ["claimed", "cancelled", "paused"];
 
-/** Longer than the Stop hook takes to deliver an offer. */
-const STOP_HOOK_GRACE_MS = 2_000;
+/** Longer than a `load-lock wait` or a Stop hook running at the same time takes to deal with an offer. */
+const SETTLE_MS = 1_000;
 
 function awaitOfferMs(): number {
   const ms = Number(process.env.LOAD_LOCK_AWAIT_MS);
   return ms > 0 ? Math.min(ms, 2 ** 31 - 1) : AWAIT_OFFER_MS;
 }
 
+/** `claude -p` with one prompt waits for its background hooks to end, but they no longer wake it. */
+function runsOnePrompt(argv: string[]): boolean {
+  const headless = argv.includes("-p") || argv.includes("--print");
+  const streamed = argv.includes("--input-format=stream-json") || argv[argv.indexOf("--input-format") + 1] === "stream-json";
+  return headless && !streamed;
+}
+
 /**
  * Waits for an offer to the session: true once it is written on stderr, false
  * when the session waits for nothing, has another watcher, or time is up.
- * Exiting is the only way to wake the session, so each turn's end arms a
- * watcher again.
+ * Exiting is the only way to wake the session, so its hooks start a watcher
+ * again each time it may have begun to wait.
  */
 async function awaitOffer(harness: string, event: string, input: HookInput, cwd: string): Promise<boolean> {
+  if (runsOnePrompt(harnessArgv())) return false;
   const sessionId = input.session_id;
-  const atStop = input.hook_event_name === "Stop";
+  const key = offerKey(harness, sessionId);
   const c = new LLClient({ spawnDaemon: false });
   try {
     await c.connect();
@@ -208,8 +232,9 @@ async function awaitOffer(harness: string, event: string, input: HookInput, cwd:
   // The daemon frees the key with this connection.
   let keyLost = false;
   c.onDisconnect(() => (keyLost = true));
-  // Undecided, the watchers of successive stops would pile up.
-  if (!(await firstHook(c, harness, event, sessionId, { hold: true }, !atStop))) {
+  // Undecided, the watchers started during a session would pile up.
+  const atStart = (input.hook_event_name ?? "SessionStart") === "SessionStart";
+  if (!(await firstHook(c, harness, event, key, { hold: true }, atStart))) {
     c.close();
     return false;
   }
@@ -222,42 +247,30 @@ async function awaitOffer(harness: string, event: string, input: HookInput, cwd:
       resolve();
     };
     const done = setTimeout(finish, awaitOfferMs());
-    const wake = (offer: OwnerEntrySnapshot) => {
-      if (woken) return;
-      woken = true;
-      const seconds = Math.max(0, Math.round(((offer.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
-      process.stderr.write(
-        `load-lock: capacity was just reserved for ${sessionId ? "your request" : "a request from this directory"} ` +
-          `(${offer.requestId}). It expires in ~${seconds}s. Call the load-lock pending tool now and ` +
-          `claim the offer with the load-lock claim tool (offer_token), then start your heavy work immediately.`,
-      );
-      finish();
-    };
-    const wakeForStanding = async () => {
-      // The Stop hook of the same stop delivers first: a headless session ends before this watcher could wake it.
-      if (atStop && !input.stop_hook_active) await delay(STOP_HOOK_GRACE_MS);
-      for (const o of (await sessionWait(c, harness, sessionId, cwd)).offers) {
-        if (await firstHook(c, harness, "stop", sessionId, { occurrence: o.offerToken })) return wake(o);
+    const look = async () => {
+      const seen = await sessionWait(c, harness, sessionId, cwd);
+      if (!seen.waiting) return finish();
+      if (!seen.offers.length) return;
+      await delay(SETTLE_MS);
+      const { offers, waiting } = await sessionWait(c, harness, sessionId, cwd);
+      if (!waiting) return finish();
+      for (const offer of offers) {
+        if (woken || !(await firstToTell(c, harness, key, offer))) continue;
+        woken = true;
+        process.stderr.write(
+          `load-lock: capacity was just reserved for ${sessionId ? "your request" : "a request from this directory"} ` +
+            `(${offer.requestId}). It expires in ~${secondsLeft(offer)}s. Call the load-lock pending tool now and ` +
+            `claim the offer with the load-lock claim tool (offer_token), then start your heavy work immediately.`,
+        );
+        return finish();
       }
     };
-    let connections = 0;
     const onEvent = async (ev: any) => {
-      if (ev.type === "watch_started") {
-        const reconnected = connections++ > 0;
-        if (keyLost) {
-          keyLost = false;
-          if (!(await firstHook(c, harness, event, sessionId, { hold: true }))) return finish();
-        }
-        const { offers, waiting } = await sessionWait(c, harness, sessionId, cwd);
-        if (!waiting && !reconnected) finish();
-        else if (offers.length) await wakeForStanding();
-      } else if (ev.type === "offered") {
-        const { offers } = await sessionWait(c, harness, sessionId, cwd);
-        const offer = offers.find((o) => o.requestId === ev.entry?.requestId);
-        if (offer) wake(offer);
-      } else if (WAIT_ENDED.includes(ev.type)) {
-        if (!(await sessionWait(c, harness, sessionId, cwd)).waiting) finish();
+      if (ev.type === "watch_started" && keyLost) {
+        keyLost = false;
+        if (!(await firstHook(c, harness, event, key, { hold: true }))) return finish();
       }
+      if (["watch_started", "offered", ...WAIT_ENDED].includes(ev.type)) await look();
     };
     c.watch("*", (ev) => void onEvent(ev).catch(() => {})).catch(finish);
   });
@@ -299,7 +312,7 @@ export async function hookCommand(rest: string[]): Promise<void> {
     case "claude-code/stop":
     case "codex/stop":
       if (input.stop_hook_active) return; // we already woke once for this stop; do not loop
-      return deliverOffer(harness, event, input.session_id, cwd, (reason) => ({ decision: "block", reason }));
+      return deliverOffer(harness, input.session_id, cwd, (reason) => ({ decision: "block", reason }));
 
     // Cursor Stop (hooks v1): {"followup_message":...} is auto-submitted by
     // Cursor as the next user message — the documented loop-style idle
@@ -309,7 +322,6 @@ export async function hookCommand(rest: string[]): Promise<void> {
       if ((input.loop_count ?? 0) > 0) return; // already woke once for this conversation; do not loop
       return deliverOffer(
         harness,
-        event,
         input.conversation_id ?? input.session_id,
         input.workspace_roots?.[0] || process.cwd(),
         (followup_message) => ({ followup_message }),

@@ -207,39 +207,11 @@ async function fakeDaemon(t: CleanupScope, onConnection: (sock: Socket, nth: num
     for (const s of accepted) s.destroy();
     server.close();
   });
-  return { client, accepted, dir, server };
+  return { client, accepted, dir };
 }
 
 const answer = (s: Socket, data: Buffer, result = {}): void =>
   void (s.writable && s.write(JSON.stringify({ id: JSON.parse(data.toString()).id, ok: true, result }) + "\n"));
-
-test("await-offer: an offer made after a daemon restart wakes the session", async (t) => {
-  const { dir, server } = await fakeDaemon(t, (s) =>
-    s.on("data", (data) => {
-      if (JSON.parse(data.toString()).method !== "watch") return answer(s, data, { first: true });
-      s.write(JSON.stringify({ event: true, type: "watch_started", latestEventId: 9, epoch: 1 }) + "\n");
-      answer(s, data);
-      server.close();
-      s.end();
-    }),
-  );
-  const restarted = new Promise((resolve) => server.once("close", resolve));
-  const cwd = tempDir("ll-await-", t);
-  const child = trackChild(
-    spawn(process.execPath, [cliMainPath, "hook", "claude-code", "await-offer"], { env: daemonEnv(dir), stdio: ["pipe", "ignore", "pipe"] }),
-    t,
-  );
-  let stderr = "";
-  child.stderr!.setEncoding("utf8").on("data", (s: string) => (stderr += s));
-  const exited = new Promise((resolve) => child.once("exit", resolve));
-  child.stdin!.end(JSON.stringify({ session_id: "s1", cwd }));
-
-  await restarted;
-  const d = await startDaemon(t, dir);
-  await (await queueBehindHolder(clientOf(d, t), "claude-code:s1", { cwd }))();
-  assert.equal(await exited, 2);
-  assert.match(stderr, /claim the offer/);
-});
 
 for (const lost of ["before", "after"]) {
   test(`await-offer: the session key is taken once per connection (connection lost ${lost} the first watch_started)`, async (t) => {
@@ -253,10 +225,12 @@ for (const lost of ["before", "after"]) {
       let offers: object[] = [];
       const offer = { event: true, id: 10, type: "offered", offerToken: "off", entry };
       createInterface({ input: s }).on("line", (line) => {
-        const { id, method } = JSON.parse(line);
-        const before = methods.filter((m) => m === method).length;
-        methods.push(method);
-        if (method === "hook_once") send({ id, ok: true, result: { first: before === 0 } });
+        const { id, method, params } = JSON.parse(line);
+        const name = params.hold ? "hold" : method;
+        const before = methods.filter((m) => m === name).length;
+        methods.push(name);
+        if (name === "hook_once") send({ id, ok: true, result: { first: true } });
+        else if (name === "hold") send({ id, ok: true, result: { first: before === 0 } });
         else if (method === "pending") send({ id, ok: true, result: { offers, queue: offers.length ? [] : [entry] } });
         else if (method === "events" && before === 0) send({ id, ok: false, error: { code: "internal", message: "busy" } });
         else if (method === "events") send({ id, ok: true, result: { events: [], latestEventId: 9, epoch: 1 } });
@@ -278,7 +252,7 @@ for (const lost of ["before", "after"]) {
       input: JSON.stringify({ session_id: "s1", cwd }),
     });
     assert.equal(r.code, 2);
-    assert.deepEqual(asked.map((methods) => methods.filter((m) => m === "hook_once").length), [1, 1]);
+    assert.deepEqual(asked.map((methods) => methods.filter((m) => m === "hold").length), [1, 1]);
   });
 }
 

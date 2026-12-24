@@ -246,24 +246,25 @@ install of the tarball contains no devDependencies.
   daemon events; on such an offer exits 2 with a message that wakes an
   idle Claude. The token is deliberately NOT in that message (stderr may be
   shown); the agent claims via `pending`/`claim`. Exiting is what wakes
-  Claude, so a watcher tells of one offer; every turn's end (`Stop`) arms the
-  next, as `SessionStart` does, one at a time per session.
+  Claude, so a watcher tells of one offer. One is started, unless one runs, by
+  `SessionStart`, after the tools `acquire` and `rejoin` (`PostToolUse`), and at
+  the end of every turn (`Stop`).
   - **Lifetime**: it ends at once when the session has nothing queued or
-    offered, and as soon as that becomes so; else after 4 hours
+    offered, and as soon as that becomes so; else 4 hours after it started
     (`LOAD_LOCK_AWAIT_MS`, see [OPERATIONS](OPERATIONS.md#claude-code-idle-wakeup)),
     or with the Claude Code session. A daemon restart does not end it.
-  - **Not covered**: a turn that you interrupt or that ends on an API error
-    fires no `Stop`, so a request queued in it has a watcher only once a later
-    turn ends.
-  - **`claude -p`** waits for the watcher before it exits (observed on Claude
-    Code 2.1.358, whatever `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`): a run that
-    ends its turn with a request still queued stays until the offer, or for the
-    watcher's lifetime. With nothing queued it exits at once.
+  - **Not covered**: a request queued with the CLI, whose offer expires before
+    the turn ends; or in a turn that you interrupt or that ends on an API error,
+    which fires no `Stop`, until a later turn ends.
+  - **`claude -p`**: a run of one prompt keeps no watcher. Claude Code 2.1.358
+    waits for such a hook to end before it exits, but is no longer woken by it.
+    The `Stop` hook still continues it. A run fed with
+    `--input-format stream-json` (Agent SDK, IDE extensions) has its watcher.
   - Claude Code's documentation does not say that `asyncRewake` works on
-    `Stop`. Observed on 2.1.358 with a stub model, headless and interactive:
+    `Stop`. Observed on 2.1.358 with a stub model, streamed and interactive:
     the hook wakes the idle session, `Stop` fires again after the woken turn
-    (with `stop_hook_active: true`), and an interactive session that exits
-    stops its watcher.
+    (with `stop_hook_active: true`), `/clear` leaves the watcher running, and an
+    interactive session that exits stops it.
 
 **Tool names depend on the wiring.** A loose install (`load-lock install`)
 registers the MCP server as `load-lock`, so Claude Code exposes
