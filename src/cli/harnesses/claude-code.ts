@@ -104,7 +104,7 @@ export const claudeCode: HarnessDescriptor = {
     if (isObject(projects)) out.push(...mcpServersIn(claudeJson, "mcpServers", "project", projects[c.project], `projects["${c.project}"].`));
     const mcpJson = path.join(c.project, ".mcp.json");
     // ACE's MCP install patch uses a `servers` key (#64 Q4)
-    for (const key of ["mcpServers", "servers"]) out.push(...mcpServersIn(mcpJson, key, "project"));
+    for (const key of ["mcpServers", "servers"]) out.push(...mcpServersIn(mcpJson, key, "project", readJson(mcpJson)));
     const projectSettings = path.join(c.project, ".claude", "settings.json");
     out.push(...pluginsIn(settingsFile(c), "user"), ...hooksIn(projectSettings, "claude-code", "project"), ...pluginsIn(projectSettings, "project"));
     out.push(...skillsIn(path.join(c.project, ".claude", "skills"), "project"));

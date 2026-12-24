@@ -9,7 +9,7 @@
  * Contract-tested against the documented hooks JSON; not live-verified.
  */
 import path from "node:path";
-import { mcpServersIn, sameFile } from "./entries.js";
+import { mcpServersIn, readJson, sameFile } from "./entries.js";
 import { hooksPart, mcpPart, policyRule, rulePart } from "./parts.js";
 import type { HarnessDescriptor } from "./types.js";
 
@@ -53,7 +53,7 @@ export const cursor: HarnessDescriptor = {
     const file = path.join(c.home, ".cursor", "mcp.json");
     // Install writes there only when the home directory is the project.
     if (sameFile(file, path.join(c.project, ".cursor", "mcp.json"))) return [];
-    return mcpServersIn(file, "mcpServers", "user").map((i) => ({ ...i, owner: "other" }));
+    return mcpServersIn(file, "mcpServers", "user", readJson(file)).map((i) => ({ ...i, owner: "other" }));
   },
   installNotes: () => [
     "tier: MCP + stop-hook wakeup — the stop hook returns {\"followup_message\":...} so Cursor continues " +

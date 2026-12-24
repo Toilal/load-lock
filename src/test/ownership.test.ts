@@ -246,3 +246,17 @@ test("a file where a harness's directory would be is no wiring: setup and uninst
   }
   await ok(["setup", "--yes"]);
 });
+
+test("setup lists a local-scope server of ~/.claude.json only for the project that has it", async (t) => {
+  const { home, ok, write, read } = sandbox(t);
+  await ok(["install", "--harness", "claude-code"]);
+  const servers = async (projects: unknown) => {
+    write(".claude.json", { ...JSON.parse(read(".claude.json")), projects });
+    const out = JSON.parse(await ok(["setup", "--json"]));
+    return out.inventory.harnesses[0].integrations.filter((i: any) => i.kind === "mcp").map((i: any) => i.detail);
+  };
+  for (const projects of [{}, { "/other": { mcpServers: { "load-lock": NPX } } }, { [home]: {} }, { [home]: null }]) {
+    assert.deepEqual(await servers(projects), ["mcpServers.load-lock"], JSON.stringify(projects));
+  }
+  assert.deepEqual(await servers({ [home]: { mcpServers: { "load-lock": NPX } } }), ["mcpServers.load-lock", `projects["${home}"].mcpServers.load-lock`]);
+});

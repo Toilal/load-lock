@@ -177,11 +177,12 @@ export const openCode: HarnessDescriptor = {
   },
 
   scanElsewhere(c) {
+    const userFile = path.join(openCodeDir(c), "opencode.json");
     const file = path.join(c.project, "opencode.json");
     return [
-      ...mcpServersIn(path.join(openCodeDir(c), "opencode.json"), "mcp", "user"),
+      ...mcpServersIn(userFile, "mcp", "user", readJson(userFile)),
       ...pluginsOf(file, "project"),
-      ...mcpServersIn(file, "mcp", "project"),
+      ...mcpServersIn(file, "mcp", "project", readJson(file)),
       ...skillsIn(path.join(openCodeDir(c), "skills"), "user"),
       ...skillsIn(path.join(c.project, ".opencode", "skills"), "project"),
     ];

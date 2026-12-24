@@ -90,7 +90,7 @@ export function mcpEntry(name: string, entry: unknown): EntryOwner | null {
 }
 
 /** load-lock entries under `key` (mcpServers / servers / mcp) of a JSON config. */
-export function mcpServersIn(file: string, key: string, scope: Integration["scope"], cfg: unknown = readJson(file), prefix = ""): Integration[] {
+export function mcpServersIn(file: string, key: string, scope: Integration["scope"], cfg: unknown, prefix = ""): Integration[] {
   if (!isObject(cfg) || !isObject(cfg[key])) return [];
   const out: Integration[] = [];
   for (const [name, entry] of Object.entries(cfg[key])) {

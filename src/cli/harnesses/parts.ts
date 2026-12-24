@@ -20,7 +20,7 @@ import {
   writeFileAtomic,
   writeJsonConfig,
 } from "../md-section.js";
-import { hooksIn, isObject, mcpEntry, mcpServersIn, readText, withoutInstallerHooks } from "./entries.js";
+import { hooksIn, isObject, mcpEntry, mcpServersIn, readJson, readText, withoutInstallerHooks } from "./entries.js";
 import { hookLine, within, type Package } from "./package.js";
 import type { Harness, Integration, Part } from "./types.js";
 
@@ -146,7 +146,7 @@ export function mcpPart(
 ): Part {
   return {
     configs: [p.file],
-    scan: () => mcpServersIn(p.file, "mcpServers", p.scope),
+    scan: () => mcpServersIn(p.file, "mcpServers", p.scope, readJson(p.file)),
     prepare(pkg) {
       const write = prepareJson(p.file, (cfg) => {
         objectAt(p.file, cfg, "mcpServers")["load-lock"] = p.entry(pkg);
