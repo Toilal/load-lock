@@ -304,6 +304,10 @@ export class Machine {
     return Object.keys(this.config.pools);
   }
 
+  private unknownPool(name: string, advice = ""): ProtocolError {
+    return new ProtocolError("invalid", `unknown pool "${name}"; the pools are: ${this.poolNames().join(", ")}${advice}`);
+  }
+
   private capacity(pool: string): number {
     return this.config.pools[pool]?.capacity ?? 0;
   }
@@ -385,7 +389,7 @@ export class Machine {
 
   acquire(p: AcquireParams): AcquireResult {
     const pool = p.pool ?? "heavy";
-    if (!Object.hasOwn(this.config.pools, pool)) throw new ProtocolError("invalid", `unknown pool "${pool}"`);
+    if (!Object.hasOwn(this.config.pools, pool)) throw this.unknownPool(pool);
     if (!p.agentId) throw new ProtocolError("invalid", "agentId is required");
     if (!p.opKey) throw new ProtocolError("invalid", "opKey is required");
     if (!p.reason) throw new ProtocolError("invalid", "reason is required");
@@ -795,7 +799,7 @@ export class Machine {
   status(pool?: string): StatusResult {
     const pools: PoolStatus[] = [];
     for (const name of pool ? [pool] : this.poolNames()) {
-      if (!Object.hasOwn(this.config.pools, name)) throw new ProtocolError("invalid", `unknown pool "${name}"`);
+      if (!Object.hasOwn(this.config.pools, name)) throw this.unknownPool(name);
       const holders: EntrySnapshot[] = [];
       const offers: EntrySnapshot[] = [];
       const queue = (this.queues.get(name) ?? []).map((id) => this.snapshot(this.entries.get(id)!));
@@ -996,10 +1000,7 @@ export class Machine {
     for (const [name, { capacity, create, remove }] of Object.entries(changes)) {
       const exists = Object.hasOwn(pools, name);
       if (!exists && !create) {
-        throw new ProtocolError(
-          "invalid",
-          `unknown pool "${name}"; the pools are: ${Object.keys(pools).join(", ")}` + (remove ? "" : `. To make a new one, add create: true (CLI: --create)`),
-        );
+        throw this.unknownPool(name, remove ? "" : ". To make a new one, add create: true (CLI: --create)");
       }
       if (!remove) {
         // Spread the previous pool config so fields from a newer format survive (issue #51).

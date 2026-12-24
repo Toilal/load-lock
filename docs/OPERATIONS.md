@@ -690,7 +690,8 @@ Semantics of changes:
 - **Pools** — an unknown pool name is refused, so that a typo makes no pool:
   `--create` (`create: true` beside `capacity` in the tools) makes one, and
   `--remove` (`remove: true` alone) removes one. A pool with live requests and
-  the last pool cannot be removed. `acquire` uses `heavy` when no pool is named.
+  the last pool cannot be removed. `acquire` uses `heavy` when no
+  pool is named: once `heavy` is removed, every caller has to name one.
 - **Guidance per agent** (`guidance.agent`, tools only) — `remove: true` removes
   the entry of an agent; the 50 most recently updated are kept.
 

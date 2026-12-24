@@ -547,7 +547,7 @@ test("configure creates a pool only when asked to, and removes one without live 
   m.cancel({ requestId: m.pending(B).queue[0].requestId });
   m.release(permitToken!);
   assert.deepEqual(configure(m, { pools: { gpu: { remove: true } } }).config.pools, { heavy: { capacity: 1 } });
-  assert.throws(() => ask(m, A, { pool: "gpu" }), /unknown pool "gpu"/);
+  assert.throws(() => ask(m, A, { pool: "gpu" }), /unknown pool "gpu"; the pools are: heavy$/);
   assert.equal(m.release(permitToken!).entry.requestId, requestId, "a late release is still answered");
 });
 
