@@ -190,6 +190,8 @@ export interface EntrySnapshot {
 export interface OwnerEntrySnapshot extends EntrySnapshot {
   offerToken?: string;
   permitToken?: string;
+  /** See AcquireParams.harness. */
+  harness?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -214,7 +216,7 @@ export interface JournalEntry {
   pid?: number;
   pgid?: number;
   pidStartTime?: string;
-  /** When the permit was claimed (held) / the request was journaled. */
+  /** When the permit was claimed (held) / the request entered its state (queued, paused). */
   claimedAt: number;
   startedAt?: number;
   leaseDeadline?: number;
@@ -222,11 +224,12 @@ export interface JournalEntry {
    * Journaled lifecycle state (issue #34): "held" (permit — liveness is
    * reconciled on restore) or "queued" (FIFO position preserved across
    * restarts/self-restarts; offered entries are journaled as queued and
-   * re-offered with a fresh token after the restart). Absent in journals
+   * re-offered with a fresh token after the restart) or "paused" (out of the
+   * queue; daemons up to 1.7.4 skip it). Absent in journals
    * written before the update story => "held" (the original format).
    */
-  state?: "held" | "queued";
-  /** Queue insertion time (queued only) — restores FIFO order. */
+  state?: "held" | "queued" | "paused";
+  /** Queue insertion time (queued and paused only) — restores FIFO order. */
   enqueuedAt?: number;
 }
 
@@ -560,7 +563,7 @@ export type WaitForTurnState =
   | "paused" // offer expired / declined meanwhile; rejoin when ready
   | "cancelled" // request cancelled meanwhile
   | "reclaimed" // permit claimed elsewhere, then reclaimed meanwhile
-  | "not_found"; // request unknown (never existed / ended / pruned / paused when the daemon restarted)
+  | "not_found"; // request unknown (never existed / ended / pruned)
 
 export interface WaitForTurnResult {
   state: WaitForTurnState;

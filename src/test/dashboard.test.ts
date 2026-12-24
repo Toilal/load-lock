@@ -203,6 +203,7 @@ test("eventText renders one-liners per event type", () => {
     eventText({ id: 2, ts: 0, type: "offer_expired", pool: "heavy" }),
     /paused \(rejoin to requeue\)/,
   );
+  assert.match(eventText({ id: 5, ts: 0, type: "cancelled", entry: holder(), detail: "paused for 60 min without rejoining" }), /^cancelled .* — paused for 60 min/);
   assert.equal(
     eventText({ id: 7, ts: 0, type: "config_changed", detail: "by aron98: bump capacity" }),
     "config changed: by aron98: bump capacity",
