@@ -281,6 +281,16 @@ class Resolution(unittest.TestCase):
             with self.assertRaises(runtime.RuntimeNotFound):
                 runtime.resolve_runtime()
 
+    def test_the_command_setting_applies_at_once(self):
+        settings = dict(runtime.DEFAULTS)
+        with mock.patch.object(runtime, "_resolved", ([sys.executable], "path")), \
+                mock.patch.object(runtime, "get_settings", lambda: settings):
+            for command in ("node /old/main.js", "node /new/main.js"):
+                settings["load_lock_command"] = command
+                self.assertEqual(runtime.resolve_runtime(), (command.split(), "config"))
+            settings["load_lock_command"] = ""
+            self.assertEqual(runtime.resolve_runtime(), ([sys.executable], "path"))
+
 
 class DashboardApi(FakeCli):
     def setUp(self):

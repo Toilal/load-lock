@@ -319,7 +319,10 @@ def _still_there(prefix: List[str], source: str) -> bool:
 
 
 def resolve_runtime(force: bool = False) -> Tuple[List[str], str]:
-    """Return (argv prefix, source) for the load-lock CLI; cached as long as its files exist.
+    """Return (argv prefix, source) for the load-lock CLI.
+
+    The load_lock_command setting is read each time; a copy that was found is
+    kept as long as its files exist.
 
     The prefix is a list: ["/usr/bin/load-lock"] or
     ["node", "/path/to/copy/dist/cli/main.js"] or
@@ -327,14 +330,13 @@ def resolve_runtime(force: bool = False) -> Tuple[List[str], str]:
     """
     global _resolved
     with _resolve_lock:
-        if _resolved is not None and not force and _still_there(*_resolved):
-            return _resolved
         settings = get_settings()
 
         override = str(settings.get("load_lock_command") or "").strip()
         if override:
-            prefix = shlex.split(override)
-            _resolved = (prefix, "config")
+            return shlex.split(override), "config"
+
+        if _resolved is not None and not force and _still_there(*_resolved):
             return _resolved
 
         path_version = _path_copy()
