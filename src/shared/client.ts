@@ -31,7 +31,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { MAX_LINE_BYTES, ProtocolError, type AcquireResult, type EventsResult, type MachineEvent } from "./protocol.js";
+import { MAX_LINE_BYTES, MAX_WAIT_MS, ProtocolError, type AcquireResult, type EventsResult, type MachineEvent } from "./protocol.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { socketPath as defaultSocket, stateDir as defaultStateDir } from "../core/persist.js";
 import { isWindows, mainSocketPath, omacSandboxMarker, probeTransport, sandboxSocketPath } from "./transport.js";
@@ -50,7 +50,18 @@ const RECONNECT_MAX_MS = 10_000;
 /** How long to wait for an answer: longer than the wait an `acquire` asks for. */
 function answerTimeoutMs(method: string, params: Record<string, unknown>): number {
   const waitMs = method === "acquire" ? Number(params.waitMs) || 0 : 0;
-  return Math.max(20_000, waitMs + 10_000);
+  return Math.max(20_000, Math.min(waitMs, MAX_WAIT_MS) + 10_000);
+}
+
+/** The `acquire` calls of one agent and op-key, from the first sent until none awaits its answer. */
+interface AcquireAttempts {
+  unanswered: number;
+  /** Whether one was answered in time: the caller knows of the request. */
+  known: boolean;
+  /** The request one of them made. */
+  made?: string;
+  /** The last answer that came after its caller had given up. */
+  late?: AcquireResult;
 }
 
 type EventCallback = (ev: Record<string, unknown>) => void;
@@ -98,8 +109,7 @@ export class LLClient {
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   private subscription: Subscription | null = null;
-  /** The id of the last `acquire` sent for each agent and op-key, until it is answered. */
-  private acquires = new Map<string, number>();
+  private acquires = new Map<string, AcquireAttempts>();
   /** Optional disconnect notifications (dashboard feeds and other watchers). */
   private disconnectCbs: Array<() => void> = [];
   private connecting: { promise: Promise<void>; spawn: boolean } | null = null;
@@ -286,31 +296,22 @@ export class LLClient {
     }
     if (!this.sock || this.sock.destroyed) await this.connect();
     const sock = this.ensureSock();
-    const acquireKey = method === "acquire" ? JSON.stringify([params.agentId, params.opKey]) : undefined;
-    if (acquireKey) this.acquires.set(acquireKey, id);
-    /** Whether this was the last `acquire` sent for its key. */
-    const settleAcquire = (): boolean => acquireKey !== undefined && this.acquires.get(acquireKey) === id && this.acquires.delete(acquireKey);
+    const answered = method === "acquire" ? this.trackAcquire(JSON.stringify([params.agentId, params.opKey])) : undefined;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (acquireKey) {
-          this.pending.set(id, {
-            resolve: (late: AcquireResult) => {
-              if (settleAcquire()) this.giveBack(late);
-            },
-            reject: settleAcquire,
-          });
-        } else this.pending.delete(id);
+        if (answered) this.pending.set(id, { resolve: (late: AcquireResult) => answered({ late }), reject: () => answered({}) });
+        else this.pending.delete(id);
         reject(new ProtocolError("unavailable", `timeout waiting for daemon response to ${method}`));
       }, timeoutMs);
       this.pending.set(id, {
         resolve: (v) => {
           clearTimeout(timer);
-          settleAcquire();
+          answered?.({ known: true });
           resolve(v);
         },
         reject: (e) => {
           clearTimeout(timer);
-          settleAcquire();
+          answered?.({});
           reject(e);
         },
       });
@@ -319,12 +320,30 @@ export class LLClient {
   }
 
   /**
-   * Undo an `acquire` whose caller has given up waiting, when it made the
-   * request it answers for: an older one is the agent's, queued or in use.
+   * Count one more `acquire` for `key`; the function returned takes its
+   * outcome. Once none is awaited, a request that one of them made and that no
+   * caller was told of is given back. One made before them is the agent's,
+   * queued or in use.
    */
-  private giveBack(late: AcquireResult): void {
-    if (!("created" in late)) return;
-    const { state, entry } = late;
+  private trackAcquire(key: string): (outcome: { known?: true; late?: AcquireResult }) => void {
+    const attempts: AcquireAttempts = this.acquires.get(key) ?? { unanswered: 0, known: false };
+    this.acquires.set(key, attempts);
+    attempts.unanswered++;
+    return ({ known, late }) => {
+      if (known) attempts.known = true;
+      if (late) {
+        attempts.late = late;
+        if ("created" in late) attempts.made = late.entry.requestId;
+      }
+      if (--attempts.unanswered > 0) return;
+      this.acquires.delete(key);
+      if (!attempts.known && attempts.made && attempts.late?.entry?.requestId === attempts.made) this.giveBack(attempts.late);
+    };
+  }
+
+  /** Undo an `acquire`, on the connection that answered it. */
+  private giveBack({ state, entry }: AcquireResult): void {
+    if (!entry || !this.sock || this.sock.destroyed) return;
     const undo =
       state === "granted"
         ? this.request("release", { permitToken: entry.permitToken })

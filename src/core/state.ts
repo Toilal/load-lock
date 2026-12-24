@@ -357,17 +357,7 @@ export class Machine {
     // Idempotency: a live request for the same (agent, op) returns its state
     // (including its offer/permit token for the owner).
     const existing = this.liveEntryByOpKey(p.agentId, p.opKey);
-    if (existing) {
-      const s =
-        existing.state === "held"
-          ? "granted"
-          : existing.state === "offered"
-            ? "offered"
-            : existing.state === "paused"
-              ? "paused"
-              : "queued";
-      return { state: s, entry: this.ownerSnapshot(existing) } as AcquireResult;
-    }
+    if (existing) return this.acquireResult(existing.id);
 
     if (this.used(pool) + weight <= this.capacity(pool)) {
       // Immediate grant: capacity is free. A permit token is issued directly;
@@ -415,6 +405,16 @@ export class Machine {
     this.queues.get(pool)!.push(e.id);
     this.emit("queued", e);
     return { state: "queued", entry: this.ownerSnapshot(e), created: true };
+  }
+
+  /** What an `acquire` that finds this live request answers. */
+  acquireResult(requestId: string): AcquireResult {
+    const e = this.entries.get(requestId);
+    if (!e) throw new ProtocolError("not_found", "unknown request id");
+    if (e.state === "cancelled" || e.state === "released") {
+      throw new ProtocolError("wrong_state", `request ${requestId} was ${e.state} meanwhile`);
+    }
+    return { state: e.state === "held" ? "granted" : e.state, entry: this.ownerSnapshot(e) };
   }
 
   // ------------------------------------------------------------------- claim
