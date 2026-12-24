@@ -3,7 +3,7 @@
  * plugin, run on the events that Claude Code fires, against a real daemon.
  */
 import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, onCleanup, runNode, startDaemon, tempDir, until } from "./testutil.js";
-import test from "node:test";
+import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -21,16 +21,22 @@ const KEY = sessionIdentity({ env: {}, startPid: process.pid, fallback: "s1" }).
 type Hook = (args: string[]) => string[];
 const here: Hook = (args) => args;
 
+/** Every hook run ends within its test. */
+const running: Promise<unknown>[] = [];
+afterEach(() => Promise.allSettled(running.splice(0)));
+
 /** Runs the hooks wired on a Claude Code event, all at once as Claude Code does, by the name of each. */
-function fire(d: DaemonHandle, event: string, input: Record<string, unknown> = {}, { ms = 20_000, as = here } = {}) {
+function fire(d: DaemonHandle, event: string, input: Record<string, unknown> = {}, { ms = 20_000, as = here, env = {} as Record<string, string> } = {}) {
   const groups: { hooks: { command: string }[] }[] = JSON.parse(readFileSync(HOOKS_JSON, "utf8")).hooks[event] ?? [];
   const subs = groups.flatMap((g) => g.hooks.map((h) => h.command.split(" ").pop()!));
   const run = (sub: string) =>
     runNode(as([cliMainPath, "hook", "claude-code", sub]), {
-      env: { ...d.env, LOAD_LOCK_AWAIT_MS: String(ms) },
+      env: { ...d.env, ...env, LOAD_LOCK_AWAIT_MS: String(ms) },
       input: JSON.stringify({ hook_event_name: event, session_id: "s1", ...input }),
     });
-  return Object.fromEntries(subs.map((sub) => [sub, run(sub)]));
+  const runs = Object.fromEntries(subs.map((sub) => [sub, run(sub)]));
+  running.push(...Object.values(runs));
+  return runs;
 }
 
 /** A daemon, and requests of the session queued behind a holder. */
@@ -136,7 +142,7 @@ test("the mark of an offer told lasts as long as the offer", async (t) => {
   const offer = { requestId: "req", offerToken: "off", offerExpiresAt: Date.now() + 600_000 };
   const marks: any[] = [];
   const server = createServer((socket) =>
-    createInterface({ input: socket }).on("line", (line) => {
+    createInterface({ input: socket.on("error", () => {}) }).on("line", (line) => {
       const { id, method, params } = JSON.parse(line);
       if (method === "hook_once" && params.occurrence) marks.push(params);
       const result = method === "pending" ? { offers: [offer], queue: [] } : { first: true };
@@ -146,7 +152,7 @@ test("the mark of an offer told lasts as long as the offer", async (t) => {
   await new Promise<void>((resolve) => server.listen(sock, resolve));
   onCleanup(t, () => server.close());
   const d = { env: { ...daemonEnv(dir), LOAD_LOCK_NO_SPAWN: "1" } } as unknown as DaemonHandle;
-  assert.match((await fire(d, "Stop").stop).stdout, /"block"/);
+  assert.match((await fire(d, "Stop", {}, { ms: 500 }).stop).stdout, /"block"/);
   assert.equal(marks[0].occurrence, offer.offerToken);
   assert.ok(Date.now() + marks[0].ttlMs >= offer.offerExpiresAt, String(marks[0].ttlMs));
 });
@@ -209,18 +215,20 @@ test("after /clear, one watcher wakes the session", { skip: noProcess }, async (
   assert.equal((await watcher).code, 2);
 });
 
-test("a headless run of one prompt keeps no watcher; one fed by a stream does", { skip: noProcess }, async (t) => {
+test("a headless run of one prompt keeps no watcher; one fed by a stream, or a terminal session, does", { skip: noProcess }, async (t) => {
   const s = await sessionOn(t);
   const { offer } = await s.queue("w");
-  const claude = (...flags: string[]): Hook => (args) => inOtherHarness([...args, ...flags]);
-  const stop = (...flags: string[]) => fire(s.d, "Stop", {}, { ms: 5_000, as: claude(...flags) })["await-offer"];
-  const from = Date.now();
-  silent(await stop("-p", "hi", "--output-format", "stream-json"));
-  assert.ok(Date.now() - from < 5_000);
-  const streamed = stop("-p", "--input-format", "stream-json");
-  await delay(1_000);
+  const stop = (entrypoint: string, ...flags: string[]) =>
+    fire(s.d, "Stop", {}, { ms: 8_000, as: (args) => inOtherHarness([...args, ...flags]), env: { CLAUDE_CODE_ENTRYPOINT: entrypoint } })["await-offer"];
+  for (const entrypoint of ["sdk-cli", ""]) {
+    const from = Date.now();
+    silent(await stop(entrypoint, "-p", "hi", "--output-format", "stream-json"));
+    assert.ok(Date.now() - from < 8_000);
+  }
+  const waiting = [stop("sdk-cli", "-p", "--input-format", "stream-json"), stop("cli", "run", "mkdir", "-p", "build")];
+  await delay(1_500);
   await offer();
-  assert.equal((await streamed).code, 2);
+  assert.deepEqual((await Promise.all(waiting)).map((r) => r.code), [2, 2]);
 });
 
 test("a daemon that cannot be reached, or no session id during a session, ends it at once and silently", async (t) => {

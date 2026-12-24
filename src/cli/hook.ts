@@ -206,8 +206,14 @@ function awaitOfferMs(): number {
   return ms > 0 ? Math.min(ms, 2 ** 31 - 1) : AWAIT_OFFER_MS;
 }
 
-/** `claude -p` with one prompt waits for its background hooks to end, but they no longer wake it. */
-function runsOnePrompt(argv: string[]): boolean {
+/**
+ * `claude -p` with one prompt waits for its background hooks to end, but they
+ * no longer wake it. A terminal session says it is one ("cli"): on macOS, where
+ * arguments are split on spaces, a word of its prompt may look like `-p`.
+ */
+function runsOnePrompt(): boolean {
+  if (process.env.CLAUDE_CODE_ENTRYPOINT === "cli") return false;
+  const argv = harnessArgv();
   const headless = argv.includes("-p") || argv.includes("--print");
   const streamed = argv.includes("--input-format=stream-json") || argv[argv.indexOf("--input-format") + 1] === "stream-json";
   return headless && !streamed;
@@ -220,7 +226,7 @@ function runsOnePrompt(argv: string[]): boolean {
  * again each time it may have begun to wait.
  */
 async function awaitOffer(harness: string, event: string, input: HookInput, cwd: string): Promise<boolean> {
-  if (runsOnePrompt(harnessArgv())) return false;
+  if (runsOnePrompt()) return false;
   const sessionId = input.session_id;
   const key = offerKey(harness, sessionId);
   const c = new LLClient({ spawnDaemon: false });
