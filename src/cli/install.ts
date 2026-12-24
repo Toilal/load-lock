@@ -177,6 +177,20 @@ function prepareJson(file: string, merge: (cfg: Record<string, any>) => void): (
   return () => writeJsonConfig(file, cfg);
 }
 
+/** `parent[key]` as an object, created when absent; refuses to overwrite any other value. */
+function objectAt(file: string, parent: Record<string, any>, key: string): Record<string, any> {
+  const v = (parent[key] ??= {});
+  if (typeof v !== "object" || Array.isArray(v)) throw new ConfigFileError(file, `has a "${key}" key that is not an object`);
+  return v;
+}
+
+/** `parent[key]` as an array, created when absent; refuses to overwrite any other value. */
+function arrayAt(file: string, parent: Record<string, any>, key: string): any[] {
+  const v = (parent[key] ??= []);
+  if (!Array.isArray(v)) throw new ConfigFileError(file, `has a "${key}" key that is not an array`);
+  return v;
+}
+
 /** Read a config for uninstall; one that cannot be used is added to `left`. */
 function readForRemoval<T>(read: () => T, left: string[]): T | undefined {
   try {
@@ -290,9 +304,9 @@ function installOpenCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): 
   const cfgFile = path.join(HOME, ".config", "opencode", "opencode.json");
   let replaced: unknown[] = [];
   const writeCfg = prepareJson(cfgFile, (cfg) => {
-    if (!Array.isArray(cfg.plugins)) cfg.plugins = [];
-    replaced = cfg.plugins.filter((p: unknown) => (p === pluginDir || isInstallerOpenCodeEntry(p)) && p !== entry);
-    cfg.plugins = cfg.plugins.filter((p: unknown) => p !== pluginDir && !isInstallerOpenCodeEntry(p));
+    const plugins = arrayAt(cfgFile, cfg, "plugins");
+    replaced = plugins.filter((p: unknown) => (p === pluginDir || isInstallerOpenCodeEntry(p)) && p !== entry);
+    cfg.plugins = plugins.filter((p: unknown) => p !== pluginDir && !isInstallerOpenCodeEntry(p));
     cfg.plugins.push(entry);
   });
   if (opts.check) return actions;
@@ -386,21 +400,19 @@ function installClaudeCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
 
   const claudeJson = path.join(HOME, ".claude.json");
   const writeClaudeJson = prepareJson(claudeJson, (cj) => {
-    if (!cj.mcpServers || typeof cj.mcpServers !== "object") cj.mcpServers = {};
-    cj.mcpServers["load-lock"] = { type: "stdio", command: P.node, args: [P.mcp] };
+    objectAt(claudeJson, cj, "mcpServers")["load-lock"] = { type: "stdio", command: P.node, args: [P.mcp] };
   });
   const settingsFile = path.join(HOME, ".claude", "settings.json");
   const writeSettings = prepareJson(settingsFile, (s) => {
-    if (!s.hooks || typeof s.hooks !== "object") s.hooks = {};
+    const hooks = objectAt(settingsFile, s, "hooks");
     const cc = (event: string, entries: any[]) => {
-      const prev = Array.isArray(s.hooks[event]) ? s.hooks[event] : [];
-      const kept = prev.filter((e: any) => !isOurHook(e, P.cli, "claude-code"));
-      s.hooks[event] = [...kept, ...entries];
+      const kept = arrayAt(settingsFile, hooks, event).filter((e: any) => !isOurHook(e, P.cli, "claude-code"));
+      hooks[event] = [...kept, ...entries];
     };
     cc("SessionStart", [hookEntry(P, "session-start")]);
     cc("Stop", [hookEntry(P, "stop")]);
     // background watcher: async + asyncRewake wakes Claude (exit 2 + stderr)
-    s.hooks.SessionStart.push(hookEntry(P, "await-offer", { async: true, asyncRewake: true }));
+    hooks.SessionStart.push(hookEntry(P, "await-offer", { async: true, asyncRewake: true }));
   });
   if (opts.check) return actions;
 
@@ -512,10 +524,9 @@ function installCodex(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
   const hooksFile = path.join(codexHome, "hooks.json");
   const hook = (sub: string) => ({ hooks: [{ type: "command", command: `${P.node} ${JSON.stringify(P.cli)} hook codex ${sub}` }] });
   const writeHooks = prepareJson(hooksFile, (h) => {
-    if (!h.hooks || typeof h.hooks !== "object") h.hooks = {};
+    const hooks = objectAt(hooksFile, h, "hooks");
     const mergeEv = (event: string, entries: any[]) => {
-      const prev = Array.isArray(h.hooks[event]) ? h.hooks[event] : [];
-      h.hooks[event] = [...prev.filter((e: any) => !isOurHook(e, P.cli, "codex")), ...entries];
+      hooks[event] = [...arrayAt(hooksFile, hooks, event).filter((e: any) => !isOurHook(e, P.cli, "codex")), ...entries];
     };
     mergeEv("SessionStart", [{ matcher: "startup|resume|clear|compact|fork", ...hook("session-start") }]);
     mergeEv("SubagentStart", [{ matcher: "*", ...hook("subagent-start") }]);
@@ -691,8 +702,7 @@ const NO_WAKEUP_NOTE = (h: string) =>
 /** Prepare the merge of our `mcpServers["load-lock"]` into a JSON settings file. */
 function prepareMcpServer(file: string, entry: Record<string, unknown>): () => void {
   return prepareJson(file, (cfg) => {
-    if (!cfg.mcpServers || typeof cfg.mcpServers !== "object") cfg.mcpServers = {};
-    cfg.mcpServers["load-lock"] = entry;
+    objectAt(file, cfg, "mcpServers")["load-lock"] = entry;
   });
 }
 
@@ -1107,18 +1117,9 @@ function installCursor(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): st
   const hooksFile = path.join(cursorDir, "hooks.json");
   const writeHooks = prepareJson(hooksFile, (h) => {
     if (h.version === undefined) h.version = 1; // required positive integer per docs
-    if (h.hooks === undefined) {
-      h.hooks = {};
-    } else if (typeof h.hooks !== "object" || h.hooks === null || Array.isArray(h.hooks)) {
-      throw new Error(`${hooksFile} has a non-object "hooks" key; refusing to overwrite`);
-    }
-    if (h.hooks.stop === undefined) {
-      h.hooks.stop = [];
-    } else if (!Array.isArray(h.hooks.stop)) {
-      throw new Error(`${hooksFile} has a non-array "hooks.stop" key; refusing to overwrite`);
-    }
-    h.hooks.stop = [
-      ...h.hooks.stop.filter((e: any) => !isOurHook(e, P.cli, "cursor")),
+    const hooks = objectAt(hooksFile, h, "hooks");
+    hooks.stop = [
+      ...arrayAt(hooksFile, hooks, "stop").filter((e: any) => !isOurHook(e, P.cli, "cursor")),
       { type: "command", command: `${P.node} ${JSON.stringify(P.cli)} hook cursor stop` },
     ];
   });

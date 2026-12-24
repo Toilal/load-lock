@@ -72,7 +72,8 @@ exactly the entries it added):
 Every file is written through a temp file and a rename, beside the real
 file when the path is a symlink: the link and the file's mode are kept.
 A config that cannot be read, is not valid JSON (comments and trailing commas
-included) or is not a JSON object is never rewritten: `install` stops before
+included), is not a JSON object, or holds something else where our entries go
+(an array as `mcpServers`, say) is never rewritten: `install` stops before
 writing anything, names the file and the error, prints the entry to add by
 hand, and exits 65. `uninstall` leaves such a file, removes the rest, reports
 it and exits 65. An absent or empty file counts as an empty config. A file

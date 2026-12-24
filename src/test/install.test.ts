@@ -1730,3 +1730,25 @@ test("writeFileAtomic: a read-only file is refused (#2)", { skip: process.getuid
   assert.equal(readFileSync(file, "utf8"), "# Mine\n");
   rmSync(dir, { recursive: true, force: true });
 });
+
+for (const [harness, rel, text] of [
+  ["gemini-cli", ".gemini/settings.json", '{"mcpServers": []}'],
+  ["cline", ".cline/data/settings/cline_mcp_settings.json", '{"mcpServers": "x"}'],
+  ["claude-code", ".claude/settings.json", '{"hooks": {"Stop": {"mine": 1}}}'],
+  ["codex", ".codex/hooks.json", '{"hooks": []}'],
+  ["opencode", ".config/opencode/opencode.json", '{"plugins": "my-plugin"}'],
+  ["cursor", ".cursor/hooks.json", '{"hooks": {"stop": {}}}'],
+]) {
+  test(`${harness}: a section of another type is refused, not overwritten: ${text} (#2)`, async () => {
+    const home = tempHome();
+    const file = join(home, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    const r = await runCli(home, ["install", "--harness", harness, "--project", home], configEnv(home));
+    assert.equal(r.code, 65, r.stdout + r.stderr);
+    assert.ok(r.stderr.includes(file), r.stderr);
+    assert.equal(readFileSync(file, "utf8"), text);
+    assert.deepEqual(tree(home), [rel]);
+    rmSync(home, { recursive: true, force: true });
+  });
+}
