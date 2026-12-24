@@ -15,7 +15,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { connect, createServer } from "node:net";
 import { LLClient } from "../shared/client.js";
 import { packageVersion, packageRoot } from "../shared/version.js";
@@ -216,6 +216,36 @@ test("restartTarget: the daemon's own copy, else the PATH install, at least as n
     assert.deepEqual(restartTarget("0.2.0", args, argv, env), { args: argv, version: "0.2.0" }, "own copy updated in place: same argv");
     rmSync(join(installed, "dist", "core", "daemon-main.js"));
     assert.equal(restartTarget("0.3.0", args, argv, env), null, "PATH install without a daemon entry");
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test("restartTarget: only host-wide PATH installs count, and all of them are looked at", () => {
+  const base = realpathSync(mkdtempSync(join(TMP_BASE, "ll-target-")));
+  try {
+    const older = plantRuntime(base, "older", "0.1.0");
+    const project = plantRuntime(base, "project-copy", "0.9.0");
+    const global = plantRuntime(base, "global", "0.3.0");
+    const bin = (dir: string, copy: string) => {
+      mkdirSync(join(base, dir), { recursive: true });
+      symlinkSync(join(copy, "dist", "cli", "main.js"), join(base, dir, "load-lock"));
+      return join(base, dir);
+    };
+    const local = bin("project/node_modules/.bin", project);
+    const plain = bin("project/tools", project);
+    symlinkSync(local, join(base, "linked-bin"));
+    const olderBin = bin("older-bin", older);
+    const globalBin = bin("global-bin", global);
+    const argv = [join(older, "dist", "core", "daemon-main.js")];
+    const target = (...path: string[]) => restartTarget("0.2.0", [], argv, { PATH: path.join(":") })?.version ?? null;
+
+    assert.equal(target(local), null, "a node_modules/.bin directory");
+    assert.equal(target(join(base, "linked-bin")), null, "a link to one");
+    assert.equal(target(relative(process.cwd(), plain)), null, "a relative entry");
+    assert.equal(target(local, relative(process.cwd(), plain), globalBin), "0.3.0", "the host install after them");
+    assert.equal(target(olderBin, globalBin), "0.3.0", "a new enough install after an older one");
+    assert.equal(target(globalBin), "0.3.0");
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

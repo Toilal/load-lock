@@ -325,8 +325,10 @@ When a strictly newer client connects, the daemon looks for code at least as
 new as the version the client announces, in this order:
 
 1. its own argv, when the copy that argv names has been updated in place;
-2. the `load-lock` install on the daemon's PATH, when it ships
-   `dist/core/daemon-main.js`.
+2. the first host-wide `load-lock` install on the daemon's PATH that is new
+   enough and ships `dist/core/daemon-main.js`. Entries that depend on where
+   the daemon was launched from are skipped: relative ones, and
+   `node_modules/.bin` directories (a project's, or npx's cache).
 
 It respawns onto the first that qualifies. When none does, it keeps running
 and `doctor` shows the skew; `load-lock service restart` from the newer copy

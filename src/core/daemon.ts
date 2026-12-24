@@ -28,7 +28,7 @@ import { inspectMachine } from "./sysinfo.js";
 import { AcquireParams, MachineEvent, OwnerEntrySnapshot, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
-import { pathInstall } from "../shared/installs.js";
+import { hostInstalls } from "../shared/installs.js";
 import { psProcessTable, psReader, runPs, type ProcRow, type PsRunner } from "../shared/identity.js";
 import { packageVersion, packageRoot, compareVersions } from "../shared/version.js";
 import { DaemonInfo, RuntimeCopy, inspectPackageRoot, loadRuntimes, mergeRuntime, saveDaemonInfo, saveRuntimes } from "../shared/runtimes.js";
@@ -1081,8 +1081,8 @@ export interface RestartTarget {
 
 /**
  * Where a self-restart goes: the daemon's own argv when the copy it names is
- * at least `wanted`, else the PATH install when that one is, else null (keep
- * running). Only the host's own files are consulted, never a path that came
+ * at least `wanted`, else the first host-wide PATH install that is, else null
+ * (keep running). Only the host's own files are consulted, never a path that came
  * over a socket.
  */
 export function restartTarget(
@@ -1093,10 +1093,11 @@ export function restartTarget(
 ): RestartTarget | null {
   const own = copyOfEntry(argv[0]);
   if (own && compareVersions(own.version, wanted) >= 0) return { args: argv, version: own.version };
-  const inst = pathInstall(process.platform, env);
-  if (!inst?.version || compareVersions(inst.version, wanted) < 0) return null;
-  const entry = join(inst.path, "dist", "core", "daemon-main.js");
-  return existsSync(entry) ? { args: [entry, ...daemonArgs], version: inst.version } : null;
+  for (const { path, version } of hostInstalls(process.platform, env)) {
+    const entry = join(path, "dist", "core", "daemon-main.js");
+    if (version && compareVersions(version, wanted) >= 0 && existsSync(entry)) return { args: [entry, ...daemonArgs], version };
+  }
+  return null;
 }
 
 /** The load-lock copy a dist/core/daemon-main.js path currently resolves to. */
