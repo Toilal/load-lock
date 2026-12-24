@@ -21,16 +21,17 @@ type Execute = (input: unknown, context: unknown) => Promise<{ content: { text: 
 /** Calls a tool of the OpenCode plugin and parses its answer. */
 export type CallTool = (name: string, input?: unknown) => Promise<any>;
 
-export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<CallTool & { names: string[]; beat: () => void }> {
+export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<CallTool & { names: string[]; wakeups: string[]; beat: () => void }> {
   setEnv({ LOAD_LOCK_STATE_DIR: d.dir, LOAD_LOCK_SOCKET: d.sock, LOAD_LOCK_NO_SPAWN: "1", TMPDIR: tempDir("ll-oc-", t) }, t);
   const tools = new Map<string, Execute>();
+  const wakeups: string[] = [];
   const ctx = {
     location: { directory: d.dir },
     tool: {
       transform: (edit: (editor: unknown) => void) =>
         edit({ namespace: () => {}, add: (tool: { name: string; execute: Execute }) => tools.set(tool.name, tool.execute) }),
     },
-    session: { hook: async () => {}, synthetic: async () => {} },
+    session: { hook: async () => {}, synthetic: async ({ text }: { text: string }) => void wakeups.push(text) },
     skill: { transform: () => {} },
   };
   const { setInterval } = globalThis;
@@ -44,5 +45,5 @@ export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<C
   }
   onCleanup(t, () => dispose());
   const call: CallTool = async (name, input = {}) => JSON.parse((await tools.get(name)!(input, { sessionID: "ses_1" })).content[0].text);
-  return Object.assign(call, { names: [...tools.keys()], beat });
+  return Object.assign(call, { names: [...tools.keys()], wakeups, beat });
 }

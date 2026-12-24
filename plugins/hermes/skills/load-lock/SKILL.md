@@ -110,7 +110,8 @@ pressure.
      tracks the process group, auto-releases on exit. Sleep with
      `load_lock_wait_for_completion(job_id)`; do NOT release manually.
    - `load_lock_attach_pid(permit_token, pid)` — for a process you already
-     started (e.g. a background shell task). Auto-release when it exits.
+     started (e.g. a background shell task). Auto-release when its
+     process group exits, or that process alone if the result says `tracks: pid`.
    - `load_lock_mark_started(permit_token)` — last resort, no process
      association (heartbeat lease applies instead; this plugin heartbeats).
 5. `load_lock_release(permit_token)` when done (idempotent), or

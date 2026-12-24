@@ -4,7 +4,7 @@ Ported from the MCP server (src/mcp/server.ts) so every adapter presents the
 same surface; parameter names, semantics and result conventions match the
 load-lock playbook. Descriptions mention the envelope: results are JSON
 strings with ``ok``/``exit_code`` plus the command's fields (exit_code 68 =
-queued / still running — JSON still returned; 69 = offer/wait resolution).
+not granted / still running — JSON still returned; 69 = offer/wait resolution).
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Any, Dict
 
 ACQUIRE_DESC = """Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
 Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key return the existing request — do not invent a new key while one is live). Set wait_ms (default a few seconds) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.
-On queued results (exit_code 68) keep working on light tasks; offers arrive in the "pending" section of the results that act on a request or a permit, and in load_lock_pending: call it between light tasks and claim promptly, they expire."""
+exit_code 68 means not granted: read state. On "denied" (subscribe_if_busy: false and no capacity) you are not queued and no offer will come. On "queued" keep working on light tasks; offers arrive in the "pending" section of the results that act on a request or a permit, and in load_lock_pending: call it between light tasks and claim promptly, they expire."""
 
 CLAIM_DESC = """Claim an offered permit within its claim window (offers expire, default 30s, then capacity passes to the next waiter and your request pauses until you rejoin). Only a successful claim authorizes heavy work. After claiming you MUST begin execution within the start deadline (default 120s) — via load_lock_run_with_permit (best: full process tracking incl. background jobs), load_lock_attach_pid, or load_lock_mark_started — or the permit is reclaimed automatically."""
 
@@ -44,7 +44,7 @@ GET_CONFIG_DESC = "Current config: pools/capacity, offer timeout, heavy-work gui
 
 CONFIGURE_DESC = """Compare-and-swap config update so concurrent agents never silently overwrite each other. Read load_lock_get_config, pass its version as expected_version, describe changes and a reason. Capacity decreases let current holders finish; increases admit queued requests immediately. This adapter applies at most one pool per call (adjust additional pools in separate calls, re-reading the version each time)."""
 
-ATTACH_PID_DESC = "Associate a process you already started (e.g. a harness background task's shell) with your claimed permit. Atomic: fails if the permit was reclaimed. The permit is then released automatically when the process (and its process group) exits — including for background jobs. On Linux this is pid-reuse-safe via /proc start times. Prefer load_lock_run_with_permit for full lifecycle ownership."
+ATTACH_PID_DESC = "Associate a process you already started (e.g. a harness background task's shell) with your claimed permit. Atomic: fails if the permit was reclaimed. The permit is then released automatically once every process of its process group has exited, background children included. The result's `tracks` says what is watched: `pid` when only that process is, because its group also holds the harness or the shell that started it (no job control), no group is found, or on Windows; the permit is then released when it exits, even if its children still run. A reused pid is told apart by its start time on Linux and macOS. Prefer load_lock_run_with_permit for full lifecycle ownership."
 
 MARK_STARTED_DESC = "Tell load-lock you started the heavy work when you cannot associate a process (no run_with_permit, no attach_pid). The permit then runs on a heartbeat lease: this plugin heartbeats automatically until your turn ends, then for 15 minutes after your last load-lock call; after that, or if your agent dies, the lease reclaims the permit. WEAKER GUARANTEE: if your process survives your dead session, another heavy job may overlap it. Prefer run_with_permit whenever possible."
 

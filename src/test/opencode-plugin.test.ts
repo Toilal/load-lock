@@ -6,6 +6,7 @@ import { onCleanup, startDaemon, until } from "./testutil.js";
 import { openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { acquireNextAction } from "../shared/next-action.js";
 
 test("opencode: configure maps snake_case changes as MCP does", async (t) => {
   const d = await startDaemon(t);
@@ -30,6 +31,17 @@ test("opencode: configure maps snake_case changes as MCP does", async (t) => {
   await refused({ offer_timeout_ms: 1_000, offerTimeoutMs: 2_000 }, /give one/);
   await refused(undefined, /changes is required/);
   assert.equal((await call("get_config")).config.offerTimeoutMs, 42_000);
+});
+
+test("opencode: acquire with subscribe_if_busy: false on a busy pool is denied, without advice to rejoin", async (t) => {
+  const d = await startDaemon(t);
+  const call = await openCodeTools(t, d);
+  await call("acquire", { reason: "build", op_key: "hold" });
+  const denied = await call("acquire", { reason: "tests", op_key: "K", subscribe_if_busy: false });
+  assert.equal(denied.state, "denied");
+  assert.equal(denied.next_action, acquireNextAction("denied"));
+  assert.doesNotMatch(JSON.stringify(denied), /rejoin/);
+  assert.deepEqual((await call("status")).pools[0].queue, []);
 });
 
 test("opencode: claim, cancel and rejoin act as the session", async (t) => {
@@ -84,4 +96,19 @@ test("opencode: a heartbeat renews the untracked permits taken as other agents (
   const { entry } = await c.request("acquire", { agentId: "marked", opKey: "k", reason: "test" });
   await call("mark_started", { permit_token: entry.permitToken });
   await renews("marked");
+});
+
+test("opencode: a wakeup message carries no text of the request, only the ids the daemon gave it", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = await openCodeTools(t, d);
+  const held = await c.request("acquire", { agentId: "other", opKey: "h", reason: "test" });
+  const own = await call("acquire", { reason: "reason-text", op_key: "op-key-text" });
+  await c.request("release", { permitToken: held.entry.permitToken });
+  await until("the session is woken", () => call.wakeups.length > 0);
+  const [message] = call.wakeups;
+  assert.ok(message.includes(own.request_id), message);
+  assert.match(message, /offer_token "off_/);
+  assert.doesNotMatch(message, /reason-text|op-key-text|heavy"/);
 });

@@ -289,6 +289,16 @@ function fakePsTable(rows: [number, number, string][], calls?: string[][]): PsRu
 }
 const failingPs: PsRunner = () => null;
 
+test("a group whose leader's pid was reused is gone", async (t) => {
+  const { pid } = spawnSleep(60, t, true);
+  assert.equal(jobAlive(pid, pid, "1"), process.platform === "win32");
+  const reused = fakePsTable([[DEAD[1], DEAD[1], LSTART_B]]);
+  assert.equal(jobAlive(DEAD[1], DEAD[1], secs(LSTART_A), "darwin", reused), false);
+  assert.equal(jobAlive(DEAD[1], DEAD[1], secs(LSTART_B), "darwin", reused), true);
+  const other = fakePsTable([[DEAD[1], DEAD[0], LSTART_B]]);
+  assert.equal(jobAlive(DEAD[1], DEAD[0], secs(LSTART_A), "darwin", other), true, "a pid reused outside the leader says nothing of the group");
+});
+
 test("macOS liveness (#116): a different lstart for the same pid means reuse", () => {
   const ps = fakePsTable([[DEAD[1], DEAD[1], LSTART_A]]);
   const st = processStartTime(DEAD[1], "darwin", ps);

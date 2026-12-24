@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { acquireNextAction } from "../shared/next-action.js";
 
 /**
  * Checks of the Hermes plugin (plugins/hermes).
@@ -202,6 +203,33 @@ test("hermes plugin: job results say what became of the command and its permit",
   const unreachable = await run(lost, "true");
   assert.equal(unreachable.permit_released, false);
   assert.match(unreachable.next_action, /could not be asked/);
+});
+
+test("hermes plugin: acquire advises to rejoin a paused request only", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const acquire = (more = {}) => call("h_acquire", { agent_id: "me", op_key: "K", reason: "test", ...more });
+  const outcome = (r: any) => [r.ok, r.exit_code, r.state];
+
+  const held = await c.request("acquire", { agentId: "holder", opKey: "hold", reason: "hold" });
+  const denied = await acquire({ subscribe_if_busy: false });
+  assert.deepEqual(outcome(denied), [true, 68, "denied"]);
+  assert.equal(denied.next_action, acquireNextAction("denied").replace("call acquire", "call load_lock_acquire"));
+  assert.doesNotMatch(JSON.stringify(denied), /rejoin/);
+
+  assert.deepEqual(outcome(await acquire()), [true, 68, "queued"]);
+  await c.request("release", { permitToken: held.entry.permitToken });
+  const { offers } = await c.request("pending", { agentId: "me" });
+  await c.request("decline", { offerToken: offers[0].offerToken });
+  const paused = await acquire();
+  assert.deepEqual(outcome(paused), [true, 68, "paused"]);
+  assert.match(paused.next_action, /load_lock_rejoin/);
+
+  const failed = await acquire({ pool: "missing" });
+  assert.deepEqual(outcome(failed), [false, 65, undefined]);
+  assert.equal(failed.next_action, undefined);
 });
 
 test("hermes plugin: claim, cancel and rejoin act as the agent that acquired", { skip: noPython }, async (t) => {

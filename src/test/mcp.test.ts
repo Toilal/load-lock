@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildServer } from "../mcp/server.js";
 import { CONFIGURE_CHANGES_SCHEMA } from "../shared/configure.js";
+import { acquireNextAction } from "../shared/next-action.js";
 
 async function callJson(c: Client, name: string, args: Record<string, unknown>): Promise<any> {
   const res = await c.callTool({ name, arguments: args });
@@ -492,6 +493,17 @@ test("mcp: configure takes the changes the OpenCode tool declares", async (t) =>
     values: typeof s.additionalProperties === "object" && s.additionalProperties.type ? shape(s.additionalProperties) : null,
   });
   assert.deepEqual(shape((tool.inputSchema.properties as any).changes), shape(CONFIGURE_CHANGES_SCHEMA));
+});
+
+test("mcp: acquire with subscribe_if_busy: false on a busy pool is denied, without advice to rejoin", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connectMcp(t, d);
+  await callJson(c, "acquire", { reason: "build", op_key: "hold", agent_id: "holder" });
+  const denied = await callJson(c, "acquire", { reason: "tests", op_key: "K", subscribe_if_busy: false });
+  assert.equal(denied.state, "denied");
+  assert.equal(denied.next_action, acquireNextAction("denied"));
+  assert.doesNotMatch(JSON.stringify(denied), /rejoin/);
+  assert.deepEqual((await callJson(c, "status", {})).pools[0].queue, []);
 });
 
 test("mcp and opencode: cancel, claim and rejoin for a named agent answer with the offers of that agent", async (t) => {

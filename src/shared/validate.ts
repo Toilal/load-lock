@@ -9,6 +9,7 @@
  * lost setting.
  */
 import { ConfigChange, JournalEntry, MachineConfig, MAX_WAIT_MS, ProtocolError } from "./protocol.js";
+import { MAX_PREFIXED_LABEL, boundedRequestText } from "./text.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -24,6 +25,7 @@ const finite: Kind = { accepts: Number.isFinite, expected: "a finite number" };
 const nonNegative: Kind = { accepts: (v) => Number.isFinite(v) && (v as number) >= 0, expected: "a non-negative number" };
 const integer: Kind = { accepts: Number.isInteger, expected: "an integer" };
 const positiveInteger: Kind = { accepts: (v) => Number.isInteger(v) && (v as number) > 0, expected: "a positive integer" };
+const positiveIntegers: Kind = { accepts: (v) => Array.isArray(v) && v.every(positiveInteger.accepts), expected: "a list of positive integers" };
 const object: Kind = { accepts: isJsonObject, expected: "an object" };
 
 interface ParamSpec {
@@ -56,7 +58,7 @@ const RPC_PARAMS = new Map<string, ParamSpec>([
   ["permit_info", { required: { permitToken: nonEmptyText } }],
   ["start_job", { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { pgid: positiveInteger } }],
   ["mark_started", { required: { permitToken: nonEmptyText } }],
-  ["attach_pid", { required: { permitToken: nonEmptyText, pid: positiveInteger } }],
+  ["attach_pid", { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { ignorePgids: positiveIntegers } }],
   ["heartbeat", { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } }],
   ["pending", { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } }],
   ["status", { optional: { pool: text } }],
@@ -253,7 +255,8 @@ const JOURNAL_ENTRY = {
  * A stored journal entry fit to restore, or null when its state is unknown or
  * a field that capacity or ownership rests on is missing or mistyped. Its
  * other fields are left out when mistyped: dropping the permit of a running
- * job for one of them would free capacity in use.
+ * job for one of them would free capacity in use. Its free text is bounded as
+ * that of a new request.
  */
 export function readJournalEntry(value: unknown): JournalEntry | null {
   if (!isJsonObject(value)) return null;
@@ -263,7 +266,7 @@ export function readJournalEntry(value: unknown): JournalEntry | null {
   if (!Object.entries(JOURNAL_ENTRY.required).every(([name, kind]) => kind.accepts(value[name]))) return null;
   const entry: JsonObject = { ...value, reason: text.accepts(reason) ? reason : "" };
   for (const [name, kind] of Object.entries(JOURNAL_ENTRY.optional)) if (!kind.accepts(entry[name])) delete entry[name];
-  return entry as unknown as JournalEntry;
+  return boundedRequestText(entry as unknown as JournalEntry, MAX_PREFIXED_LABEL);
 }
 
 /** Assigning the key `__proto__` sets a prototype instead of adding an entry. */
