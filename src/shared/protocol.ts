@@ -82,8 +82,8 @@ export interface MachineConfig {
   /** Upper bound for bounded blocking waits in acquire (advisory). */
   maxWaitMs: number;
   /**
-   * Upper bound for ONE wait_for_turn or wait_for_completion call, in
-   * milliseconds. Callers' timeout_ms is clamped to this —
+   * Upper bound for ONE wait_for_turn call, or wait_for_completion call on a
+   * request_id, in milliseconds. A wait on a job_id is not clamped. Callers' timeout_ms is clamped to this —
    * operators tune how long an agent may block in a single tool call.
    */
   maxTurnWaitMs: number;

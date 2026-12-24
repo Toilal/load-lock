@@ -199,7 +199,7 @@ The same words name the same things everywhere:
 | `entry.endCause`, also on the entry of the event | how the permit ended: `released` by its owner, `job_ended`, `start_deadline`, `lease_expired`, `admin` (force-released) |
 | `cause` of a completion | the same, plus `stopped` (by `job_stop`) and `daemon_stopping` (the wait ended with its daemon; the job is untouched) |
 | `phaseAgeMs` (`admin_list`) | how long the permit has been held, whatever its phase |
-| `maxTurnWaitMs` | the longest a single `wait_for_turn` or `wait_for_completion` call lasts |
+| `maxTurnWaitMs` | the longest a single `wait_for_turn` call lasts, or a `wait_for_completion` on a `request_id`; one on a `job_id` is not capped |
 | `watch_started` | the push that opens a `watch`: not an event, without id, never in `events` |
 
 Event ids increase from 1 in each daemon. `hello`, `events` and the
