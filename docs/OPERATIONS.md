@@ -244,8 +244,8 @@ Harnesses with nothing installed are left alone; the plan names them once.
 A harness whose config `install` refuses (see "What each installer does"
 above) is left as it is and listed under `failed`; the others are still
 converged, and the exit code is 65. When load-lock is not wired to that
-harness, as far as `setup` can tell (nothing found, and the broken file does
-not name load-lock), it is only a finding.
+harness, as far as `setup` can tell (nothing found, and the broken file can be
+read and does not name load-lock), it is only a finding.
 
 The plan only uses moves the installers can reverse:
 

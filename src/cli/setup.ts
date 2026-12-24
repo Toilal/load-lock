@@ -84,7 +84,7 @@ export interface UnreadableConfig {
   file: string;
   /** What is wrong with it, e.g. the JSON parse error. */
   reason: string;
-  /** Its text names load-lock, so our entries are probably in it. */
+  /** Our entries may be in it: its text names load-lock, or cannot be read at all. */
   mentionsLoadLock: boolean;
 }
 
@@ -645,6 +645,11 @@ function installerJsonFiles(h: Harness, c: Ctx): string[] {
   }
 }
 
+/** Text that cannot be read may hold our entries. */
+function mentionsLoadLock(text: string | undefined): boolean {
+  return text === undefined || /load-lock/.test(text);
+}
+
 function unreadableConfigs(h: Harness, c: Ctx): UnreadableConfig[] {
   const out: UnreadableConfig[] = [];
   for (const file of installerJsonFiles(h, c)) {
@@ -652,7 +657,7 @@ function unreadableConfigs(h: Harness, c: Ctx): UnreadableConfig[] {
       readJsonConfig(file);
     } catch (e) {
       if (!(e instanceof ConfigFileError)) throw e;
-      out.push({ file, reason: e.reason, mentionsLoadLock: /load-lock/.test(readText(file) ?? "") });
+      out.push({ file, reason: e.reason, mentionsLoadLock: mentionsLoadLock(readText(file)) });
     }
   }
   return out;

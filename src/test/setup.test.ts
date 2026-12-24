@@ -547,3 +547,18 @@ test("setup --yes: re-installing hooks keeps a symlinked settings.json (#2)", as
   assert.match(readFileSync(real, "utf8"), /hook claude-code stop/);
   rmSync(sb.root, { recursive: true, force: true });
 });
+
+test("a config that cannot be read at all may hold our entries: plugin cleanup refuses (#2)", { skip: process.getuid?.() === 0 }, async () => {
+  const sb = sandbox();
+  await install(sb, "claude-code");
+  const settings = join(sb.home, ".claude", "settings.json");
+  writeJsonFile(settings, { ...JSON.parse(readFileSync(settings, "utf8")), enabledPlugins: { "load-lock-plugin@load-lock": true } });
+  const before = readFileSync(settings, "utf8");
+  const claudeJson = join(sb.home, ".claude.json");
+  chmodSync(claudeJson, 0o000);
+  const r = await runCli(sb, ["install", "--harness", "claude-code"]);
+  assert.equal(r.code, 65, r.stdout + r.stderr);
+  assert.ok(r.stderr.includes(claudeJson));
+  assert.equal(readFileSync(settings, "utf8"), before);
+  rmSync(sb.root, { recursive: true, force: true });
+});
