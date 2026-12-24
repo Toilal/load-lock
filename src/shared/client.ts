@@ -292,11 +292,11 @@ export class LLClient {
   }
 
   /**
-   * Undo an `acquire` whose caller has given up waiting. An entry older than
-   * the request is one the agent already knew of, and maybe runs under.
+   * Undo an `acquire` whose caller has given up waiting, when it made the
+   * request it answers for: an older one is the agent's, queued or in use.
    */
   private giveBack({ state, entry }: AcquireResult, sentAt: number): void {
-    if (!entry || entry.since < sentAt) return;
+    if (!entry?.requestedAt || entry.requestedAt < sentAt) return;
     const undo =
       state === "granted"
         ? this.request("release", { permitToken: entry.permitToken })

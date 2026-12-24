@@ -228,6 +228,7 @@ export class Machine {
       weight: e.weight,
       state: e.state,
       since: e.since,
+      requestedAt: e.enqueuedAt ?? e.since,
     };
     if (e.state === "queued") s.position = this.position(e) ?? undefined;
     if (e.pid !== undefined) s.pid = e.pid;

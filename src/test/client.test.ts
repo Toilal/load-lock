@@ -269,6 +269,21 @@ test("acquire: a request queued after the client timed out is cancelled", async 
   await until("cancelled", async () => (await eventsOf(c, "late")).includes("cancelled"));
 });
 
+for (const known of [true, false]) {
+  test(`acquire: a wait granted after the client timed out is ${known ? "kept when the request was already queued" : "released"}`, async (t) => {
+    const d = await startDaemon(t);
+    const c = clientOf(d, t);
+    const { entry } = await c.request("acquire", ACQ("holder"));
+    if (known) await c.request("acquire", ACQ("late"));
+    await assert.rejects(c.request("acquire", { ...ACQ("late"), waitMs: 10_000 }, 100), /timeout/);
+    await c.request("release", { permitToken: entry.permitToken });
+    const granted = ["queued", "offered", "claimed"];
+    await until("granted", async () => (await eventsOf(c, "late")).includes("claimed"));
+    await c.request("hello");
+    assert.deepEqual(await eventsOf(c, "late"), known ? granted : [...granted, "released"]);
+  });
+}
+
 test("acquire: a late grant is kept when the client has asked again since", async (t) => {
   const d = await startDaemon(t);
   const c = clientOf(d, t);

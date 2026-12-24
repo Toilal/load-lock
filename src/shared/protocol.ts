@@ -158,6 +158,8 @@ export interface EntrySnapshot {
   /** Present when state === "held". */
   phase?: PermitPhase;
   since: number; // when the request entered its current state (epoch ms)
+  /** When the request was first made (epoch ms). Older daemons give none. */
+  requestedAt?: number;
   /** 1-based FIFO position, only for queued entries. */
   position?: number;
   pid?: number;
