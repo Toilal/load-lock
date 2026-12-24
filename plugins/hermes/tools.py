@@ -392,7 +392,7 @@ _ACQUIRE_NEXT_ACTION = {
     "offered": "You have a reserved offer: call load_lock_claim(offer_token) NOW — it expires and capacity passes to the next waiter.",
     "queued": "Keep doing light work. Capacity will be offered to you in FIFO order; check load_lock_pending at tool boundaries or pass wait_ms next time.",
     "paused": "Your request was paused (offer expired or declined). Call load_lock_rejoin(request_id) when ready to queue again.",
-    "denied": "No capacity, and you are not queued: do not start the heavy work. Retry later, or call load_lock_acquire without subscribe_if_busy: false to queue.",
+    "denied": "No capacity, or others wait for it, and you are not queued: do not start the heavy work. Retry later, or call load_lock_acquire without subscribe_if_busy: false to queue.",
 }
 
 

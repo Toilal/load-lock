@@ -111,7 +111,7 @@ export default Plugin.define({
 
       add(
         "acquire",
-        "Acquire a machine-wide permit before resource-intensive local work (full builds, test suites). Returns granted (start heavy work now), queued (do light work meanwhile; you'll get an offer), or, with subscribe_if_busy: false, denied (no capacity and not queued: no offer will come). Idempotent per op_key: name the same pool again. After a grant you MUST start execution within the start deadline via run_with_permit / attach_pid / mark_started.",
+        "Acquire a machine-wide permit before resource-intensive local work (full builds, test suites). Returns granted (start heavy work now), queued (do light work meanwhile; you'll get an offer), or, with subscribe_if_busy: false, denied (no capacity, or others wait for it, and you are not queued: no offer will come). Idempotent per op_key: name the same pool again. After a grant you MUST start execution within the start deadline via run_with_permit / attach_pid / mark_started.",
         {
           reason: { type: "string", description: "Why you need the machine (shown to other agents)" },
           op_key: { type: "string", description: "Stable key for the pending operation (idempotency)" },
