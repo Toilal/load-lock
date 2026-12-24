@@ -1158,6 +1158,7 @@ function uninstallCursor(opts: UninstallOptions, left: string[]): string[] {
     typeof mcpAfter === "object" &&
     Object.keys(mcpAfter).length === 1 &&
     typeof mcpAfter.mcpServers === "object" &&
+    mcpAfter.mcpServers !== null &&
     Object.keys(mcpAfter.mcpServers).length === 0
   ) {
     if (dropEmptiedJson(mcpFile, {})) actions.push(`removed ${mcpFile} (nothing else was in it)`);

@@ -1752,3 +1752,14 @@ for (const [harness, rel, text] of [
     rmSync(home, { recursive: true, force: true });
   });
 }
+
+test("cursor: uninstall gets past a null mcpServers (#2)", async () => {
+  const home = tempHome();
+  const env = configEnv(home);
+  assert.equal((await runCli(home, ["install", "--harness", "cursor", "--project", home], env)).code, 0);
+  writeFileSync(join(home, ".cursor", "mcp.json"), '{"mcpServers": null}');
+  const r = await runCli(home, ["uninstall", "--harness", "cursor", "--project", home], env);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(tree(home), [".cursor/mcp.json"]);
+  rmSync(home, { recursive: true, force: true });
+});
