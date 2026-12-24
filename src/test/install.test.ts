@@ -5,12 +5,12 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, existsSync, cpSync, symlinkSync, lstatSync, realpathSync } from "node:fs";
+import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, existsSync, cpSync, symlinkSync, lstatSync, realpathSync, chmodSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
-import { removeMdSection } from "../cli/md-section.js";
+import { mdSection, readJsonConfig, removeMdSection, writeFileAtomic } from "../cli/md-section.js";
 import { inPrunableCache, openCodeEntry, stableNodePath } from "../cli/install.js";
 import { opencodeCacheDir, opencodeCacheRoot } from "../shared/pkginfo.js";
 
@@ -1517,4 +1517,178 @@ test("opencode: a copy in the npx or opencode cache defaults to its version, not
   assert.equal(openCodeEntry("path", REPO_ROOT), REPO_ROOT);
   assert.equal(openCodeEntry("version", REPO_ROOT), `@aron98/load-lock@${PKG_VERSION}`);
   assert.equal(openCodeEntry("none", REPO_ROOT), "@aron98/load-lock");
+});
+
+// ------------------------------------- config files the user owns (#2)
+
+/** Every JSON file each harness's installer rewrites, relative to a root used as both HOME and project. */
+const JSON_CONFIGS: [harness: string, file: string][] = [
+  ["claude-code", ".claude.json"],
+  ["claude-code", ".claude/settings.json"],
+  ["opencode", ".config/opencode/opencode.json"],
+  ["codex", ".codex/hooks.json"],
+  ["gemini-cli", ".gemini/settings.json"],
+  ["copilot-cli", ".copilot/mcp-config.json"],
+  ["cline", ".cline/data/settings/cline_mcp_settings.json"],
+  ["roo-code", ".roo/mcp.json"],
+  ["roo-code", ".config/Code/User/globalStorage/roocode.roo-cline/settings/mcp_settings.json"],
+  ["cursor", ".cursor/mcp.json"],
+  ["cursor", ".cursor/hooks.json"],
+  ["omac", ".config/omac/sandbox-profiles/default.json"],
+];
+
+function configEnv(home: string): Record<string, string> {
+  return {
+    XDG_CONFIG_HOME: join(home, ".config"),
+    CODEX_HOME: join(home, ".codex"),
+    CLINE_MCP_SETTINGS_PATH: "",
+    LOAD_LOCK_STATE_DIR: join(home, "ll-state"),
+  };
+}
+
+function tree(dir: string): string[] {
+  return (readdirSync(dir, { recursive: true }) as string[]).filter((f) => !statSync(join(dir, f)).isDirectory()).sort();
+}
+
+for (const [harness, rel] of JSON_CONFIGS) {
+  if (process.platform === "darwin" && rel.includes("globalStorage")) continue;
+
+  test(`${harness}: an invalid ${rel} is refused by install and uninstall, byte for byte (#2)`, async () => {
+    const home = tempHome();
+    const file = join(home, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    const broken = '{\n  // mine\n  "theme": "dark",\n}\n';
+    writeFileSync(file, broken);
+    for (const cmd of ["install", "uninstall"]) {
+      const r = await runCli(home, [cmd, "--harness", harness, "--project", home], configEnv(home));
+      assert.notEqual(r.code, 0, `${cmd} must fail`);
+      const output = r.stdout + r.stderr;
+      assert.ok(output.includes(file), `${cmd} names the file: ${output}`);
+      assert.match(output, /not valid JSON \(.+\)/, `${cmd} gives the parse error`);
+      assert.doesNotMatch(output, /\n\s+at /, `${cmd} prints no stack trace`);
+      assert.equal(readFileSync(file, "utf8"), broken, `${cmd} leaves the bytes alone`);
+      assert.deepEqual(tree(home), [rel], `${cmd} writes no other file`);
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  test(`${harness}: a symlinked 0600 ${rel} keeps its link and mode (#2)`, async () => {
+    const home = tempHome();
+    const file = join(home, rel);
+    const real = join(home, "dotfiles", "config.json");
+    mkdirSync(dirname(file), { recursive: true });
+    mkdirSync(dirname(real), { recursive: true });
+    writeFileSync(real, "{}\n");
+    chmodSync(real, 0o600);
+    symlinkSync(real, file);
+    const r = await runCli(home, ["install", "--harness", harness, "--project", home], configEnv(home));
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(lstatSync(file).isSymbolicLink(), "still a symlink");
+    assert.equal(realpathSync(file), realpathSync(real), "to the same file");
+    assert.notEqual(readFileSync(real, "utf8"), "{}\n", "written through the link");
+    assert.equal(statSync(real).mode & 0o777, 0o600);
+    assert.deepEqual(readdirSync(dirname(real)), ["config.json"], "no temp file left");
+    rmSync(home, { recursive: true, force: true });
+  });
+}
+
+test("install: the refusal of a config with comments gives the entry to add by hand (#2)", async () => {
+  const home = tempHome();
+  const file = join(home, ".gemini", "settings.json");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, '{} // mine\n');
+  const r = await runCli(home, ["install", "--harness", "gemini-cli"]);
+  const entry = JSON.parse(r.stderr.slice(r.stderr.indexOf("by hand:") + "by hand:".length));
+  assert.deepEqual(entry, { mcpServers: { "load-lock": { command: NODE, args: [mcpMain] } } });
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("uninstall: one invalid config doesn't keep the rest of the wiring (#2)", async () => {
+  const home = tempHome();
+  const env = configEnv(home);
+  assert.equal((await runCli(home, ["install", "--harness", "claude-code"], env)).code, 0);
+  const file = join(home, ".claude.json");
+  writeFileSync(file, readFileSync(file, "utf8") + "trailing");
+  const before = readFileSync(file, "utf8");
+  const r = await runCli(home, ["uninstall", "--harness", "claude-code"], env);
+  assert.notEqual(r.code, 0);
+  assert.ok(r.stdout.includes(file), r.stdout);
+  assert.equal(readFileSync(file, "utf8"), before);
+  assert.ok(!existsSync(join(home, ".claude", "settings.json")), "hooks removed");
+  assert.ok(!readFileSync(join(home, ".claude", "CLAUDE.md"), "utf8").includes(MARKER_BEGIN), "section removed");
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("readJsonConfig: absent or empty is undefined; anything unusable throws and names the file (#2)", () => {
+  const dir = tempHome();
+  const file = join(dir, "c.json");
+  assert.equal(readJsonConfig(file), undefined);
+  writeFileSync(file, " \n");
+  assert.equal(readJsonConfig(file), undefined);
+  writeFileSync(file, '{"a":1}');
+  assert.deepEqual(readJsonConfig(file), { a: 1 });
+  for (const bad of ["[]", "null", '"x"', "{", Buffer.from([0x22, 0xff, 0x22])]) {
+    writeFileSync(file, bad);
+    assert.throws(() => readJsonConfig(file), (e: Error) => e.message.includes(file), String(bad));
+  }
+  assert.throws(() => readJsonConfig(dir), /cannot be read/, "a read error is not an absent file");
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("writeFileAtomic: follows a dangling or relative symlink; a new file gets the default mode (#2)", () => {
+  const dir = tempHome();
+  mkdirSync(join(dir, "real"));
+  const link = join(dir, "link");
+  symlinkSync(join("real", "target"), link);
+  writeFileAtomic(link, "a");
+  assert.ok(lstatSync(link).isSymbolicLink());
+  assert.equal(readFileSync(join(dir, "real", "target"), "utf8"), "a");
+  const plain = join(dir, "plain");
+  writeFileSync(plain, "");
+  assert.equal(statSync(link).mode, statSync(plain).mode);
+  writeFileAtomic(link, "b");
+  assert.equal(readFileSync(join(dir, "real", "target"), "utf8"), "b");
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("markdown and TOML edits go through a temp file and a rename (#2)", async () => {
+  const home = tempHome();
+  const env = configEnv(home);
+  const codex = join(home, ".codex");
+  const md = join(codex, "AGENTS.md");
+  const toml = join(codex, "config.toml");
+  mkdirSync(codex);
+  writeFileSync(md, "# Mine\n");
+  writeFileSync(toml, 'model = "o3"\n');
+  chmodSync(md, 0o640);
+  chmodSync(toml, 0o600);
+  const inodes = () => [md, toml].map((f) => statSync(f, { bigint: true }).ino);
+  for (const cmd of ["install", "uninstall"]) {
+    const before = inodes();
+    const r = await runCli(home, [cmd, "--harness", "codex"], env);
+    assert.equal(r.code, 0, r.stderr);
+    const after = inodes();
+    before.forEach((ino, i) => assert.notEqual(after[i], ino, `${cmd} replaces the file instead of writing in place`));
+    assert.equal(statSync(md).mode & 0o777, 0o640);
+    assert.equal(statSync(toml).mode & 0o777, 0o600);
+    assert.deepEqual(readdirSync(codex).filter((f) => f.includes("tmp")), []);
+  }
+  assert.equal(readFileSync(md, "utf8"), "# Mine\n");
+  assert.equal(readFileSync(toml, "utf8"), 'model = "o3"\n');
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("a failed write leaves the file whole and no temp file (#2)", { skip: process.getuid?.() === 0 }, () => {
+  const dir = tempHome();
+  const file = join(dir, "AGENTS.md");
+  writeFileSync(file, "# Mine\n");
+  chmodSync(dir, 0o500);
+  try {
+    assert.throws(() => mdSection(file, `${MARKER_BEGIN}\n${MARKER_END}\n`));
+    assert.equal(readFileSync(file, "utf8"), "# Mine\n");
+    assert.deepEqual(readdirSync(dir), ["AGENTS.md"]);
+  } finally {
+    chmodSync(dir, 0o700);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

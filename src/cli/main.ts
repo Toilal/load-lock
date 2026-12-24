@@ -20,6 +20,7 @@ import { isWindows, probeTransport, killProcessGroup } from "../shared/transport
 import { packageVersion, compareVersions } from "../shared/version.js";
 import { findInstalledCopies } from "./copies.js";
 import { installCommand, uninstallCommand } from "./install.js";
+import { ConfigFileError } from "./md-section.js";
 import { hookCommand } from "./hook.js";
 import { topCommand } from "./top.js";
 import { awaitDaemonUpgraded, serviceRestart, serviceStart, serviceStop, ServiceError } from "./service.js";
@@ -640,7 +641,7 @@ async function main(): Promise<void> {
       });
       return;
     case "uninstall":
-      await uninstallCommand({ harness: S("harness"), project: S("project", process.cwd()) });
+      if (!(await uninstallCommand({ harness: S("harness"), project: S("project", process.cwd()) }))) process.exitCode = 65;
       return;
 
     case "setup": {
@@ -654,7 +655,8 @@ async function main(): Promise<void> {
       const binDir = import.meta.dirname ? join(import.meta.dirname, "..") : undefined;
       const applied = await applyPlan(inv, plan, { project, binDir });
       const after = inventory({ project });
-      out({ inventory: after, plan, applied }, () => formatInventory(after) + "\n" + formatPlan(plan, applied));
+      out({ inventory: after, plan, applied: applied.done, failed: applied.failed }, () => formatInventory(after) + "\n" + formatPlan(plan, applied));
+      if (applied.failed.length) process.exitCode = 65;
       return;
     }
 
@@ -770,5 +772,6 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
 
 main().catch((e) => {
   if (e instanceof ProtocolError) fail(e.message, e.code === "unavailable" ? 70 : 65);
+  if (e instanceof ConfigFileError) fail(e.message, 65);
   fail((e as Error)?.stack ?? String(e), 70);
 });

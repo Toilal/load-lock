@@ -11,13 +11,13 @@
  * and duplicates.
  *
  * Paths mirror src/cli/install.ts exactly. Everything here only READS;
- * unreadable or unparseable files are skipped, never rewritten.
+ * a file `install` edits that cannot be read or parsed is a finding.
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { findInstalledCopies, npxCacheRoot, opencodeCacheDir, thisCopy, type InstalledCopy } from "./copies.js";
-import { describeMdRemoval, hasMdSection } from "./md-section.js";
+import { ConfigFileError, describeMdRemoval, hasMdSection, readConfigText, readJsonConfig, writeFileAtomic, writeJsonConfig } from "./md-section.js";
 import { loadRuntimes, readDaemonInfo, type RuntimeCopy } from "../shared/runtimes.js";
 import { resolveStateDir } from "../shared/transport.js";
 import { PKG_NAME } from "../shared/pkginfo.js";
@@ -80,10 +80,20 @@ export interface Integration {
  */
 export type Rung = "plugin" | "loose" | "mcp" | "skill" | "none";
 
+export interface UnreadableConfig {
+  file: string;
+  /** What is wrong with it, e.g. the JSON parse error. */
+  reason: string;
+  /** Its text names load-lock, so our entries are probably in it. */
+  mentionsLoadLock: boolean;
+}
+
 export interface HarnessInventory {
   harness: Harness;
   rung: Rung;
   integrations: Integration[];
+  /** Config files `install` edits that it would refuse to rewrite. */
+  unreadable: UnreadableConfig[];
   /** Duplicates, stale entries and other problems worth fixing. */
   findings: string[];
 }
@@ -465,14 +475,18 @@ function codexToml(file: string): Integration[] {
   return out;
 }
 
+function codexHome(c: Ctx): string {
+  return c.env.CODEX_HOME ?? path.join(c.home, ".codex");
+}
+
 function scanCodex(c: Ctx): Integration[] {
-  const codexHome = c.env.CODEX_HOME ?? path.join(c.home, ".codex");
-  const hooksFile = path.join(codexHome, "hooks.json");
+  const dir = codexHome(c);
+  const hooksFile = path.join(dir, "hooks.json");
   return [
     ...hooksIn(hooksFile, readJson(hooksFile)?.hooks, "codex", "user"),
-    ...codexToml(path.join(codexHome, "config.toml")),
-    ...policyIn(path.join(codexHome, "AGENTS.md"), "user", "AGENTS.md section"),
-    ...skillsIn(path.join(codexHome, "skills"), "user"),
+    ...codexToml(path.join(dir, "config.toml")),
+    ...policyIn(path.join(dir, "AGENTS.md"), "user", "AGENTS.md section"),
+    ...skillsIn(path.join(dir, "skills"), "user"),
     ...skillsIn(path.join(c.project, ".codex", "skills"), "project"),
   ];
 }
@@ -503,12 +517,15 @@ function scanCopilot(c: Ctx): Integration[] {
   ];
 }
 
-function scanCline(c: Ctx): Integration[] {
-  const file = c.env.CLINE_MCP_SETTINGS_PATH?.trim()
+function clineMcpFile(c: Ctx): string {
+  return c.env.CLINE_MCP_SETTINGS_PATH?.trim()
     ? path.resolve(c.env.CLINE_MCP_SETTINGS_PATH)
     : path.join(c.home, ".cline", "data", "settings", "cline_mcp_settings.json");
+}
+
+function scanCline(c: Ctx): Integration[] {
   return [
-    ...mcpServersIn(file, "mcpServers", "user"),
+    ...mcpServersIn(clineMcpFile(c), "mcpServers", "user"),
     ...ruleFile(path.join(c.home, ".cline", "rules", "load-lock.md"), "user", "rule load-lock.md"),
   ];
 }
@@ -567,8 +584,12 @@ function scanGoose(c: Ctx): Integration[] {
   return out;
 }
 
+function omacProfile(c: Ctx): string {
+  return path.join(configHome(c), "omac", "sandbox-profiles", "default.json");
+}
+
 function scanOmac(c: Ctx): Integration[] {
-  const file = path.join(configHome(c), "omac", "sandbox-profiles", "default.json");
+  const file = omacProfile(c);
   const p = readJson(file);
   if (!isObject(p)) return [];
   const stateDir = resolveStateDir(c.platform, c.env);
@@ -597,6 +618,45 @@ const SCANNERS: Record<Harness, (c: Ctx) => Integration[]> = {
   goose: scanGoose,
   omac: scanOmac,
 };
+
+/** The JSON files `load-lock install --harness <h>` rewrites. */
+function installerJsonFiles(h: Harness, c: Ctx): string[] {
+  switch (h) {
+    case "claude-code":
+      return [path.join(c.home, ".claude.json"), path.join(c.home, ".claude", "settings.json")];
+    case "opencode":
+      return [path.join(c.home, ".config", "opencode", "opencode.json")];
+    case "codex":
+      return [path.join(codexHome(c), "hooks.json")];
+    case "cursor":
+      return ["mcp.json", "hooks.json"].map((f) => path.join(c.project, ".cursor", f));
+    case "gemini-cli":
+      return [path.join(c.home, ".gemini", "settings.json")];
+    case "copilot-cli":
+      return [path.join(c.home, ".copilot", "mcp-config.json")];
+    case "cline":
+      return [clineMcpFile(c)];
+    case "roo-code":
+      return [path.join(c.project, ".roo", "mcp.json"), ...rooGlobalMcpFiles(c)];
+    case "omac":
+      return [omacProfile(c)];
+    case "goose":
+      return [];
+  }
+}
+
+function unreadableConfigs(h: Harness, c: Ctx): UnreadableConfig[] {
+  const out: UnreadableConfig[] = [];
+  for (const file of installerJsonFiles(h, c)) {
+    try {
+      readJsonConfig(file);
+    } catch (e) {
+      if (!(e instanceof ConfigFileError)) throw e;
+      out.push({ file, reason: e.reason, mentionsLoadLock: /load-lock/.test(readText(file) ?? "") });
+    }
+  }
+  return out;
+}
 
 // ------------------------------------------------------------ rung + findings
 
@@ -665,7 +725,9 @@ function scanHarness(h: Harness, c: Ctx): HarnessInventory {
   } catch {
     integrations = []; // best-effort: a scanner never fails the inventory
   }
-  return { harness: h, rung: rungOf(integrations), integrations, findings: findingsOf(h, integrations) };
+  const unreadable = unreadableConfigs(h, c);
+  const findings = [...unreadable.map((u) => `${u.file} ${u.reason}: load-lock can neither read nor edit it`), ...findingsOf(h, integrations)];
+  return { harness: h, rung: rungOf(integrations), integrations, unreadable, findings };
 }
 
 /** Inventory of one harness only (no runtime copies). */
@@ -876,19 +938,30 @@ export function planConverge(inv: Inventory, opts: PlanOptions): Plan {
   const hints: string[] = [];
   for (const h of inv.harnesses) {
     const L = h.integrations;
+    const broken = h.unreadable.filter((u) => u.mentionsLoadLock);
+    if (broken.length && !(h.harness === "claude-code" && h.rung === "plugin")) {
+      steps.push({
+        harness: h.harness,
+        action: "install",
+        detail: `load-lock install --harness ${h.harness} (refused until fixed: ${broken.map((u) => `${u.file} ${u.reason}`).join("; ")})`,
+      });
+      continue;
+    }
     // a stale installer entry (e.g. an OpenCode path to a removed copy) still needs converging
     if (h.rung === "none" && !L.some((i) => i.owner === "installer" && i.stale)) continue;
 
     // Claude Code with its plugin active: the plugin replaces the loose wiring.
     if (h.harness === "claude-code" && h.rung === "plugin") {
       const loose = L.filter((i) => i.owner === "installer" && (i.kind === "mcp" || i.kind === "hooks" || i.kind === "policy"));
-      if (loose.length) {
+      if (loose.length || broken.length) {
+        const kinds = loose.length ? [...new Set(loose.map((i) => i.kind))].join(", ") : "wiring";
         steps.push({
           harness: h.harness,
           action: "remove-loose",
           detail:
-            `remove the loose ${[...new Set(loose.map((i) => i.kind))].join(", ")} from \`load-lock install\` ` +
-            "(the plugin provides them; the skill stays). Undo: load-lock install --harness claude-code --legacy",
+            `remove the loose ${kinds} from \`load-lock install\` ` +
+            "(the plugin provides them; the skill stays). Undo: load-lock install --harness claude-code --legacy" +
+            (broken.length ? ` (refused until fixed: ${broken.map((u) => `${u.file} ${u.reason}`).join("; ")})` : ""),
         });
       }
       steps.push(...foreignSteps(h, false, "the plugin bundles its own MCP server and hooks"));
@@ -941,18 +1014,12 @@ export function planConverge(inv: Inventory, opts: PlanOptions): Plan {
         `/plugin marketplace add aron98/load-lock, then /plugin install ${CLAUDE_PLUGIN_NAME}@load-lock; re-run load-lock setup afterwards`,
     );
   }
-  const none = inv.harnesses.filter((h) => h.rung === "none").map((h) => h.harness);
+  const none = inv.harnesses.filter((h) => h.rung === "none" && !steps.some((s) => s.harness === h.harness)).map((h) => h.harness);
   if (none.length) hints.push(`not installed: ${none.join(", ")} (load-lock install --harness <name> adds one)`);
   return { steps, hints };
 }
 
 // ------------------------------------------------------------------- apply
-
-function writeJsonFile(file: string, data: unknown): void {
-  const tmp = file + ".tmp-ll-" + process.pid;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
-  fs.renameSync(tmp, file);
-}
 
 /**
  * Remove every hook entry in `file` whose command has the installer's shape
@@ -975,25 +1042,28 @@ function stripInstallerHooks(file: string, harness: Harness): boolean {
   if (Object.keys(cfg.hooks).length === 0) delete cfg.hooks;
   const keys = Object.keys(cfg);
   if (keys.length === 0 || (harness === "cursor" && keys.length === 1 && cfg.version === 1)) fs.rmSync(file);
-  else writeJsonFile(file, cfg);
+  else writeJsonConfig(file, cfg);
   return true;
 }
 
 /** Remove the installer's tagged `[mcp_servers.load-lock]` block (same match as uninstall). */
 function stripCodexBlock(file: string): boolean {
-  const toml = readText(file);
+  const toml = readConfigText(file);
   const re = /\n?# load-lock \(added by `load-lock install`\)\n\[mcp_servers\.load-lock\]\n[^\n]*\n[^\n]*\n/;
-  if (toml === undefined || !re.test(toml)) return false;
-  fs.writeFileSync(file, toml.replace(re, ""));
+  if (!re.test(toml)) return false;
+  writeFileAtomic(file, toml.replace(re, ""));
   return true;
 }
 
 /**
  * Drop the loose Claude Code wiring (installer-shaped entries only); keep
  * the skill. Shared by `setup --yes` (`remove-loose`) and `install` when
- * the plugin is enabled (#62).
+ * the plugin is enabled (#62). Refuses, before removing anything, when a
+ * config that names load-lock cannot be read.
  */
 export function removeClaudeLoose(h: HarnessInventory): string[] {
+  const broken = h.unreadable.find((u) => u.mentionsLoadLock);
+  if (broken) throw new ConfigFileError(broken.file, broken.reason, ". Fix it and run this again, or remove any load-lock entry from it by hand");
   const done: string[] = [];
   for (const i of h.integrations) {
     if (i.owner !== "installer") continue;
@@ -1001,7 +1071,7 @@ export function removeClaudeLoose(h: HarnessInventory): string[] {
       const cj = readJson(i.file);
       if (isObject(cj?.mcpServers) && "load-lock" in cj.mcpServers) {
         delete cj.mcpServers["load-lock"];
-        writeJsonFile(i.file, cj);
+        writeJsonConfig(i.file, cj);
         done.push(`removed mcpServers.load-lock from ${i.file}`);
       }
     } else if (i.kind === "hooks") {
@@ -1019,30 +1089,44 @@ export interface ApplyOptions {
   binDir?: string;
 }
 
-/** Apply the non-manual steps in order; returns what was done. */
-export async function applyPlan(inv: Inventory, plan: Plan, opts: ApplyOptions): Promise<string[]> {
+export interface ApplyResult {
+  done: string[];
+  /** One message per harness whose step failed; the other harnesses are still converged. */
+  failed: string[];
+}
+
+/** Apply the non-manual steps in order. */
+export async function applyPlan(inv: Inventory, plan: Plan, opts: ApplyOptions): Promise<ApplyResult> {
   const { installCommand } = await import("./install.js");
   const done: string[] = [];
+  const failed: string[] = [];
   for (const step of plan.steps) {
     const h = inv.harnesses.find((x) => x.harness === step.harness)!;
-    if (step.action === "remove-loose") {
-      done.push(...removeClaudeLoose(h).map((d) => `${h.harness}: ${d}`));
-    } else if (step.action === "install") {
-      for (const file of new Set(installerOwned(h.integrations, "hooks").map((i) => i.file))) {
-        if (stripInstallerHooks(file, h.harness)) done.push(`${h.harness}: removed load-lock hooks from ${file} before re-installing`);
+    try {
+      if (step.action === "remove-loose") {
+        done.push(...removeClaudeLoose(h).map((d) => `${h.harness}: ${d}`));
+      } else if (step.action === "install") {
+        const install = { harness: h.harness, project: opts.project, json: true, global: true, binDir: opts.binDir };
+        // A refusal must come before the old hooks are removed.
+        await installCommand({ ...install, check: true });
+        for (const file of new Set(installerOwned(h.integrations, "hooks").map((i) => i.file))) {
+          if (stripInstallerHooks(file, h.harness)) done.push(`${h.harness}: removed load-lock hooks from ${file} before re-installing`);
+        }
+        for (const i of installerOwned(h.integrations, "mcp")) {
+          if (h.harness === "codex" && i.stale && stripCodexBlock(i.file)) done.push(`${h.harness}: removed stale [mcp_servers.load-lock] from ${i.file}`);
+        }
+        await installCommand(install);
+        done.push(`${h.harness}: ran load-lock install --harness ${h.harness}`);
       }
-      for (const i of installerOwned(h.integrations, "mcp")) {
-        if (h.harness === "codex" && i.stale && stripCodexBlock(i.file)) done.push(`${h.harness}: removed stale [mcp_servers.load-lock] from ${i.file}`);
-      }
-      await installCommand({ harness: h.harness, project: opts.project, json: true, global: true, binDir: opts.binDir });
-      done.push(`${h.harness}: ran load-lock install --harness ${h.harness}`);
+    } catch (e) {
+      failed.push(`${h.harness}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  return done;
+  return { done, failed };
 }
 
 /** Human-readable plan. */
-export function formatPlan(plan: Plan, applied?: string[]): string {
+export function formatPlan(plan: Plan, applied?: ApplyResult): string {
   const lines: string[] = [""];
   if (!plan.steps.length) lines.push("plan: nothing to change, every installed harness has the recommended layout");
   else {
@@ -1052,8 +1136,9 @@ export function formatPlan(plan: Plan, applied?: string[]): string {
   }
   if (applied) {
     lines.push("", "done:");
-    for (const d of applied) lines.push("  - " + d);
+    for (const d of applied.done) lines.push("  - " + d);
     if (plan.steps.some((s) => s.action === "manual")) lines.push("  (manual steps above were not applied)");
+    if (applied.failed.length) lines.push("", "failed:", ...applied.failed.map((x) => "  - " + x));
   }
   for (const h of plan.hints) lines.push("", "hint: " + h);
   return lines.join("\n");

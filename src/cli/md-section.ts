@@ -1,8 +1,96 @@
 /**
- * Removal of the marked load-lock section that `load-lock install` appends
- * to a harness's instructions file.
+ * Edits of the files a harness owns: reading its config without mistaking a
+ * broken file for a missing one, writing any of its files atomically, and the
+ * marked load-lock section of its instructions file.
  */
 import fs from "node:fs";
+import path from "node:path";
+
+/** A config file whose content cannot be used, and so must not be rewritten. */
+export class ConfigFileError extends Error {
+  constructor(
+    readonly file: string,
+    readonly reason: string,
+    advice = "",
+  ) {
+    super(`${file} ${reason}; the file was left unchanged${advice}`);
+  }
+}
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Text of a config file, "" when it does not exist; throws a ConfigFileError when it cannot be read. */
+export function readConfigText(file: string): string {
+  let bytes: Buffer;
+  try {
+    bytes = fs.readFileSync(file);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "";
+    throw new ConfigFileError(file, `cannot be read (${errorText(e)})`);
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new ConfigFileError(file, "is not valid UTF-8");
+  }
+}
+
+/** A JSON config, undefined when the file is absent or empty; throws a ConfigFileError on anything but an object. */
+export function readJsonConfig(file: string): Record<string, any> | undefined {
+  const text = readConfigText(file);
+  if (text.trim() === "") return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    throw new ConfigFileError(file, `is not valid JSON (${errorText(e)})`);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new ConfigFileError(file, "is not a JSON object");
+  }
+  return parsed;
+}
+
+/** The file a write must land on: symlinks followed, up to a target that may not exist yet. */
+function writeTarget(file: string): string {
+  let target = path.resolve(file);
+  for (let hops = 0; hops < 40; hops++) {
+    try {
+      return fs.realpathSync(target);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+    let link: string;
+    try {
+      link = fs.readlinkSync(target);
+    } catch {
+      return target;
+    }
+    target = path.resolve(fs.realpathSync(path.dirname(target)), link);
+  }
+  throw new Error(`${file}: too many symbolic links`);
+}
+
+/** Write through a temp file and a rename, keeping the file's symlink and mode. */
+export function writeFileAtomic(file: string, data: string | Uint8Array): void {
+  const target = writeTarget(file);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const mode = fs.statSync(target, { throwIfNoEntry: false })?.mode;
+  const tmp = `${target}.tmp-ll-${process.pid}`;
+  fs.rmSync(tmp, { force: true });
+  try {
+    fs.writeFileSync(tmp, data, { flag: "wx", mode: mode === undefined ? 0o666 : mode & 0o777 });
+    if (mode !== undefined) fs.chmodSync(tmp, mode & 0o7777);
+    fs.renameSync(tmp, target);
+  } catch (e) {
+    fs.rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+export function writeJsonConfig(file: string, data: unknown): void {
+  writeFileAtomic(file, JSON.stringify(data, null, 2) + "\n");
+}
 
 const MD_BEGIN = "<!-- load-lock:begin -->";
 const MD_END = "<!-- load-lock:end -->";
@@ -46,6 +134,18 @@ export function hasMdSection(text: string): boolean {
 }
 
 /**
+ * Append a marked section to a markdown file once. Exactly one newline
+ * separates the user's existing bytes from it, so a removeMdSection
+ * round-trip restores the original bytes exactly.
+ */
+export function mdSection(file: string, section: string): boolean {
+  const existing = fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0);
+  if (hasMdSection(existing.toString("latin1"))) return false;
+  writeFileAtomic(file, existing.length === 0 ? section : Buffer.concat([existing, Buffer.from("\n" + section)]));
+  return true;
+}
+
+/**
  * Remove every marked section of `file`, with the newline install puts on
  * each side of it. When a section has no end marker its extent is unknown:
  * the whole file is "left" untouched, and `line` is that of its begin marker.
@@ -66,7 +166,7 @@ export function removeMdSection(file: string): MdRemoval {
     if (kept !== "" && !kept.endsWith("\n") && /[^\r\n]/.test(text.charAt(end))) kept = before;
     from = end;
   }
-  fs.writeFileSync(file, kept + text.slice(from), "latin1");
+  writeFileAtomic(file, Buffer.from(kept + text.slice(from), "latin1"));
   return { outcome: "removed" };
 }
 

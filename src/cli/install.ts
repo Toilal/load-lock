@@ -67,7 +67,15 @@ import path from "node:path";
 import { POLICY_BRIEF } from "../policy/text.js";
 import { resolveStateDir } from "../shared/transport.js";
 import { npxCacheRoot, opencodeCacheDir } from "../shared/pkginfo.js";
-import { describeMdRemoval, hasMdSection } from "./md-section.js";
+import {
+  ConfigFileError,
+  describeMdRemoval,
+  mdSection,
+  readConfigText,
+  readJsonConfig,
+  writeFileAtomic,
+  writeJsonConfig,
+} from "./md-section.js";
 import { activePlugin, inventoryHarness, isInstallerOpenCodeEntry, removeClaudeLoose, skillDirOwner, type Integration } from "./setup.js";
 
 export interface InstallOptions {
@@ -80,6 +88,8 @@ export interface InstallOptions {
   legacy?: boolean;
   /** opencode: `path` | `version` | `none` (#110); default `path`, or `version` from a cache copy. */
   pin?: string;
+  /** Read and merge every config, refusing as an install would, but write nothing. */
+  check?: boolean;
 }
 
 export interface UninstallOptions {
@@ -142,40 +152,38 @@ function say(opts: { json?: boolean }, msg: string) {
 
 // ---------------------------------------------------------------- io helpers
 
-function readJson(file: string): any {
+/**
+ * Read a JSON config and merge our entries into it; the returned function
+ * writes the result. Preparing every config of a harness before writing the
+ * first one keeps a refusal from leaving it half installed.
+ */
+function prepareJson(file: string, merge: (cfg: Record<string, any>) => void): () => void {
+  let cfg: Record<string, any>;
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch {
+    cfg = readJsonConfig(file) ?? {};
+  } catch (e) {
+    if (!(e instanceof ConfigFileError)) throw e;
+    const entry = {};
+    merge(entry);
+    throw new ConfigFileError(
+      e.file,
+      e.reason,
+      `. Fix it and run this again, or add the load-lock entry by hand:\n${JSON.stringify(entry, null, 2)}`,
+    );
+  }
+  merge(cfg);
+  return () => writeJsonConfig(file, cfg);
+}
+
+/** Read a config for uninstall; one that cannot be used is added to `left`. */
+function readForRemoval<T>(read: () => T, left: string[]): T | undefined {
+  try {
+    return read();
+  } catch (e) {
+    if (!(e instanceof ConfigFileError)) throw e;
+    left.push(`${e.message}. Fix it and run this again, or remove any load-lock entry from it by hand`);
     return undefined;
   }
-}
-
-function writeJson(file: string, data: unknown) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = file + ".tmp-ll-" + process.pid;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
-  fs.renameSync(tmp, file);
-}
-
-/** Atomic plain-text write (used for YAML / hints files). */
-function writeText(file: string, text: string) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = file + ".tmp-ll-" + process.pid;
-  fs.writeFileSync(tmp, text);
-  fs.renameSync(tmp, file);
-}
-
-/**
- * Append a marked section to a markdown file once. Exactly one newline
- * separates the user's existing bytes from it, so a removeMdSection
- * round-trip restores the original bytes exactly.
- */
-function mdSection(file: string, section: string): boolean {
-  const existing = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-  if (hasMdSection(existing)) return false;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.appendFileSync(file, existing === "" ? section : "\n" + section);
-  return true;
 }
 
 /**
@@ -250,7 +258,12 @@ export function inPrunableCache(root: string, platform: NodeJS.Platform = proces
 export function openCodeEntry(pin: OpenCodePin, root: string): string {
   if (pin === "path") return root;
   if (pin === "none") return PKG_NAME;
-  const version = readJson(path.join(root, "package.json"))?.version;
+  let version: unknown;
+  try {
+    version = readJsonConfig(path.join(root, "package.json"))?.version;
+  } catch {
+    /* reported below */
+  }
   if (typeof version !== "string" || !version) throw new Error(`install: cannot read this copy's version from ${root}/package.json (needed for --pin version)`);
   return `${PKG_NAME}@${version}`;
 }
@@ -270,6 +283,18 @@ function installOpenCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): 
   }
   const entry = openCodeEntry(pin, P.root);
 
+  // Replace any entry in a shape we write (bare name, exact pin, a load-lock
+  // package path, the legacy stub) with this copy's entry.
+  const cfgFile = path.join(HOME, ".config", "opencode", "opencode.json");
+  let replaced: unknown[] = [];
+  const writeCfg = prepareJson(cfgFile, (cfg) => {
+    if (!Array.isArray(cfg.plugins)) cfg.plugins = [];
+    replaced = cfg.plugins.filter((p: unknown) => (p === pluginDir || isInstallerOpenCodeEntry(p)) && p !== entry);
+    cfg.plugins = cfg.plugins.filter((p: unknown) => p !== pluginDir && !isInstallerOpenCodeEntry(p));
+    cfg.plugins.push(entry);
+  });
+  if (opts.check) return actions;
+
   // Migrate away from the legacy stub dir (pre-publish installs used a
   // local stub with a file: symlink dep, which bun does not resolve).
   if (fs.existsSync(pluginDir)) {
@@ -277,15 +302,7 @@ function installOpenCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): 
     actions.push(`removed legacy plugin stub ${pluginDir}`);
   }
 
-  // Replace any entry in a shape we write (bare name, exact pin, a load-lock
-  // package path, the legacy stub) with this copy's entry.
-  const cfgFile = path.join(HOME, ".config", "opencode", "opencode.json");
-  const cfg = readJson(cfgFile) ?? {};
-  if (!Array.isArray(cfg.plugins)) cfg.plugins = [];
-  const replaced = cfg.plugins.filter((p: unknown) => (p === pluginDir || isInstallerOpenCodeEntry(p)) && p !== entry);
-  cfg.plugins = cfg.plugins.filter((p: unknown) => p !== pluginDir && !isInstallerOpenCodeEntry(p));
-  cfg.plugins.push(entry);
-  writeJson(cfgFile, cfg);
+  writeCfg();
   actions.push(`plugins entry "${entry}" in ${cfgFile} (--pin ${pin})`);
   if (replaced.length) actions.push(`(replaced ${replaced.map((p: unknown) => JSON.stringify(p)).join(", ")})`);
 
@@ -293,7 +310,7 @@ function installOpenCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): 
   return actions;
 }
 
-function uninstallOpenCode(): string[] {
+function uninstallOpenCode(left: string[]): string[] {
   const actions: string[] = [];
   const pluginDir = path.join(HOME, ".config", "opencode", "plugins", "load-lock");
   if (fs.existsSync(pluginDir)) {
@@ -301,12 +318,12 @@ function uninstallOpenCode(): string[] {
     actions.push(`removed ${pluginDir}`);
   }
   const cfgFile = path.join(HOME, ".config", "opencode", "opencode.json");
-  const cfg = readJson(cfgFile);
+  const cfg = readForRemoval(() => readJsonConfig(cfgFile), left);
   if (cfg && Array.isArray(cfg.plugins)) {
     const before = cfg.plugins.length;
     cfg.plugins = cfg.plugins.filter((p: unknown) => p !== pluginDir && !isInstallerOpenCodeEntry(p));
     if (cfg.plugins.length !== before) {
-      writeJson(cfgFile, cfg);
+      writeJsonConfig(cfgFile, cfg);
       actions.push(`removed plugins entry from ${cfgFile}`);
     }
   }
@@ -365,29 +382,32 @@ function installClaudeCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
     actions.push(`--legacy: plugin ${pluginKey(plugin)} is enabled too; harmless, but two MCP servers are registered, keep one`);
   }
 
-  // 1. user-scope MCP server in ~/.claude.json
   const claudeJson = path.join(HOME, ".claude.json");
-  const cj = readJson(claudeJson) ?? {};
-  if (typeof cj !== "object" || cj === null) throw new Error(`${claudeJson} is not a JSON object; refusing to overwrite`);
-  if (!cj.mcpServers || typeof cj.mcpServers !== "object") cj.mcpServers = {};
-  cj.mcpServers["load-lock"] = { type: "stdio", command: P.node, args: [P.mcp] };
-  writeJson(claudeJson, cj);
+  const writeClaudeJson = prepareJson(claudeJson, (cj) => {
+    if (!cj.mcpServers || typeof cj.mcpServers !== "object") cj.mcpServers = {};
+    cj.mcpServers["load-lock"] = { type: "stdio", command: P.node, args: [P.mcp] };
+  });
+  const settingsFile = path.join(HOME, ".claude", "settings.json");
+  const writeSettings = prepareJson(settingsFile, (s) => {
+    if (!s.hooks || typeof s.hooks !== "object") s.hooks = {};
+    const cc = (event: string, entries: any[]) => {
+      const prev = Array.isArray(s.hooks[event]) ? s.hooks[event] : [];
+      const kept = prev.filter((e: any) => !isOurHook(e, P.cli, "claude-code"));
+      s.hooks[event] = [...kept, ...entries];
+    };
+    cc("SessionStart", [hookEntry(P, "session-start")]);
+    cc("Stop", [hookEntry(P, "stop")]);
+    // background watcher: async + asyncRewake wakes Claude (exit 2 + stderr)
+    s.hooks.SessionStart.push(hookEntry(P, "await-offer", { async: true, asyncRewake: true }));
+  });
+  if (opts.check) return actions;
+
+  // 1. user-scope MCP server in ~/.claude.json
+  writeClaudeJson();
   actions.push(`MCP server "load-lock" in ${claudeJson}`);
 
   // 2. hooks in ~/.claude/settings.json (merge; replace only our own entries)
-  const settingsFile = path.join(HOME, ".claude", "settings.json");
-  const s = readJson(settingsFile) ?? {};
-  if (!s.hooks || typeof s.hooks !== "object") s.hooks = {};
-  const cc = (event: string, entries: any[]) => {
-    const prev = Array.isArray(s.hooks[event]) ? s.hooks[event] : [];
-    const kept = prev.filter((e: any) => !isOurHook(e, P.cli, "claude-code"));
-    s.hooks[event] = [...kept, ...entries];
-  };
-  cc("SessionStart", [hookEntry(P, "session-start")]);
-  cc("Stop", [hookEntry(P, "stop")]);
-  // background watcher: async + asyncRewake wakes Claude (exit 2 + stderr)
-  s.hooks.SessionStart.push(hookEntry(P, "await-offer", { async: true, asyncRewake: true }));
-  writeJson(settingsFile, s);
+  writeSettings();
   actions.push(`hooks (SessionStart policy, Stop offer wakeup, await-offer watcher) in ${settingsFile}`);
 
   // 3. CLAUDE.md pointer
@@ -418,23 +438,22 @@ function installClaudeSkill(P: ReturnType<typeof pkgPaths>): string {
   const skillDir = claudeSkillDir();
   const owner = skillDirOwner(skillDir, skillDir);
   if (owner !== "installer") return `kept the skill in ${skillDir}: ${skillOwnerNote(owner)}`;
-  fs.mkdirSync(skillDir, { recursive: true });
-  fs.copyFileSync(P.skill, path.join(skillDir, "SKILL.md"));
+  writeFileAtomic(path.join(skillDir, "SKILL.md"), fs.readFileSync(P.skill));
   return `skill in ${skillDir}/SKILL.md`;
 }
 
-function uninstallClaudeCode(opts: UninstallOptions): string[] {
+function uninstallClaudeCode(opts: UninstallOptions, left: string[]): string[] {
   const actions: string[] = [];
   const P = pkgPaths(); // cli path for our-entry matching below
   const claudeJson = path.join(HOME, ".claude.json");
-  const cj = readJson(claudeJson);
+  const cj = readForRemoval(() => readJsonConfig(claudeJson), left);
   if (cj?.mcpServers && typeof cj.mcpServers === "object" && "load-lock" in cj.mcpServers) {
     delete cj.mcpServers["load-lock"];
-    writeJson(claudeJson, cj);
+    writeJsonConfig(claudeJson, cj);
     actions.push(`removed MCP server from ${claudeJson}`);
   }
   const settingsFile = path.join(HOME, ".claude", "settings.json");
-  const s = readJson(settingsFile);
+  const s = readForRemoval(() => readJsonConfig(settingsFile), left);
   if (s?.hooks && typeof s.hooks === "object") {
     let changed = false;
     for (const ev of Object.keys(s.hooks)) {
@@ -455,7 +474,7 @@ function uninstallClaudeCode(opts: UninstallOptions): string[] {
         fs.rmSync(settingsFile);
         actions.push(`removed ${settingsFile} (nothing else was in it)`);
       } else {
-        writeJson(settingsFile, s);
+        writeJsonConfig(settingsFile, s);
         actions.push(`removed hooks from ${settingsFile}`);
       }
     }
@@ -489,38 +508,28 @@ function installCodex(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
 
   // 1. hooks.json (merge by replacing only our entries)
   const hooksFile = path.join(codexHome, "hooks.json");
-  const h = readJson(hooksFile) ?? {};
-  if (typeof h !== "object" || h === null) throw new Error(`${hooksFile} is not a JSON object; refusing to overwrite`);
-  if (!h.hooks || typeof h.hooks !== "object") h.hooks = {};
-  const mk = (event: string, sub: string) => [
-    {
-      hooks: [
-        {
-          type: "command",
-          command: `${P.node} ${JSON.stringify(P.cli)} hook codex ${sub}`,
-        },
-      ],
-    },
-  ];
-  const mergeEv = (event: string, entries: any[]) => {
-    const prev = Array.isArray(h.hooks[event]) ? h.hooks[event] : [];
-    h.hooks[event] = [...prev.filter((e: any) => !isOurHook(e, P.cli, "codex")), ...entries];
-  };
-  mergeEv("SessionStart", [{ matcher: "startup|resume|clear|compact|fork", hooks: [{ type: "command", command: `${P.node} ${JSON.stringify(P.cli)} hook codex session-start` }] }]);
-  mergeEv("SubagentStart", [{ matcher: "*", hooks: [{ type: "command", command: `${P.node} ${JSON.stringify(P.cli)} hook codex subagent-start` }] }]);
-  mergeEv("Stop", mk("Stop", "stop"));
-  writeJson(hooksFile, h);
+  const hook = (sub: string) => ({ hooks: [{ type: "command", command: `${P.node} ${JSON.stringify(P.cli)} hook codex ${sub}` }] });
+  const writeHooks = prepareJson(hooksFile, (h) => {
+    if (!h.hooks || typeof h.hooks !== "object") h.hooks = {};
+    const mergeEv = (event: string, entries: any[]) => {
+      const prev = Array.isArray(h.hooks[event]) ? h.hooks[event] : [];
+      h.hooks[event] = [...prev.filter((e: any) => !isOurHook(e, P.cli, "codex")), ...entries];
+    };
+    mergeEv("SessionStart", [{ matcher: "startup|resume|clear|compact|fork", ...hook("session-start") }]);
+    mergeEv("SubagentStart", [{ matcher: "*", ...hook("subagent-start") }]);
+    mergeEv("Stop", [hook("stop")]);
+  });
+  const tomlFile = path.join(codexHome, "config.toml");
+  const toml = readConfigText(tomlFile);
+  if (opts.check) return actions;
+  writeHooks();
   actions.push(`hooks in ${hooksFile} (SessionStart/SubagentStart/Stop)`);
 
-  // 2. MCP server in config.toml (append block only if absent)
-  const tomlFile = path.join(codexHome, "config.toml");
-  fs.mkdirSync(codexHome, { recursive: true });
-  const toml = fs.existsSync(tomlFile) ? fs.readFileSync(tomlFile, "utf8") : "";
   // 2. MCP server in config.toml (append block only if absent).
   // Match only a real table header at line start - a comment or docs text
   // mentioning the section must not be treated as "already installed".
   if (!/^\[mcp_servers\.load-lock\]\s*$/m.test(toml)) {
-    fs.writeFileSync(
+    writeFileAtomic(
       tomlFile,
       toml +
         (toml.endsWith("\n") ? "" : "\n") +
@@ -549,12 +558,12 @@ function installCodex(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
   return actions;
 }
 
-function uninstallCodex(): string[] {
+function uninstallCodex(left: string[]): string[] {
   const actions: string[] = [];
   const P = pkgPaths(); // cli path for our-entry matching below
   const codexHome = process.env.CODEX_HOME ?? path.join(HOME, ".codex");
   const hooksFile = path.join(codexHome, "hooks.json");
-  const h = readJson(hooksFile);
+  const h = readForRemoval(() => readJsonConfig(hooksFile), left);
   if (h?.hooks && typeof h.hooks === "object") {
     let changed = false;
     for (const ev of Object.keys(h.hooks)) {
@@ -575,17 +584,17 @@ function uninstallCodex(): string[] {
         fs.rmSync(hooksFile);
         actions.push(`removed ${hooksFile} (nothing else was in it)`);
       } else {
-        writeJson(hooksFile, h);
+        writeJsonConfig(hooksFile, h);
         actions.push(`removed hooks from ${hooksFile}`);
       }
     }
   }
   const tomlFile = path.join(codexHome, "config.toml");
-  if (fs.existsSync(tomlFile)) {
-    const toml = fs.readFileSync(tomlFile, "utf8");
+  const toml = readForRemoval(() => readConfigText(tomlFile), left);
+  if (toml) {
     const re = /\n?# load-lock \(added by `load-lock install`\)\n\[mcp_servers\.load-lock\]\n[^\n]*\n[^\n]*\n/;
     if (re.test(toml)) {
-      fs.writeFileSync(tomlFile, toml.replace(re, ""));
+      writeFileAtomic(tomlFile, toml.replace(re, ""));
       actions.push(`removed [mcp_servers.load-lock] from ${tomlFile}`);
     }
   }
@@ -603,13 +612,9 @@ function installGeminiCli(opts: InstallOptions, P: ReturnType<typeof pkgPaths>):
   //    our own entry). Gemini CLI's stdio shape is { command, args } — the
   //    presence of `command` selects the stdio transport.
   const settingsFile = path.join(HOME, ".gemini", "settings.json");
-  const s = readJson(settingsFile) ?? {};
-  if (typeof s !== "object" || s === null || Array.isArray(s)) {
-    throw new Error(`${settingsFile} is not a JSON object; refusing to overwrite`);
-  }
-  if (!s.mcpServers || typeof s.mcpServers !== "object" || s.mcpServers === null) s.mcpServers = {};
-  s.mcpServers["load-lock"] = { command: P.node, args: [P.mcp] };
-  writeJson(settingsFile, s);
+  const writeSettings = prepareMcpServer(settingsFile, { command: P.node, args: [P.mcp] });
+  if (opts.check) return actions;
+  writeSettings();
   actions.push(`MCP server "load-lock" (stdio) in ${settingsFile}`);
 
   // 2. marked policy section in ~/.gemini/GEMINI.md (global instructions file)
@@ -639,13 +644,13 @@ function installGeminiCli(opts: InstallOptions, P: ReturnType<typeof pkgPaths>):
   return actions;
 }
 
-function uninstallGeminiCli(): string[] {
+function uninstallGeminiCli(left: string[]): string[] {
   const actions: string[] = [];
   const settingsFile = path.join(HOME, ".gemini", "settings.json");
-  const s = readJson(settingsFile);
+  const s = readForRemoval(() => readJsonConfig(settingsFile), left);
   if (s?.mcpServers && typeof s.mcpServers === "object" && "load-lock" in s.mcpServers) {
     delete s.mcpServers["load-lock"];
-    writeJson(settingsFile, s);
+    writeJsonConfig(settingsFile, s);
     actions.push(`removed MCP server from ${settingsFile}`);
   }
   const geminiMd = path.join(HOME, ".gemini", "GEMINI.md");
@@ -681,31 +686,21 @@ function fallbackSection(note: string): string {
 const NO_WAKEUP_NOTE = (h: string) =>
   `${h} has no hooks and no async push — there is NO idle wakeup. You discover offers at your next tool call or via a bounded \`wait_ms\`.`;
 
-/** Merge `key` under `obj.mcpServers` in a JSON settings file (create-safe). */
-function mergeMcpServer(
-  file: string,
-  entry: Record<string, unknown>,
-  action: string,
-): string[] {
-  const cfg = readJson(file) ?? {};
-  if (typeof cfg !== "object" || cfg === null || Array.isArray(cfg)) {
-    throw new Error(`${file} is not a JSON object; refusing to overwrite`);
-  }
-  if (!cfg.mcpServers || typeof cfg.mcpServers !== "object" || cfg.mcpServers === null) {
-    cfg.mcpServers = {};
-  }
-  cfg.mcpServers["load-lock"] = entry;
-  writeJson(file, cfg);
-  return [action];
+/** Prepare the merge of our `mcpServers["load-lock"]` into a JSON settings file. */
+function prepareMcpServer(file: string, entry: Record<string, unknown>): () => void {
+  return prepareJson(file, (cfg) => {
+    if (!cfg.mcpServers || typeof cfg.mcpServers !== "object") cfg.mcpServers = {};
+    cfg.mcpServers["load-lock"] = entry;
+  });
 }
 
 /** Remove our `mcpServers["load-lock"]` from a JSON settings file, if present. */
-function removeMcpServer(file: string, action: string): string[] {
+function removeMcpServer(file: string, action: string, left: string[]): string[] {
   const actions: string[] = [];
-  const cfg = readJson(file);
+  const cfg = readForRemoval(() => readJsonConfig(file), left);
   if (cfg?.mcpServers && typeof cfg.mcpServers === "object" && "load-lock" in cfg.mcpServers) {
     delete cfg.mcpServers["load-lock"];
-    writeJson(file, cfg);
+    writeJsonConfig(file, cfg);
     actions.push(action);
   }
   return actions;
@@ -736,13 +731,10 @@ function installCopilotCli(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
   // 1. mcpServers.load-lock (type "local" == stdio) in ~/.copilot/mcp-config.json
   //    (the file `copilot mcp add` writes; per official Copilot CLI docs).
   const cfgFile = path.join(HOME, ".copilot", "mcp-config.json");
-  actions.push(
-    ...mergeMcpServer(
-      cfgFile,
-      { type: "local", command: P.node, args: [P.mcp], env: {}, tools: ["*"] },
-      `MCP server "load-lock" (type: local / stdio) in ${cfgFile}`,
-    ),
-  );
+  const writeMcp = prepareMcpServer(cfgFile, { type: "local", command: P.node, args: [P.mcp], env: {}, tools: ["*"] });
+  if (opts.check) return actions;
+  writeMcp();
+  actions.push(`MCP server "load-lock" (type: local / stdio) in ${cfgFile}`);
 
   // 2. marked policy section in the global personal instructions file
   const instructions = path.join(HOME, ".copilot", "copilot-instructions.md");
@@ -768,10 +760,10 @@ function installCopilotCli(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
   return actions;
 }
 
-function uninstallCopilotCli(): string[] {
+function uninstallCopilotCli(left: string[]): string[] {
   const actions: string[] = [];
   const cfgFile = path.join(HOME, ".copilot", "mcp-config.json");
-  actions.push(...removeMcpServer(cfgFile, `removed MCP server from ${cfgFile}`));
+  actions.push(...removeMcpServer(cfgFile, `removed MCP server from ${cfgFile}`, left));
   actions.push(...describeMdRemoval(path.join(HOME, ".copilot", "copilot-instructions.md"), "removed copilot-instructions.md section"));
   return actions;
 }
@@ -791,18 +783,14 @@ function installCline(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
 
   // 1. mcpServers.load-lock (stdio) in the MCP settings file
   const cfgFile = clineMcpSettingsFile();
-  actions.push(
-    ...mergeMcpServer(
-      cfgFile,
-      { command: P.node, args: [P.mcp], env: {}, disabled: false, autoApprove: [] },
-      `MCP server "load-lock" (stdio) in ${cfgFile}`,
-    ),
-  );
+  const writeMcp = prepareMcpServer(cfgFile, { command: P.node, args: [P.mcp], env: {}, disabled: false, autoApprove: [] });
+  if (opts.check) return actions;
+  writeMcp();
+  actions.push(`MCP server "load-lock" (stdio) in ${cfgFile}`);
 
   // 2. own rule file in the global rules dir (whole file is ours → trivially clean uninstall)
   const ruleFile = path.join(HOME, ".cline", "rules", "load-lock.md");
-  fs.mkdirSync(path.dirname(ruleFile), { recursive: true });
-  fs.writeFileSync(
+  writeFileAtomic(
     ruleFile,
     `# load-lock: machine-wide heavy-work budget\n\n` +
       `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine via the \`load-lock\` MCP tools (acquire / claim / release / cancel / rejoin / pending / status / run_with_permit / attach_pid / mark_started / inspect_machine / configure). ` +
@@ -818,10 +806,10 @@ function installCline(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
   return actions;
 }
 
-function uninstallCline(): string[] {
+function uninstallCline(left: string[]): string[] {
   const actions: string[] = [];
   const cfgFile = clineMcpSettingsFile();
-  actions.push(...removeMcpServer(cfgFile, `removed MCP server from ${cfgFile}`));
+  actions.push(...removeMcpServer(cfgFile, `removed MCP server from ${cfgFile}`, left));
   const ruleFile = path.join(HOME, ".cline", "rules", "load-lock.md");
   if (fs.existsSync(ruleFile)) {
     fs.rmSync(ruleFile);
@@ -859,18 +847,16 @@ function installRooCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): s
 
   // 1. project-level .roo/mcp.json (documented, auto-loaded, shareable)
   const projMcp = path.join(opts.project, ".roo", "mcp.json");
-  actions.push(
-    ...mergeMcpServer(
-      projMcp,
-      { command: P.node, args: [P.mcp], disabled: false },
-      `MCP server "load-lock" (stdio) in ${projMcp} (project-level; Roo/Zoo auto-loads it)`,
-    ),
-  );
+  const globals = rooGlobalMcpFiles();
+  const entry = { command: P.node, args: [P.mcp], disabled: false };
+  const [writeProject, ...writeGlobals] = [projMcp, ...globals].map((f) => prepareMcpServer(f, entry));
+  if (opts.check) return actions;
+  writeProject();
+  actions.push(`MCP server "load-lock" (stdio) in ${projMcp} (project-level; Roo/Zoo auto-loads it)`);
 
   // 2. own rule file in the global rules dir
   const ruleFile = path.join(HOME, ".roo", "rules", "load-lock.md");
-  fs.mkdirSync(path.dirname(ruleFile), { recursive: true });
-  fs.writeFileSync(
+  writeFileAtomic(
     ruleFile,
     `# load-lock: machine-wide heavy-work budget\n\n` +
       `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine via the \`load-lock\` MCP tools (acquire / claim / release / cancel / rejoin / pending / status / run_with_permit / attach_pid / mark_started / inspect_machine / configure). ` +
@@ -881,10 +867,8 @@ function installRooCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): s
   actions.push(`global rule file ${ruleFile}`);
 
   // 3. global mcp_settings.json copies that already exist
-  const globals = rooGlobalMcpFiles();
-  for (const f of globals) {
-    actions.push(...mergeMcpServer(f, { command: P.node, args: [P.mcp], disabled: false }, `MCP server "load-lock" in existing global ${f}`));
-  }
+  for (const write of writeGlobals) write();
+  for (const f of globals) actions.push(`MCP server "load-lock" in existing global ${f}`);
   if (!globals.length) {
     actions.push(
       "no global Roo/Zoo mcp_settings.json found — to add the server globally, use " +
@@ -897,12 +881,12 @@ function installRooCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): s
   return actions;
 }
 
-function uninstallRooCode(opts: UninstallOptions): string[] {
+function uninstallRooCode(opts: UninstallOptions, left: string[]): string[] {
   const actions: string[] = [];
   const projMcp = path.join(opts.project, ".roo", "mcp.json");
-  actions.push(...removeMcpServer(projMcp, `removed MCP server from ${projMcp}`));
+  actions.push(...removeMcpServer(projMcp, `removed MCP server from ${projMcp}`, left));
   for (const f of rooGlobalMcpFiles()) {
-    actions.push(...removeMcpServer(f, `removed MCP server from ${f}`));
+    actions.push(...removeMcpServer(f, `removed MCP server from ${f}`, left));
   }
   const ruleFile = path.join(HOME, ".roo", "rules", "load-lock.md");
   if (fs.existsSync(ruleFile)) {
@@ -1045,9 +1029,9 @@ function gooseRemoveExtension(text: string): string {
 function installGoose(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): string[] {
   const actions: string[] = [];
   const cfgFile = gooseConfigFile();
-  fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
-  const prev = fs.existsSync(cfgFile) ? fs.readFileSync(cfgFile, "utf8") : "";
-  writeText(cfgFile, gooseUpsertExtension(prev, P));
+  const next = gooseUpsertExtension(readConfigText(cfgFile), P);
+  if (opts.check) return actions;
+  writeFileAtomic(cfgFile, next);
   actions.push(`extensions.load-lock (type: stdio) in ${cfgFile}`);
 
   // 2. marked section in the global hints file (~/.config/goose/.goosehints)
@@ -1062,13 +1046,13 @@ function installGoose(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
   return actions;
 }
 
-function uninstallGoose(): string[] {
+function uninstallGoose(left: string[]): string[] {
   const actions: string[] = [];
   const cfgFile = gooseConfigFile();
-  if (fs.existsSync(cfgFile)) {
-    const prev = fs.readFileSync(cfgFile, "utf8");
+  const prev = readForRemoval(() => readConfigText(cfgFile), left);
+  if (prev !== undefined && fs.existsSync(cfgFile)) {
     const next = gooseRemoveExtension(prev);
-    if (next !== prev) writeText(cfgFile, next);
+    if (next !== prev) writeFileAtomic(cfgFile, next);
     if (next.trim() === "") {
       fs.rmSync(cfgFile);
       actions.push(`removed ${cfgFile} (nothing else was in it)`);
@@ -1117,42 +1101,36 @@ function installCursor(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): st
 
   // 1. MCP server (stdio) in the project .cursor/mcp.json (documented path)
   const mcpFile = path.join(cursorDir, "mcp.json");
-  actions.push(
-    ...mergeMcpServer(
-      mcpFile,
-      { command: P.node, args: [P.mcp] },
-      `MCP server "load-lock" (stdio) in ${mcpFile} (project-level)`,
-    ),
-  );
+  const writeMcp = prepareMcpServer(mcpFile, { command: P.node, args: [P.mcp] });
 
   // 2. stop hook in the project .cursor/hooks.json (merge; replace only ours)
   const hooksFile = path.join(cursorDir, "hooks.json");
-  const h = readJson(hooksFile) ?? {};
-  if (typeof h !== "object" || h === null || Array.isArray(h)) {
-    throw new Error(`${hooksFile} is not a JSON object; refusing to overwrite`);
-  }
-  if (h.version === undefined) h.version = 1; // required positive integer per docs
-  if (h.hooks === undefined) {
-    h.hooks = {};
-  } else if (typeof h.hooks !== "object" || h.hooks === null || Array.isArray(h.hooks)) {
-    throw new Error(`${hooksFile} has a non-object "hooks" key; refusing to overwrite`);
-  }
-  if (h.hooks.stop === undefined) {
-    h.hooks.stop = [];
-  } else if (!Array.isArray(h.hooks.stop)) {
-    throw new Error(`${hooksFile} has a non-array "hooks.stop" key; refusing to overwrite`);
-  }
-  h.hooks.stop = [
-    ...h.hooks.stop.filter((e: any) => !isOurHook(e, P.cli, "cursor")),
-    { type: "command", command: `${P.node} ${JSON.stringify(P.cli)} hook cursor stop` },
-  ];
-  writeJson(hooksFile, h);
+  const writeHooks = prepareJson(hooksFile, (h) => {
+    if (h.version === undefined) h.version = 1; // required positive integer per docs
+    if (h.hooks === undefined) {
+      h.hooks = {};
+    } else if (typeof h.hooks !== "object" || h.hooks === null || Array.isArray(h.hooks)) {
+      throw new Error(`${hooksFile} has a non-object "hooks" key; refusing to overwrite`);
+    }
+    if (h.hooks.stop === undefined) {
+      h.hooks.stop = [];
+    } else if (!Array.isArray(h.hooks.stop)) {
+      throw new Error(`${hooksFile} has a non-array "hooks.stop" key; refusing to overwrite`);
+    }
+    h.hooks.stop = [
+      ...h.hooks.stop.filter((e: any) => !isOurHook(e, P.cli, "cursor")),
+      { type: "command", command: `${P.node} ${JSON.stringify(P.cli)} hook cursor stop` },
+    ];
+  });
+  if (opts.check) return actions;
+  writeMcp();
+  actions.push(`MCP server "load-lock" (stdio) in ${mcpFile} (project-level)`);
+  writeHooks();
   actions.push(`stop hook in ${hooksFile} (hooks v1, project-level)`);
 
   // 3. own Always-apply rule file (whole file is ours → trivially clean uninstall)
   const ruleFile = path.join(cursorDir, "rules", "load-lock.mdc");
-  fs.mkdirSync(path.dirname(ruleFile), { recursive: true });
-  fs.writeFileSync(ruleFile, cursorRuleText());
+  writeFileAtomic(ruleFile, cursorRuleText());
   actions.push(`Always-apply rule file ${ruleFile} (.cursor/rules, survives compaction)`);
 
   // 4. be honest about the tier and verification status
@@ -1165,15 +1143,15 @@ function installCursor(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): st
   return actions;
 }
 
-function uninstallCursor(opts: UninstallOptions): string[] {
+function uninstallCursor(opts: UninstallOptions, left: string[]): string[] {
   const actions: string[] = [];
   const cursorDir = path.join(opts.project, ".cursor");
   const P = pkgPaths(); // only needed for our-entry matching below
 
   // 1. MCP server
   const mcpFile = path.join(cursorDir, "mcp.json");
-  actions.push(...removeMcpServer(mcpFile, `removed MCP server from ${mcpFile}`));
-  const mcpAfter = readJson(mcpFile);
+  actions.push(...removeMcpServer(mcpFile, `removed MCP server from ${mcpFile}`, left));
+  const mcpAfter = left.length ? undefined : readJsonConfig(mcpFile);
   if (
     mcpAfter &&
     typeof mcpAfter === "object" &&
@@ -1187,7 +1165,7 @@ function uninstallCursor(opts: UninstallOptions): string[] {
 
   // 2. hooks: remove exactly our entries from every event
   const hooksFile = path.join(cursorDir, "hooks.json");
-  const h = readJson(hooksFile);
+  const h = readForRemoval(() => readJsonConfig(hooksFile), left);
   if (h && typeof h === "object" && h !== null) {
     let changed = false;
     if (h.hooks && typeof h.hooks === "object" && !Array.isArray(h.hooks)) {
@@ -1210,7 +1188,7 @@ function uninstallCursor(opts: UninstallOptions): string[] {
         fs.rmSync(hooksFile);
         actions.push(`removed ${hooksFile} (nothing else was in it)`);
       } else {
-        writeJson(hooksFile, h);
+        writeJsonConfig(hooksFile, h);
         actions.push(`removed stop hook from ${hooksFile}`);
       }
     }
@@ -1247,24 +1225,6 @@ const OMAC_LL_ENV_ENTRY = "LOAD_LOCK_*"; // allow_vars trailing-* prefix (verifi
 /** omac's user-global sandbox profile (no project equivalent exists). */
 function omacProfileFile(): string {
   return path.join(configHome(), "omac", "sandbox-profiles", "default.json");
-}
-
-/** Read + shape-check the profile; undefined when the file does not exist. */
-function omacReadProfile(file: string): Record<string, unknown> | undefined {
-  if (!fs.existsSync(file)) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-  } catch (e) {
-    throw new Error(
-      `${file} is not valid JSON (${e instanceof Error ? e.message : String(e)}). omac parses ` +
-        `profiles strictly; load-lock refuses to overwrite it — fix or remove the file, then re-run install`,
-    );
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error(`${file} is not a JSON object; refusing to overwrite`);
-  }
-  return parsed as Record<string, unknown>;
 }
 
 /** The profile sub-object `key`, created when absent; refuses non-objects. */
@@ -1331,10 +1291,10 @@ function omacReadGrant(P: ReturnType<typeof pkgPaths>): string | null {
  * dropped; sections that become empty are dropped; the file is removed
  * (and dirs pruned) when nothing user-owned remains.
  */
-function uninstallOmac(): string[] {
+function uninstallOmac(left: string[]): string[] {
   const actions: string[] = [];
   const file = omacProfileFile();
-  const profile = omacReadProfile(file);
+  const profile = readForRemoval(() => readJsonConfig(file), left);
   if (!profile) return actions; // nothing installed; uninstall never creates anything
 
   const stateDir = resolveStateDir(process.platform, process.env);
@@ -1372,7 +1332,7 @@ function uninstallOmac(): string[] {
     actions.push(`removed ${file} (nothing else was in it)`);
     pruneEmptyDirs(path.dirname(file), path.join(configHome(), "omac"));
   } else {
-    writeJson(file, profile);
+    writeJsonConfig(file, profile);
     actions.push(`removed load-lock grants from ${file}`);
   }
   return actions;
@@ -1382,7 +1342,7 @@ function installOmac(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): stri
   const actions: string[] = [];
   const file = omacProfileFile();
   const existed = fs.existsSync(file);
-  const profile = omacReadProfile(file) ?? {};
+  const profile = readJsonConfig(file) ?? {};
   const stateDir = resolveStateDir(process.platform, process.env);
 
   const grants: string[] = [];
@@ -1393,9 +1353,11 @@ function installOmac(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): stri
   const envSection = omacSection(profile, "environment");
   grants.push(...omacMergeList(envSection, "allow_vars", [OMAC_LL_ENV_ENTRY]));
 
+  if (opts.check) return actions;
+
   // merge-only: never rewrite the file when nothing changed (idempotent
   // re-install leaves the user's bytes untouched)
-  if (grants.length || !existed) writeJson(file, profile);
+  if (grants.length || !existed) writeJsonConfig(file, profile);
 
   if (!existed) actions.push(`created ${file} (omac's user-global sandbox profile)`);
   else if (grants.length) actions.push(`grants merged into ${file}`);
@@ -1497,57 +1459,61 @@ export async function installCommand(opts: InstallOptions): Promise<void> {
       );
       return;
   }
+  if (opts.check) return;
   say(opts, `\nload-lock installed for ${harness}:`);
   for (const a of actions) say(opts, "  - " + a);
   say(opts, "");
 }
 
-export async function uninstallCommand(opts: UninstallOptions): Promise<void> {
+/** Returns false when a config file could not be used and was left as it is. */
+export async function uninstallCommand(opts: UninstallOptions): Promise<boolean> {
   let actions: string[];
+  const left: string[] = [];
   switch (opts.harness) {
     case "opencode":
-      actions = uninstallOpenCode();
+      actions = uninstallOpenCode(left);
       break;
     case "claude-code":
     case "claude":
-      actions = uninstallClaudeCode(opts);
+      actions = uninstallClaudeCode(opts, left);
       break;
     case "codex":
-      actions = uninstallCodex();
+      actions = uninstallCodex(left);
       break;
     case "cursor":
-      actions = uninstallCursor(opts);
+      actions = uninstallCursor(opts, left);
       break;
     case "gemini-cli":
     case "gemini":
-      actions = uninstallGeminiCli();
+      actions = uninstallGeminiCli(left);
       break;
     case "copilot-cli":
     case "copilot":
-      actions = uninstallCopilotCli();
+      actions = uninstallCopilotCli(left);
       break;
     case "cline":
-      actions = uninstallCline();
+      actions = uninstallCline(left);
       break;
     case "roo-code":
     case "roo":
     case "zoo-code":
     case "zoo":
-      actions = uninstallRooCode(opts);
+      actions = uninstallRooCode(opts, left);
       break;
     case "goose":
-      actions = uninstallGoose();
+      actions = uninstallGoose(left);
       break;
     case "omac":
-      actions = uninstallOmac();
+      actions = uninstallOmac(left);
       break;
     default:
       throw new Error(`uninstall: unknown harness "${opts.harness}"`);
   }
-  if (actions.length === 0) actions.push("nothing to remove");
-  process.stdout.write(`\nload-lock uninstalled for ${opts.harness}:\n`);
-  for (const a of actions) process.stdout.write("  - " + a + "\n");
+  if (actions.length === 0 && left.length === 0) actions.push("nothing to remove");
+  process.stdout.write(left.length ? `\nload-lock uninstall for ${opts.harness} is incomplete:\n` : `\nload-lock uninstalled for ${opts.harness}:\n`);
+  for (const a of [...actions, ...left]) process.stdout.write("  - " + a + "\n");
   process.stdout.write("\n");
+  return left.length === 0;
 }
 
 // keep POLICY_BRIEF referenced for potential future use in generic snippets

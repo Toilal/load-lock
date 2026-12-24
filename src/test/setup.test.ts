@@ -459,3 +459,76 @@ test("setup: OpenCode path / exact-pin entries are the installer's; a stale path
   assert.deepEqual(JSON.parse(readFileSync(cfgFile, "utf8")).plugins, ["other"]);
   rmSync(sb.root, { recursive: true, force: true });
 });
+
+test("setup --yes: an unparseable config is refused and named; the other harnesses are converged (#2)", async () => {
+  const sb = sandbox();
+  for (const h of ["claude-code", "gemini-cli", "cline", "opencode"]) await install(sb, h);
+  const claudeJson = join(sb.home, ".claude.json");
+  const openCode = join(sb.home, ".config", "opencode", "opencode.json");
+  for (const f of [claudeJson, openCode]) writeFileSync(f, readFileSync(f, "utf8").replace("{", "{ // mine"));
+  rmSync(join(sb.home, ".gemini", "GEMINI.md"));
+  rmSync(join(sb.home, ".cline", "rules", "load-lock.md"));
+  const settings = join(sb.home, ".claude", "settings.json");
+  const untouched = [claudeJson, openCode, settings].map((f) => [f, readFileSync(f, "utf8")]);
+
+  const dry = await setupOut(sb);
+  for (const [h, f] of [["claude-code", claudeJson], ["opencode", openCode]]) {
+    assert.ok(harness(dry.inventory, h).findings.some((x: string) => x.includes(f) && /not valid JSON/.test(x)), `${h}: finding`);
+    assert.match(dry.plan.steps.find((s: any) => s.harness === h).detail, /refused until fixed/);
+  }
+
+  const r = await runCli(sb, ["setup", "--yes", "--json", "--project", sb.project]);
+  assert.notEqual(r.code, 0);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.failed.length, 2, out.failed.join("\n"));
+  assert.ok(out.failed.some((x: string) => x.startsWith("claude-code: ") && x.includes(claudeJson)));
+  assert.ok(out.failed.some((x: string) => x.startsWith("opencode: ") && x.includes(openCode)));
+  for (const [f, text] of untouched) assert.equal(readFileSync(f, "utf8"), text, `${f} untouched`);
+  for (const h of ["gemini-cli", "cline"]) {
+    assert.ok(harness(out.inventory, h).integrations.some((i: any) => i.kind === "policy"), `${h} converged`);
+  }
+
+  const human = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
+  assert.notEqual(human.code, 0);
+  assert.match(human.stdout, /failed:\n  - .*claude-code: /);
+  rmSync(sb.root, { recursive: true, force: true });
+});
+
+test("setup --yes: a refusal comes before a harness's old hooks are removed (#2)", async () => {
+  const sb = sandbox();
+  await install(sb, "claude-code");
+  const settings = join(sb.home, ".claude", "settings.json");
+  const before = readFileSync(settings, "utf8");
+  writeFileSync(join(sb.home, ".claude.json"), "{ // mine\n}\n");
+  const r = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
+  assert.notEqual(r.code, 0);
+  assert.equal(readFileSync(settings, "utf8"), before);
+  rmSync(sb.root, { recursive: true, force: true });
+});
+
+test("setup --yes: with the plugin active, a .claude.json it cannot clean is refused, not skipped (#2)", async () => {
+  const sb = sandbox();
+  await install(sb, "claude-code");
+  const settings = join(sb.home, ".claude", "settings.json");
+  writeJsonFile(settings, { ...JSON.parse(readFileSync(settings, "utf8")), enabledPlugins: { "load-lock-plugin@load-lock": true } });
+  const claudeJson = join(sb.home, ".claude.json");
+  writeFileSync(claudeJson, readFileSync(claudeJson, "utf8") + "x");
+  const before = snapshot(sb.home);
+  const r = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
+  assert.notEqual(r.code, 0);
+  assert.ok(r.stdout.includes("failed:") && r.stdout.includes(".claude.json"), r.stdout);
+  assert.deepEqual(snapshot(sb.home), before);
+  rmSync(sb.root, { recursive: true, force: true });
+});
+
+test("setup --yes: a broken config of a harness load-lock is not wired to is a finding, not a failure (#2)", async () => {
+  const sb = sandbox();
+  const file = join(sb.home, ".config", "opencode", "opencode.json");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, '{ // mine\n  "theme": "x" }\n');
+  const r = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /! .*opencode\.json is not valid JSON/);
+  assert.equal(readFileSync(file, "utf8"), '{ // mine\n  "theme": "x" }\n');
+  rmSync(sb.root, { recursive: true, force: true });
+});

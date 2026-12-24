@@ -69,6 +69,14 @@ load-lock install --harness generic   # prints MCP snippets for other harnesses
 What each installer does (all merges are non-destructive; uninstall removes
 exactly the entries it added):
 
+Every file is written through a temp file and a rename, beside the real
+file when the path is a symlink: the link and the file's mode are kept.
+A config that cannot be read, is not valid JSON (comments and trailing commas
+included) or is not a JSON object is never rewritten: `install` stops before
+writing anything, names the file and the error, prints the entry to add by
+hand, and exits 65. `uninstall` leaves such a file, removes the rest, reports
+it and exits 65. An absent or empty file counts as an empty config.
+
 The policy section in an instructions file (`CLAUDE.md`, `AGENTS.md`,
 `GEMINI.md`, `copilot-instructions.md`, `.goosehints`) sits between
 `<!-- load-lock:begin -->` and `<!-- load-lock:end -->`, each alone on its
@@ -212,7 +220,8 @@ For each harness it reports:
 - **findings**: loose hooks next to an active plugin, the MCP server
   registered more than once (a Claude Code plugin's bundled server counts),
   hooks from more than one copy, duplicate hook entries, several skill
-  copies, stale entries, disabled plugins.
+  copies, stale entries, disabled plugins, a config file `install` would
+  refuse to rewrite.
 
 It ends with the runtime copies: those on disk (as in `doctor`), the copy
 the daemon runs (`daemon.json`), and the copies the daemon has seen.
@@ -227,8 +236,14 @@ it from there (#104, see [Installing via ACE](#installing-via-ace)), but
 After the inventory, `setup` prints a **plan** that brings every harness
 that already has some load-lock wiring to the recommended layout: the
 highest rung available, exactly one of each. Without `--yes` it is a dry
-run. `--yes` applies it (`--json` adds `plan` and `applied`). Harnesses with
-nothing installed are left alone; the plan names them once.
+run. `--yes` applies it (`--json` adds `plan`, `applied` and `failed`).
+Harnesses with nothing installed are left alone; the plan names them once.
+
+A harness whose config `install` refuses (see "What each installer does"
+above) is left as it is and listed under `failed`; the others are still
+converged, and the exit code is 65. When load-lock is not wired to that
+harness, as far as `setup` can tell (nothing found, and the broken file does
+not name load-lock), it is only a finding.
 
 The plan only uses moves the installers can reverse:
 
