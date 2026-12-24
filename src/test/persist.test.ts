@@ -109,6 +109,16 @@ test("a bad value in config.json gives way to its default; the rest of the file 
   assert.ok(existsSync(path), "the file is not set aside");
 });
 
+for (const pools of ["{}", "[]", "null", '{"":{"capacity":4}}', '{"__proto__":{"capacity":4}}']) {
+  test(`stored pools ${pools} give way to the default ones`, (t) => {
+    const dir = tempDir("ll-persist-", t);
+    writeFileSync(join(dir, "config.json"), `{"config":{"pools":${pools}}}`);
+    const { config, problems } = loadState(dir);
+    assert.deepEqual(config, defaultConfig());
+    assert.match(problems.at(-1)!, /pools has no usable pool; using the default ones$/);
+  });
+}
+
 test("a held journal entry without a numeric weight is skipped and counted; capacity stays enforced", async (t) => {
   const dir = tempDir("ll-persist-", t);
   const journal = join(dir, "journal.json");

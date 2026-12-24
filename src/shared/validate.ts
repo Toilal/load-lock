@@ -184,19 +184,17 @@ export function checkStoredConfig(stored: JsonObject, defaults: MachineConfig): 
   useDefaultUnless("version", () => expectKind("version", config.version, positiveInteger));
   for (const name of DURATIONS) useDefaultUnless(name, () => checkDuration(name, config[name]));
 
-  if (accepts(() => expectNonEmptyMap("pools", config.pools), "using the default pools")) {
-    config.pools = Object.fromEntries(
-      Object.entries(config.pools as JsonObject)
+  const pools = accepts(() => expectKind("pools", config.pools, object), "it is ignored")
+    ? Object.entries(config.pools as JsonObject)
         .filter(([name]) => accepts(() => checkMapKey("pool name", name), "the pool is left out"))
         .map(([name, pool]) => {
           const capacity = isJsonObject(pool) ? pool.capacity : undefined;
           if (accepts(() => checkCapacity(name, capacity), `using ${FALLBACK_CAPACITY}`)) return [name, pool];
           return [name, { ...(isJsonObject(pool) ? pool : {}), capacity: FALLBACK_CAPACITY }];
-        }),
-    );
-  } else {
-    config.pools = defaults.pools;
-  }
+        })
+    : [];
+  if (pools.length === 0) problems.push("pools has no usable pool; using the default ones");
+  config.pools = pools.length > 0 ? Object.fromEntries(pools) : defaults.pools;
 
   if (accepts(() => expectKind("guidance", config.guidance, object), "it is left out")) {
     config.guidance = checkStoredGuidance(config.guidance as JsonObject, accepts);
@@ -260,11 +258,6 @@ export function readJournalEntry(value: unknown): JournalEntry | null {
   const entry: JsonObject = { ...value, reason: text.accepts(reason) ? reason : "" };
   for (const [name, kind] of Object.entries(JOURNAL_ENTRY.optional)) if (!kind.accepts(entry[name])) delete entry[name];
   return entry as unknown as JournalEntry;
-}
-
-function expectNonEmptyMap(what: string, value: unknown): void {
-  expectKind(what, value, object);
-  if (Object.keys(value as JsonObject).length === 0) throw invalid(`${what} is empty`);
 }
 
 /** Assigning the key `__proto__` sets a prototype instead of adding an entry. */
