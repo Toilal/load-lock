@@ -374,7 +374,7 @@ async function waitForTrackedJobViaPoll(
     };
   }
   return {
-    ...stillRunning(true),
+    ...stillRunning(deadline > 0),
     requestId,
     waitedMs: Date.now() - start,
     ...effective,

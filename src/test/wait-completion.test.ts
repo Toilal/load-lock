@@ -365,6 +365,8 @@ test("wait_for_completion: old daemons without the method degrade to a light eve
       return real.request(method, params as never, timeoutMs);
     };
 
+    assert.equal((await waitForTrackedJob({ client: fake, requestId: job.requestId, timeoutMs: 0 })).detail, "check-only");
+
     const t0 = Date.now();
     const waitP = waitForTrackedJob({ client: fake, requestId: job.requestId, timeoutMs: 30_000 });
     const early = await Promise.race([waitP.then(() => "done"), expectPending(400)]);
