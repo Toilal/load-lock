@@ -506,6 +506,9 @@ export class Daemon {
         return [{ state: snap.state, entry: snap }, snap.agentId];
       }
 
+      case "permit_info":
+        return [m.permitInfo(String(p.permitToken)), undefined];
+
       case "start_job": {
         // Atomic execution association. pidStartTime read daemon-side
         // (/proc on Linux, ps on macOS) — pid-reuse-safe.

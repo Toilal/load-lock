@@ -1,0 +1,254 @@
+/**
+ * Runs a command under a held permit: the one lifecycle behind
+ * `run_with_permit` (MCP server, OpenCode plugin) and `load-lock run`.
+ *
+ * The permit is checked before the command starts, associated with its
+ * process group by `start_job`, and released when the command exits. When
+ * processes of the group outlive the command, it is left to the daemon, whose
+ * liveness sweep releases it once the group is gone.
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import { statSync } from "node:fs";
+import { constants } from "node:os";
+
+import type { LLClient } from "./client.js";
+import { type PermitInfoResult, ProtocolError } from "./protocol.js";
+import { killProcessGroup, processGroupAlive } from "./transport.js";
+import type { WaitableAdapterJob } from "./wait-completion.js";
+
+export interface PermitJob extends WaitableAdapterJob {
+  /** Also the id of the job's process group (POSIX). */
+  pid: number;
+  permitToken: string;
+  command: string;
+  exitCode: number | null;
+  exitPromise: Promise<number | null>;
+}
+
+export interface StartJobOpts {
+  cwd?: string;
+  /** "capture" keeps the end of the output in `job.output`; "inherit" passes the caller's stdio on. */
+  stdio?: "capture" | "inherit";
+}
+
+/** The command does not run under the permit; the message says why and what to do next. */
+export class JobStartError extends Error {
+  constructor(
+    readonly reason: "cannot_start" | "not_startable",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const OUTPUT_CHUNKS = 200;
+const KILL_AFTER_MS = 5_000;
+/** How long the processes of a group may take to end after their shell. */
+const GROUP_EXIT_GRACE_MS = 500;
+
+/**
+ * Starts `command`, a shell command line or an argv, under `permitToken`.
+ * Throws a JobStartError when it cannot, and the client's error when the
+ * daemon is unreachable; nothing of the command is left running then.
+ */
+export async function startJobUnderPermit(
+  client: LLClient,
+  permitToken: string,
+  command: string | string[],
+  opts: StartJobOpts = {},
+): Promise<PermitJob> {
+  const info = await permitInfo(client, permitToken);
+  if (info && !info.startable) throw notStartable(refusal(info), "the command was not started");
+
+  const capture = opts.stdio !== "inherit";
+  let child: ChildProcess;
+  try {
+    child = await spawnGroup(command, opts.cwd, capture);
+  } catch (err) {
+    const cause = `cannot start command: ${spawnFailure(err as NodeJS.ErrnoException, opts.cwd)}`;
+    if (!info) throw new JobStartError("cannot_start", `${cause}; fix it and run again with the same permit, or release it`);
+    const releaseError = await release(client, permitToken, "failure");
+    throw new JobStartError(
+      "cannot_start",
+      releaseError ? `${cause}; the permit could not be released (${releaseError.message})` : `${cause}; the permit was released, acquire again once it is fixed`,
+    );
+  }
+
+  const pid = child.pid!;
+  const job: PermitJob = {
+    id: `job_${pid}_${Math.random().toString(36).slice(2, 8)}`,
+    pid,
+    permitToken,
+    command: typeof command === "string" ? command : command.join(" "),
+    startedAt: Date.now(),
+    exited: false,
+    exitCode: null,
+    output: [],
+    exitPromise: undefined!,
+  };
+  if (capture) {
+    const push = (chunk: string) => {
+      job.output.push(chunk);
+      if (job.output.length > OUTPUT_CHUNKS) job.output.shift();
+    };
+    child.stdout?.setEncoding("utf8").on("data", push);
+    child.stderr?.setEncoding("utf8").on("data", push);
+  }
+
+  let associated!: (ok: boolean) => void;
+  const association = new Promise<boolean>((resolve) => (associated = resolve));
+  // Listening before the first await: a command that exits at once must not lose its exit event.
+  job.exitPromise = new Promise((resolve) => {
+    child.on("exit", (code, signal) => {
+      job.exited = true;
+      job.exitedAt = Date.now();
+      job.exitCode = exitCodeOf(code, signal);
+      if (signal) job.signal = signal;
+      job.releasePromise = association.then((ok) => (ok ? settlePermit(client, job) : undefined));
+      resolve(job.exitCode);
+    });
+  });
+
+  try {
+    const res = await client.request("start_job", { permitToken, pid, pgid: pid });
+    job.requestId = res.entry?.requestId;
+    associated(true);
+  } catch (err) {
+    associated(false);
+    killProcessGroup(pid, "SIGKILL");
+    throw notStartable(err as Error, "the command had started and was killed, check what it did before running it again");
+  }
+  return job;
+}
+
+/**
+ * Terminates the job's process group, SIGKILL following SIGTERM. False when
+ * nothing of it runs any more.
+ */
+export async function stopJob(client: LLClient, job: PermitJob): Promise<boolean> {
+  if (job.exited) {
+    if (!job.heldByBackground || !processGroupAlive(job.pid)) return false;
+    // A permit the daemon has let go means the group ended: its id may be another's by now.
+    const info = await permitInfo(client, job.permitToken).catch(() => undefined);
+    if (info && !info.held) return false;
+  } else {
+    job.stopRequested = true;
+  }
+  killProcessGroup(job.pid, "SIGTERM");
+  setTimeout(() => {
+    if (!job.exited || (job.heldByBackground && processGroupAlive(job.pid))) killProcessGroup(job.pid, "SIGKILL");
+  }, KILL_AFTER_MS).unref?.();
+  return true;
+}
+
+/** What `job_stop` answers. */
+export async function stopJobResult(client: LLClient, job: PermitJob): Promise<Record<string, unknown>> {
+  const stopping = await stopJob(client, job);
+  return { job_id: job.id, stopping, ...(stopping ? {} : { exit_code: job.exitCode, signal: job.signal, note: "the job had already ended" }) };
+}
+
+/** What `job_status` answers. */
+export function jobStatusResult(job: PermitJob): Record<string, unknown> {
+  return {
+    job_id: job.id,
+    request_id: job.requestId,
+    command: job.command,
+    running: !job.exited,
+    exit_code: job.exitCode,
+    signal: job.signal,
+    output_tail: job.output.slice(-20).join(""),
+  };
+}
+
+/** What the job tools answer for an id they do not know. */
+export function unknownJobResult(jobId: string): { error: string } {
+  return {
+    error:
+      `unknown job_id "${jobId}": jobs are known only to the adapter process that started them, and it restarted if this one was valid. ` +
+      `The daemon still tracks its permit: find the request_id with status, then sleep on it with wait_for_completion(request_id)`,
+  };
+}
+
+/** The daemon's view of a permit; undefined from a daemon that does not know the method. */
+async function permitInfo(client: LLClient, permitToken: string): Promise<PermitInfoResult | undefined> {
+  try {
+    return await client.request<PermitInfoResult>("permit_info", { permitToken });
+  } catch (err) {
+    if (err instanceof ProtocolError && err.code === "invalid" && err.message.includes("unknown method")) return undefined;
+    throw err;
+  }
+}
+
+function refusal(info: PermitInfoResult): ProtocolError {
+  return info.held
+    ? new ProtocolError("wrong_state", `permit is ${info.phase}; cannot start`)
+    : new ProtocolError("stale_token", "unknown permit token");
+}
+
+function notStartable(cause: Error, outcome: string): JobStartError {
+  const code = cause instanceof ProtocolError ? cause.code : undefined;
+  if (code === "stale_token") {
+    return new JobStartError("not_startable", `permit no longer startable (${cause.message}); ${outcome}; acquire again`);
+  }
+  if (code === "wrong_state") {
+    return new JobStartError(
+      "not_startable",
+      `permit already in use (${cause.message}); ${outcome}; wait for the work it covers to finish, or release it if there is none`,
+    );
+  }
+  return new JobStartError("not_startable", `permit not associated (${cause.message}); ${outcome}`);
+}
+
+/** Spawns `command` as the leader of its own process group; rejects when it did not start. */
+function spawnGroup(command: string | string[], cwd: string | undefined, capture: boolean): Promise<ChildProcess> {
+  return new Promise((resolve, reject) => {
+    const opts = { cwd, env: process.env, detached: true, stdio: capture ? (["ignore", "pipe", "pipe"] as const) : ("inherit" as const) };
+    const child = (
+      typeof command === "string"
+        ? spawn(command, { ...opts, stdio: opts.stdio as "inherit", shell: true })
+        : spawn(command[0], command.slice(1), { ...opts, stdio: opts.stdio as "inherit" })
+    ) as ChildProcess;
+    child.on("error", reject);
+    if (child.pid !== undefined) resolve(child);
+  });
+}
+
+function spawnFailure(err: NodeJS.ErrnoException, cwd: string | undefined): string {
+  if (cwd !== undefined && !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+    return `${err.code ?? err.message}, the working directory "${cwd}" does not exist or is not a directory`;
+  }
+  return err.message;
+}
+
+/** A death by signal is 128 + the signal's number, as shells report it. */
+function exitCodeOf(code: number | null, signal: NodeJS.Signals | null): number {
+  return code ?? 128 + (signal ? constants.signals[signal] : 0);
+}
+
+async function settlePermit(client: LLClient, job: PermitJob): Promise<void> {
+  if (await outlivesShell(job.pid)) {
+    job.heldByBackground = true;
+    return;
+  }
+  job.releaseError = await release(client, job.permitToken, job.exitCode === 0 ? "success" : "failure");
+  job.permitReleased = job.releaseError === undefined;
+}
+
+async function outlivesShell(pgid: number): Promise<boolean> {
+  const deadline = Date.now() + GROUP_EXIT_GRACE_MS;
+  while (processGroupAlive(pgid)) {
+    if (Date.now() >= deadline) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
+}
+
+/** Releases the permit; a token the daemon no longer holds is a release already done. */
+async function release(client: LLClient, permitToken: string, outcome: "success" | "failure"): Promise<Error | undefined> {
+  try {
+    await client.request("release", { permitToken, outcome });
+    return undefined;
+  } catch (err) {
+    return err instanceof ProtocolError && err.code === "stale_token" ? undefined : (err as Error);
+  }
+}

@@ -412,6 +412,19 @@ export interface StartJobParams {
   pgid?: number; // process group of the job (covers subprocesses/background jobs)
 }
 
+/** Read-only: may a command be started under this permit? Daemons without it answer `unknown method`. */
+export interface PermitInfoParams {
+  permitToken: string;
+}
+export interface PermitInfoResult {
+  /** False for a token that is unknown or already released. */
+  held: boolean;
+  /** True while `start_job` would accept the permit. */
+  startable: boolean;
+  requestId?: string;
+  phase?: PermitPhase;
+}
+
 /** Mark started without process association: untracked lease applies. */
 export interface MarkStartedParams {
   permitToken: string;
@@ -536,8 +549,10 @@ export interface WaitForCompletionResult {
   jobId?: string;
   /** The request/permit id whose job was waited on. */
   requestId?: string;
-  /** Adapter-parented jobs only: the child's exit code. */
+  /** Adapter-parented jobs only: the child's exit code, 128 + the signal's number when a signal killed it. */
   exitCode?: number | null;
+  /** Adapter-parented jobs only: the signal that killed the child, if one did. */
+  signal?: string;
   /** Adapter-parented jobs only: last lines of combined output. */
   outputTail?: string;
   /** Wall time from execution start to job end (ms). */

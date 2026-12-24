@@ -23,7 +23,8 @@ Use the first of these that works; they all talk to the same daemon:
 The first call starts the shared daemon; you never start it yourself.
 
 **CLI only (skill-only install, no tools).** Prefer `load-lock run`: it
-acquires, runs the command, and releases when it exits, success or failure:
+acquires, runs the command, and releases when it exits, success or failure
+(or when the background processes it left have ended):
 
 ```sh
 load-lock run --reason "full test suite" --op-key test/all -- npm test
@@ -157,7 +158,8 @@ finishes**. There are two mechanisms, and the identifier picks the right one:
 
 Every resolution is a structured result, never an opaque error:
 
-- `finished` — exit code, output tail, duration, and the permit-release
+- `finished` — exit code (128 + the signal's number when a signal killed the
+  job, with the signal's name in `signal`), output tail, duration, and the permit-release
   state (`permit_released`; if the release round-trip was still in flight
   the `detail` says so — verify with `status` if in doubt).
 - `still_running` — the bound expired mid-execution; this is a **checkpoint**,
@@ -189,7 +191,9 @@ you — pick the best available:
 1. **`run_with_permit(permit_token, command)`** — the helper spawns your
    command in its own process group, atomically associates it with the
    permit, and auto-releases when the process group *actually finishes*
-   (including background children). Sleep through the execution with
+   (including background children: the result then says
+   `permit_released: false`, and `wait_for_completion(request_id)` sleeps until
+   they end). Sleep through the execution with
    `wait_for_completion(job_id)` (or pass `wait: true` to fire-and-wait in
    one call); quick-check with `job_status(job_id)`; kill with
    `job_stop(job_id)`. Do **not** manually release a permit you handed to

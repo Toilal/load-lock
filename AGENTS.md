@@ -56,7 +56,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
 - `src/shared/` — `protocol.ts` (wire types), `validate.ts` (daemon-side
   checks of RPC params, dependency-free) and `client.ts` (client + daemon
   spawn logic). All adapters and the CLI talk through this; protocol changes
-  ripple everywhere.
+  ripple everywhere. `run-job.ts` is the one lifecycle of a command under a
+  permit, behind `run_with_permit` and `load-lock run`.
 - `src/mcp/` — universal MCP stdio server (`main.ts` entry) for harnesses
   without a native adapter.
 - `src/adapters/opencode/` — native OpenCode plugin (`plugin.ts`) and TUI

@@ -79,6 +79,15 @@ test("hermes plugin: run_with_permit refuses a non-local terminal backend", () =
   assert.match(tools, /if backend != "local":/, "non-local backends must be refused");
 });
 
+test("hermes plugin: run_with_permit recognizes what `load-lock run` says", () => {
+  const tools = read("tools.py");
+  const cli = ["shared/run-job.ts", "cli/main.ts"].map((rel) => readFileSync(join(here, "..", "..", "src", rel), "utf8")).join("\n");
+  for (const text of ["permit no longer startable", "permit already in use", "permit still held by background processes"]) {
+    assert.ok(tools.includes(`"${text}"`), `tools.py does not look for "${text}"`);
+    assert.ok(cli.includes(text), `load-lock run does not say "${text}"`);
+  }
+});
+
 test("hermes plugin: dashboard surface is coherent", () => {
   const dashboard = JSON.parse(read("dashboard/manifest.json"));
   assert.equal(dashboard.name, "load-lock");

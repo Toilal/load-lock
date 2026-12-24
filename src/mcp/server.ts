@@ -18,13 +18,12 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { spawn, ChildProcess } from "node:child_process";
 
 import { LLClient } from "../shared/client.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 import { waitForTurn, WaitAbortedError } from "../shared/wait-turn.js";
-import { waitForLocalJob, waitForTrackedJob, type WaitableAdapterJob } from "../shared/wait-completion.js";
-import { killProcessGroup } from "../shared/transport.js";
+import { waitForLocalJob, waitForTrackedJob } from "../shared/wait-completion.js";
+import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJobResult, unknownJobResult } from "../shared/run-job.js";
 import { toConfigChanges } from "../shared/configure.js";
 import { detectCliDrift, type CliDrift } from "../shared/drift.js";
 import { packageVersion } from "../shared/version.js";
@@ -390,34 +389,17 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
 
   // ---- execution helper: owns the process lifecycle end-to-end ----------
 
-  const jobs = new Map<string, Job>();
+  const jobs = new Map<string, PermitJob>();
 
   // Shape shared with waitForLocalJob (see src/shared/wait-completion.ts):
   // exitPromise resolves only AFTER releasePromise was assigned, so a woken
   // waiter can rely on the permit-release round-trip having started.
-  interface Job extends WaitableAdapterJob {
-    id: string;
-    child: ChildProcess;
-    permitToken: string;
-    command: string;
-    startedAt: number;
-    exited: boolean;
-    exitCode: number | null;
-    output: string[]; // ring buffer tail
-    requestId?: string;
-    exitedAt?: number;
-    stopRequested?: boolean;
-    permitReleased?: boolean;
-    exitPromise?: Promise<number | null>;
-    releasePromise?: Promise<unknown>;
-  }
-
   server.registerTool(
     "run_with_permit",
     {
       title: "Run heavy command under permit",
       description:
-        "Run the heavy command you hold a permit for, with full lifecycle ownership: spawns the command in its own process group, atomically associates it with your claimed permit, returns a job_id immediately (background execution — do NOT release the permit merely because this returned), and auto-releases the permit when the job exits (success, failure, or kill). Survives this tool call and your session: if this server dies, the daemon still watches the job's process group. Set wait:true to sleep through execution in this one call (bounded by wait_timeout_ms; returns still_running on timeout — re-call), otherwise sleep via wait_for_completion(job_id) and quick-check via job_status.",
+        "Run the heavy command you hold a permit for, with full lifecycle ownership: spawns the command in its own process group, atomically associates it with your claimed permit, returns a job_id immediately (background execution — do NOT release the permit merely because this returned), and auto-releases the permit when the job exits (success, failure, or kill), or, when the command leaves background processes, once they end too. Survives this tool call and your session: if this server dies, the daemon still watches the job's process group. Set wait:true to sleep through execution in this one call (bounded by wait_timeout_ms; returns still_running on timeout — re-call), otherwise sleep via wait_for_completion(job_id) and quick-check via job_status. Runs any shell command as your user: approving this tool is approving a shell.",
       inputSchema: {
         permit_token: z.string().describe("Permit token from acquire/claim"),
         command: z.string().describe("Shell command to run (the heavy work you acquired the permit for — do not pass unrelated light commands)"),
@@ -427,80 +409,20 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
       },
     },
     async (input, extra) => {
-      const child = spawn(input.command, {
-        shell: true,
-        detached: true, // own process group => pgid === child.pid on Linux
-        cwd: input.cwd || process.cwd(),
-        env: process.env,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      let resolveExit!: (code: number | null) => void;
-      const job: Job = {
-        id: "job_" + child.pid + "_" + Math.random().toString(36).slice(2, 8),
-        child,
-        permitToken: input.permit_token,
-        command: input.command,
-        startedAt: Date.now(),
-        exited: false,
-        exitCode: null,
-        output: [],
-        exitPromise: new Promise<number | null>((resolve) => {
-          resolveExit = resolve;
-        }),
-      };
-      // Watch for exit BEFORE associating (no awaits in between): a job that
-      // exits instantly must not lose its exit event while we round-trip to
-      // the daemon, or the permit would never be auto-released.
-      const push = (buf: Buffer) => {
-        job.output.push(buf.toString("utf8"));
-        if (job.output.length > 200) job.output.shift();
-      };
-      child.stdout?.on("data", push);
-      child.stderr?.on("data", push);
-      child.on("exit", (code) => {
-        job.exited = true;
-        job.exitedAt = Date.now();
-        job.exitCode = code;
-        // Auto-release on completion: success, failure, or termination.
-        // releasePromise is assigned BEFORE resolveExit so a woken waiter
-        // sees the release round-trip in flight (see waitForLocalJob).
-        job.releasePromise = client
-          .request("release", { permitToken: job.permitToken, outcome: code === 0 ? "success" : "failure" })
-          .then(
-            () => {
-              job.permitReleased = true;
-            },
-            () => {
-              /* already released/reclaimed — idempotent path */
-            },
-          );
-        resolveExit(code);
-      });
-      // Atomic association; if the permit was reclaimed already, kill the job
-      // before it can do meaningful work and report the failure.
+      let job: PermitJob;
       try {
-        const res = await client.request("start_job", {
-          permitToken: input.permit_token,
-          pid: child.pid,
-          pgid: child.pid,
-        });
-        job.requestId = res.entry?.requestId;
+        job = await startJobUnderPermit(client, input.permit_token, input.command, { cwd: input.cwd || process.cwd() });
       } catch (err) {
-        killProcessGroup(child.pid!, "SIGKILL");
-        return {
-          ...json({
-            error: `permit no longer startable (${(err as Error).message}); job killed before doing work; acquire again`,
-          }),
-          isError: true,
-        };
+        if (err instanceof JobStartError) return { ...json({ error: err.message }), isError: true };
+        throw err;
       }
       jobs.set(job.id, job);
       const note = `Background job started under permit. Do NOT release the permit manually — it auto-releases when the job exits. Sleep through the execution with wait_for_completion(job_id); job_status(job_id) for a quick check; job_stop(job_id) to terminate.`;
       if (!input.wait) {
         return json({
           job_id: job.id,
-          pid: child.pid,
-          pgid: child.pid,
+          pid: job.pid,
+          pgid: job.pid,
           state: "running",
           note,
         });
@@ -509,11 +431,12 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
       const r = await waitForLocalJob(job, { timeoutMs: input.wait_timeout_ms, signal: extra?.signal });
       return json({
         job_id: job.id,
-        pid: child.pid,
-        pgid: child.pid,
+        pid: job.pid,
+        pgid: job.pid,
         command: job.command,
         state: r.state,
         exit_code: r.exitCode,
+        signal: r.signal,
         output_tail: r.outputTail,
         duration_ms: r.durationMs,
         permit_released: r.permitReleased,
@@ -528,19 +451,12 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     "job_status",
     {
       title: "Job status",
-      description: "Poll a job started with run_with_permit: running/exited, exit code, recent output. The permit auto-released when the job exited.",
+      description: "Poll a job started with run_with_permit: running/exited, exit code (128 + the signal's number when a signal killed it), recent output. The permit auto-releases when the job and its background processes have ended.",
       inputSchema: { job_id: z.string() },
     },
     async (input) => {
       const job = jobs.get(input.job_id);
-      if (!job) return json({ error: `unknown job_id (jobs live in this MCP server process; it restarted if missing)` });
-      return json({
-        job_id: job.id,
-        command: job.command,
-        running: !job.exited,
-        exit_code: job.exitCode,
-        output_tail: job.output.slice(-20).join(""),
-      });
+      return json(job ? jobStatusResult(job) : unknownJobResult(input.job_id));
     },
   );
 
@@ -548,22 +464,12 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     "job_stop",
     {
       title: "Stop job",
-      description: "Terminate a job started with run_with_permit (SIGTERM to its process group, escalating to SIGKILL). The permit auto-releases once it exits.",
+      description: "Terminate a job started with run_with_permit (SIGTERM to its process group, escalating to SIGKILL), or the background processes it left. stopping is false when nothing of it runs any more. The permit auto-releases once it ends.",
       inputSchema: { job_id: z.string() },
     },
     async (input) => {
       const job = jobs.get(input.job_id);
-      if (!job) return json({ error: "unknown job_id" });
-      if (!job.exited) {
-        job.stopRequested = true;
-        killProcessGroup(job.child.pid!, "SIGTERM");
-        setTimeout(() => {
-          if (!job.exited) {
-            killProcessGroup(job.child.pid!, "SIGKILL");
-          }
-        }, 5_000).unref?.();
-      }
-      return json({ job_id: job.id, stopping: true });
+      return json(job ? await stopJobResult(client, job) : unknownJobResult(input.job_id));
     },
   );
 
@@ -575,7 +481,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
 - job_id of a run_with_permit job (adapter-parented): resolves on the child's exact exit event — no polling, prompt wake, exact exit code + output tail;
 - request_id of any daemon-tracked permit (attach_pid etc.): the daemon holds the wait and wakes it when its liveness sweep observes the process gone (worst-case promptness: one sweep interval, default 5s; the permit is released BEFORE you are woken).
 Returns a STRUCTURED result on every path — never an error for a normal resolution:
-- finished: exit_code, output_tail, duration_ms, permit_released — the work is done, the permit is (being) freed;
+- finished: exit_code, output_tail, duration_ms, permit_released — the command is done, the permit is (being) freed; permit_released false with background processes still running: next_action says how to wait for them;
 - still_running: timed out mid-execution — a checkpoint; call wait_for_completion again (long jobs = a handful of long sleeps, not a poll loop);
 - timeout: this wait call was aborted/cancelled (harness tool timeout, AbortSignal) — the job is UNTOUCHED; call again;
 - job_unknown: no such job/request, or the permit was reclaimed/expired meanwhile;
@@ -605,6 +511,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
           job_id: job.id,
           request_id: job.requestId,
           exit_code: r.exitCode,
+          signal: r.signal,
           output_tail: r.outputTail,
           duration_ms: r.durationMs,
           permit_released: r.permitReleased,
@@ -627,6 +534,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
         state: r.state,
         request_id: r.requestId ?? requestId,
         exit_code: r.exitCode,
+        signal: r.signal,
         duration_ms: r.durationMs,
         permit_released: r.permitReleased,
         waited_ms: r.waitedMs,

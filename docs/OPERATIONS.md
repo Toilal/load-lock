@@ -769,6 +769,12 @@ Recovery policy summary:
   old — long holds are flagged in diagnostics, nothing more.
 - A tracked permit auto-releases when its process (or process group) is
   confirmed dead — including background children that outlived the shell.
+  `load-lock run` then exits with the command's code, says on stderr that the
+  permit is still held, and the sweep releases it when they end.
+- `load-lock run` exits with the command's code, 128 + the signal's number when
+  a signal killed it, 65 when the command cannot start and 69 when the permit
+  is refused. Nothing ran in those two cases, except when the message says that
+  the command had started and was killed: the permit was lost in between.
 - A claimed-but-never-started permit is reclaimed after the start deadline.
 - An untracked (`mark_started`) permit lives under a heartbeat lease; if the
   owning agent (MCP server / plugin / CLI heartbeat) disappears, it is

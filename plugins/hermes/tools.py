@@ -130,11 +130,17 @@ class Heartbeat:
 _OUTPUT_CHUNKS = 200
 _OUTPUT_TAIL_CHARS = 4000
 
+# What `load-lock run` says on stderr.
+_NOT_STARTABLE = ("permit no longer startable", "permit already in use")
+_PERMIT_IN_USE = "(permit is "
+_HELD_BY_BACKGROUND = "permit still held by background processes"
+
 
 class Job:
     __slots__ = (
         "id", "proc", "command", "permit_token", "agent", "started_at",
         "exited_at", "exit_code", "output", "lock", "done", "stop_requested",
+        "permit_released",
     )
 
     def __init__(self, proc, command: str, permit_token: str, agent: str):
@@ -150,6 +156,7 @@ class Job:
         self.lock = threading.Lock()
         self.done = threading.Event()
         self.stop_requested = False
+        self.permit_released = False
 
     @property
     def running(self) -> bool:
@@ -177,7 +184,8 @@ class JobManager:
     lifecycle (detached child, own process group, atomic start_job
     association, release-with-outcome before exit, exit code passthrough),
     so the CLI process's exit IS the job's exit, and the permit is already
-    released by then. If this plugin process dies, the CLI keeps running and
+    released by then, unless background processes of the command hold it: the
+    CLI then says so on stderr. If this plugin process dies, the CLI keeps running and
     still releases on completion; the daemon additionally watches the job's
     process group.
     """
@@ -214,12 +222,13 @@ class JobManager:
             target=self._pump, args=(proc.stdout, job), daemon=True,
             name=f"load-lock-out-{job.id}",
         ).start()
-        threading.Thread(
+        err_pump = threading.Thread(
             target=self._pump, args=(proc.stderr, job), daemon=True,
             name=f"load-lock-err-{job.id}",
-        ).start()
+        )
+        err_pump.start()
         threading.Thread(
-            target=self._reap, args=(proc, job), daemon=True,
+            target=self._reap, args=(proc, job, err_pump), daemon=True,
             name=f"load-lock-reap-{job.id}",
         ).start()
         return job
@@ -227,7 +236,7 @@ class JobManager:
     @staticmethod
     def _pump(stream, job: Job) -> None:
         try:
-            for chunk in iter(lambda: stream.read(4096) or "", ""):
+            for chunk in iter(lambda: stream.read1(4096) or "", ""):
                 if not chunk:
                     break
                 with job.lock:
@@ -243,13 +252,16 @@ class JobManager:
                 pass
 
     @staticmethod
-    def _reap(proc: subprocess.Popen, job: Job) -> None:
+    def _reap(proc: subprocess.Popen, job: Job, err_pump: threading.Thread) -> None:
         code = proc.wait()  # the CLI run exits with the job's exit code
-        job.exit_code = code
         job.exited_at = time.monotonic()
+        # Background processes keep the pipe open, so its end may never come.
+        err_pump.join(0.2)
+        tail = job.tail()
+        refused = code == EXIT_WAIT_FAIL and _PERMIT_IN_USE in tail
+        job.permit_released = not refused and _HELD_BY_BACKGROUND not in tail
+        job.exit_code = code
         job.done.set()
-        # The CLI released the permit (with outcome) right before exiting,
-        # so observing its exit means the release round-trip has happened.
 
     def get(self, job_id: str) -> Optional[Job]:
         with self._lock:
@@ -591,13 +603,18 @@ def h_run_with_permit(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     # reporting a phantom running job. Any other quick exit is a real result
     # (a fast command), reported as finished.
     if job.done.wait(0.25):
-        if job.exit_code == EXIT_WAIT_FAIL and "no longer startable" in job.tail():
+        if job.exit_code == EXIT_WAIT_FAIL and any(text in job.tail() for text in _NOT_STARTABLE):
             envelope = job.snapshot()
             envelope.update({
                 "state": "failed",
                 "ok": False,
-                "permit_released": True,
-                "next_action": "The permit was no longer startable; the job was killed before doing work. Acquire again.",
+                "permit_released": job.permit_released,
+                "next_action": (
+                    "The permit was no longer startable and the command does not run under it. Acquire again."
+                    if job.permit_released
+                    else "The permit already covers other work and the command does not run under it. "
+                    "Wait for that work to finish, or release the permit if there is none."
+                ),
             })
             return envelope
         return wait_local_job(job, 0)
@@ -628,9 +645,11 @@ def wait_local_job(job: Job, timeout_ms: int) -> Dict[str, Any]:
             "exit_code": job.exit_code,
             "output_tail": job.tail(),
             "duration_ms": duration_ms,
-            "permit_released": True,
+            "permit_released": job.permit_released,
             "next_action": (
-                "The work is done and the permit has been released."
+                "The command exited, but its background processes hold the permit; the daemon releases it when they end."
+                if not job.permit_released
+                else "The work is done and the permit has been released."
                 if job.exit_code == 0
                 else f"The job exited with code {job.exit_code}; the permit has been released."
             ),

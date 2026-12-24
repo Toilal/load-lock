@@ -15,40 +15,21 @@
  *  - a registered skill with the detailed agent guide
  */
 import { Plugin } from "@opencode/plugin";
-import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LLClient } from "../../shared/client.js";
 import { POLICY_BRIEF } from "../../policy/text.js";
 import { waitForTurn, WaitAbortedError } from "../../shared/wait-turn.js";
-import { waitForLocalJob, waitForTrackedJob, type WaitableAdapterJob } from "../../shared/wait-completion.js";
-import { killProcessGroup } from "../../shared/transport.js";
+import { waitForLocalJob, waitForTrackedJob } from "../../shared/wait-completion.js";
+import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJobResult, unknownJobResult } from "../../shared/run-job.js";
 import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../../shared/configure.js";
 import { detectCliDrift } from "../../shared/drift.js";
 import { packageVersion } from "../../shared/version.js";
 
 const client = new LLClient();
 const knownSessions = new Set<string>();
-const jobs = new Map<string, Job>();
-
-interface Job extends WaitableAdapterJob {
-  id: string;
-  child: ChildProcess;
-  permitToken: string;
-  command: string;
-  sessionID: string;
-  startedAt: number;
-  exited: boolean;
-  exitCode: number | null;
-  output: string[];
-  requestId?: string;
-  exitedAt?: number;
-  stopRequested?: boolean;
-  permitReleased?: boolean;
-  exitPromise?: Promise<number | null>;
-  releasePromise?: Promise<unknown>;
-}
+const jobs = new Map<string, PermitJob>();
 
 async function statusBrief(): Promise<string> {
   try {
@@ -267,7 +248,7 @@ export default Plugin.define({
 
       add(
         "run_with_permit",
-        "Run the heavy command you hold a permit for, with full lifecycle ownership: spawns it in its own process group, atomically associates it with the permit, returns a job_id immediately (background), and auto-releases the permit when the job exits. Do NOT release manually for these jobs. Set wait:true to sleep through execution in this one call; otherwise sleep via wait_for_completion(job_id), quick-check via job_status.",
+        "Run the heavy command you hold a permit for, with full lifecycle ownership: spawns it in its own process group, atomically associates it with the permit, returns a job_id immediately (background), and auto-releases the permit when the job exits, or, when the command leaves background processes, once they end too. Do NOT release manually for these jobs. Set wait:true to sleep through execution in this one call; otherwise sleep via wait_for_completion(job_id), quick-check via job_status. Runs any shell command as your user: approving this tool is approving a shell.",
         {
           permit_token: { type: "string" },
           command: { type: "string", description: "The heavy shell command (not unrelated light commands)" },
@@ -276,71 +257,25 @@ export default Plugin.define({
           wait_timeout_ms: { type: "number", description: "Bounded sleep for wait:true (ms, default 600000); still_running checkpoint on timeout" },
         },
         async (input, context) => {
-          const child = spawn(input.command, {
-            shell: true,
-            detached: true,
-            cwd: input.cwd || ctx.location.directory,
-            env: process.env,
-            stdio: ["ignore", "pipe", "pipe"],
-          });
-          let resolveExit!: (code: number | null) => void;
-          const job: Job = {
-            id: "job_" + child.pid + "_" + Math.random().toString(36).slice(2, 8),
-            child,
-            permitToken: input.permit_token,
-            command: input.command,
-            sessionID: context.sessionID,
-            startedAt: Date.now(),
-            exited: false,
-            exitCode: null,
-            output: [],
-            exitPromise: new Promise<number | null>((resolve) => {
-              resolveExit = resolve;
-            }),
-          };
-          const push = (b: Buffer) => {
-            job.output.push(b.toString("utf8"));
-            if (job.output.length > 200) job.output.shift();
-          };
-          child.stdout?.on("data", push);
-          child.stderr?.on("data", push);
-          // Watch for exit BEFORE associating (no awaits in between): a job
-          // that exits instantly must not lose its exit event while we
-          // round-trip to the daemon, or the permit would never auto-release.
-          child.on("exit", (code) => {
-            job.exited = true;
-            job.exitedAt = Date.now();
-            job.exitCode = code;
-            // releasePromise is assigned BEFORE resolveExit so a woken waiter
-            // sees the release round-trip in flight (see waitForLocalJob).
-            job.releasePromise = client
-              .request("release", { permitToken: job.permitToken, outcome: code === 0 ? "success" : "failure" })
-              .then(
-                () => {
-                  job.permitReleased = true;
-                },
-                () => {},
-              );
-            resolveExit(code);
-          });
+          let job: PermitJob;
           try {
-            const res: any = await client.request("start_job", { permitToken: input.permit_token, pid: child.pid, pgid: child.pid });
-            job.requestId = res.entry?.requestId;
+            job = await startJobUnderPermit(client, input.permit_token, input.command, { cwd: input.cwd || ctx.location.directory });
           } catch (err) {
-            killProcessGroup(child.pid!, "SIGKILL");
-            return { error: `permit no longer startable (${(err as Error).message}); job killed before doing work; acquire again` };
+            if (err instanceof JobStartError) return { error: err.message };
+            throw err;
           }
           jobs.set(job.id, job);
           if (!input.wait) {
-            return { job_id: job.id, pid: child.pid, state: "running", note: "auto-releases when the job exits; sleep via wait_for_completion(job_id), quick-check via job_status" };
+            return { job_id: job.id, pid: job.pid, state: "running", note: "auto-releases when the job exits; sleep via wait_for_completion(job_id), quick-check via job_status" };
           }
           const r = await waitForLocalJob(job, { timeoutMs: input.wait_timeout_ms, signal: context.signal });
           return {
             job_id: job.id,
-            pid: child.pid,
+            pid: job.pid,
             command: job.command,
             state: r.state,
             exit_code: r.exitCode,
+            signal: r.signal,
             output_tail: r.outputTail,
             duration_ms: r.durationMs,
             permit_released: r.permitReleased,
@@ -351,31 +286,14 @@ export default Plugin.define({
         },
       );
 
-      add("job_status", "Poll a run_with_permit job: running/exited, exit code, output tail.", { job_id: { type: "string" } }, (input) => {
+      add("job_status", "Poll a run_with_permit job: running/exited, exit code (128 + the signal's number when a signal killed it), output tail.", { job_id: { type: "string" } }, (input) => {
         const job = jobs.get(input.job_id);
-        if (!job) return { error: "unknown job_id" };
-        return {
-          job_id: job.id,
-          command: job.command,
-          running: !job.exited,
-          exit_code: job.exitCode,
-          output_tail: job.output.slice(-20).join(""),
-        };
+        return job ? jobStatusResult(job) : unknownJobResult(input.job_id);
       });
 
-      add("job_stop", "Terminate a run_with_permit job (SIGTERM then SIGKILL to its process group).", { job_id: { type: "string" } }, (input) => {
+      add("job_stop", "Terminate a run_with_permit job (SIGTERM then SIGKILL to its process group), or the background processes it left. stopping is false when nothing of it runs any more.", { job_id: { type: "string" } }, (input) => {
         const job = jobs.get(input.job_id);
-        if (!job) return { error: "unknown job_id" };
-        if (!job.exited) {
-          job.stopRequested = true;
-          killProcessGroup(job.child.pid!, "SIGTERM");
-          setTimeout(() => {
-            if (!job.exited) {
-              killProcessGroup(job.child.pid!, "SIGKILL");
-            }
-          }, 5000).unref?.();
-        }
-        return { job_id: job.id, stopping: true };
+        return job ? stopJobResult(client, job) : unknownJobResult(input.job_id);
       });
 
       add(
@@ -403,6 +321,7 @@ export default Plugin.define({
               job_id: job.id,
               request_id: job.requestId,
               exit_code: r.exitCode,
+              signal: r.signal,
               output_tail: r.outputTail,
               duration_ms: r.durationMs,
               permit_released: r.permitReleased,
@@ -418,6 +337,7 @@ export default Plugin.define({
             state: r.state,
             request_id: r.requestId ?? requestId,
             exit_code: r.exitCode,
+            signal: r.signal,
             duration_ms: r.durationMs,
             permit_released: r.permitReleased,
             waited_ms: r.waitedMs,
