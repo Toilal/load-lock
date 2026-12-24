@@ -257,6 +257,15 @@ test("configure: the snake_case copies an older MCP server sends are left out", 
   assert.throws(() => m.configure({ expectedVersion: 2, changes: differing, reason: "r", author: "t" }), /unknown key "offer_timeout_ms"/);
 });
 
+test("a pool named like an Object.prototype member is unknown", () => {
+  const { m } = mk();
+  for (const pool of ["constructor", "toString", "__proto__"]) {
+    assert.throws(() => m.acquire({ agentId: A, opKey: "op1", reason: "r", pool }), /unknown pool/, pool);
+    assert.throws(() => m.status(pool), /unknown pool/, pool);
+  }
+  assert.equal(grant(m).pool, "heavy");
+});
+
 test("configure: CAS versioning, capacity up admits, down never revokes", () => {
   const { m } = mk();
   const a = grant(m, A, "op1");

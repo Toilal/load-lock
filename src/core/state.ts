@@ -321,7 +321,7 @@ export class Machine {
 
   acquire(p: AcquireParams): AcquireResult {
     const pool = p.pool ?? "heavy";
-    if (!this.config.pools[pool]) throw new ProtocolError("invalid", `unknown pool "${pool}"`);
+    if (!Object.hasOwn(this.config.pools, pool)) throw new ProtocolError("invalid", `unknown pool "${pool}"`);
     if (!p.agentId) throw new ProtocolError("invalid", "agentId is required");
     if (!p.opKey) throw new ProtocolError("invalid", "opKey is required");
     if (!p.reason) throw new ProtocolError("invalid", "reason is required");
@@ -705,7 +705,7 @@ export class Machine {
   status(pool?: string): StatusResult {
     const pools: PoolStatus[] = [];
     for (const name of pool ? [pool] : this.poolNames()) {
-      if (!this.config.pools[name]) throw new ProtocolError("invalid", `unknown pool "${name}"`);
+      if (!Object.hasOwn(this.config.pools, name)) throw new ProtocolError("invalid", `unknown pool "${name}"`);
       const holders: EntrySnapshot[] = [];
       const offers: EntrySnapshot[] = [];
       const queue: EntrySnapshot[] = [];
