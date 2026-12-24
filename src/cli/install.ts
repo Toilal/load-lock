@@ -78,7 +78,7 @@ import {
   writeFileAtomic,
   writeJsonConfig,
 } from "./md-section.js";
-import { activePlugin, inventoryHarness, isInstallerOpenCodeEntry, removeClaudeLoose, skillDirOwner, type Integration } from "./setup.js";
+import { activePlugin, inventoryHarness, isInstallerOpenCodeEntry, refuseUnreadableLoose, removeClaudeLoose, skillDirOwner, type Integration } from "./setup.js";
 
 export interface InstallOptions {
   harness: string;
@@ -390,6 +390,10 @@ function installClaudeCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
   const h = inventoryHarness("claude-code", { project: opts.project, home: HOME });
   const plugin = h.integrations.find((i) => activePlugin(i) && i.owner === "harness" && i.scope === "user");
   if (plugin && !opts.legacy) {
+    if (opts.check) {
+      refuseUnreadableLoose(h);
+      return [];
+    }
     const actions = [
       `plugin ${pluginKey(plugin)} is enabled in ${plugin.file}: it provides the MCP server and hooks, so the loose ones are not installed (--legacy installs them anyway)`,
     ];

@@ -1067,6 +1067,12 @@ function stripCodexBlock(file: string): boolean {
   return true;
 }
 
+/** Throws when a config that may hold the loose Claude Code entries cannot be read. */
+export function refuseUnreadableLoose(h: HarnessInventory): void {
+  const broken = h.unreadable.find((u) => u.mentionsLoadLock);
+  if (broken) throw new ConfigFileError(broken.file, broken.reason, ". Fix it and run this again, or remove any load-lock entry from it by hand");
+}
+
 /**
  * Drop the loose Claude Code wiring (installer-shaped entries only); keep
  * the skill. Shared by `setup --yes` (`remove-loose`) and `install` when
@@ -1074,8 +1080,7 @@ function stripCodexBlock(file: string): boolean {
  * config that names load-lock cannot be read.
  */
 export function removeClaudeLoose(h: HarnessInventory): string[] {
-  const broken = h.unreadable.find((u) => u.mentionsLoadLock);
-  if (broken) throw new ConfigFileError(broken.file, broken.reason, ". Fix it and run this again, or remove any load-lock entry from it by hand");
+  refuseUnreadableLoose(h);
   const done: string[] = [];
   for (const i of h.integrations) {
     if (i.owner !== "installer") continue;
