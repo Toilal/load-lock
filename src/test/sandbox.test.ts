@@ -392,14 +392,23 @@ test("inside omac the client uses the sandbox socket, and the main one when only
 test("a daemon given the sandbox path as its socket serves the main path too", { skip: !POSIX }, async () => {
   const { dir, sock, cleanup } = freshDir("ll-swap-");
   mkdirSync(dir);
-  const boxed = join(dir, "sandbox", "daemon.sock");
-  const child = spawn(process.execPath, [daemonMainPath, "--state-dir", dir, "--socket", boxed], { stdio: "ignore" });
+  const link = `${dir}-link`;
+  symlinkSync(dir, link);
   try {
-    await sandboxSock(dir);
-    assert.equal(await probe(sock), true);
+    for (const spelling of [dir, link]) {
+      rmSync(join(dir, "sandbox"), { recursive: true, force: true });
+      const boxed = join(spelling, "sandbox", "daemon.sock");
+      const child = spawn(process.execPath, [daemonMainPath, "--state-dir", dir, "--socket", boxed], { stdio: "ignore" });
+      try {
+        await sandboxSock(dir);
+        assert.equal(await probe(sock), true, spelling);
+      } finally {
+        child.kill("SIGTERM");
+        await until("daemon gone", () => child.exitCode !== null || child.signalCode !== null);
+      }
+    }
   } finally {
-    child.kill("SIGTERM");
-    await until("daemon gone", async () => !(await probe(sock)));
+    rmSync(link);
     cleanup();
   }
 });

@@ -19,7 +19,7 @@
 import { createServer, Server, Socket } from "node:net";
 import { existsSync, lstatSync, mkdirSync, unlinkSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { readdirSync } from "node:fs";
-import { dirname, join, resolve as resolvePath } from "node:path";
+import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { spawn } from "node:child_process";
 
 import { Machine } from "./state.js";
@@ -101,7 +101,7 @@ export class Daemon {
     this.stateDirPath = defaultStateDir(opts.stateDir);
     this.socketPath = defaultSocket(opts.socket);
     // The main socket carries trusted hints, so it never sits on the sandbox path.
-    if (!isWindows() && resolvePath(this.socketPath) === resolvePath(sandboxSocketPath(this.stateDirPath))) {
+    if (!isWindows() && realLocation(this.socketPath) === realLocation(sandboxSocketPath(this.stateDirPath))) {
       this.socketPath = mainSocketPath(this.stateDirPath);
     }
     if (opts.machine) {
@@ -1112,6 +1112,19 @@ export function restartTarget(
     if (version && compareVersions(version, wanted) >= 0 && existsSync(entry)) return { args: [entry, ...daemonArgs], version };
   }
   return null;
+}
+
+/** `path` with the links of its directory resolved, as far as it exists. */
+function realLocation(path: string): string {
+  const real = (dir: string): string => {
+    try {
+      return realpathSync(dir);
+    } catch {
+      return dirname(dir) === dir ? dir : join(real(dirname(dir)), basename(dir));
+    }
+  };
+  const full = resolvePath(path);
+  return join(real(dirname(full)), basename(full));
 }
 
 /** The load-lock copy a dist/core/daemon-main.js path currently resolves to. */
