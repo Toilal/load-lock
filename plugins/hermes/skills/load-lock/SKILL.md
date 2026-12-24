@@ -75,8 +75,8 @@ of the results of `load_lock_acquire`, `_claim`, `_release`, `_cancel`,
 call `load_lock_pending` between light tasks while you are queued. Out of light
 work, sleep honestly with `load_lock_wait_for_turn` instead of idling. The
 plugin injects the short policy on your first turn and again after context
-compaction, and automatically heartbeats `load_lock_mark_started` permits while
-your session lives.
+compaction, and automatically heartbeats `load_lock_mark_started` permits until
+your turn ends, then for 15 minutes after your last load-lock call.
 
 ## When to use it
 

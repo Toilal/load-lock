@@ -3,14 +3,16 @@
  * server (the way harnesses launch it) and exercise the tool round trips,
  * including the run_with_permit lifecycle.
  */
-import { cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, mcpMainPath, onCleanup, spawnSleep, startDaemon, tempDir } from "./testutil.js";
+import { cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, mcpMainPath, onCleanup, spawnSleep, startDaemon, startShortLeaseDaemon, tempDir, trackChild, until } from "./testutil.js";
 import { connectMcp, openCodeTools } from "./surfaces.js";
+import type { EntrySnapshot } from "../shared/protocol.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { CONFIGURE_CHANGES_SCHEMA } from "../shared/configure.js";
 
 async function callJson(c: Client, name: string, args: Record<string, unknown>): Promise<any> {
@@ -513,5 +515,63 @@ test("mcp and opencode: cancel, claim and rejoin for a named agent answer with t
     assert.deepEqual(await told("claim", { offer_token: offers[0].offerToken }), [second], surface);
     await c.request("decline", { offerToken: offers[1].offerToken });
     assert.deepEqual(await told("rejoin", { request_id: second }), [second], surface);
+  }
+});
+
+/** Node arguments of an MCP server that heartbeats every `heartbeatMs`. */
+const beatingEvery = (heartbeatMs: number, agentId?: string): string[] => {
+  const server = pathToFileURL(join(dirname(mcpMainPath), "server.js")).href;
+  return ["--input-type=module", "-e", `(await import(${JSON.stringify(server)})).runStdioMcp(${JSON.stringify({ heartbeatMs, agentId })})`];
+};
+const NEVER_MS = 3_600_000;
+
+test("mcp: untracked permits taken as other agents outlive their lease while the harness lives (#20)", async (t) => {
+  const d = await startShortLeaseDaemon(t, 5);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const holders = async (): Promise<EntrySnapshot[]> => (await c.request("status")).pools[0].holders;
+  const holding = async () => (await holders()).map((h) => h.agentId).sort();
+  const beating = await connectMcp(t, d, {}, beatingEvery(500));
+  const silent = await connectMcp(t, d, {}, beatingEvery(NEVER_MS));
+
+  const acquired = await callJson(beating, "acquire", { reason: "build", op_key: "a", agent_id: "acquired" });
+  await callJson(beating, "mark_started", { permit_token: acquired.permit_token });
+  const elsewhere = await c.request("acquire", { agentId: "marked", opKey: "m", reason: "build" });
+  await callJson(beating, "mark_started", { permit_token: elsewhere.entry.permitToken });
+
+  const orphan = trackChild(spawn(process.execPath, beatingEvery(500, "orphan"), { env: d.env, stdio: ["pipe", "ignore", "inherit"] }), t);
+  const { entry } = await c.request("acquire", { agentId: "orphan", opKey: "o", reason: "build" });
+  const marked = (await c.request("mark_started", { permitToken: entry.permitToken })).entry;
+  await until("the server renews the lease", async () => (await holders()).find((h) => h.agentId === "orphan")!.leaseDeadline! > marked.leaseDeadline!);
+  orphan.stdin!.end();
+
+  const unrenewed = await callJson(silent, "acquire", { reason: "build", op_key: "s", agent_id: "silent" });
+  await callJson(silent, "mark_started", { permit_token: unrenewed.permit_token });
+
+  assert.deepEqual(await holding(), ["acquired", "marked", "orphan", "silent"]);
+  await until("the leases nobody renews end", async () => !(await holding()).some((id) => id === "silent" || id === "orphan"), 30_000);
+  assert.deepEqual(await holding(), ["acquired", "marked"]);
+});
+
+test("mcp: a permit claimed as another agent has its lease renewed (#20)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const mcp = await connectMcp(t, d, {}, beatingEvery(100));
+  const claims: [string, (request: { entry: any }) => Promise<any>][] = [
+    ["claim", async ({ entry }) => {
+      const [offer] = (await c.request("pending", { agentId: "claim" })).offers;
+      return callJson(mcp, "claim", { offer_token: offer.offerToken, agent_id: entry.agentId });
+    }],
+    ["wait_for_turn", ({ entry }) => callJson(mcp, "wait_for_turn", { request_id: entry.requestId, agent_id: entry.agentId })],
+  ];
+  for (const [agentId, claim] of claims) {
+    const blocking = await c.request("acquire", { agentId: "blocking", opKey: agentId, reason: "build" });
+    const queued = await c.request("acquire", { agentId, opKey: "op", reason: "build" });
+    await c.request("release", { permitToken: blocking.entry.permitToken });
+    const { permit_token } = await claim(queued);
+    const { leaseDeadline } = (await c.request("mark_started", { permitToken: permit_token })).entry;
+    await until(`the lease taken by ${agentId} is renewed`, async () => (await c.request("status")).pools[0].holders[0].leaseDeadline! > leaseDeadline!);
+    await c.request("release", { permitToken: permit_token });
   }
 });

@@ -303,6 +303,16 @@ export async function startDaemon(
   return handle;
 }
 
+/** The shortest lease a stored configuration can have. */
+export const SHORT_LEASE_MS = 10_000;
+
+/** A daemon with one pool of `capacity`, whose untracked leases last SHORT_LEASE_MS. */
+export function startShortLeaseDaemon(t: CleanupScope, capacity = 1): Promise<DaemonHandle> {
+  const dir = tempDir("ll-lease-", t);
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ config: { untrackedLeaseMs: SHORT_LEASE_MS, pools: { heavy: { capacity } } } }));
+  return startDaemon(t, dir);
+}
+
 /** Restart the daemon of `d` as a client's next request is in flight: its connection drops with no answer. */
 export async function restartDuringNextRequest(d: DaemonHandle): Promise<void> {
   await d.stop();

@@ -1,4 +1,5 @@
-import { type CleanupScope, cliMainPath, type DaemonHandle, onCleanup, startDaemon, trackChild, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, type DaemonHandle, delay, onCleanup, startDaemon, startShortLeaseDaemon, trackChild, until } from "./testutil.js";
+import type { EntrySnapshot } from "../shared/protocol.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -105,6 +106,10 @@ def fail_pending(args):
 tools.fail_pending = fail_pending
 runtime.terminal_backend = lambda: "local"
 tools.HEARTBEAT.touch = lambda *a: None
+def start_heartbeat(args):
+    tools.HEARTBEAT.interval_s = 0.2
+    tools.HEARTBEAT.start()
+tools.start_heartbeat = start_heartbeat
 tools.end_session = lambda args: tools.on_session_end(**args)
 for line in sys.stdin:
     name, args = json.loads(line)
@@ -219,6 +224,40 @@ test("hermes plugin: claim, cancel and rejoin act as the agent that acquired", {
   const left = await call("h_acquire", { reason: "test", op_key: "left" });
   assert.deepEqual((await call("end_session", {})).cancelled, [left.request_id]);
   assert.deepEqual((await c.request("status")).pools[0].queue, []);
+});
+
+test("hermes plugin: an untracked permit outlives its lease until its release or the end of the session (#20)", { skip: noPython }, async (t) => {
+  const d = await startShortLeaseDaemon(t, 3);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const holders = async (): Promise<EntrySnapshot[]> => (await c.request("status")).pools[0].holders;
+  const leaseOf = async (agentId: string) => (await holders()).find((h) => h.agentId === agentId)?.leaseDeadline;
+  const markedBy = async (mark: (permit: string) => Promise<unknown>, agentId?: string) => {
+    const { permit_token, entry } = await call("h_acquire", { reason: "test", op_key: "k", agent_id: agentId });
+    await mark(permit_token);
+    return { permit_token, agentId: entry.agent_id as string };
+  };
+  const inPlugin = (permit_token: string) => call("h_mark_started", { permit_token });
+
+  await call("start_heartbeat", {});
+  const own = await markedBy(inPlugin);
+  const worker = await markedBy(inPlugin, "worker");
+  await markedBy((permitToken) => c.request("mark_started", { permitToken }), "elsewhere");
+  await until("the lease nobody renews ends", async () => (await leaseOf("elsewhere")) === undefined, 30_000);
+  assert.deepEqual((await holders()).map((h) => h.agentId).sort(), [own.agentId, "worker"].sort());
+
+  await call("h_release", { permit_token: worker.permit_token });
+  await markedBy((permitToken) => c.request("mark_started", { permitToken }), "worker");
+  const stops = (agentId: string) =>
+    until(`the lease of ${agentId} is renewed no more`, async () => {
+      const lease = await leaseOf(agentId);
+      await delay(1_500);
+      return lease === (await leaseOf(agentId));
+    }, 8_000, 0);
+  await stops("worker");
+  await call("end_session", {});
+  await stops(own.agentId);
 });
 
 test("hermes plugin: the permit token stays out of the arguments of load-lock run", { skip: noPython }, async (t) => {

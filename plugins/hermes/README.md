@@ -18,9 +18,10 @@ This plugin brings that budget into Hermes:
 - **Policy at session start** — the 7-rule budget brief is injected into
   the first turn (and re-injected after compaction) so the agent knows the
   rules before it touches a compiler.
-- **Permit heartbeats** — permits held by a long-lived Hermes session are
-  kept alive automatically; a dead session's permits are reclaimed by the
-  daemon instead of leaking.
+- **Permit heartbeats** — the untracked permits of a running turn are kept
+  alive automatically, and those of a quiet session for 15 minutes after its
+  last load-lock call; a dead session's permits are reclaimed by the daemon
+  instead of leaking.
 - **Session-end cleanup** — queued requests left behind by a finished
   session are cancelled best-effort.
 - **`/load-lock` slash command** — quick status / pending / machine /
@@ -84,7 +85,7 @@ config (renders as a settings form on newer Hermes versions):
 | `load_lock_command` | *(empty)* | Explicit argv prefix for the `load-lock` CLI, e.g. `node /path/to/dist/cli/main.js`. Overrides PATH lookup. |
 | `auto_install` | `false` | Last-resort fallback: run `npx --yes --package=@aron98/load-lock@<pinned>` when no local runtime is found. **Makes a network call to npm; off by default.** |
 | `pool` | `heavy` | Default pool for permits (e.g. `heavy`, `gpu-heavy`). |
-| `heartbeat` | `true` | Keep untracked permits of live sessions alive automatically. |
+| `heartbeat` | `true` | Keep untracked permits alive automatically (see above). |
 | `inject_policy` | `true` | Inject the budget brief into the session's first turn / after compaction. |
 | `env_passthrough` | *(empty)* | Extra variable names (space/comma separated) passed to `load_lock_run_with_permit` jobs on top of the built-in allowlist. Provider API keys are never passed unless listed here. |
 

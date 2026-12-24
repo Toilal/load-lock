@@ -103,7 +103,8 @@ becomes **paused** — it will not be re-offered until the agent explicitly
    `/proc/<pid>/stat` start times.
 3. **Running, untracked** — `mark_started` for jobs the daemon cannot
    observe. Held under a lease (default 15 min) kept alive by heartbeats
-   (the MCP server and OpenCode plugin heartbeat automatically every 30s).
+   (the MCP server and the OpenCode and Hermes plugins heartbeat automatically,
+   every 30s or less).
    This is an explicit tradeoff: a lease cannot simultaneously guarantee
    prompt reclamation and never overlap an unobserved surviving process.
    We reclaim when the owner stops heartbeating, and we document the

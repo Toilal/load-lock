@@ -51,6 +51,10 @@ export interface McpServerOptions {
    * pass null to suppress / a value to inject in tests.
    */
   drift?: CliDrift | null;
+  /** Interval of the heartbeats that keep untracked permits (default 30 s). */
+  heartbeatMs?: number;
+  /** Aborted once the harness is gone: its untracked permits are renewed no more. */
+  harnessGone?: AbortSignal;
 }
 
 export function buildServer(opts: McpServerOptions): McpServer {
@@ -82,6 +86,11 @@ export function buildServer(opts: McpServerOptions): McpServer {
     input.agent_id?.trim() ? { agentId: input.agent_id.trim() } : { agentId: defaultAgent, harness: session.harness };
   const answer = async (agentId: string, result: Record<string, unknown>, pending?: PendingResult) =>
     json(await withOffers(client, agentId, result, pending));
+  /** The agents, beside this server's own, whose untracked permits it keeps alive. */
+  const renewed = new Set<string>();
+  const keepAlive = (entry?: { agentId?: string }) => {
+    if (entry?.agentId && entry.agentId !== defaultAgent) renewed.add(entry.agentId);
+  };
   /** The answer has the `pending` of this server's agent, whoever the permit or the request is of. */
   const request = (method: string, params: Record<string, unknown>) => client.request(method, params, undefined, defaultAgent);
   const relay = async (method: string, params: Record<string, unknown>) =>
@@ -117,6 +126,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
         waitMs: input.wait_ms,
         subscribeIfBusy: input.subscribe_if_busy,
       });
+      keepAlive(res.entry);
       const e = res.entry ?? {};
       return answer(callerOf(input).agentId, {
         state: res.state,
@@ -154,6 +164,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
     },
     async (input) => {
       const res = await requestAs(input, "claim", { offerToken: input.offer_token });
+      keepAlive(res.entry);
       const e = res.entry ?? {};
       return answer(
         callerOf(input).agentId,
@@ -270,6 +281,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
           timeoutMs: input.timeout_ms,
           signal: extra?.signal,
         });
+        if (r.state === "granted") keepAlive(r.entry);
         return answer(callerOf(input).agentId, {
           state: r.state,
           request_id: r.requestId,
@@ -413,7 +425,11 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         "Tell load-lock you started the heavy work when you cannot associate a process (no run_with_permit, no attach_pid). The permit then runs on a heartbeat lease: this MCP server heartbeats automatically while your session lives; if your agent dies, the lease reclaims the permit. WEAKER GUARANTEE: if your process survives your dead session, another heavy job may overlap it. Prefer run_with_permit whenever possible.",
       inputSchema: { permit_token: z.string() },
     },
-    async (input) => answer(defaultAgent, await request("mark_started", { permitToken: input.permit_token })),
+    async (input) => {
+      const res = await request("mark_started", { permitToken: input.permit_token });
+      keepAlive(res.entry);
+      return answer(defaultAgent, res);
+    },
   );
 
   // ---- execution helper: owns the process lifecycle end-to-end ----------
@@ -572,28 +588,34 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
     },
   );
 
-  // Automatic adapter heartbeat: while this server process lives, untracked
-  // permits of this session keep their lease; if the harness session dies, the
-  // lease lapses and the daemon reclaims. The model never has to remember.
-  // Servers sharing a session identity each renew the same lease; heartbeats
-  // are idempotent, so that is harmless.
+  // Automatic adapter heartbeat: while this server process lives, the untracked
+  // permits of this session, and those it took as another agent, keep their
+  // lease; if the harness session dies, the lease lapses and the daemon
+  // reclaims. The model never has to remember. Servers sharing a session
+  // identity each renew the same lease; heartbeats are idempotent, so that is
+  // harmless.
   const heartbeat = setInterval(() => {
-    void client.request("heartbeat", callerOf({})).catch(() => {
-      /* daemon unreachable; next tool call reconnects */
-    });
-  }, 30_000);
+    for (const caller of [callerOf({}), ...[...renewed].map((agentId) => ({ agentId }))]) {
+      void client.request("heartbeat", caller).catch(() => {
+        /* daemon unreachable; next tool call reconnects */
+      });
+    }
+  }, opts.heartbeatMs ?? 30_000);
   heartbeat.unref?.();
+  opts.harnessGone?.addEventListener("abort", () => clearInterval(heartbeat));
 
   return server;
 }
 
-export async function runStdioMcp(opts: { agentId?: string } = {}): Promise<void> {
+export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "heartbeatMs"> = {}): Promise<void> {
   const client = new LLClient();
   // Starts the daemon early; a failure surfaces in the tool calls, which connect by themselves.
   void client.connect().catch(() => {});
   // Keep a watch subscription so the connection persists and the daemon sees
   // liveness; offers are surfaced via tool results (tool-boundary delivery).
-  const server = buildServer({ client, agentId: opts.agentId });
+  const harnessGone = new AbortController();
+  process.stdin.once("end", () => harnessGone.abort());
+  const server = buildServer({ ...opts, client, harnessGone: harnessGone.signal });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   // Keep the process alive on the open stdio transport.

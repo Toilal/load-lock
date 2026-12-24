@@ -105,6 +105,9 @@ const DURATION_RANGES = {
   untrackedLeaseMs: [10_000, 24 * 3_600_000],
 } as const;
 
+/** What configure accepts: a lease holds at least two heartbeats of the adapters, 30 s apart. */
+const CONFIGURE_RANGES = { ...DURATION_RANGES, untrackedLeaseMs: [60_000, 24 * 3_600_000] } as const;
+
 const DURATIONS = Object.keys(DURATION_RANGES) as (keyof typeof DURATION_RANGES)[];
 
 const CHANGE_KEYS = ["pools", ...DURATIONS, "guidance"];
@@ -113,12 +116,12 @@ const CHANGE_KEYS = ["pools", ...DURATIONS, "guidance"];
 export function checkConfigChanges(changes: unknown): asserts changes is ConfigChange {
   const c = strictObject("changes", changes, CHANGE_KEYS);
   if (c.pools !== undefined) checkPools(c.pools);
-  for (const name of DURATIONS) if (c[name] !== undefined) checkDuration(name, c[name]);
+  for (const name of DURATIONS) if (c[name] !== undefined) checkDuration(name, c[name], CONFIGURE_RANGES);
   if (c.guidance !== undefined) checkGuidance(c.guidance);
 }
 
-function checkDuration(name: keyof typeof DURATION_RANGES, value: unknown): void {
-  const [min, max] = DURATION_RANGES[name];
+function checkDuration(name: keyof typeof DURATION_RANGES, value: unknown, ranges: typeof DURATION_RANGES | typeof CONFIGURE_RANGES): void {
+  const [min, max] = ranges[name];
   if (!Number.isInteger(value) || (value as number) < min || (value as number) > max) {
     throw invalid(`${name} must be an integer within [${min}, ${max}]`);
   }
@@ -184,7 +187,7 @@ export function checkStoredConfig(stored: JsonObject, defaults: MachineConfig): 
     if (!accepts(check, `using the default, ${defaults[name]}`)) config[name] = defaults[name];
   };
   useDefaultUnless("version", () => expectKind("version", config.version, positiveInteger));
-  for (const name of DURATIONS) useDefaultUnless(name, () => checkDuration(name, config[name]));
+  for (const name of DURATIONS) useDefaultUnless(name, () => checkDuration(name, config[name], DURATION_RANGES));
 
   const pools = accepts(() => expectKind("pools", config.pools, object), "it is ignored")
     ? Object.entries(config.pools as JsonObject)

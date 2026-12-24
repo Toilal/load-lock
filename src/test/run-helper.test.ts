@@ -136,11 +136,12 @@ test("decline: CLI declines an offer and capacity passes on; heartbeat renews a 
     assert.equal(acqC.code, 0, `reacquire stdout: ${acqC.stdout}`);
     const cPermit = (JSON.parse(acqC.stdout) as any).entry.permitToken;
     await runCli(d, ["mark-started", "--permit", cPermit, "--json"]);
+    const leaseOfA = async () => (await c.request("pending", { agentId: "agentA" })).held[0].leaseDeadline;
+    const lease = await leaseOfA();
     const hb = await runCli(d, ["heartbeat", "--agent", "agentA", "--json"]);
     assert.equal(hb.code, 0, `heartbeat stdout: ${hb.stdout}\nstderr: ${hb.stderr}`);
     assert.equal((JSON.parse(hb.stdout) as any).ok, true);
-    const pendA = (await c.request("pending", { agentId: "agentA" })) as any;
-    assert.equal(pendA.held.length, 1, "the untracked permit is still held after heartbeat");
+    assert.ok((await leaseOfA())! > lease!, "the lease ends later after the heartbeat");
     await c.request("release", { permitToken: cPermit });
 
     // B rejoins and cleans up its paused request.

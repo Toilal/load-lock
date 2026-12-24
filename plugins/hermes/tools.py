@@ -66,12 +66,15 @@ def agent_id(kwargs: Dict[str, Any]) -> str:
 
 
 class Heartbeat:
-    """Renew untracked-permit leases for recently active sessions.
+    """Renew the untracked-permit leases of living sessions.
 
     The plugin process is long-lived with the agent, so — unlike one-shot
     CLI calls — it can keep ``mark_started`` permits alive while the session
-    lives. Agent ids seen in the last ``window_s`` are renewed every
-    ``interval_s`` via ``load-lock heartbeat``. When a session (or this
+    lives. Every ``interval_s``, ``load-lock heartbeat`` renews the owner of
+    each permit marked as started here, until its release or the
+    ``on_session_end`` of the session that marked it (Hermes sends it at
+    the end of each turn), and the agent ids seen
+    in the last ``window_s``. When a session (or this
     plugin/agent process) dies, renewal stops and the daemon reclaims the
     lease: a dead agent never strands a permit. Heartbeats are idempotent
     and harmless for agents that hold nothing.
@@ -82,6 +85,7 @@ class Heartbeat:
         self.window_s = window_s
         self._lock = threading.Lock()
         self._seen: Dict[str, float] = {}
+        self._held: Dict[str, Tuple[str, str]] = {}  # permit token -> (session, owner)
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -93,6 +97,18 @@ class Heartbeat:
                 self._seen = {
                     a: t for a, t in self._seen.items() if now - t < self.window_s
                 }
+
+    def hold(self, permit_token: str, session: str, owner: str) -> None:
+        with self._lock:
+            self._held[permit_token] = (session, owner)
+
+    def release(self, permit_token: str) -> None:
+        with self._lock:
+            self._held.pop(permit_token, None)
+
+    def end_session(self, session: str) -> None:
+        with self._lock:
+            self._held = {p: h for p, h in self._held.items() if h[0] != session}
 
     def start(self) -> None:
         if self._thread is not None:
@@ -110,9 +126,10 @@ class Heartbeat:
             try:
                 now = time.monotonic()
                 with self._lock:
-                    agents = [
+                    agents = {owner for _, owner in self._held.values()}
+                    agents.update(
                         a for a, t in self._seen.items() if now - t < self.window_s
-                    ]
+                    )
                 for agent in agents:
                     runtime.run_cli(
                         ["heartbeat", "--agent", agent], timeout_s=15.0
@@ -461,7 +478,10 @@ def h_release(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     outcome = _as_str(args.get("outcome"))
     if outcome in ("success", "failure"):
         cli += ["--outcome", outcome]
-    return _envelope(cli, kwargs, 60.0)
+    envelope = _envelope(cli, kwargs, 60.0)
+    if envelope.get("ok"):
+        HEARTBEAT.release(token)
+    return envelope
 
 
 def h_cancel(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
@@ -617,10 +637,13 @@ def h_mark_started(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         return {"ok": False, "error": "mark_started requires 'permit_token'"}
     envelope = _envelope(["mark-started", "--permit", token], kwargs, 60.0)
     if envelope.get("ok"):
-        # This adapter heartbeats automatically while the session lives.
+        session = agent_id(kwargs)
+        owner = (envelope.get("entry") or {}).get("agent_id") or session
+        HEARTBEAT.hold(token, session, owner)
         envelope["note"] = (
-            "The Hermes plugin renews this permit's lease automatically while "
-            "your session lives; if the session dies, the daemon reclaims it. "
+            "The Hermes plugin renews this permit's lease automatically until "
+            "your turn ends, then for 15 minutes after your last load-lock "
+            "call; after that, or if the session dies, the daemon reclaims it. "
             "Prefer run_with_permit for full lifecycle ownership."
         )
     return envelope
@@ -932,9 +955,11 @@ def on_session_end(**kwargs):
     """Best-effort cleanup: cancel this session's queued/offered/paused
     requests so a finished conversation does not hold queue slots. Held
     permits are left to their normal lifecycle (tracked jobs release on
-    exit; untracked permits lapse when the heartbeat window passes)."""
+    exit; untracked permits lapse once the heartbeat window and then their
+    lease have passed)."""
     try:
         agent = agent_id(kwargs)
+        HEARTBEAT.end_session(agent)
         probe = runtime.call_cli(["pending", "--agent", agent], timeout_s=20.0)
         pending = {}
         for key in ("offers", "queue", "paused"):
