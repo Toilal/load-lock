@@ -3,7 +3,7 @@
  * load-lock CLI: inspection, recovery, scriptable flows, execution helper.
  *
  * Exit codes: 0 ok; 1 update available (`update --check`); 64 usage; 65
- * protocol/data error, config file left as it is; 68 not granted yet (queued/registered); 69
+ * protocol/data error, config file left as it is; 68 not granted (queued, paused, denied); 69
  * offer/claim failed; 70 internal.
  */
 import { createHash } from "node:crypto";
@@ -32,7 +32,8 @@ import { topCommand } from "./top.js";
 import { awaitDaemonUpgraded, serviceRestart, serviceStart, serviceStop, ServiceError } from "./service.js";
 import { updateCommand } from "./update.js";
 import { applyPlan, claudeCodeMode, formatInventory, formatPlan, inventory, inventoryHarness, planConverge, selfCopy } from "./setup.js";
-import { sessionIdentity, type SessionIdentity } from "../shared/identity.js";
+import { attachPid } from "../shared/attach-pid.js";
+import { harnessGroup, sessionIdentity, type SessionIdentity } from "../shared/identity.js";
 
 // ---------------------------------------------------------------- arg parsing
 
@@ -272,7 +273,7 @@ async function main(): Promise<void> {
         ),
       );
       out(r);
-      if ((r as any).state === "queued" || (r as any).state === "paused") process.exit(68);
+      if ((r as any).state !== "granted") process.exit(68);
       return;
     }
 
@@ -321,7 +322,7 @@ async function main(): Promise<void> {
     case "attach-pid": {
       const token = S("permit") || fail("attach-pid: --permit <token> required");
       const pid = N("pid") || fail("attach-pid: --pid required");
-      out(await withClient((c) => c.request("attach_pid", { permitToken: token, pid })));
+      out(await withClient((c) => attachPid(c, token, pid, [harnessGroup()])));
       return;
     }
 

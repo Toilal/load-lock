@@ -6,6 +6,7 @@ import { onCleanup, startDaemon, until } from "./testutil.js";
 import { openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { acquireNextAction } from "../shared/next-action.js";
 
 test("opencode: configure maps snake_case changes as MCP does", async (t) => {
   const d = await startDaemon(t);
@@ -30,6 +31,17 @@ test("opencode: configure maps snake_case changes as MCP does", async (t) => {
   await refused({ offer_timeout_ms: 1_000, offerTimeoutMs: 2_000 }, /give one/);
   await refused(undefined, /changes is required/);
   assert.equal((await call("get_config")).config.offerTimeoutMs, 42_000);
+});
+
+test("opencode: acquire with subscribe_if_busy: false on a busy pool is denied, without advice to rejoin", async (t) => {
+  const d = await startDaemon(t);
+  const call = await openCodeTools(t, d);
+  await call("acquire", { reason: "build", op_key: "hold" });
+  const denied = await call("acquire", { reason: "tests", op_key: "K", subscribe_if_busy: false });
+  assert.equal(denied.state, "denied");
+  assert.equal(denied.next_action, acquireNextAction("denied"));
+  assert.doesNotMatch(JSON.stringify(denied), /rejoin/);
+  assert.deepEqual((await call("status")).pools[0].queue, []);
 });
 
 test("opencode: claim, cancel and rejoin act as the session", async (t) => {

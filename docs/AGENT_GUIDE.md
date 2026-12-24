@@ -74,7 +74,9 @@ acquire(reason, op_key)
   │             load-lock tool call, or via a wakeup message
   │             no light work left? wait_for_turn() = "sleep until it
   │             is my turn" (bounded; auto-claims the offer for you)
-  └─ ...
+  ├─ paused   → you missed the offer → rejoin(request_id) when ready
+  └─ denied   → only with subscribe_if_busy: false: no capacity, and you
+                are not queued → retry later, or acquire to queue
 offer arrives (token, expiry) → claim(token) BEFORE the window closes
 claim → held → start the heavy work
   best:  run_with_permit(permit_token, command)   # daemon tracks the process
@@ -211,9 +213,13 @@ you — pick the best available:
    `job_stop(job_id)`. Do **not** manually release a permit you handed to
    `run_with_permit`.
 2. **`attach_pid(permit_token, pid)`** — you spawned the process yourself;
-   the daemon now tracks that pid (and its process group) and releases when
-   it is confirmed dead. Works for `... &` background jobs whose parent
-   shell exits.
+   the daemon tracks its process group and releases once every process in it
+   has exited. Works for `... &` background jobs whose parent shell exits. The
+   result's `tracks` says what is watched: `process_group`, or `pid` with a
+   `note` saying why, when the group also holds your harness or a shell still
+   open that started the process (no job control), no group is found, or on
+   Windows. With `pid`, the permit is released when that one process exits, even if its
+   children still run: attach a process that lasts as long as the work.
 3. **`mark_started(permit_token)`** — no observable process (e.g. you call
    an external service). The permit is held under a lease (default 15 min)
    that is kept alive by heartbeats from your harness integration. Honest

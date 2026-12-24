@@ -40,7 +40,7 @@ export type ErrorCode =
   | "offer_expired" // offer window elapsed; capacity was passed on
   | "wrong_state" // e.g. cancel on a held permit, claim on a non-offer
   | "version_conflict" // configure() expected_version mismatch
-  | "denied" // subscribe_if_busy=false and pool is full, duplicate daemon, or the request belongs to another agent
+  | "denied" // another daemon already serves this state dir or socket, or the request belongs to another agent
   | "unavailable" // daemon not reachable
   | "internal";
 
@@ -389,7 +389,7 @@ export type AcquireResult =
   | { state: "offered"; entry: OwnerEntrySnapshot } // queued earlier; an offer is waiting for claim()
   | { state: "queued"; entry: OwnerEntrySnapshot; created?: true }
   | { state: "paused"; entry: OwnerEntrySnapshot }
-  | { state: "denied"; entry: null };
+  | { state: "denied"; entry: null }; // subscribeIfBusy: false and no capacity; nothing was queued
 
 export interface ClaimParams {
   offerToken: string;
@@ -442,6 +442,25 @@ export interface StartJobParams {
   permitToken: string;
   pid: number;
   pgid?: number; // process group of the job (covers subprocesses/background jobs)
+}
+
+/** Associate a process that already runs with a claimed permit. */
+export interface AttachPidParams {
+  permitToken: string;
+  pid: number;
+  /**
+   * Process groups that outlive the job, such as the harness's own: a pid in
+   * one of them is tracked alone. Absent, the caller knows none and the pid is
+   * tracked alone too.
+   */
+  ignorePgids?: number[];
+}
+export interface AttachPidResult {
+  entry: OwnerEntrySnapshot;
+  /** What holds the permit. Absent from older daemons, which track the pid only. */
+  tracks?: "process_group" | "pid";
+  /** Why only the pid is tracked. */
+  note?: string;
 }
 
 /** Read-only: may a command be started under this permit? Daemons without it answer `unknown method`. */
