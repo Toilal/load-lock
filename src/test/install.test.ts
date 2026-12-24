@@ -232,6 +232,17 @@ test("gemini-cli: text that is not valid UTF-8 survives install and uninstall", 
   rmSync(home, { recursive: true, force: true });
 });
 
+test("goose: uninstall reports no extension removal when config.yaml holds none", async () => {
+  const home = tempHome();
+  const file = join(home, ".config", "goose", "config.yaml");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, "GOOSE_MODE: auto\n");
+  const r = await runCli(home, ["uninstall", "--harness", "goose"], { XDG_CONFIG_HOME: join(home, ".config") });
+  assert.doesNotMatch(r.stdout, /removed/);
+  assert.equal(readFileSync(file, "utf8"), "GOOSE_MODE: auto\n");
+  rmSync(home, { recursive: true, force: true });
+});
+
 test("removeMdSection: exact bytes around one or several sections", () => {
   const home = tempHome();
   const file = join(home, "f.md");
