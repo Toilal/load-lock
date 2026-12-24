@@ -175,7 +175,7 @@ export default Plugin.define({
 
       add(
         "wait_for_turn",
-        "Sleep until it is your turn (bounded blocking wait for a queued request). Returns a structured result on every path: granted (offer auto-claimed for you — permit_token in entry), still_queued (timed out; queue_position + holders shown), paused (rejoin instructions), cancelled, or not_found (daemon restarted — acquire again). Holds NO permit and NO capacity; cancelling this call is safe and never strands anything — the request keeps its queue position.",
+        "Sleep until it is your turn (bounded blocking wait for a queued request). Returns a structured result on every path: granted (offer auto-claimed for you — permit_token in entry), still_queued (timed out; queue_position + holders shown), paused (rejoin instructions), cancelled, reclaimed (acquire again), or not_found (the request ended, or was paused when the daemon restarted — acquire again). A queued or offered request survives a daemon restart and the wait carries on; paused requests and offer tokens do not. Holds NO permit and NO capacity; cancelling this call is safe and never strands anything — the request keeps its queue position.",
         {
           request_id: { type: "string", description: "Request to watch (default: your oldest offered/front-most queued/oldest paused request)" },
           timeout_ms: { type: "number", description: "Bounded sleep in ms (default 600000, clamped to the machine's maxTurnWaitMs cap; 0 = check-only)" },

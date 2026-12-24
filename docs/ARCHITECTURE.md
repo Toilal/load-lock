@@ -129,9 +129,26 @@ same request ids (idempotent re-acquire keeps working), entries offered at
 crash time restart as queued and are re-offered with fresh tokens — so a
 restart no longer silently drops a queue position. The daemon auto-spawns on
 the next client connection, and a *self-ordered* restart (version handshake:
-a newer client than the daemon) persists state and respawns onto the daemon's
+a newer client than the daemon) persists the journal and respawns onto the daemon's
 own updated copy or the PATH install, when one is at least that new — see the update lifecycle in
 [OPERATIONS.md](OPERATIONS.md#update-lifecycle).
+
+**Damaged state (issue #6).** The daemon always starts on what it can read. A
+`config.json` or `journal.json` that is not valid JSON, or cannot be read, is
+kept as `<file>.corrupt` (the latest one only) and the daemon goes on with the
+default configuration, or without the lost permits and requests. A bad value in
+a valid `config.json` gives way to its default, and a journal entry whose
+id, owner, weight, token or time is missing or mistyped is skipped: a permit
+without a numeric weight would disable the capacity limit. Its other fields are
+left out when mistyped, and the permit is kept. A waiting request whose pool is
+no longer configured is dropped. When entries are skipped or dropped, the
+journal as it was is copied to `journal.json.corrupt`. The files are read once
+the socket is owned, so a daemon that loses the start race does not touch them. Each of these is a `state_recovered` event, a line
+in `daemon.log` and an entry of `warnings` in `status`, which `doctor` prints. A
+write that fails is logged once and stays in `warnings` until a write succeeds;
+`configure` saves the next config before applying it, so a failed save changes
+nothing. Files are not fsynced: a file truncated by a power cut is handled at
+the next start.
 
 **Persisted format compatibility (issue #51).** Several runtime copies may
 share one state dir, so a downgrade is possible: a newer daemon dies and an
@@ -194,7 +211,7 @@ Correctness never depends on running it.
 different versions talk to one daemon and one state dir:
 
 - every client envelope carries its version and package root; a strictly
-  newer client makes the daemon persist state and respawn onto its own copy
+  newer client makes the daemon persist the journal and respawn onto its own copy
   or the PATH install when one of them is at least that new, and keep
   running otherwise (see "Runtime copies and restarts" below);
 - the persisted files are versioned and additive in both directions, so
@@ -230,12 +247,12 @@ mechanisms, and labels exactly which apply per harness:
    plugin's `load_lock_wait_for_turn` tool: it polls light
    events+pending pulls on the local socket, auto-claims inside the
    offer window, returns structured results on every path (granted /
-   still_queued with position / paused / cancelled / not_found), is
+   still_queued with position / paused / cancelled / reclaimed / not_found), is
    bounded by `timeout_ms` (capped by the `maxTurnWaitMs` config), and —
    being purely client-side — holds no permit, consumes no capacity, and
    can never orphan a daemon-side waiter when the harness cancels the
-   tool mid-sleep. Daemon restarts are detected via the event cursor and
-   resolve bounded. No model-authored busy-polling required.
+   tool mid-sleep. A daemon restart resets the event cursor and the
+   wait carries on with the same request id. No model-authored busy-polling required.
    The execution phase has its mirror, `wait_for_completion`
    (`src/shared/wait-completion.ts`), surfaced as the same CLI `wait`
    command (`--job`), the MCP/OpenCode `wait_for_completion` tool and
@@ -319,6 +336,8 @@ any error means the hook acts exactly as before.
 | Agent process crashes | Tracked permit auto-releases on confirmed process death; untracked reclaims after lease expiry |
 | Background job outlives the tool call | pgid tracking retains the permit until the whole group exits |
 | Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens |
+| Damaged `config.json` / `journal.json` | Kept as `<file>.corrupt`; the daemon starts on defaults / without the lost entries, and says so in `status`, `doctor` and `daemon.log` |
+| State dir not writable, disk full | The daemon keeps serving from memory; `status` reports the failed write until one succeeds; `configure` fails and changes nothing |
 | Daemon unreachable when an MCP session opens | The MCP server starts anyway; tool calls that need the daemon return an error naming the cause, and connect by themselves once the daemon is up |
 | Stale/forged token | Opaque tokens; wrong-owner claim/release rejected; expired offers rejected with a precise error |
 | Forgotten release | start deadline (claimed), process death (tracked), lease expiry (untracked), plus human `recover force-release` |
@@ -359,7 +378,7 @@ respawned onto, keeps a restart from repeating.
 ```
 <state dir>/
   daemon.sock      main socket
-  config.json  journal.json  daemon.json  runtimes.json
+  config.json  journal.json  daemon.json  runtimes.json  daemon.log
   sandbox/
     daemon.sock    sandbox socket, alone in its directory
 ```

@@ -221,9 +221,10 @@ export function buildServer(opts: McpServerOptions): McpServer {
 - granted: capacity reached you and the offer was AUTO-CLAIMED on your behalf (permit_token in entry, auto_claimed: true) — start the heavy work now;
 - still_queued: timed out; you are still queued — queue_position, queue_length and holders (who is ahead of you) included; call wait_for_turn again to keep sleeping;
 - paused: the offer expired or was declined meanwhile; next_action has rejoin instructions;
-- cancelled: the request was cancelled/declined/reclaimed meanwhile;
-- not_found: the request ended or the daemon restarted (queues are ephemeral); acquire again.
-Input: request_id (default: your oldest offered, then front-most queued, then oldest paused request), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs config — get_config shows the cap). timeout_ms 0 = check-only. The wait holds NO permit and NO capacity (it is light work); cancelling this call is safe and never strands anything — you simply stop sleeping and the request keeps its queue position. A daemon restart mid-wait resolves promptly with not_found + re-acquire instructions.`,
+- cancelled: the request was cancelled meanwhile;
+- reclaimed: the permit was claimed elsewhere, then reclaimed meanwhile; acquire again;
+- not_found: the daemon does not know the request — it ended, or was paused when the daemon restarted; acquire again.
+Input: request_id (default: your oldest offered, then front-most queued, then oldest paused request), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs config — get_config shows the cap). timeout_ms 0 = check-only. The wait holds NO permit and NO capacity (it is light work); cancelling this call is safe and never strands anything — you simply stop sleeping and the request keeps its queue position. A daemon restart mid-wait is handled transparently: queued and offered requests survive it under the same request_id; paused requests and offer tokens do not.`,
       inputSchema: {
         request_id: z.string().optional().describe("Request to watch (default: your oldest offered/front-most queued/oldest paused request)"),
         timeout_ms: z.number().int().optional().describe("Bounded sleep (ms); default 600000, clamped to the machine's maxTurnWaitMs cap. 0 = check-only."),

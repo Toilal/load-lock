@@ -12,11 +12,11 @@ import { constants } from "node:os";
 import { join } from "node:path";
 
 import { LLClient, answeringSocket, withClient } from "../shared/client.js";
-import { ProtocolError } from "../shared/protocol.js";
+import { ProtocolError, type StatusResult } from "../shared/protocol.js";
 import { waitForTurn } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
-import { stateDir } from "../core/persist.js";
+import { stateDir, stateFileProblems } from "../core/persist.js";
 import { loadRuntimes, readDaemonInfo } from "../shared/runtimes.js";
 import { isWindows, probeTransport, killProcessGroup } from "../shared/transport.js";
 import { packageVersion, compareVersions, skewHint } from "../shared/version.js";
@@ -215,6 +215,7 @@ async function main(): Promise<void> {
           for (const o of p.offers) lines.push(`  offer: ${o.agentLabel || o.agentId} — ${o.reason} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)`);
           p.queue.forEach((q: any, i: number) => lines.push(`  queued #${i + 1}: ${q.agentLabel || q.agentId} — ${q.reason}`));
         }
+        for (const w of (r as StatusResult).warnings ?? []) lines.push(`warning: ${w}`);
         const dv = (r as any).daemon?.daemonVersion;
         if (typeof dv === "string" && compareVersions(dv, packageVersion()) < 0) {
           lines.push(
@@ -521,14 +522,17 @@ async function main(): Promise<void> {
       report.journalExists = existsSync(join(dir, "journal.json"));
       report.installedVersion = packageVersion();
       const warnings: string[] = [];
+      const stateProblems: string[] = [];
       try {
-        // One connection for hello + inspect: if the handshake makes an
-        // older daemon self-restart, both requests must finish before it
+        // One connection for all requests: if the handshake makes an
+        // older daemon self-restart, they must finish before it
         // drains and exits.
-        const { hello, insp } = await withClient(async (c) => ({
+        const { hello, insp, status } = await withClient(async (c) => ({
           hello: await c.request("hello", {}),
           insp: await c.request("inspect", {}),
+          status: await c.request<StatusResult>("status", {}),
         }));
+        stateProblems.push(...(status.warnings ?? []));
         report.hello = hello;
         report.effectiveCores = (insp as any).cpu.effectiveCores;
         report.pressure = (insp as any).pressure.note;
@@ -559,6 +563,8 @@ async function main(): Promise<void> {
       } catch (e) {
         report.daemon = `unreachable: ${(e as Error).message}`;
       }
+      // Read last: the daemon started above may have set a damaged file aside.
+      warnings.push(...new Set([...stateProblems, ...stateFileProblems(dir)]));
       // Multi-copy reality (issue #34): list every detectable copy and warn
       // when their versions drift apart.
       const copies = findInstalledCopies();

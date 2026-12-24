@@ -125,14 +125,17 @@ Every resolution is a structured result, never an opaque error:
   length and who is holding the capacity. Call it again to keep sleeping.
 - `paused` — your offer expired or was declined meanwhile; `next_action`
   has the rejoin instructions.
-- `cancelled` — the request was cancelled/declined/reclaimed meanwhile.
-- `not_found` — the request ended, or the daemon restarted (queues are
-  ephemeral); acquire again.
+- `cancelled` — the request was cancelled meanwhile.
+- `reclaimed` — the permit was claimed elsewhere, then reclaimed meanwhile;
+  acquire again.
+- `not_found` — the daemon does not know the request: it ended, or was paused
+  when the daemon restarted; acquire again.
 
 The sleep is bounded and **safe by construction**: it holds no permit and
 no capacity, cancelling the tool call just stops the local sleep (nothing
-is orphaned — your request keeps its queue position), and a daemon restart
-mid-sleep resolves promptly with `not_found` instead of hanging. `timeout_ms`
+is orphaned — your request keeps its queue position), and it carries on
+through a daemon restart: queued and offered requests survive it under the
+same request id, while paused requests and offer tokens do not. `timeout_ms`
 defaults to 600000 (10 minutes) and is clamped to the machine's
 `maxTurnWaitMs` cap (`get_config` shows it; `configure` can set it, valid
 range 1000–3600000 ms). `timeout_ms: 0` means check-only. The CLI form is
