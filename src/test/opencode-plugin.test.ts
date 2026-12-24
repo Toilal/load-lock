@@ -46,8 +46,10 @@ test("opencode: claim, cancel and rejoin act as the session", async (t) => {
   await c.request("release", { permitToken: held.entry.permitToken });
   const [offer] = (await c.request("pending", { agentId: "other" })).offers;
   await assert.rejects(call("claim", { offer_token: offer.offerToken }), denied);
+  const named = await call("claim", { offer_token: offer.offerToken, agent_id: "other" });
+  assert.equal(named.state, "held", "acquired under an id the agent gives");
+  await call("release", { permit_token: named.permit_token });
 
-  await c.request("decline", { offerToken: offer.offerToken });
   const [mine] = (await call("pending")).offers;
   await c.request("decline", { offerToken: mine.offerToken });
   const rejoined = await call("rejoin", { request_id: own.request_id });

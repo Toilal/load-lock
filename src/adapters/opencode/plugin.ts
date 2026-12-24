@@ -45,6 +45,8 @@ async function statusBrief(): Promise<string> {
   }
 }
 
+const ACQUIRED_AS = { type: "string", description: "The agent id given when the request was acquired (e.g. by the CLI with --agent), if not this session" };
+
 const j = (v: unknown) => JSON.stringify(v, null, 2);
 
 function toolContent(v: unknown) {
@@ -136,9 +138,9 @@ export default Plugin.define({
       add(
         "claim",
         "Claim an offered permit within its claim window (offers expire, default 30s). Only a successful claim authorizes heavy work. Then start execution (run_with_permit / attach_pid / mark_started) before the start deadline.",
-        { offer_token: { type: "string" } },
+        { offer_token: { type: "string" }, agent_id: ACQUIRED_AS },
         (input, context) =>
-          client.request("claim", { offerToken: input.offer_token, agentId: context.sessionID }).then((res: any) => ({
+          client.request("claim", { offerToken: input.offer_token, agentId: input.agent_id || context.sessionID }).then((res: any) => ({
             state: "held",
             request_id: res.entry?.requestId,
             permit_token: res.entry?.permitToken,
@@ -164,15 +166,15 @@ export default Plugin.define({
       add(
         "cancel",
         "Cancel a queued/offered/paused request you no longer need.",
-        { request_id: { type: "string" } },
-        (input, context) => client.request("cancel", { requestId: input.request_id, agentId: context.sessionID }),
+        { request_id: { type: "string" }, agent_id: ACQUIRED_AS },
+        (input, context) => client.request("cancel", { requestId: input.request_id, agentId: input.agent_id || context.sessionID }),
       );
 
       add(
         "rejoin",
         "Rejoin the FIFO queue after your offer expired or you declined (paused requests never auto-recycle).",
-        { request_id: { type: "string" } },
-        (input, context) => client.request("rejoin", { requestId: input.request_id, agentId: context.sessionID }),
+        { request_id: { type: "string" }, agent_id: ACQUIRED_AS },
+        (input, context) => client.request("rejoin", { requestId: input.request_id, agentId: input.agent_id || context.sessionID }),
       );
 
       add(
