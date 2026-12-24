@@ -1690,7 +1690,7 @@ test("a failed write leaves the file whole and no temp file (#2)", { skip: proce
   writeFileSync(file, "# Mine\n");
   chmodSync(dir, 0o500);
   try {
-    assert.throws(() => mdSection(file, `${MARKER_BEGIN}\n${MARKER_END}\n`));
+    assert.throws(() => mdSection(file, `${MARKER_BEGIN}\n${MARKER_END}\n`), (e: Error) => e.message.startsWith(`${file} cannot be replaced (`));
     assert.equal(readFileSync(file, "utf8"), "# Mine\n");
     assert.deepEqual(readdirSync(dir), ["AGENTS.md"]);
   } finally {

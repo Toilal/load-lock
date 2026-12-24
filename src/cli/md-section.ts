@@ -82,15 +82,19 @@ export function writeFileAtomic(file: string, data: string | Uint8Array): void {
   const stat = fs.statSync(target, { throwIfNoEntry: false });
   const mode = stat?.mode;
   const tmp = `${target}.tmp-ll-${process.pid}`;
-  fs.rmSync(tmp, { force: true });
   try {
+    fs.rmSync(tmp, { force: true });
     fs.writeFileSync(tmp, data, { flag: "wx", mode: mode === undefined ? 0o666 : mode & 0o777 });
     if (stat && process.getuid?.() === 0) fs.chownSync(tmp, stat.uid, stat.gid);
     if (mode !== undefined) fs.chmodSync(tmp, mode & 0o7777);
     fs.renameSync(tmp, target);
   } catch (e) {
-    fs.rmSync(tmp, { force: true });
-    throw e;
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      /* the write's own error matters more */
+    }
+    throw new ConfigFileError(file, `cannot be replaced (${errorText(e)})`);
   }
 }
 
