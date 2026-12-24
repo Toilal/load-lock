@@ -1,4 +1,4 @@
-import { cliMainPath, onCleanup, startDaemon, trackChild } from "./testutil.js";
+import { cliMainPath, onCleanup, startDaemon, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -176,10 +176,13 @@ test("hermes plugin: job results say what became of the command and its permit",
   const inner = "echo 'load-lock: permit already in use (permit is running_tracked; cannot start)' >&2";
   assert.deepEqual(outcome(await run(await acquire("inner"), `${inner}; true`)), ["finished", true, 0, true], "the command's own notes");
 
-  const killed = await run(await acquire("killed"), "kill -KILL $PPID; exec sleep 60");
+  const tracked = join(d.dir, "tracked");
+  const killing = run(await acquire("killed"), `for i in $(seq 400); do [ -e '${tracked}' ] && break; sleep 0.05; done; kill -KILL $PPID; exec sleep 60`);
+  await until("the permit is tracked", async () => (await holders())[0]?.phase === "running_tracked");
   const [orphan] = await holders();
   onCleanup(t, () => process.kill(-orphan.pgid, "SIGKILL"));
-  assert.deepEqual(outcome(killed), ["finished", true, -9, false], "load-lock run killed, its command alive");
+  writeFileSync(tracked, "");
+  assert.deepEqual(outcome(await killing), ["finished", true, -9, false], "load-lock run killed, its command alive");
   await c.request("release", { permitToken: (await c.request("pending", { agentId: "hermes" })).held[0].permitToken });
 
   const lost = await acquire("lost");

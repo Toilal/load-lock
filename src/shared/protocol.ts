@@ -373,6 +373,9 @@ export interface AcquireParams {
   pidStartTime?: string;
 }
 
+/** The highest `maxWaitMs` a daemon accepts. */
+export const MAX_WAIT_MS = 600_000;
+
 /** `created`: the request is this call's, not a live one it found. Older daemons never say. */
 export type AcquireResult =
   | { state: "granted"; entry: OwnerEntrySnapshot; created?: true }

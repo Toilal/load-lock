@@ -8,7 +8,7 @@
  * share one daemon, and refused in `configure.changes`, where they mean a
  * lost setting.
  */
-import { ConfigChange, JournalEntry, MachineConfig, ProtocolError } from "./protocol.js";
+import { ConfigChange, JournalEntry, MachineConfig, MAX_WAIT_MS, ProtocolError } from "./protocol.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -98,7 +98,7 @@ function checkFields(what: string, given: JsonObject, { required = {}, optional 
 
 const DURATION_RANGES = {
   offerTimeoutMs: [1_000, 600_000],
-  maxWaitMs: [0, 600_000],
+  maxWaitMs: [0, MAX_WAIT_MS],
   maxTurnWaitMs: [1_000, 3_600_000],
   startTimeoutMs: [1_000, 3_600_000],
   untrackedLeaseMs: [10_000, 24 * 3_600_000],
