@@ -1,0 +1,169 @@
+/**
+ * omac: merges load-lock grants into omac's user-global sandbox profile
+ * (~/.config/omac/sandbox-profiles/default.json): filesystem.allow_unix_dir
+ * += <state dir>/sandbox (the sandbox socket's own directory),
+ * filesystem.read += the installed package tree when load-lock lives outside
+ * any granted workdir (global bun/npm installs; gotcha verified live), and
+ * environment.allow_vars += "LOAD_LOCK_*".
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { PKG_NAME } from "../../shared/pkginfo.js";
+import { resolveStateDir, sandboxDir } from "../../shared/transport.js";
+import { ConfigFileError, readJsonConfig } from "../md-section.js";
+import { isObject, readJson } from "./entries.js";
+import { packageOf, type Package } from "./package.js";
+import { arrayAt, objectAt, prepareJson, writeJsonWithout } from "./parts.js";
+import { configHome, type Ctx, type HarnessDescriptor, type Part } from "./types.js";
+
+// omac (verified against 0.11.0 on Linux, 0.14.0 on macOS) sandboxes agents
+// with bubblewrap + Landlock on Linux / seatbelt on macOS and strips the
+// harness environment, allowing through only what the user-global sandbox
+// profile lists. Known profile fields
+// (strict parsing — unknown fields are hard errors): top-level `workdir`,
+// `network`, `filesystem`, `environment`; `workdir.access`,
+// `network.allow_domain`/`deny_domain`/`allow_tcp_connect`,
+// `filesystem.allow`/`read`/`write`/`allow_unix_dir`/`deny`,
+// `environment.allow_vars` — all lists of strings. omac never rewrites a
+// profile it has created, so the profile file is the whole extension
+// point and we only ever write known fields.
+const ENV_ENTRY = "LOAD_LOCK_*"; // allow_vars trailing-* prefix (verified: accepted by 0.11.0)
+
+/**
+ * The installed package tree a sandboxed CLI must be able to *read*.
+ * Live-verified gotcha: a global bun/npm install grants the bin dir, but
+ * the launcher resolves the dist tree under `.../node_modules/@aron98/
+ * load-lock` — without a read grant the CLI dies with ERR_MODULE_NOT_FOUND
+ * before ever reaching the socket. Returns the realpath of the package
+ * root, or null when load-lock lives in a repo checkout / worktree (the
+ * nearest `.git`): there the agent's omac workdir grant already covers
+ * it, and a read grant would be noise.
+ */
+function omacReadGrant(pkg: Package): string | null {
+  let root = pkg.root;
+  try {
+    root = fs.realpathSync(root);
+  } catch {
+    /* keep the unresolved path — omac grants are not existence-filtered */
+  }
+  for (let dir = root; ; ) {
+    if (fs.existsSync(path.join(dir, ".git"))) return null; // repo checkout / git worktree
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return root;
+}
+
+const omacDir = (c: Ctx) => path.join(configHome(c), "omac");
+
+/** The grants install writes, or wrote: the whole state dir is a wider one a profile may still hold. */
+const GRANTS: [section: string, key: string, isOurs: (entry: string, stateDir: string, readTree: string | null) => boolean][] = [
+  ["filesystem", "allow_unix_dir", (e, stateDir) => e === stateDir || e === sandboxDir(stateDir)],
+  ["filesystem", "read", (e, _, readTree) => e === readTree || e.endsWith(path.join("node_modules", PKG_NAME))],
+  ["environment", "allow_vars", (e) => e === ENV_ENTRY],
+];
+
+/** Our grants in a profile; a list of anything but strings holds none. */
+function grantsIn(profile: Record<string, any>, c: Ctx) {
+  const stateDir = resolveStateDir(c.platform, c.env);
+  const readTree = omacReadGrant(packageOf());
+  return GRANTS.flatMap(([section, key, isOurs]) => {
+    const list = isObject(profile[section]) ? profile[section][key] : undefined;
+    if (!Array.isArray(list) || !list.every((e) => typeof e === "string")) return [];
+    const kept = list.filter((e) => !isOurs(e, stateDir, readTree));
+    return kept.length === list.length ? [] : [{ section, key, kept, wide: key === "allow_unix_dir" && list.includes(stateDir) }];
+  });
+}
+
+/** Append to the list section[key]; refuses one that is not of strings instead of mangling it. */
+function addGrant(file: string, section: Record<string, any>, key: string, entry: string): string[] {
+  const list = arrayAt(file, section, key);
+  if (!list.every((e) => typeof e === "string")) throw new ConfigFileError(file, `has a "${key}" key that is not an array of strings`);
+  if (list.includes(entry)) return [];
+  list.push(entry);
+  return [entry];
+}
+
+function grantsPart(c: Ctx): Part {
+  const file = path.join(omacDir(c), "sandbox-profiles", "default.json");
+  return {
+    configs: [file],
+    scan() {
+      const profile = readJson(file);
+      const grants = isObject(profile) ? grantsIn(profile, c) : [];
+      if (!grants.length) return [];
+      const detail = grants.map((g) => `${g.section}.${g.key}`).join(", ");
+      return [{ kind: "grants", scope: "user", file, detail, owner: "installer", ...(grants.some((g) => g.wide) ? { wide: true } : {}) }];
+    },
+    prepare(pkg) {
+      const existed = fs.existsSync(file);
+      const stateDir = resolveStateDir(c.platform, c.env);
+      const socketDir = sandboxDir(stateDir);
+      const readTree = omacReadGrant(pkg);
+      let grants: string[] = [];
+      let narrowed = false;
+      const write = prepareJson(file, (profile) => {
+        const filesystem = objectAt(file, profile, "filesystem");
+        grants = addGrant(file, filesystem, "allow_unix_dir", socketDir);
+        narrowed = filesystem.allow_unix_dir.includes(stateDir);
+        if (narrowed) filesystem.allow_unix_dir = filesystem.allow_unix_dir.filter((e: string) => e !== stateDir);
+        if (readTree) grants.push(...addGrant(file, filesystem, "read", readTree));
+        grants.push(...addGrant(file, objectAt(file, profile, "environment"), "allow_vars", ENV_ENTRY));
+      });
+      return () => {
+        write();
+        const actions: string[] = [];
+        if (!existed) actions.push(`created ${file} (omac's user-global sandbox profile)`);
+        else if (grants.length || narrowed) actions.push(`grants merged into ${file}`);
+        else actions.push(`all grants already present in ${file} — nothing to do`);
+        for (const g of grants) {
+          if (g === ENV_ENTRY) {
+            actions.push(`environment.allow_vars += "${ENV_ENTRY}" (prefix pattern; passes all four LOAD_LOCK_* vars through the sandbox env filter)`);
+          } else if (g === socketDir) {
+            actions.push(`filesystem.allow_unix_dir += ${socketDir} (the sandbox socket's own directory; the rest of the state dir is not granted)`);
+          } else {
+            actions.push(`filesystem.read += ${g} (installed package tree — the bin-dir grant alone is not enough; without this the CLI dies with ERR_MODULE_NOT_FOUND before reaching the socket)`);
+          }
+        }
+        if (narrowed) actions.push(`filesystem.allow_unix_dir -= ${stateDir} (replaced by ${socketDir})`);
+        if (!readTree) actions.push(`skipped filesystem.read: load-lock lives in a repo checkout (${pkg.root}) — the omac workdir grant already covers it`);
+        return actions;
+      };
+    },
+    remove() {
+      const profile = readJsonConfig(file);
+      const grants = profile ? grantsIn(profile, c) : [];
+      if (!profile || !grants.length) return [];
+      for (const { section, key, kept } of grants) {
+        if (kept.length) profile[section][key] = kept;
+        else delete profile[section][key];
+        if (Object.keys(profile[section]).length === 0) delete profile[section];
+      }
+      return writeJsonWithout(file, profile, "load-lock grants", omacDir(c));
+    },
+  };
+}
+
+export const omac: HarnessDescriptor = {
+  id: "omac",
+  provides: ["grants"],
+  parts: (c) => [grantsPart(c)],
+  installNotes: () => [
+    "client-only is automatic inside omac (load-lock >= 1.7.3): clients that see omac's sandbox markers " +
+      "(OMAC_FACADE_TOKEN / OMAC_SOCKET) never spawn a daemon, so the daemon must run on the host " +
+      "(e.g. load-lock service start); sidecars run on the host without those markers and keep auto-spawning. " +
+      "LOAD_LOCK_NO_SPAWN=1 is no longer needed (LOAD_LOCK_NO_SPAWN=0 explicitly re-enables spawning)",
+    "optional, set in the shell that launches omac (the grants only allow the names through): " +
+      "LOAD_LOCK_LABEL_PREFIX=omac (dashboard shows holders as omac:<label>); " +
+      "LOAD_LOCK_SOCKET only if the default <state dir>/sandbox/daemon.sock is not what the sandbox sees",
+    "the host daemon must be one that opens the sandbox socket: after upgrading load-lock, run " +
+      "`load-lock service restart` on the host before starting the sandbox",
+    "label prefixes need load-lock >= 1.2.0 on BOTH ends: a daemon started before v1.2.0 " +
+      "silently strips the unknown labelPrefix field — upgrade and restart the daemon (load-lock service restart)",
+    "verified live against omac 0.11.0 (Linux, bubblewrap + Landlock): sandboxed client -> host daemon " +
+      "round-trip, prefixed labels, LOAD_LOCK_NO_SPAWN error contract; and against omac 0.14.0 " +
+      "(macOS, seatbelt): round-trip through the granted socket, automatic client-only error with the host daemon stopped " +
+      "(both with the whole state dir granted; the sandbox-directory grant was checked with plain bubblewrap)",
+  ],
+};
