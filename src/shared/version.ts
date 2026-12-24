@@ -12,6 +12,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DAEMON_PROTOCOL_VERSION } from "./protocol.js";
 
 let cached: string | undefined;
 
@@ -77,4 +78,11 @@ function parse(v: string): number[] {
       const m = /^(\d+)/.exec(seg.trim());
       return m ? Number(m[1]) : 0;
     });
+}
+
+/** What to say when the daemon speaks another protocol version than this copy. Nothing is refused: see DAEMON_PROTOCOL_VERSION. */
+export function protocolNote(daemonProtocol: unknown): string | undefined {
+  if (daemonProtocol === DAEMON_PROTOCOL_VERSION) return undefined;
+  const theirs = typeof daemonProtocol === "number" ? `v${daemonProtocol}` : "of an unknown version";
+  return `the daemon speaks protocol ${theirs}, this CLI v${DAEMON_PROTOCOL_VERSION}: if a command misbehaves, update the older of the two`;
 }

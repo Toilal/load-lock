@@ -442,7 +442,7 @@ counting it as an active plugin.
   them as `daemonRuntime` and `knownRuntimes`.
 
 ```sh
-load-lock service status   # hello + pid + daemon version
+load-lock service status   # hello + pid + daemon version, and a protocol difference
 load-lock service start    # ensure running (idempotent); refusals name the conflicting pid
 load-lock service stop     # SIGTERM → bounded wait → SIGKILL; verifies the socket is free
 load-lock service restart  # stop then start; both phases reported; failures name the phase
@@ -786,8 +786,26 @@ event feed, and the `inspect_machine` panel. It reconnects with backoff if
 the daemon dies, and a daemon restart is announced and re-synced (event
 ids start again at 1 in each daemon, which its `epoch` tells apart).
 
-Zero extra dependencies: it renders plain text lines over the standard
-alternate screen, so it works anywhere the CLI works.
+Both dashboards say in words when they have no live data:
+
+- `CONNECTING`, then `RECONNECTING` while a lost or failed connection is
+  retried. After 3 failed attempts in a row, or the first one where the client
+  may not start a daemon (`LOAD_LOCK_NO_SPAWN`, sandboxes), `DAEMON DOWN` with
+  the reason. The dashboard keeps retrying, and goes live by itself; `r`
+  retries at once.
+- The last figures stay on screen under their age (`last update 40s ago`),
+  with their durations stopped. Before a first answer, no pool is shown.
+
+A pool that holds more than its capacity, as after a decrease, reads
+`5/3 used · over by 2`.
+
+A terminal too small for the whole frame shows `… N more` above the key hints.
+`--once` and a pipe print no key hints and no colors, and fail when no daemon
+answers; the live dashboard has no colors either with `NO_COLOR` set.
+
+Zero extra dependencies: it renders text lines over the standard
+alternate screen, so it works anywhere the CLI works. A repaint writes over
+the previous frame without clearing the screen, and only when it changed.
 
 ### OpenCode TUI panel
 
@@ -800,13 +818,15 @@ companion to the main plugin, which is unchanged). Inside the opencode TUI:
   of the TUI layout still visible beside it.
 - Every session screen shows an at-a-glance widget at the bottom of the
   right sidebar: `load-lock 0/3` colored by pool health (green ok, yellow
-  full/queued, red daemon down) plus a hint line. Clicking it opens the
+  full/queued, red not connected) plus a hint line. Without a connection it
+  says so: `load-lock daemon down (0/3, 40s ago)`. Clicking it opens the
   dashboard; `/load-lock` is the fallback for terminals that don't deliver
   mouse events. The home screen keeps its `lock 1/1·Q2` footer indicator —
   the sidebar widget only renders on session screens, so the two never
   double-render.
-- `r` resyncs; `x` opens force-release, which requires an explicit
-  select + confirm — the panel itself is read-only.
+- `r` resyncs, or retries at once without a connection; `x` opens force-release, which requires an explicit
+  select + confirm, the confirm naming the agent and its reason — the panel
+  itself is read-only.
 - `Esc` closes the panel (the footer has always advertised this). It is
   deliberately inactive while a dialog — force-release, the command
   palette — is open, so Esc keeps cancelling the dialog instead of
@@ -828,10 +848,10 @@ The obvious modifier chord, `ctrl+g`, is already the host's documented
 default for `session.first` ("Navigate to first message") in opencode
 >= 2.0.32, so binding it would shadow a host feature; per the issue's
 fallback the command is unbound instead — the sidebar click, the command
-palette, and `/load-lock` are the entry points. (The panel-scoped `r` and
-`x` bindings are fine: they are `enabled` only while the dashboard panel
-itself is fullscreen, when the composer is suspended and no typing can be
-swallowed.)
+palette, and `/load-lock` are the entry points. The `r` and `x` bindings are
+`enabled` only while the dashboard panel is open. Whether the composer still
+takes keys beside the open panel is not verified; an accidental `x` only opens
+the force-release choice.
 
 Verified live against opencode 2.0.32 (real pty session): the sidebar
 widget renders with live daemon data, a mouse press on the widget opens

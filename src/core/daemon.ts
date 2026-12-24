@@ -27,8 +27,9 @@ import { DaemonLock } from "./daemon-lock.js";
 import { openLog } from "./log.js";
 import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
 import { inspectMachine } from "./sysinfo.js";
-import { AcquireParams, AcquireResult, AttachPidResult, CancelParams, ClaimParams, EventsParams, MAX_LINE_BYTES, MachineEvent, ProtocolError, RejoinParams, WaitForCompletionResult } from "../shared/protocol.js";
+import { AcquireParams, AcquireResult, AttachPidResult, CancelParams, ClaimParams, DAEMON_PROTOCOL_VERSION, EventsParams, MAX_LINE_BYTES, MachineEvent, ProtocolError, RejoinParams, WaitForCompletionResult } from "../shared/protocol.js";
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
+import { completionOutcome, stillRunning } from "../shared/completion.js";
 import { MAX_CWD, boundedText } from "../shared/text.js";
 import { checkRpcParams, isJsonObject } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
@@ -463,6 +464,7 @@ export class Daemon {
         clearTimeout(w.timer);
         w.resolve({
           state: "job_unknown",
+          cause: "daemon_stopping",
           requestId: w.requestId,
           waitedMs: this.machine.now() - w.registeredAt,
           nextAction: "daemon is stopping — call wait_for_completion again after it is back",
@@ -683,7 +685,7 @@ export class Daemon {
       case "hello":
         return [
           {
-            protocolVersion: 1,
+            protocolVersion: DAEMON_PROTOCOL_VERSION,
             pid: process.pid,
             startedAt: m.startedAt,
             epoch: m.startedAt,
@@ -790,7 +792,7 @@ export class Daemon {
       }
 
       case "get_config":
-        return [m.get_config(), undefined];
+        return [m.getConfig(), undefined];
 
       case "configure": {
         const res = m.configure(p as never, (config, history) => {
@@ -880,7 +882,7 @@ export class Daemon {
       }
 
       default:
-        throw new ProtocolError("invalid", `unknown method "${method}"`);
+        throw new ProtocolError("unknown_method", `unknown method "${method}"`);
     }
   }
 
@@ -931,141 +933,49 @@ export class Daemon {
    */
   private async waitForJobCompletion(requestId: string, timeoutMs: number): Promise<WaitForCompletionResult> {
     const m = this.machine;
-    let entry: { state: string; phase?: string; startedAt?: number };
-    try {
-      entry = m.entryById(requestId);
-    } catch {
+    const outcome = this.completionOf(requestId);
+    if (outcome) return { ...outcome, waitedMs: 0 };
+    const { startedAt } = m.entryById(requestId);
+    if (timeoutMs === 0) return { ...stillRunning(false), requestId, waitedMs: 0, startedAt };
+    // Register a completion waiter; woken by resolveCompletionWaiters()
+    // when the job ends, or checkpointed by the bounded timer below.
+    return await new Promise<WaitForCompletionResult>((resolve) => {
+      const registeredAt = m.now();
+      const waiter: CompletionWaiter = {
+        requestId,
+        resolve,
+        timer: null as unknown as NodeJS.Timeout,
+        registeredAt,
+      };
+      waiter.timer = setTimeout(() => {
+        const arr = this.completionWaiters.get(requestId);
+        if (arr) {
+          const idx = arr.indexOf(waiter);
+          if (idx >= 0) arr.splice(idx, 1);
+          if (arr.length === 0) this.completionWaiters.delete(requestId);
+        }
+        resolve({ ...stillRunning(true), requestId, waitedMs: m.now() - registeredAt, startedAt });
+      }, timeoutMs);
+      waiter.timer.unref?.();
+      const arr = this.completionWaiters.get(requestId) ?? [];
+      arr.push(waiter);
+      this.completionWaiters.set(requestId, arr);
+    });
+  }
+
+  /** What a wait on this request answers now; undefined while its tracked job runs. */
+  private completionOf(requestId: string): Omit<WaitForCompletionResult, "waitedMs"> | undefined {
+    const m = this.machine;
+    const entry = m.ownerSnapshotById(requestId);
+    if (!entry) {
       return {
         state: "job_unknown",
         requestId,
-        waitedMs: 0,
         nextAction: "no request with this id exists (yet) — check the id, or acquire first",
         detail: "unknown request id",
       };
     }
-    if (entry.state === "held") {
-      if (entry.phase !== "running_tracked") {
-        const why =
-          entry.phase === "claimed"
-            ? "permit is held but no process is attached yet — start the job first via run_with_permit, or start it yourself and call attach_pid"
-            : "permit is running untracked (no process association) — completion is not observable; check on your work directly, and release when it has ended";
-        return { state: "job_unknown", requestId, waitedMs: 0, startedAt: entry.startedAt, nextAction: why, detail: `held permit in phase "${entry.phase}"` };
-      }
-      if (timeoutMs === 0) {
-        return {
-          state: "still_running",
-          requestId,
-          waitedMs: 0,
-          startedAt: entry.startedAt,
-          nextAction: "job still running — call wait_for_completion again (with a timeout) to sleep until it finishes",
-          detail: "check-only",
-        };
-      }
-      // Register a completion waiter; woken by resolveCompletionWaiters()
-      // when the job ends, or checkpointed by the bounded timer below.
-      return await new Promise<WaitForCompletionResult>((resolve) => {
-        const registeredAt = m.now();
-        const waiter: CompletionWaiter = {
-          requestId,
-          resolve,
-          timer: null as unknown as NodeJS.Timeout,
-          registeredAt,
-        };
-        waiter.timer = setTimeout(() => {
-          const arr = this.completionWaiters.get(requestId);
-          if (arr) {
-            const idx = arr.indexOf(waiter);
-            if (idx >= 0) arr.splice(idx, 1);
-            if (arr.length === 0) this.completionWaiters.delete(requestId);
-          }
-          resolve({
-            state: "still_running",
-            requestId,
-            waitedMs: m.now() - registeredAt,
-            startedAt: entry.startedAt,
-            nextAction: "job still running — call wait_for_completion again to keep sleeping honestly",
-            detail: "wait budget elapsed",
-          });
-        }, timeoutMs);
-        waiter.timer.unref?.();
-        const arr = this.completionWaiters.get(requestId) ?? [];
-        arr.push(waiter);
-        this.completionWaiters.set(requestId, arr);
-      });
-    }
-    // Terminal or pre-execution states: classify from the entry's last event.
-    return this.classifyEntryCompletion(requestId, 0);
-  }
-
-  /**
-   * Classify a request whose entry is no longer held (released, reclaimed,
-   * cancelled, or never started) into a structured completion result, using
-   * the most recent event for the request.
-   */
-  private classifyEntryCompletion(requestId: string, waitedMs: number): WaitForCompletionResult {
-    const m = this.machine;
-    const ev = m.lastEventForRequest(requestId, 0);
-    const startedAt = ev?.entry?.startedAt;
-    if (!ev) {
-      return {
-        state: "job_unknown",
-        requestId,
-        waitedMs,
-        nextAction: "no completion is observable for this request id — verify the id or re-acquire",
-        detail: "entry is no longer held and no matching event was found",
-      };
-    }
-    switch (ev.type) {
-      case "released":
-      case "auto_released":
-        return {
-          state: "finished",
-          requestId,
-          durationMs: startedAt !== undefined ? ev.ts - startedAt : undefined,
-          permitReleased: true,
-          waitedMs,
-          startedAt,
-          nextAction: "job finished and the permit is released — capacity is free; proceed with the next step",
-          detail: ev.detail,
-        };
-      case "reclaimed":
-        if ((ev.detail ?? "").includes("admin")) {
-          return {
-            state: "stopped_by_request",
-            requestId,
-            waitedMs,
-            startedAt,
-            nextAction: "the permit was force-released by an admin while you were waiting — re-acquire before running more heavy work",
-            detail: ev.detail,
-          };
-        }
-        return {
-          state: "job_unknown",
-          requestId,
-          waitedMs,
-          startedAt,
-          nextAction: "the permit was reclaimed before completion could be observed — re-acquire before running more heavy work",
-          detail: ev.detail,
-        };
-      case "cancelled":
-        return {
-          state: "job_unknown",
-          requestId,
-          waitedMs,
-          startedAt,
-          nextAction: "the request was cancelled — re-acquire before running more heavy work",
-          detail: ev.detail,
-        };
-      default:
-        return {
-          state: "job_unknown",
-          requestId,
-          waitedMs,
-          startedAt,
-          nextAction: "no completion is observable for this request id — verify the id or re-acquire",
-          detail: `entry is in state "${ev.entry?.state ?? "unknown"}" (last event: ${ev.type})`,
-        };
-    }
+    return completionOutcome(entry, m.lastEventForRequest(requestId, 0)?.detail);
   }
 
   /**
@@ -1078,17 +988,12 @@ export class Daemon {
     if (this.completionWaiters.size === 0) return;
     const m = this.machine;
     for (const [requestId, waiters] of [...this.completionWaiters]) {
-      let entry: { state: string } | undefined;
-      try {
-        entry = m.entryById(requestId);
-      } catch {
-        entry = undefined;
-      }
-      if (entry && entry.state === "held") continue; // job still running
+      const outcome = this.completionOf(requestId);
+      if (!outcome) continue; // job still running
       this.completionWaiters.delete(requestId);
       for (const w of waiters) {
         clearTimeout(w.timer);
-        w.resolve(this.classifyEntryCompletion(requestId, m.now() - w.registeredAt));
+        w.resolve({ ...outcome, waitedMs: m.now() - w.registeredAt });
       }
     }
   }

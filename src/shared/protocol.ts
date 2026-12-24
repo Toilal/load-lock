@@ -26,6 +26,10 @@
  * Watch push: {"event": true, ...event fields...}
  */
 
+/**
+ * Raised only for a change that is not additive: new methods, fields and codes
+ * show by themselves, and copies of different versions share one daemon.
+ */
 export const DAEMON_PROTOCOL_VERSION = 1;
 /** Longest line a client may send, its newline excluded. */
 export const MAX_LINE_BYTES = 1024 * 1024;
@@ -42,6 +46,7 @@ export type ErrorCode =
   | "version_conflict" // configure() expected_version mismatch
   | "denied" // another daemon already serves this state dir or socket, or the request belongs to another agent
   | "unavailable" // daemon not reachable
+  | "unknown_method" // the daemon has no such method; daemons up to 1.7.4 answer "invalid"
   | "internal";
 
 export class ProtocolError extends Error {
@@ -52,6 +57,12 @@ export class ProtocolError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+/** Whether the daemon has no such method. Daemons up to 1.7.4 say it in the text only. */
+export function isUnknownMethod(err: unknown): boolean {
+  if (!(err instanceof ProtocolError)) return false;
+  return err.code === "unknown_method" || (err.code === "invalid" && err.message.includes("unknown method"));
 }
 
 // ---------------------------------------------------------------------------
@@ -71,8 +82,8 @@ export interface MachineConfig {
   /** Upper bound for bounded blocking waits in acquire (advisory). */
   maxWaitMs: number;
   /**
-   * Upper bound for ONE wait_for_turn call ("sleep until it is my turn",
-   * issue #11), in milliseconds. Callers' timeout_ms is clamped to this —
+   * Upper bound for ONE wait_for_turn call, or wait_for_completion call on a
+   * request_id, in milliseconds. A wait on a job_id is not clamped. Callers' timeout_ms is clamped to this —
    * operators tune how long an agent may block in a single tool call.
    */
   maxTurnWaitMs: number;
@@ -167,6 +178,12 @@ export type EndCause =
   | "start_deadline" // claimed, never started
   | "lease_expired" // untracked, no heartbeat
   | "admin"; // force-released
+
+/** How a job waited on ended, or why its wait did. */
+export type CompletionCause =
+  | EndCause
+  | "stopped" // by job_stop
+  | "daemon_stopping"; // the wait ended with its daemon; the job is untouched
 
 export interface EntrySnapshot {
   requestId: string;
@@ -349,7 +366,9 @@ export interface InspectResult {
 }
 
 // ---------------------------------------------------------------------------
-// Events (pull- or push-delivered; their ids increase from 1 in each daemon)
+// Events (pull- or push-delivered; their ids increase from 1 in each daemon).
+// A push of type `watch_started` opens each `watch`: it is not an event, has no
+// id, and `events` never returns it.
 
 export type EventType =
   | "daemon_started"
@@ -431,6 +450,8 @@ export interface ClaimParams {
   harness?: string;
 }
 export interface ClaimResult {
+  /** Absent from daemons up to 1.7.4. */
+  state?: "granted";
   entry: OwnerEntrySnapshot;
 }
 
@@ -493,7 +514,7 @@ export interface AttachPidResult {
   note?: string;
 }
 
-/** Read-only: may a command be started under this permit? Daemons without it answer `unknown method`. */
+/** Read-only: may a command be started under this permit? Older daemons refuse it: see isUnknownMethod. */
 export interface PermitInfoParams {
   permitToken: string;
 }
@@ -625,9 +646,9 @@ export interface WaitForTurnResult {
 export type WaitForCompletionState =
   | "finished" // job done; permit released; exit_code/output_tail when adapter-parented
   | "still_running" // timed out but job alive — a checkpoint; call again to keep sleeping
-  | "timeout" // caller aborted (AbortSignal) — job untouched; call again when ready
+  | "aborted" // caller aborted (AbortSignal) — job untouched; call again when ready. Never sent by the daemon
   | "job_unknown" // no observable job (never started, untracked, reclaimed, pruned, daemon restart lost it)
-  | "stopped_by_request"; // permit was force-released by an admin while you were waiting
+  | "stopped_by_request"; // stopped by job_stop, or permit force-released by an admin: see cause
 
 export interface WaitForCompletionParams {
   /** Request id whose tracked job to wait for. */
@@ -638,6 +659,8 @@ export interface WaitForCompletionParams {
 
 export interface WaitForCompletionResult {
   state: WaitForCompletionState;
+  /** Absent when nothing ended, for a cancelled request, and from daemons up to 1.7.4. */
+  cause?: CompletionCause;
   /** The job id (adapter-parented run_with_permit job). */
   jobId?: string;
   /** The request/permit id whose job was waited on. */
@@ -648,7 +671,7 @@ export interface WaitForCompletionResult {
   signal?: string;
   /** Adapter-parented jobs only: last lines of combined output. */
   outputTail?: string;
-  /** Wall time from execution start to job end (ms). */
+  /** Wall time from execution start to job end (ms). For a tracked job, its end is when the daemon saw it, after its restart if it was down. */
   durationMs?: number;
   /** True when the daemon confirms the permit is no longer held. */
   permitReleased?: boolean;
@@ -668,6 +691,7 @@ export interface HolderDiag {
   diagnostics: {
     tracked: boolean;
     processAlive?: boolean | null; // null = unknown (macOS fallback)
+    /** How long the permit has been held, whatever its phase. */
     phaseAgeMs: number;
     lastSeenAgeMs?: number;
     longHold: boolean; // heldFor exceeds 30 min
@@ -683,7 +707,7 @@ export interface HolderDiag {
 // rest exit 0 silently. Keys are in-memory only (never persisted, gone on
 // daemon restart) and expire after ttlMs — or, with hold, live exactly as
 // long as the calling connection (long-running await-offer watchers).
-// Daemons without the method answer `unknown method`; callers then act as
+// Older daemons refuse the method (see isUnknownMethod); callers then act as
 // before (no dedupe).
 
 export const HOOK_ONCE_DEFAULT_TTL_MS = 60_000;

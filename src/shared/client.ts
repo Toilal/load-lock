@@ -116,6 +116,8 @@ export class LLClient {
   private connecting: { promise: Promise<void>; spawn: boolean } | null = null;
   /** How many times close() was called. */
   private closes = 0;
+  /** Aborted by close(), then replaced. */
+  private closing = new AbortController();
   private opts: Required<Omit<ClientOptions, "stateDir">> & { stateDir?: string };
 
   constructor(opts: ClientOptions = {}) {
@@ -133,6 +135,11 @@ export class LLClient {
   /** Connect, spawning the daemon if allowed. Concurrent callers share one attempt. */
   connect(): Promise<void> {
     return this.reach(true);
+  }
+
+  /** Whether connect() may start a daemon when none answers. */
+  maySpawn(): boolean {
+    return this.opts.spawnDaemon && !noSpawnRequested();
   }
 
   /** Connect. `spawn` false never starts a daemon, but joins an attempt that may. */
@@ -178,7 +185,12 @@ export class LLClient {
     if (!spawn || !this.opts.spawnDaemon) {
       throw new ProtocolError("unavailable", `load-lock daemon is not running on ${this.socketPath()}`);
     }
-    await ensureDaemon(this.stateDirPath(), this.socketPath());
+    try {
+      await ensureDaemon(this.stateDirPath(), this.socketPath(), this.closing.signal);
+    } catch (err) {
+      this.assertNotClosed(closes);
+      throw err;
+    }
     await this.tryConnect(this.socketPath(), closes);
   }
 
@@ -474,6 +486,8 @@ export class LLClient {
 
   close(): void {
     this.closes++;
+    this.closing.abort();
+    this.closing = new AbortController();
     this.connecting = null;
     this.endSubscription();
     this.sock?.destroy();
@@ -590,8 +604,8 @@ function takeSpawnLock(lockDir: string): boolean {
   }
 }
 
-/** Idempotently ensure a daemon is running and listening on `sockPath`. */
-export async function ensureDaemon(stateDir: string, sockPath: string): Promise<void> {
+/** Idempotently ensure a daemon is running and listening on `sockPath`. Aborting `signal` ends the wait. */
+export async function ensureDaemon(stateDir: string, sockPath: string, signal?: AbortSignal): Promise<void> {
   if (noSpawnRequested()) {
     // Client-only mode: never spawn, even for direct callers.
     throw new ProtocolError("unavailable", noSpawnError(sockPath));
@@ -605,7 +619,7 @@ export async function ensureDaemon(stateDir: string, sockPath: string): Promise<
       holding = takeSpawnLock(lockDir);
       if (holding) break;
       if (await probe(sockPath)) return;
-      await delay(250);
+      await delay(250, undefined, { signal });
     }
   } catch (err) {
     throw new ProtocolError("unavailable", `cannot start the load-lock daemon, its state dir ${stateDir} is not usable: ${(err as Error).message}`);
@@ -628,7 +642,7 @@ export async function ensureDaemon(stateDir: string, sockPath: string): Promise<
     }
     for (let i = 0; i < 40; i++) {
       if (await probe(sockPath)) return;
-      await delay(250);
+      await delay(250, undefined, { signal });
     }
     throw new ProtocolError("unavailable", "load-lock daemon did not come up within 10s; run `load-lock doctor`");
   } finally {

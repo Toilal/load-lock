@@ -8,15 +8,16 @@
  *   (pure unit tests with real timers),
  * - the old-daemon polling fallback (client that does not know the method),
  * - daemon restart transparency mid-wait,
- * - all structured paths: finished / still_running / timeout / job_unknown /
+ * - all structured paths: finished / still_running / aborted / job_unknown /
  *   stopped_by_request,
  * - the CLI `wait --job` surface.
  */
-import { type CleanupScope, delay, runCli, spawnSleep, restartDuringNextRequest, startDaemon } from "./testutil.js";
+import { type CleanupScope, delay, runCli, spawnSleep, restartDuringNextRequest, startDaemon, terminate } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess } from "node:child_process";
 import { LLClient } from "../shared/client.js";
+import { completionOutcome } from "../shared/completion.js";
 import { ProtocolError } from "../shared/protocol.js";
 import {
   waitForLocalJob,
@@ -214,7 +215,7 @@ test("wait_for_completion: admin force-release mid-wait wakes the sleeper stoppe
 
     await cB.request("admin_release", { requestId: job.requestId });
     const r = await wait;
-    assert.equal(r.state, "stopped_by_request", "admin force-release classifies as stopped_by_request");
+    assert.deepEqual([r.state, r.cause], ["stopped_by_request", "admin"]);
     assert.match(r.nextAction ?? "", /re-acquire|force-released/i);
     const st = (await cB.request("status", {})) as any;
     assert.equal(st.pools[0].used, 0);
@@ -283,6 +284,69 @@ test("wait_for_completion: a check-only wait returns when the daemon goes away u
   assert.equal(outcome, "job_unknown");
 });
 
+test("wait_for_completion: a job that ended while the daemon was down is finished, also once its events are gone", async (t) => {
+  const d = await startDaemon(t);
+  const client = d.client();
+  t.after(() => client.close());
+  const job = await startTrackedJob(t, client, "holderA", "opA");
+  await d.stop();
+  await terminate(job.child, "SIGKILL");
+  await d.respawn();
+
+  const ended = await waitForTrackedJob({ client, requestId: job.requestId, timeoutMs: 1_000 });
+  assert.deepEqual([ended.state, ended.cause, ended.permitReleased], ["finished", "job_ended", true]);
+
+  for (let i = 0; i < 1_000; i++) {
+    const { entry } = await client.request("acquire", ACQ("filler", "op"));
+    await client.request("release", { permitToken: entry.permitToken });
+  }
+  const { events } = await client.request("events", {});
+  assert.ok(events[0].id > 2, "the first events were dropped");
+  const later = await waitForTrackedJob({ client, requestId: job.requestId, timeoutMs: 0 });
+  assert.deepEqual([later.state, later.cause], ["finished", "job_ended"]);
+});
+
+for (const [daemon, goodbye] of [
+  ["a daemon that gives the cause", { cause: "daemon_stopping", detail: "see you" }],
+  ["a daemon up to 1.7.4", { detail: "daemon stopping" }],
+] as const) {
+  test(`wait_for_completion: the wait goes on after the goodbye of ${daemon}`, async () => {
+    const answers = [
+      { state: "job_unknown", waitedMs: 0, nextAction: "", ...goodbye },
+      { state: "finished", cause: "job_ended", waitedMs: 0, nextAction: "" },
+    ];
+    const client = { request: async (method: string) => (method === "wait_for_completion" ? answers.shift() : {}) } as unknown as LLClient;
+    assert.equal((await waitForTrackedJob({ client, requestId: "r", timeoutMs: 10_000 })).state, "finished");
+  });
+}
+
+for (const [daemon, err, end] of [
+  ["a daemon that gives codes", new ProtocolError("unknown_method", "never heard of it"), { detail: "taken away", endCause: "admin" }],
+  ["a daemon up to 1.7.4", new ProtocolError("invalid", 'unknown method "wait_for_completion"'), { detail: "admin force-release" }],
+] as const) {
+  test(`wait_for_completion: without the method, a force-release is told from ${daemon}`, async () => {
+    const { detail, ...entry } = end;
+    const event = { id: 2, ts: 5, type: "reclaimed", detail, entry: { requestId: "r", state: "released", since: 5, ...entry } };
+    const client = {
+      request: async (method: string, params: { sinceEventId?: number }) => {
+        if (method === "wait_for_completion") throw err;
+        if (method === "status") return { pools: [] };
+        if (method === "events") return { events: params.sinceEventId! > 2 ? [] : [event], latestEventId: 1 };
+        return {};
+      },
+    } as unknown as LLClient;
+    const r = await waitForTrackedJob({ client, requestId: "r", timeoutMs: 1_000 });
+    assert.deepEqual([r.state, r.cause], ["stopped_by_request", "admin"]);
+  });
+}
+
+test("completionOutcome: a permit taken back leaves the end of its job unknown, and says why", () => {
+  for (const endCause of ["start_deadline", "lease_expired"] as const) {
+    const r = completionOutcome({ requestId: "r", state: "released", since: 5, endCause });
+    assert.deepEqual([r?.state, r?.cause], ["job_unknown", endCause]);
+  }
+});
+
 test("wait_for_completion: old daemons without the method degrade to a light events-based poll (fallback)", async (t) => {
   const d = await startDaemon(t);
   const clients: LLClient[] = [];
@@ -300,6 +364,8 @@ test("wait_for_completion: old daemons without the method degrade to a light eve
       }
       return real.request(method, params as never, timeoutMs);
     };
+
+    assert.equal((await waitForTrackedJob({ client: fake, requestId: job.requestId, timeoutMs: 0 })).detail, "check-only");
 
     const t0 = Date.now();
     const waitP = waitForTrackedJob({ client: fake, requestId: job.requestId, timeoutMs: 30_000 });
@@ -403,7 +469,7 @@ test("waitForLocalJob: already-exited job resolves immediately (waits for the re
   assert.match(r.detail ?? "", /verify with status/);
 });
 
-test("waitForLocalJob: budget elapsing is a still_running checkpoint; abort resolves timeout with the job untouched", async () => {
+test("waitForLocalJob: budget elapsing is a still_running checkpoint; abort resolves aborted with the job untouched", async () => {
   // Budget checkpoint.
   const slow: WaitableAdapterJob = {
     id: "job_slow",
@@ -423,7 +489,7 @@ test("waitForLocalJob: budget elapsing is a still_running checkpoint; abort reso
   await delay(200);
   ac.abort();
   const aborted = await waitP;
-  assert.equal(aborted.state, "timeout", "an aborted call is a structured timeout, not an error");
+  assert.equal(aborted.state, "aborted", "an aborted call is a structured result, not an error");
   assert.match(aborted.detail ?? "", /aborted by caller/);
   assert.match(aborted.nextAction ?? "", /wait_for_completion|again/);
   assert.equal(slow.exited, false, "aborting the wait never touches the job");
@@ -449,7 +515,9 @@ test("waitForLocalJob: job_stop before exit classifies stopped_by_request; missi
   const r = await waitP;
   assert.equal(r.state, "stopped_by_request");
   assert.equal(r.exitCode, null);
-  assert.match(r.nextAction ?? "", /job_stop|re-run/i);
+  assert.match(r.nextAction ?? "", /stopped via job_stop and its permit is being released/);
+  job.permitReleased = true;
+  assert.match((await waitForLocalJob(job, { timeoutMs: 0 })).nextAction, /the permit is released/);
 
   const broken: WaitableAdapterJob = { id: "job_broken", startedAt: Date.now(), exited: false, output: [] };
   const u = await waitForLocalJob(broken, { timeoutMs: 100 });
