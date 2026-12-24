@@ -191,6 +191,8 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
         (e) => e.requestId === requestId,
       );
       if (!entry) {
+        const ended = await endedByEvent();
+        if (ended) return ended;
         return outcome("not_found", "Request not found — it ended, or was dropped while paused by a daemon restart. acquire again, then wait_for_turn.", {
           detail: "the daemon does not list this request for this agent",
         });

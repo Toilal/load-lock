@@ -374,6 +374,15 @@ test("wait_for_turn: the queue length is the one of the pool, other agents inclu
   assert.match(r.nextAction, /position 2 of 2/);
 });
 
+test("wait_for_turn: a request cancelled just before the state is read is reported cancelled", async (t) => {
+  const { cA, cB, requestId } = await heldAndQueued(t);
+  const client = intercept(cB, async (method) => {
+    if (method === "pending") await cA.request("cancel", { requestId });
+  });
+  const r = await waitForTurn({ client, agentId: "waitB", requestId, timeoutMs: 5_000 });
+  assert.equal(r.state, "cancelled");
+});
+
 test("wait_for_turn: caller abort leaves no orphan — the request stays healthy and FIFO", async (t) => {
   const d = await startDaemon(t);
   const clients: LLClient[] = [];
