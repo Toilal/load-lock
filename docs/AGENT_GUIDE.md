@@ -164,6 +164,8 @@ Every resolution is a structured result, never an opaque error:
   acquire again.
 - `not_found` — the daemon does not know the request: it ended; acquire
   again.
+- `aborted` — this wait call was aborted/cancelled; the request keeps its
+  queue position. Call again.
 
 The sleep is bounded and **safe by construction**: it holds no permit and
 no capacity, cancelling the tool call just stops the local sleep (nothing
@@ -204,13 +206,19 @@ Every resolution is a structured result, never an opaque error:
 - `still_running` — the bound expired mid-execution; this is a **checkpoint**,
   not a failure. Call again; a long job is a handful of long sleeps, not a
   poll loop.
-- `timeout` — this wait call was aborted/cancelled (harness tool timeout,
+- `aborted` — this wait call was aborted/cancelled (harness tool timeout,
   AbortSignal). The job is untouched; call again.
 - `job_unknown` — no such job/request, or the permit was reclaimed/expired
   meanwhile (e.g. the daemon or adapter restarted); re-check before
   proceeding.
-- `stopped_by_request` — the job or permit was stopped by an explicit
-  (admin) action; re-acquire before running more heavy work.
+- `stopped_by_request` — the job was stopped by `job_stop` (`cause:
+  "stopped"`), or its permit was force-released by an admin (`cause:
+  "admin"`); re-acquire before running more heavy work.
+
+`cause` says how the job or its permit ended: `job_ended`, `released`,
+`stopped`, `admin`, `start_deadline` or `lease_expired`. It is absent when
+nothing ended. The end of a job that finished while the daemon was down is
+seen when the daemon is back: its duration then counts until that moment.
 
 The sleep is bounded and safe by construction: it holds no permit and no
 capacity itself, and for daemon-tracked waits `timeout_ms` is clamped to the

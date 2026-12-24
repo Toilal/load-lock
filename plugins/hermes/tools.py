@@ -451,7 +451,9 @@ def h_claim(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         return {"ok": False, "error": "claim requires 'offer_token'"}
     envelope = _envelope(["claim", "--offer", token, "--agent", _caller(args, kwargs)], kwargs, 60.0)
     _hoist_entry(envelope, "request_id", "permit_token", "phase", "start_deadline")
-    envelope.setdefault("next_action", "Permit claimed. " + _START_WORK)
+    if envelope.get("permit_token"):
+        envelope.setdefault("state", "granted")
+        envelope.setdefault("next_action", "Permit claimed. " + _START_WORK)
     return envelope
 
 
@@ -709,7 +711,8 @@ def wait_local_job(job: Job, timeout_ms: int) -> Dict[str, Any]:
             return envelope
         duration_ms = int((job.exited_at - job.started_at) * 1000) if job.exited_at else None
         return {
-            "state": "finished",
+            "state": "stopped_by_request" if job.stop_requested else "finished",
+            "cause": "stopped" if job.stop_requested else "job_ended",
             "ok": True,
             "job_id": job.id,
             "command": job.command,
@@ -720,6 +723,8 @@ def wait_local_job(job: Job, timeout_ms: int) -> Dict[str, Any]:
             "next_action": (
                 f"The permit is not released: {job.permit_held}."
                 if not job.permit_released
+                else "The job was stopped via load_lock_job_stop and the permit has been released."
+                if job.stop_requested
                 else "The work is done and the permit has been released."
                 if job.exit_code == 0
                 else f"The job exited with code {job.exit_code}; the permit has been released."

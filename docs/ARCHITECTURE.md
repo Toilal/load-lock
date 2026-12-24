@@ -123,7 +123,8 @@ request paused for 1 hour is cancelled, with a `cancelled` event saying why.
 Explicit `release` always remains available and is idempotent (a duplicate or
 late release is a no-op, not an error). A permit keeps how it ended
 (`endCause`), so releasing one that was reclaimed says so, for an hour and
-until the daemon restarts; later its token is unknown. `admin release` /
+until the daemon restarts; later its token is unknown. A tracked job found dead
+at restart ends its permit the same way, with its event. `admin release` /
 `recover force-release` exists for humans with holder/job diagnostics.
 
 **Association is atomic.** `run_with_permit` and `load-lock run` share one
@@ -293,7 +294,10 @@ different versions talk to one daemon and one state dir:
 - newer client features degrade against an older daemon instead of
   failing: hooks without `hook_once` act as before, `wait_for_completion`
   falls back to an events-based poll, and without `permit_info` a job is
-  spawned first and killed if `start_job` refuses the permit.
+  spawned first and killed if `start_job` refuses the permit;
+- what one side decides on is a code (`endCause`, `cause`, the error codes),
+  never the wording of a text, except for the daemons that send no code
+  ([ADAPTERS.md](ADAPTERS.md#protocol-quick-reference)).
 
 The **install ladder** built on top of this (skill → MCP server → harness
 plugin, plus `npm i -g` + `load-lock install`) is described in
@@ -321,7 +325,7 @@ mechanisms, and labels exactly which apply per harness:
    plugin's `load_lock_wait_for_turn` tool: it polls light
    events+pending pulls on the local socket, auto-claims inside the
    offer window, returns structured results on every path (granted /
-   still_queued with position / paused / cancelled / reclaimed / not_found), is
+   still_queued with position / paused / cancelled / reclaimed / not_found / aborted), is
    bounded by `timeout_ms` (capped by the `maxTurnWaitMs` config), and —
    being purely client-side — holds no permit, consumes no capacity, and
    can never orphan a daemon-side waiter when the harness cancels the
@@ -336,7 +340,7 @@ mechanisms, and labels exactly which apply per harness:
    daemon-tracked permits (`attach_pid`) the daemon holds the wait
    server-side and wakes it when the liveness sweep observes the pid
    gone — mirroring `wait_for_turn`'s bounded-sleep shape (checkpoint
-   results on every path: finished / still_running / timeout /
+   results on every path: finished / still_running / aborted /
    job_unknown / stopped_by_request). Ordering guarantee: the permit is
    released (capacity freed) *before* waiters are woken, except a permit
    that background processes of an adapter-parented job still hold

@@ -29,7 +29,9 @@ import {
   ProtocolError,
   StatusResult,
   WaitForCompletionResult,
+  isUnknownMethod,
 } from "./protocol.js";
+import { completionOutcome, endCauseOf, JOB_DONE_NEXT_ACTION, stillRunning } from "./completion.js";
 import { LLClient } from "./client.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { requestAtWaitStart } from "./wait-start.js";
@@ -51,7 +53,7 @@ export interface WaitableAdapterJob {
   /** The signal that killed the child, if one did. */
   signal?: string;
   output: string[];
-  /** Set by job_stop before killing — a later wake reports stopped_by_request. */
+  /** Set by job_stop before killing — a later wake reports stopped_by_request, cause "stopped". */
   stopRequested?: boolean;
   /** True once the daemon confirmed the release RPC. */
   permitReleased?: boolean;
@@ -78,7 +80,7 @@ export interface WaitForTrackedJobOpts {
   timeoutMs?: number;
   /** Poll cadence for the old-daemon fallback loop (default 200ms). */
   pollMs?: number;
-  /** Caller cancellation — resolves as { state: "timeout" }; the job is untouched. */
+  /** Caller cancellation — resolves as { state: "aborted" }; the job is untouched. */
   signal?: AbortSignal;
 }
 
@@ -89,7 +91,7 @@ export interface WaitForLocalJobOpts {
    * is bounded only by the caller's own budget (documented divergence).
    */
   timeoutMs?: number;
-  /** Caller cancellation — resolves as { state: "timeout" }; the job is untouched. */
+  /** Caller cancellation — resolves as { state: "aborted" }; the job is untouched. */
   signal?: AbortSignal;
 }
 
@@ -137,22 +139,18 @@ async function withAbort<T>(p: Promise<T>, signal?: AbortSignal): Promise<{ abor
   });
 }
 
-function isUnknownWaitMethod(err: unknown): boolean {
-  return (
-    err instanceof ProtocolError &&
-    err.code === "invalid" &&
-    err.message.includes("unknown method") &&
-    err.message.includes("wait_for_completion")
-  );
-}
-
 function isUnavailable(err: unknown): boolean {
   return err instanceof ProtocolError && (err.code === "unavailable" || err.code === "internal");
 }
 
+/** Whether the wait ended with its daemon. Those up to 1.7.4 send no `cause`. */
+function isGoodbye(res: WaitForCompletionResult): boolean {
+  return res.state === "job_unknown" && (res.cause ? res.cause === "daemon_stopping" : /daemon stopping/i.test(res.detail ?? ""));
+}
+
 function abortedResult(job: { id?: string; requestId?: string; startedAt?: number }, waitedMs: number): WaitForCompletionResult {
   return {
-    state: "timeout",
+    state: "aborted",
     jobId: job.id,
     requestId: job.requestId,
     startedAt: job.startedAt,
@@ -218,7 +216,7 @@ export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<Wa
     try {
       raced = await withAbort(rpc, signal);
     } catch (err) {
-      if (isUnknownWaitMethod(err)) {
+      if (isUnknownMethod(err)) {
         // Old daemon without the server-side hold: degrade to the honest
         // client-side poll loop over the same wire events.
         return await waitForTrackedJobViaPoll(client, requestId, { start, deadline, pollMs, signal, effective });
@@ -239,7 +237,7 @@ export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<Wa
       return { ...abortedResult({ requestId }, Date.now() - start), ...effective };
     }
     const res = raced.value as WaitForCompletionResult;
-    if (res.state === "job_unknown" && /daemon stopping/i.test(res.detail ?? "")) {
+    if (isGoodbye(res)) {
       // Transient: the daemon shut down mid-wait and said goodbye. Tracked
       // permits survive restarts via journal restore, so re-issue against
       // the next daemon rather than resolving — restart transparency must
@@ -321,80 +319,25 @@ async function waitForTrackedJobViaPoll(
     if (!statusOk) {
       // Truth unavailable this iteration — do not classify anything.
     } else if (held !== undefined) {
-      if (held.phase !== "running_tracked") {
-        return {
-          state: "job_unknown",
-          requestId,
-          startedAt: held.startedAt,
-          waitedMs: Date.now() - start,
-          ...effective,
-          nextAction:
-            held.phase === "claimed"
-              ? "permit is held but no process is attached yet — start the job first via run_with_permit, or start it yourself and call attach_pid"
-              : "permit is running untracked (no process association) — completion is not observable; check on your work directly, and release when it has ended",
-          detail: `held permit in phase "${held.phase}"`,
-        };
-      }
+      const outcome = completionOutcome(held);
+      if (outcome) return { ...outcome, waitedMs: Date.now() - start, ...effective };
     } else {
       // 2) Absent from holders: classify from events since the cursor.
-      let classified: WaitForCompletionResult | undefined;
+      let newest: MachineEvent | undefined;
       let eventsOk = false;
       try {
         const pulled = await pullNewEvents(client, cursor);
         cursor = pulled.cursor;
         eventsOk = true;
         sawDaemon = true;
-        let newest: MachineEvent | undefined;
-        for (const ev of pulled.events) {
-          if (ev.entry?.requestId === requestId) newest = ev; // last wins = newest
-        }
-        if (newest) {
-          const startedAt = newest.entry?.startedAt;
-          const base = { requestId, startedAt, waitedMs: Date.now() - start, ...effective };
-          if (newest.type === "released" || newest.type === "auto_released") {
-            classified = {
-              state: "finished",
-              ...base,
-              durationMs: startedAt !== undefined ? newest.ts - startedAt : undefined,
-              permitReleased: true,
-              nextAction: "job finished and the permit is released — capacity is free; proceed with the next step",
-              detail: newest.detail,
-            };
-          } else if (newest.type === "reclaimed") {
-            classified = (newest.detail ?? "").includes("admin")
-              ? {
-                  state: "stopped_by_request",
-                  ...base,
-                  nextAction: "the permit was force-released by an admin while you were waiting — re-acquire before running more heavy work",
-                  detail: newest.detail,
-                }
-              : {
-                  state: "job_unknown",
-                  ...base,
-                  nextAction: "the permit was reclaimed before completion could be observed — re-acquire before running more heavy work",
-                  detail: newest.detail,
-                };
-          } else if (newest.type === "cancelled") {
-            classified = {
-              state: "job_unknown",
-              ...base,
-              nextAction: "the request was cancelled — re-acquire before running more heavy work",
-              detail: newest.detail,
-            };
-          } else {
-            classified = {
-              state: "job_unknown",
-              ...base,
-              nextAction: "no tracked job is running for this request id — verify the id or acquire + start a job first",
-              detail: `request is in state "${newest.entry?.state ?? "unknown"}" (last event: ${newest.type})`,
-            };
-          }
-        }
+        newest = pulled.events.findLast((ev) => ev.entry?.requestId === requestId);
       } catch {
         /* transient — retry on next iteration */
       }
-      if (classified) return classified;
-      if (eventsOk && held === undefined) {
+      if (newest?.entry) {
+        const outcome = completionOutcome({ ...newest.entry, endCause: endCauseOf(newest) }, newest.detail);
+        if (outcome) return { ...outcome, waitedMs: Date.now() - start, ...effective };
+      } else if (eventsOk) {
         // Absent with no classifying event: nothing observable to wait on.
         return {
           state: "job_unknown",
@@ -431,12 +374,10 @@ async function waitForTrackedJobViaPoll(
     };
   }
   return {
-    state: "still_running",
+    ...stillRunning(true),
     requestId,
     waitedMs: Date.now() - start,
     ...effective,
-    nextAction: "job still running — call wait_for_completion again to keep sleeping honestly",
-    detail: "wait budget elapsed",
   };
 }
 
@@ -468,7 +409,7 @@ export async function waitForLocalJob(job: WaitableAdapterJob, opts: WaitForLoca
     const stopped = job.stopRequested === true;
     let nextAction = stopped
       ? "the job was stopped via job_stop — the permit is released; re-run when you actually need the work"
-      : "job finished and the permit is released — capacity is free; proceed with the next step";
+      : JOB_DONE_NEXT_ACTION;
     if (job.heldByBackground) {
       const wait = job.requestId ? `wait_for_completion(request_id: "${job.requestId}")` : "wait_for_completion(request_id)";
       detail = "the command exited, but processes it left in the background hold the permit; the daemon releases it when they end";
@@ -481,6 +422,7 @@ export async function waitForLocalJob(job: WaitableAdapterJob, opts: WaitForLoca
     }
     return {
       state: stopped ? "stopped_by_request" : "finished",
+      cause: stopped ? "stopped" : "job_ended",
       jobId: job.id,
       requestId: job.requestId,
       exitCode: job.exitCode ?? null,
@@ -501,13 +443,11 @@ export async function waitForLocalJob(job: WaitableAdapterJob, opts: WaitForLoca
   if (checkOnly) {
     if (job.exited) return summarize();
     return {
-      state: "still_running",
+      ...stillRunning(false),
       jobId: job.id,
       requestId: job.requestId,
       startedAt: job.startedAt,
       waitedMs: 0,
-      nextAction: "job still running — call wait_for_completion again (with a timeout) to sleep until it finishes",
-      detail: "check-only",
     };
   }
   if (job.exited) {
@@ -566,13 +506,11 @@ export async function waitForLocalJob(job: WaitableAdapterJob, opts: WaitForLoca
     timer = setTimeout(() => {
       cleanup();
       resolve({
-        state: "still_running",
+        ...stillRunning(true),
         jobId: job.id,
         requestId: job.requestId,
         startedAt: job.startedAt,
         waitedMs: Date.now() - start,
-        nextAction: "job still running — call wait_for_completion again to keep sleeping honestly",
-        detail: "wait budget elapsed",
       });
     }, budget);
     onExit.then(

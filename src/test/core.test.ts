@@ -509,27 +509,28 @@ test("claim and decline of an offer that ended say how, and what became of the r
     machine.m.release(holder.permitToken!);
     return { ...machine, requestId, token: offerOf(machine.m, A) };
   };
-  const both = (m: Machine, token: string, code: string, message: RegExp) => {
-    assert.throws(() => m.claim(token), { code, message });
-    assert.throws(() => m.decline(token), { code, message });
+  const both = (m: Machine, token: string, code: string, message: RegExp, cause?: string) => {
+    const details = cause && { cause };
+    assert.throws(() => m.claim(token), { code, message, details });
+    assert.throws(() => m.decline(token), { code, message, details });
   };
 
   const cancelled = offered();
   cancelled.m.cancel({ requestId: cancelled.requestId });
-  both(cancelled.m, cancelled.token, "wrong_state", /the request was cancelled; acquire again/);
+  both(cancelled.m, cancelled.token, "wrong_state", /the request was cancelled; acquire again/, "cancelled");
 
   const declined = offered();
   declined.m.decline(declined.token);
-  both(declined.m, declined.token, "offer_expired", /the offer was declined; the request is now paused — rejoin/);
+  both(declined.m, declined.token, "offer_expired", /the offer was declined; the request is now paused — rejoin/, "declined");
 
   const expired = offered();
   expired.advance(30_000);
   expired.m.tick(expired.now());
-  both(expired.m, expired.token, "offer_expired", /claim window elapsed; the request is now paused — rejoin/);
+  both(expired.m, expired.token, "offer_expired", /claim window elapsed; the request is now paused — rejoin/, "expired");
   expired.m.rejoin({ requestId: expired.requestId });
-  both(expired.m, expired.token, "offer_expired", /claim window elapsed; the request is now offered/);
+  both(expired.m, expired.token, "offer_expired", /claim window elapsed; the request is now offered/, "expired");
   expired.m.cancel({ requestId: expired.requestId });
-  both(expired.m, expired.token, "wrong_state", /the request was cancelled/);
+  both(expired.m, expired.token, "wrong_state", /the request was cancelled/, "cancelled");
 
   both(expired.m, "off_unknown", "stale_token", /unknown offer token/);
 });
@@ -541,9 +542,9 @@ test("configure creates a pool only when asked to, and removes one without live 
   const { permitToken, requestId } = grant(m, A, "op", { pool: "gpu" });
   ask(m, B, { pool: "gpu" });
 
-  const before = m.get_config();
+  const before = m.getConfig();
   assert.throws(() => configure(m, { pools: { gpu: { remove: true } } }), { code: "invalid", message: /it has 2 live requests/ });
-  assert.deepEqual(m.get_config(), before);
+  assert.deepEqual(m.getConfig(), before);
   m.cancel({ requestId: m.pending(B).queue[0].requestId });
   m.release(permitToken!);
   assert.deepEqual(configure(m, { pools: { gpu: { remove: true } } }).config.pools, { heavy: { capacity: 1 } });
@@ -602,12 +603,12 @@ const badChanges: [string, unknown, RegExp][] = [
 for (const [what, changes, message] of badChanges) {
   test(`configure: ${what} is refused and changes nothing`, () => {
     const { m } = mk();
-    const before = m.get_config();
+    const before = m.getConfig();
     assert.throws(
       () => m.configure({ expectedVersion: 1, changes: changes as ConfigChange, reason: "r", author: "t" }),
       (e: any) => e instanceof ProtocolError && e.code === "invalid" && message.test(e.message),
     );
-    assert.deepEqual(m.get_config(), before);
+    assert.deepEqual(m.getConfig(), before);
   });
 }
 
@@ -653,7 +654,7 @@ test("configure: CAS versioning, capacity up admits, down never revokes", () => 
   m.configure({ expectedVersion: 2, changes: { pools: { heavy: { capacity: 1 } } }, reason: "less", author: "t" });
   assert.equal(stateOf(m, a.requestId), "held");
   // history persisted with author + reason
-  const hist = m.get_config().history;
+  const hist = m.getConfig().history;
   assert.equal(hist.length, 2);
   assert.equal(hist[1].author, "t");
   assert.equal(hist[1].reason, "less");
@@ -700,6 +701,8 @@ test("journal: tracked-alive kept, tracked-dead released, claimed keeps deadline
   });
   assert.equal(res.kept, 3);
   assert.equal(res.releasedDead, 1);
+  const ended = m2.eventsSince(0).filter((e) => e.type === "auto_released");
+  assert.deepEqual(ended.map((e) => [e.entry?.requestId, e.entry?.state, e.entry?.endCause]), [[b.requestId, "released", "job_ended"]]);
   // the restored permit keeps its token: a late explicit release works
   const rel = m2.release(a.permitToken!);
   assert.equal(rel.releasedNow, true);

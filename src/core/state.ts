@@ -41,6 +41,7 @@
  *    duration alone.
  */
 import {
+  DAEMON_PROTOCOL_VERSION,
   AcquireParams,
   AcquireResult,
   CancelParams,
@@ -509,11 +510,11 @@ export class Machine {
     if (!past) return new ProtocolError("stale_token", "unknown offer token (it may have expired, been claimed, or the daemon restarted)");
     const state = this.entries.get(past.requestId)?.state;
     if (past.how === "cancelled" || state === "cancelled") {
-      return new ProtocolError("wrong_state", "the request was cancelled; acquire again if the work is still needed");
+      return new ProtocolError("wrong_state", "the request was cancelled; acquire again if the work is still needed", { cause: "cancelled" });
     }
     const ended = past.how === "declined" ? "the offer was declined" : "claim window elapsed";
     const now = state === "paused" ? "is now paused — rejoin when ready" : state === undefined ? "has ended" : `is now ${state}`;
-    return new ProtocolError("offer_expired", `${ended}; the request ${now}`);
+    return new ProtocolError("offer_expired", `${ended}; the request ${now}`, { cause: past.how });
   }
 
   private owns({ agentId, harness }: Caller, e: Entry): boolean {
@@ -816,7 +817,7 @@ export class Machine {
       pools.push({ pool: name, capacity: this.capacity(name), used: this.used(name), holders, offers, queue, paused });
     }
     return {
-      daemon: { pid: process.pid, startedAt: this.startedAt, protocolVersion: 1 },
+      daemon: { pid: process.pid, startedAt: this.startedAt, protocolVersion: DAEMON_PROTOCOL_VERSION },
       config: {
         version: this.config.version,
         pools: this.config.pools,
@@ -926,7 +927,7 @@ export class Machine {
 
   // ------------------------------------------------------------------- config
 
-  get_config(): GetConfigResult {
+  getConfig(): GetConfigResult {
     return {
       config: JSON.parse(JSON.stringify(this.config)) as MachineConfig,
       history: [...this.history],
@@ -993,7 +994,7 @@ export class Machine {
     // running; admissions wait until usage drops below the new capacity.
     for (const name of this.poolNames()) this.admit(name);
 
-    return this.get_config();
+    return this.getConfig();
   }
 
   /** Applies `changes` to `pools`, or throws. */
@@ -1153,6 +1154,7 @@ export class Machine {
           e.since = this.now();
           this.entries.set(e.id, e);
           if (e.permitToken) this.permitTokens.set(e.permitToken, e.id);
+          this.emit("auto_released", e, { detail: "tracked process ended while the daemon was down" });
           releasedDead++;
           continue;
         }

@@ -136,7 +136,7 @@ test("mcp: tool listing + acquire/release/configure round trip", async (t) => {
     assert.equal(stolen.isError, true, "the server's own identity does not own the offer");
     assert.match((stolen.content as any)[0].text, /belongs to another agent/);
     const claimed = await callJson(c, "claim", { offer_token: pend.offers[0].offerToken, agent_id: "mcpAgentB" });
-    assert.equal(claimed.state, "held");
+    assert.equal(claimed.state, "granted");
     assert.ok(claimed.permit_token);
 
     const acqC = await callJson(c, "acquire", { reason: "lint", op_key: "mcp-c", agent_id: "mcpAgentC" });
@@ -328,7 +328,7 @@ test("mcp: wait_for_completion checkpoints on still_running and job_stop resolve
     // Stopping the job wakes any waiter as stopped_by_request.
     await callJson(c, "job_stop", { job_id: job.job_id });
     const res = await callJson(c, "wait_for_completion", { job_id: job.job_id, timeout_ms: 20_000 });
-    assert.equal(res.state, "stopped_by_request");
+    assert.deepEqual([res.state, res.cause], ["stopped_by_request", "stopped"]);
     assert.match(res.next_action ?? "", /job_stop|re-run/i);
     const st = await callJson(c, "status", {});
     assert.equal(st.pools[0].holders.length, 0, "stopping the job released the permit");
@@ -384,7 +384,7 @@ test("mcp: multiple server processes share one machine-wide budget", async (t) =
     const pend = await callJson(c2, "pending", {});
     assert.equal(pend.offers.length, 1);
     const claimed = await callJson(c2, "claim", { offer_token: pend.offers[0].offerToken });
-    assert.equal(claimed.state, "held");
+    assert.equal(claimed.state, "granted");
     await callJson(c2, "release", { permit_token: claimed.permit_token });
   } finally {
     await c1.close();
@@ -426,7 +426,7 @@ test("mcp: two server processes from one harness session share an identity (issu
     const p1 = await callJson(c1, "pending", {});
     assert.equal(p1.offers.length, 1);
     const claimed = await callJson(c2, "claim", { offer_token: p1.offers[0].offerToken });
-    assert.equal(claimed.state, "held");
+    assert.equal(claimed.state, "granted");
     await callJson(c1, "release", { permit_token: claimed.permit_token });
   } finally {
     await c1.close();

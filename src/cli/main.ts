@@ -22,7 +22,7 @@ import { waitForTrackedJob } from "../shared/wait-completion.js";
 import { stateDir, stateFileProblems } from "../core/persist.js";
 import { loadRuntimes, readDaemonInfo } from "../shared/runtimes.js";
 import { isWindows, probeTransport, killProcessGroup } from "../shared/transport.js";
-import { packageVersion, compareVersions, skewHint } from "../shared/version.js";
+import { packageVersion, compareVersions, protocolNote, skewHint } from "../shared/version.js";
 import { type BooleanFlag, COMMAND_GROUPS, type Command, type NumberFlag, type StringFlag, describe, findCommand, parseArgs } from "./args.js";
 import { findInstalledCopies } from "./copies.js";
 import { installCommand, uninstallCommand } from "./install.js";
@@ -289,7 +289,7 @@ async function main(): Promise<void> {
     case "claim": {
       const token = S("offer") || fail("claim: --offer <token> required");
       const r = await withClient((c) => c.request("claim", { offerToken: token, ...caller() }));
-      out(r);
+      out({ state: "granted", ...r });
       return;
     }
 
@@ -365,6 +365,7 @@ async function main(): Promise<void> {
           const r = await waitForTrackedJob({ client: c, requestId: job, timeoutMs });
           out({
             state: r.state,
+            cause: r.cause,
             request_id: r.requestId ?? job,
             exit_code: r.exitCode,
             duration_ms: r.durationMs,
@@ -443,7 +444,8 @@ async function main(): Promise<void> {
           } else {
             line += ` — pre-handshake daemon (no version report); \`load-lock service stop\` then any command restarts it on current code`;
           }
-          return line;
+          const protocol = protocolNote(r.protocolVersion);
+          return protocol ? `${line}\nnote: ${protocol}` : line;
         });
         return;
       }
@@ -497,6 +499,7 @@ async function main(): Promise<void> {
         report.pressure = (insp as any).pressure.note;
         report.procs = (insp as any).cpu.cgroupVersion;
         const dv = (hello as any).daemonVersion;
+        let protocolVersion = (hello as any).protocolVersion;
         if (typeof dv === "string") {
           const installed = packageVersion();
           if (compareVersions(dv, installed) < 0) {
@@ -506,6 +509,7 @@ async function main(): Promise<void> {
             const up = (hello as any).sandbox ? undefined : await awaitDaemonUpgraded(sock, 5000, installed);
             if (up) {
               report.daemonUpgradedTo = up.daemonVersion;
+              protocolVersion = up.protocolVersion;
               warnings.push(`daemon self-restarted to v${up.daemonVersion} (pid ${up.pid}) — now up to date`);
             } else if (up === null) {
               warnings.push(
@@ -519,6 +523,8 @@ async function main(): Promise<void> {
             `pre-handshake daemon (no version in hello): restart it onto current code — \`load-lock service stop\`, then any load-lock command`,
           );
         }
+        const protocol = protocolNote(protocolVersion);
+        if (protocol) warnings.push(protocol);
       } catch (e) {
         report.daemon = `unreachable: ${(e as Error).message}`;
       }

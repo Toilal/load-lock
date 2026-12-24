@@ -173,6 +173,11 @@ test("hermes plugin: job results say what became of the command and its permit",
   assert.deepEqual(outcome(await run(await acquire("ok"), "exit 3")), ["finished", true, 3, true]);
   assert.deepEqual(outcome(await run(await acquire("signal"), "kill -TERM $$")), ["finished", true, 143, true]);
 
+  const long = await run(await acquire("stopped"), "sleep 60", { wait: false });
+  await call("h_job_stop", { job_id: long.job_id });
+  const stopped = await call("h_wait_for_completion", { job_id: long.job_id, timeout_ms: 20_000 });
+  assert.deepEqual([stopped.state, stopped.cause, stopped.permit_released], ["stopped_by_request", "stopped", true]);
+
   const missing = join(d.dir, "missing");
   const cwd = await run(await acquire("cwd"), "true", { cwd: missing });
   assert.deepEqual(outcome(cwd), ["failed", false, 65, true]);
@@ -295,11 +300,15 @@ test("hermes plugin: claim, cancel and rejoin act as the agent that acquired", {
   const { request_id } = await call("h_acquire", { reason: "test", op_key: "k", agent_id: "worker" });
   await c.request("release", { permitToken: held.entry.permitToken });
   const [offer] = (await c.request("pending", { agentId: "worker" })).offers;
-  assert.match(JSON.stringify(await call("h_claim", { offer_token: offer.offerToken })), /belongs to another agent/);
+  const refused = await call("h_claim", { offer_token: offer.offerToken });
+  assert.match(JSON.stringify(refused), /belongs to another agent/);
+  assert.equal(refused.next_action, undefined, "a refused claim starts nothing");
   await c.request("decline", { offerToken: offer.offerToken });
   const rejoined = await call("h_rejoin", { request_id, agent_id: "worker" });
   assert.equal(rejoined.state, "offered", JSON.stringify(rejoined));
-  assert.ok((await call("h_claim", { offer_token: rejoined.offer_token, agent_id: "worker" })).permit_token);
+  const claimed = await call("h_claim", { offer_token: rejoined.offer_token, agent_id: "worker" });
+  assert.ok(claimed.permit_token);
+  assert.equal(claimed.state, "granted");
 
   const own = await call("h_acquire", { reason: "test", op_key: "own" });
   assert.equal((await call("h_cancel", { request_id: own.request_id })).entry.state, "cancelled");
