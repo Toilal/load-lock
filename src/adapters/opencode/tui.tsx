@@ -39,14 +39,8 @@ import type { MouseEvent, RGBA } from "@opentui/core";
 import type { JSX } from "@opentui/solid";
 import { LLClient } from "../../shared/client.js";
 import { DashboardFeed } from "../../dashboard/feed.js";
-import {
-  fmtBytes,
-  fmtClock,
-  fmtDuration,
-  type DashboardView,
-  type FeedState,
-  type HolderCard,
-} from "../../dashboard/view.js";
+import { renderFrame, type Role } from "../../dashboard/frame.js";
+import { fmtDuration, type DashboardView, type HolderCard } from "../../dashboard/view.js";
 
 const PANEL_NAME = "load-lock.dashboard";
 
@@ -63,14 +57,7 @@ export const PANEL_PRESENTATION: PanelPresentation = "panel";
  * Semantic colors from the resolved TUI theme (RGBA tokens; @opentui
  * renderables accept both RGBA and CSS color strings).
  */
-interface ThemeFg {
-  base: RGBA;
-  dim: RGBA;
-  accent: RGBA;
-  good: RGBA;
-  warn: RGBA;
-  bad: RGBA;
-}
+type ThemeFg = Record<Role, RGBA>;
 
 function themeFg(t: Context["theme"]): ThemeFg {
   return {
@@ -83,120 +70,22 @@ function themeFg(t: Context["theme"]): ThemeFg {
   };
 }
 
-function stateColor(s: FeedState, f: ThemeFg): RGBA {
-  if (s === "live") return f.good;
-  if (s === "connecting") return f.dim;
-  return f.bad;
-}
-
 // ---------------------------------------------------------------- body
 
-interface StyledLine {
-  text: string;
-  fg?: RGBA;
-}
-
-const STATE_LABEL: Record<string, string> = {
-  live: "LIVE",
-  connecting: "CONNECTING",
-  reconnecting: "RECONNECTING",
-  down: "DAEMON DOWN",
-};
-
-function holderLines(h: HolderCard, out: StyledLine[], fg: ThemeFg): void {
-  const id = h.requestId.slice(0, 14);
-  let meta = h.phaseLabel;
-  if (h.phase === "claimed" && h.startDeadlineInMs !== undefined)
-    meta += ` · must start in ${fmtDuration(h.startDeadlineInMs)}`;
-  if (h.phase === "running_tracked" && h.pid !== undefined)
-    meta += ` · pid ${h.pid}` + (h.pgid !== undefined && h.pgid !== h.pid ? ` · pgid ${h.pgid}` : "");
-  if (h.phase === "running_untracked" && h.leaseDeadlineInMs !== undefined)
-    meta += ` · lease ends in ${fmtDuration(h.leaseDeadlineInMs)}`;
-  out.push({ text: `  HELD   ${h.agent} (${id}) · ${meta} · age ${fmtDuration(h.heldMs)}`, fg: fg.good });
-  out.push({ text: `         reason: ${h.reason}`, fg: fg.dim });
-}
-
-function dashboardLines(v: DashboardView, width: number, f: ThemeFg): StyledLine[] {
-  const W = Math.max(40, width - 2);
-  const out: StyledLine[] = [];
-  const push = (text: string, fg?: RGBA) => {
-    out.push({ text: text.length > W ? text.slice(0, W - 1) + "…" : text, fg });
-  };
-
-  const syncAge = v.lastSyncAt ? fmtDuration(Math.max(0, v.now - v.lastSyncAt)) : "never";
-  push(
-    `load-lock dashboard   ${STATE_LABEL[v.state] ?? v.state}   synced ${syncAge} ago`,
-    stateColor(v.state, f),
-  );
-
-  if (v.daemon) {
-    push(
-      `daemon pid ${v.daemon.pid} · uptime ${fmtDuration(v.daemon.uptimeMs)} · config v${v.daemon.configVersion} · protocol v${v.daemon.protocolVersion}` +
-        (v.daemon.daemonVersion ? ` · daemon v${v.daemon.daemonVersion}` : "") +
-        ` · events through #${v.latestEventId}`,
-      f.dim,
-    );
-  } else {
-    push(`daemon unreachable — it auto-spawns on the next load-lock command`, f.dim);
-  }
-  if (v.daemonRestartNote) push(`note: ${v.daemonRestartNote}`, f.warn);
-  if (v.versionSkewNote) push(`note: ${v.versionSkewNote}`, f.warn);
-  if (v.installDriftNote) push(`note: ${v.installDriftNote}`, f.warn);
-
-  if (v.machine) {
-    const m = v.machine;
-    const cg = m.cgroupCpuQuota != null ? ` · cgroup quota ${m.cgroupCpuQuota / 100} CPU` : "";
-    push(
-      `MACHINE  ${m.logicalCores} cores (effective ${m.effectiveCores}${cg}) · load ${m.loadavg.map((n) => n.toFixed(2)).join(" ")} = ${m.loadPerEffectiveCore.toFixed(2)}/core · mem ${fmtBytes(m.memTotalBytes)} total, ${fmtBytes(m.memAvailableBytes)} avail (limit ${fmtBytes(m.memEffectiveLimitBytes)})`,
-      f.accent,
-    );
-    push(`         pressure: cpu ${m.loadPressure}, mem ${m.memPressure} — ${m.note}`, f.dim);
-    if (m.suggestion) push(`         suggestion: ${m.suggestion}`, f.dim);
-  }
-
-  push("");
-  if (!v.pools.length) push(`no pools configured`, f.dim);
-  for (const p of v.pools) {
-    const full = p.capacity > 0 && p.used >= p.capacity;
-    push(
-      `POOL ${p.pool}  ${p.used}/${p.capacity} used (held ${p.heldWeight}, offered ${p.offeredWeight}, free ${p.free}) · queue ${p.queue.length} · paused ${p.paused.length}`,
-      full ? f.warn : f.accent,
-    );
-    for (const h of p.holders) holderLines(h, out, f);
-    for (const o of p.offers) {
-      const id = o.requestId.slice(0, 14);
-      const window = o.claimInMs >= 0 ? `claim within ${fmtDuration(o.claimInMs)}` : "claim window elapsed";
-      out.push({ text: `  OFFER  ${o.agent} (${id}) · ${window} · expires ${fmtClock(o.expiresAt)}`, fg: f.warn });
-      out.push({ text: `         reason: ${o.reason}`, fg: f.dim });
-    }
-    for (const q of p.queue) {
-      push(`  QUEUE  #${q.position}  ${q.agent} — ${q.reason} (waiting ${fmtDuration(q.waitMs)})`, f.base);
-    }
-    for (const q of p.paused) {
-      push(`  PAUSED ${q.agent} — ${q.reason} (paused ${fmtDuration(q.pausedMs)} · rejoin required)`, f.bad);
-    }
-  }
-
-  push("");
-  push(`EVENTS (newest first)`, f.accent);
-  if (!v.events.length) push(`  (no events yet)`, f.dim);
-  for (const e of v.events.slice(0, 12)) {
-    push(`  #${e.id} ${fmtClock(e.ts)}  ${e.text}`);
-  }
-
-  push("");
-  push(`r resync · x force-release (admin, confirm required) · Esc closes · read-only viewer — never acquires a permit`, f.dim);
-  return out;
-}
+const PANEL_HINTS = ["r resync · x force-release (admin, confirm required) · Esc closes · read-only viewer — never acquires a permit"];
 
 function PanelBody(v: DashboardView, panel: PanelInput, ctx: Context): JSX.Element {
   const f = themeFg(ctx.theme);
-  const lines = dashboardLines(v, panel.width || 100, f);
+  const lines = renderFrame(v, (panel.width || 100) - 2, Infinity, PANEL_HINTS);
   return (
     <box>
       <>
-        {lines.map((l) => (
-          <text fg={l.fg}>{l.text}</text>
+        {lines.map((line) => (
+          <text>
+            {line.map((s) => (
+              <span style={{ fg: f[s.role] }}>{s.text}</span>
+            ))}
+          </text>
         ))}
       </>
     </box>
@@ -206,47 +95,48 @@ function PanelBody(v: DashboardView, panel: PanelInput, ctx: Context): JSX.Eleme
 // ---------------------------------------------------------------- glance
 
 /**
- * Health of the at-a-glance summary. "down" means the daemon feed is not
- * live (daemon down / connecting); the others describe the pool itself.
+ * Health of the at-a-glance summary: "down" when the connection to the daemon
+ * is lost, "idle" when there is no pool to judge yet.
  */
-export type GlanceHealth = "good" | "warn" | "bad" | "down";
+export type GlanceHealth = "good" | "warn" | "down" | "idle";
 
-/** Render-ready at-a-glance summary of one pool (pure; unit-tested). */
+/** Render-ready at-a-glance summary (pure; unit-tested). */
 export interface PoolGlance {
-  /** e.g. ["2/3", "Q1", "P2"] — used/capacity, then queue/paused counts. */
-  bits: string[];
+  /** e.g. "2/3·Q1·P2": used/capacity, then queue/paused counts. */
+  text: string;
   health: GlanceHealth;
 }
 
 /**
  * One-line heavy-pool summary shared by the home footer indicator and the
  * sidebar widget, so both surfaces always agree. Prefers the "heavy" pool
- * and falls back to the first pool for custom configurations.
+ * and falls back to the first pool for custom configurations. Without live
+ * data it says so in words, with the age of the figures it still shows.
  */
-export function poolGlance(v: DashboardView): PoolGlance | null {
+export function poolGlance(v: DashboardView): PoolGlance {
   const pool = v.pools.find((p) => p.pool === "heavy") ?? v.pools[0];
-  if (!pool) return null;
-  const bits = [`${pool.used}/${pool.capacity}`];
-  if (pool.queue.length) bits.push(`Q${pool.queue.length}`);
-  if (pool.paused.length) bits.push(`P${pool.paused.length}`);
-  let health: GlanceHealth;
-  if (v.state !== "live") health = "down";
-  else if ((pool.capacity > 0 && pool.used >= pool.capacity) || pool.queue.length > 0) health = "warn";
-  else health = "good";
-  return { bits, health };
+  const bits: string[] = [];
+  if (pool) {
+    bits.push(`${pool.used}/${pool.capacity}`);
+    if (pool.queue.length) bits.push(`Q${pool.queue.length}`);
+    if (pool.paused.length) bits.push(`P${pool.paused.length}`);
+  }
+  const figures = bits.join("·");
+  if (v.state !== "live") {
+    const state = v.state === "down" ? "daemon down" : `${v.state}…`;
+    const last = figures && v.staleMs !== undefined ? ` (${figures}, ${fmtDuration(v.staleMs)} ago)` : "";
+    return { text: state + last, health: v.state === "connecting" ? "idle" : "down" };
+  }
+  if (!pool) return { text: "no pools", health: "idle" };
+  const busy = (pool.capacity > 0 && pool.used >= pool.capacity) || pool.overBy > 0 || pool.queue.length > 0;
+  return { text: figures, health: busy ? "warn" : "good" };
 }
 
-function healthColor(h: GlanceHealth, f: ThemeFg): RGBA {
-  if (h === "good") return f.good;
-  if (h === "warn") return f.warn;
-  return f.bad; // "bad" and "down" both read as the error color
-}
+const HEALTH_ROLE: Record<GlanceHealth, Role> = { good: "good", warn: "warn", down: "bad", idle: "dim" };
 
 function MiniIndicator(v: DashboardView, ctx: Context): JSX.Element {
-  const f = themeFg(ctx.theme);
   const g = poolGlance(v);
-  if (!g) return <text fg={f.dim}>lock: no pools</text>;
-  return <text fg={healthColor(g.health, f)}>{`lock ${g.bits.join("·")}`}</text>;
+  return <text fg={themeFg(ctx.theme)[HEALTH_ROLE[g.health]]}>{`lock ${g.text}`}</text>;
 }
 
 /**
@@ -263,20 +153,23 @@ function SidebarWidget(v: DashboardView, ctx: Context): JSX.Element {
     ctx.ui.panel.open(PANEL_NAME, { presentation: PANEL_PRESENTATION });
   };
   const g = poolGlance(v);
-  if (!g) {
-    return (
-      <box onMouseDown={openDashboard}>
-        <text fg={f.dim}>load-lock: no pools configured</text>
-      </box>
-    );
-  }
   const shortcut = ctx.keymap.shortcuts("load-lock.dashboard.open")[0];
   const hint = shortcut ? `${shortcut} / click opens dashboard` : "/load-lock or click opens dashboard";
   return (
     <box onMouseDown={openDashboard}>
-      <text fg={healthColor(g.health, f)}>{`load-lock ${g.bits.join("·")}`}</text>
+      <text fg={f[HEALTH_ROLE[g.health]]}>{`load-lock ${g.text}`}</text>
       <text fg={f.dim}>{hint}</text>
     </box>
+  );
+}
+
+// --------------------------------------------------------- force-release
+
+/** The question asked before a force-release: whose permit it is, and what for. */
+export function forceReleaseMessage(h: HolderCard): string {
+  return (
+    `Reclaim the permit of ${h.agent} (${h.requestId.slice(0, 14)}), held ${fmtDuration(h.heldMs)} for: ${h.reason}? ` +
+    `Its owner may still be mid-build; this is a last-resort recovery action.`
   );
 }
 
@@ -308,16 +201,12 @@ export default Plugin.define({
     // keymap mode; in any mode other than the documented default "base"
     // (KeymapLayer.mode), this command stays unreachable so Esc keeps its
     // native meaning there — cancelling the dialog — instead of closing the
-    // panel underneath it. With the dashboard open and no dialog, the mode is
-    // exactly "base": the panel opens fullscreen, which the host treats as
-    // non-interactive for the session pane, so session-scoped modes (composer,
-    // autocomplete, menu) are all suspended. ctx.ui.panel.close() closes only
-    // this plugin's panel.
+    // panel underneath it. ctx.ui.panel.close() closes only this plugin's panel.
     const escClosesPanel = () => panelOpen() && ctx.keymap.mode.current() === "base";
 
     // ------------------------------------------------------ force-release
     async function forceReleaseFlow(): Promise<void> {
-      const holders = (feed.view().pools ?? []).flatMap((p) => p.holders);
+      const holders = feed.view().pools.flatMap((p) => p.holders);
       if (!holders.length) {
         ctx.ui.toast.show({ message: "load-lock: no held permits to release", variant: "info" });
         return;
@@ -331,16 +220,17 @@ export default Plugin.define({
           value: h.requestId,
         })),
       });
-      if (!pick) return;
+      const holder = holders.find((h) => h.requestId === pick);
+      if (!holder) return;
       const confirmed = await ctx.ui.dialog.confirm({
         title: "Force-release permit",
-        message: `Reclaim ${pick}? Its owner may still be mid-build; this is a last-resort recovery action.`,
+        message: forceReleaseMessage(holder),
         label: { confirm: "Force-release", cancel: "Cancel" },
       });
       if (confirmed !== true) return;
       try {
-        await feed.forceRelease(pick);
-        ctx.ui.toast.show({ message: `load-lock: force-released ${pick.slice(0, 14)}`, variant: "warning" });
+        await feed.forceRelease(holder.requestId);
+        ctx.ui.toast.show({ message: `load-lock: force-released ${holder.requestId.slice(0, 14)}`, variant: "warning" });
       } catch (e) {
         ctx.ui.toast.show({ message: `load-lock: force-release failed: ${String(e)}`, variant: "error" });
       }
@@ -390,14 +280,14 @@ export default Plugin.define({
           id: "load-lock.dashboard.resync",
           title: "load-lock: resync the dashboard",
           group: "load-lock",
-          // Unmodified letters are fine here (unlike the global-scope rule
-          // above): `enabled` gates these to moments when OUR panel is the
-          // fullscreen current one and the composer is suspended, so there is
-          // no typing to swallow.
+          // Unmodified letters, only while OUR panel is open. It opens beside
+          // the session, and the plugin API does not say whether the composer
+          // still takes keys then. 'x' releases nothing by itself: it opens a
+          // choice, then a confirm that names the agent and its reason.
           bind: "r",
           enabled: panelOpen,
           run: () => {
-            void feed.resync().catch(() => {});
+            void feed.reload().catch(() => {});
           },
         },
         {
