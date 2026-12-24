@@ -438,6 +438,7 @@ export class LLClient {
 
   close(): void {
     this.closes++;
+    this.connecting = null;
     this.endSubscription();
     this.sock?.destroy();
   }

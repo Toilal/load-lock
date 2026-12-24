@@ -305,7 +305,10 @@ test("client: one connection at most, and none once closed", async (t) => {
   client.close();
   const connecting = client.connect();
   client.close();
+  const again = client.request("status");
   await assert.rejects(connecting, /closed/);
+  assert.deepEqual(await again, {}, "a request after close() connects anew");
+  client.close();
   await until("every connection ended", () => accepted.every((s) => s.destroyed || s.readableEnded));
 });
 
