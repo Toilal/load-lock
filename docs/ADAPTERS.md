@@ -59,6 +59,8 @@ the Python copy of the Hermes plugin to the same names and parameters.
   A client of your own must do the same: `watch` ends with its connection, so
   send it again on each new one, then pull `events` from your cursor and epoch.
 - Inject `POLICY_BRIEF` on session start and after every compaction.
+- When the harness tells that a session is over, cancel what it still waits
+  for: `cancelWaiting` (`src/shared/cancel-waiting.ts`).
 - For heavy work, implement a `run_with_permit` helper following the
   lifecycle contract below — or teach agents to use the CLI
   (`load-lock run --permit ... -- <cmd>`), which already implements it.

@@ -31,8 +31,8 @@ WAIT_FOR_TURN_DESC = """Bounded blocking sleep for one of your queued/offered/pa
 - paused: the offer expired or was declined meanwhile; next_action has rejoin instructions;
 - cancelled: the request was cancelled meanwhile;
 - reclaimed: the permit was claimed elsewhere, then reclaimed meanwhile; acquire again;
-- not_found: the daemon does not know the request — it ended, or was paused when the daemon restarted; acquire again.
-Input: request_id (default: your oldest offered, then front-most queued, then oldest paused request), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs config — load_lock_get_config shows the cap). timeout_ms 0 = check-only. The wait holds NO permit and NO capacity (it is light work); a daemon restart mid-wait is handled transparently: queued and offered requests survive it under the same request_id; paused requests and offer tokens do not."""
+- not_found: the daemon does not know the request — it ended; acquire again.
+Input: request_id (default: your oldest offered, then front-most queued, then oldest paused request), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs config — load_lock_get_config shows the cap). timeout_ms 0 = check-only. The wait holds NO permit and NO capacity (it is light work); a daemon restart mid-wait is handled transparently: the request survives it under the same request_id; offer tokens do not."""
 
 PENDING_DESC = "List your outstanding offers (claim these NOW — they expire), queue positions, paused and held requests."
 

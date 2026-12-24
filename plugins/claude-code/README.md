@@ -16,7 +16,9 @@ It provides:
 - a `SessionStart` hook that injects the policy brief at startup and again
   after compaction;
 - a `Stop` hook and an async `await-offer` watcher (`asyncRewake`) that wake
-  the session when capacity is offered to it.
+  the session when capacity is offered to it;
+- a `SessionEnd` hook that cancels the requests the session still waits for;
+  permits it holds are kept.
 
 The plugin has no skill. Install the `load-lock` skill separately if you
 want it; the full guide is also available through the `agent_guide` tool.

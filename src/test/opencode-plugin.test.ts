@@ -186,6 +186,23 @@ test("opencode: claim, cancel and rejoin act as the session", async (t) => {
   assert.equal((await call("cancel", { request_id: queued.request_id })).entry.state, "cancelled");
 });
 
+test("opencode: a deleted session leaves no waiting request, and keeps its permit", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = await openCodeTools(t, d);
+  await call("acquire", { reason: "test", op_key: "held" });
+  await call("acquire", { reason: "test", op_key: "waiting" });
+  await c.request("acquire", { agentId: "ses_2", opKey: "k", reason: "test" });
+
+  call.emit({ type: "session.idle", data: { sessionID: "ses_1", idle: 1 } });
+  call.emit({ type: "session.deleted", data: { sessionID: "ses_1" } });
+  const queued = async () => (await c.request("status")).pools[0].queue.map((e: any) => e.agentId);
+  await until("its queued request is cancelled", async () => (await queued()).length === 1);
+  assert.deepEqual(await queued(), ["ses_2"]);
+  assert.equal((await call("pending")).held.length, 1);
+});
+
 test("opencode: a wakeup message carries no text of the request, only the ids the daemon gave it", async (t) => {
   const d = await startDaemon(t);
   const c = d.client();

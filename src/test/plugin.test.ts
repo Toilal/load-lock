@@ -60,12 +60,13 @@ test("plugin.json: name, version pin, MCP server through the launcher, no secret
   assert.equal(mcp.headers, undefined);
 });
 
-test("hooks.json: SessionStart policy + async await-offer watcher, Stop wakeup, shell form via the launcher", () => {
+test("hooks.json: SessionStart policy + async await-offer watcher, Stop wakeup, SessionEnd cleanup, shell form via the launcher", () => {
   const got = handlers().map(([ev, h]) => [ev, HOOK_COMMAND.exec(h.command)?.[1], Boolean(h.async), Boolean(h.asyncRewake)]);
   assert.deepEqual(got, [
     ["SessionStart", "session-start", false, false],
     ["SessionStart", "await-offer", true, true],
     ["Stop", "stop", false, false],
+    ["SessionEnd", "session-end", false, false],
   ]);
   for (const [, h] of handlers()) {
     assert.equal(h.type, "command");

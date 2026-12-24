@@ -225,8 +225,8 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
 - paused: the offer expired or was declined meanwhile; next_action has rejoin instructions;
 - cancelled: the request was cancelled meanwhile;
 - reclaimed: the permit was claimed elsewhere, then reclaimed meanwhile; acquire again;
-- not_found: the daemon does not know the request — it ended, or was paused when the daemon restarted; acquire again.
-Input: request_id (default: your oldest offered, then front-most queued, then oldest paused request), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs config — get_config shows the cap). timeout_ms 0 = check-only. The wait holds NO permit and NO capacity (it is light work); cancelling this call is safe and never strands anything — you simply stop sleeping and the request keeps its queue position. A daemon restart mid-wait is handled transparently: queued and offered requests survive it under the same request_id; paused requests and offer tokens do not.`,
+- not_found: the daemon does not know the request — it ended; acquire again.
+Input: request_id (default: your oldest offered, then front-most queued, then oldest paused request), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs config — get_config shows the cap). timeout_ms 0 = check-only. The wait holds NO permit and NO capacity (it is light work); cancelling this call is safe and never strands anything — you simply stop sleeping and the request keeps its queue position. A daemon restart mid-wait is handled transparently: the request survives it under the same request_id; offer tokens do not.`,
     params: {
       request_id: text("Request to watch (default: your oldest offered/front-most queued/oldest paused request)"),
       timeout_ms: integer("Bounded sleep (ms); default 600000, clamped to the machine's maxTurnWaitMs cap. 0 = check-only."),

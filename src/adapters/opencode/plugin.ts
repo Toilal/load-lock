@@ -19,6 +19,7 @@ import { standingOffer } from "../../shared/offers.js";
 import type { MachineEvent } from "../../shared/protocol.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../../policy/text.js";
 import type { PermitJob } from "../../shared/run-job.js";
+import { cancelWaiting } from "../../shared/cancel-waiting.js";
 import { processGroup } from "../../shared/identity.js";
 import { checkInput } from "../../shared/input-schema.js";
 import { agentGuidePath } from "../../shared/agent-guide.js";
@@ -140,6 +141,14 @@ export default Plugin.define({
       })
       .catch(() => {});
 
+    // ---------------------------------------------------- deleted sessions
+    const unloaded = new AbortController();
+    void (async () => {
+      for await (const ev of ctx.event.subscribe({ signal: unloaded.signal })) {
+        if (ev.type === "session.deleted") void cancelWaiting(client, { agentId: ev.data.sessionID }).catch(() => {});
+      }
+    })().catch(() => {});
+
     // -------------------------------------------- automatic heartbeats
     const hb = setInterval(() => {
       for (const s of knownSessions) {
@@ -166,6 +175,7 @@ export default Plugin.define({
 
     return () => {
       clearInterval(hb);
+      unloaded.abort();
       client.close();
     };
   },

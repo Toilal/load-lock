@@ -612,6 +612,7 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   assert.equal(s.hooks.Stop.length, 2, "user Stop hook preserved, ours appended");
   assert.equal(s.hooks.Stop[0].hooks[0].command, "/usr/local/bin/user-stop", "user's stop hook untouched");
   assert.ok(s.hooks.Stop[1].hooks[0].command.endsWith("hook claude-code stop"));
+  assert.deepEqual(s.hooks.SessionEnd.map((e: any) => e.hooks[0].command.endsWith("hook claude-code session-end")), [true]);
 
   const cj = JSON.parse(readFileSync(claudeJson, "utf8"));
   assert.deepEqual(cj.mcpServers.fetch, { type: "stdio", command: "uvx", args: ["mcp-server-fetch"] }, "user MCP server preserved");
@@ -629,6 +630,7 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   const s2 = JSON.parse(readFileSync(settingsFile, "utf8"));
   assert.equal(s2.hooks.SessionStart.length, 2, "re-install must not duplicate SessionStart entries");
   assert.equal(s2.hooks.Stop.length, 2, "re-install must not duplicate Stop entries");
+  assert.equal(s2.hooks.SessionEnd.length, 1, "nor the SessionEnd one");
   assert.equal(count(readFileSync(claudeMd, "utf8"), MARKER_BEGIN), 1, "re-install must not duplicate the section");
 
   // -- uninstall removes exactly our entries
@@ -637,6 +639,7 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
 
   const s3 = JSON.parse(readFileSync(settingsFile, "utf8"));
   assert.ok(!("SessionStart" in s3.hooks), "our SessionStart entries removed");
+  assert.ok(!("SessionEnd" in s3.hooks), "our SessionEnd entry removed");
   assert.equal(s3.hooks.Stop.length, 1, "only the user's Stop hook remains");
   assert.equal(s3.hooks.Stop[0].hooks[0].command, "/usr/local/bin/user-stop");
   assert.equal(s3.hooks.PreToolUse.length, 1, "user PreToolUse hook preserved");
@@ -777,6 +780,7 @@ test("claude-code: loose → plugin migration, --legacy, uninstall; doctor repor
   assert.ok(cj.mcpServers.fetch, "user MCP server untouched");
   let s = JSON.parse(readFileSync(settingsFile, "utf8"));
   assert.ok(!("SessionStart" in s.hooks), "loose SessionStart hooks removed");
+  assert.ok(!("SessionEnd" in s.hooks), "loose SessionEnd hook removed");
   assert.deepEqual(s.hooks.Stop, [{ hooks: [{ type: "command", command: "/usr/local/bin/user-stop" }] }], "user hook untouched");
   assert.equal(s.enabledPlugins[PLUGIN_KEY], true, "plugin state untouched");
   assert.equal(s.theme, "dark");

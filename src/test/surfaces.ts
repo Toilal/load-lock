@@ -1,5 +1,6 @@
 /** The adapters' tools as a harness calls them: the MCP server over stdio, the OpenCode plugin through its API surface. */
 import { type CleanupScope, type DaemonHandle, mcpMainPath, onCleanup, setEnv, tempDir } from "./testutil.js";
+import { EventEmitter, on } from "node:events";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { mkdirSync } from "node:fs";
@@ -40,6 +41,8 @@ export interface OpenCodePlugin {
   context: () => Promise<string>;
   /** The shared temp dir, as the plugin sees it. */
   tmp: string;
+  /** Sends an event of OpenCode to the plugin. */
+  emit: (event: unknown) => void;
 }
 
 /** Calls a tool of the OpenCode plugin and parses its answer. */
@@ -55,6 +58,7 @@ export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<C
   let onContext: (event: { system: { text: string }[] }) => Promise<void>;
   const wakeups: string[] = [];
   const woken: string[] = [];
+  const events = new EventEmitter();
   const ctx = {
     location: { directory: d.dir },
     tool: {
@@ -62,6 +66,11 @@ export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<C
         edit({ namespace: () => {}, add: (tool: RegisteredTool) => tools.set(tool.name, tool) }),
     },
     session: { hook: async (_name: string, hook: typeof onContext) => void (onContext = hook), synthetic: async ({ sessionID, text }: { sessionID: string; text: string }) => void (wakeups.push(text), woken.push(sessionID)) },
+    event: {
+      async *subscribe({ signal }: { signal: AbortSignal }) {
+        for await (const [event] of on(events, "event", { signal })) yield event;
+      },
+    },
     skill: { transform: (edit: (editor: unknown) => void) => edit({ add: (skill: OpenCodePlugin["skills"][number]) => skills.push(skill) }) },
   };
   const dispose = await (plugin as any).setup(ctx);
@@ -75,5 +84,6 @@ export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<C
     await onContext({ system });
     return system.map((part) => part.text).join("\n");
   };
-  return Object.assign(call, { names: [...tools.keys()], registered: [...tools.values()], text, from, wakeups, woken, skills, context, tmp });
+  const emit = (event: unknown) => void events.emit("event", event);
+  return Object.assign(call, { names: [...tools.keys()], registered: [...tools.values()], text, from, wakeups, woken, skills, context, tmp, emit });
 }
