@@ -227,7 +227,7 @@ mechanisms, and labels exactly which apply per harness:
    bounded by `timeout_ms` (capped by the `maxTurnWaitMs` config), and —
    being purely client-side — holds no permit, consumes no capacity, and
    can never orphan a daemon-side waiter when the harness cancels the
-   tool mid-sleep. A daemon restart resets the event cursor and the
+   tool mid-sleep. A daemon restart is noticed by its epoch and the
    wait carries on with the same request id. No model-authored busy-polling required.
    The execution phase has its mirror, `wait_for_completion`
    (`src/shared/wait-completion.ts`), surfaced as the same CLI `wait`
@@ -256,9 +256,19 @@ mechanisms, and labels exactly which apply per harness:
    - Codex CLI (live-verified in Docker): `Stop` hook with `decision: "block"`
      continuation. Note: Codex async background hooks do **not** start a new
      turn — documented as a limitation.
-4. **Durable event identities.** All events have monotonic IDs; agents can
-   pull owner-filtered events since a cursor and deduplicate after reconnect
-   or daemon restart. A notification NEVER grants permission — only
+4. **Event identities, per daemon.** Event ids increase from 1 in each
+   daemon and are not kept across restarts, nor are the events themselves.
+   What identifies the daemon is its `epoch` (its start time), given by
+   `hello`, `events` and the `watch_started` push: an event is identified by
+   its epoch and its id together. A consumer keeps both as its cursor and
+   passes them to `events`, which returns what came after the cursor, or
+   every event of the new daemon when the epoch is another one. `truncated: true`
+   says that events between the cursor and the first one returned were left
+   out: an answer holds the newest 500 at most, and the daemon keeps the last
+   2000. With an `agentId` filter, those left out may all be other agents'.
+   The waits and the dashboard feed share this logic
+   (`src/shared/event-cursor.ts`); a daemon that gives no epoch is taken for
+   another one when its newest id is below the cursor. A notification NEVER grants permission — only
    `claim(offer_token)` does; expired offers are rejected and stale
    notifications authorize nothing.
 
@@ -381,7 +391,7 @@ names through the same code paths. Adding a second budget (e.g. `network`)
 is configuration, not code.
 
 The read-only status surface also extends without protocol changes: the
-`status` + `events` (durable ids) + `watch` + `inspect` methods are enough
+`status` + `events` (cursor and epoch) + `watch` + `inspect` methods are enough
 to build live viewers. `load-lock dashboard` (alias `top`) and the OpenCode TUI panel
 (`src/dashboard/`) are exactly that — pure view-model shaping over the
 library client (`./shared/client`), never CLI-output scraping, and never

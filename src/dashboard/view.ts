@@ -1,6 +1,6 @@
 /**
  * Dashboard view-model: pure shaping of daemon data (status / inspect /
- * durable events) into the cards every dashboard surface renders.
+ * events) into the cards every dashboard surface renders.
  *
  * Shared by `load-lock dashboard` (alias `top`, src/cli/top.ts) and the
  * OpenCode TUI plugin
@@ -205,7 +205,7 @@ export function agentName(e: { agentLabel?: string; agentId: string }): string {
 
 // -------------------------------------------------------------- event text
 
-/** One-line human sentence for a daemon event (durable ids are kept). */
+/** One-line human sentence for a daemon event. */
 export function eventText(ev: P.MachineEvent): string {
   const who = ev.entry ? agentName(ev.entry) : ev.targetAgent && ev.targetAgent !== "*" ? ev.targetAgent : undefined;
   const reason = ev.entry?.reason ? ` (${trunc(ev.entry.reason, 48)})` : "";

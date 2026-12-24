@@ -236,7 +236,7 @@ export class LLClient {
    * Register a callback fired whenever the daemon connection drops (socket
    * closed or errored) — including after later reconnects; the callback
    * stays registered until its unregister function is called. Dashboard
-   * feeds use this to reconnect and resume via the durable event cursor.
+   * feeds use this to reconnect and resume from their event cursor.
    */
   onDisconnect(cb: () => void): () => void {
     this.disconnectCbs.push(cb);

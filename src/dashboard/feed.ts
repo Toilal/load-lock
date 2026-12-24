@@ -2,12 +2,11 @@
  * DashboardFeed: live, reconnecting state feed for dashboard surfaces.
  *
  * - Subscribes `watch("*")` on the daemon and keeps a rolling window of
- *   recent events (deduplicated by durable event id).
+ *   recent events (deduplicated by event id).
  * - On daemon loss/restart: reconnects with backoff, resubscribes, and
- *   resumes from the durable event cursor (`events since`). A daemon
- *   restart resets event ids; that is detected (`latestEventId` going
- *   backwards), the cursor is reset, history is re-pulled, and the view
- *   gains a "daemon restarted" note.
+ *   resumes from its event cursor. A daemon restart resets event ids;
+ *   that is detected (see shared/event-cursor.ts), the history is replaced
+ *   by the new daemon's, and the view gains a "daemon restarted" note.
  * - Pulls `status` after each event burst (debounced) and a slow periodic
  *   refresh keeps heartbeat-driven fields (untracked lease deadlines)
  *   honest. No polling storm: event-driven by design.
@@ -15,6 +14,7 @@
  * Read-only: it never acquires a permit; dashboards are light work.
  */
 import type * as P from "../shared/protocol.js";
+import { pullNewEvents, type EventCursor } from "../shared/event-cursor.js";
 import { buildDashboardView, type DashboardView, type FeedState } from "./view.js";
 import { detectInstallDrift, type InstallDrift } from "../shared/installs.js";
 
@@ -67,7 +67,7 @@ export class DashboardFeed {
   private client: FeedClient;
   private opts: Required<FeedOptions>;
   private events: P.MachineEvent[] = [];
-  private latestEventId = 0;
+  private cursor: EventCursor = { id: 0 };
   private status: P.StatusResult | null = null;
   private inspect: P.InspectResult | null = null;
   private inspectAt = 0;
@@ -182,24 +182,23 @@ export class DashboardFeed {
 
   /**
    * Full snapshot: status + events since cursor (+ inspect if stale).
-   * Detects daemon restarts two ways — event ids going backwards, or the
-   * daemon's own startedAt changing — then resets the cursor and re-pulls
-   * history (ids are durable per daemon lifetime, not across restarts).
+   * A daemon restart shows in the event pull, or in `startedAt` for a daemon
+   * that gives no epoch; the history is then the new daemon's only.
    */
   async resync(): Promise<void> {
     if (this.stopped) return;
-    const [status, evRes] = await Promise.all([
+    const [status, sinceCursor] = await Promise.all([
       this.client.request<P.StatusResult>("status", {}),
-      this.client.request<P.EventsResult>("events", { sinceEventId: this.latestEventId }),
+      pullNewEvents(this.client, this.cursor),
     ]);
     const daemonStartChanged =
       status.daemon != null && this.daemonStartedAt !== 0 && status.daemon.startedAt !== this.daemonStartedAt;
     this.status = status;
     this.daemonStartedAt = status.daemon?.startedAt ?? 0;
-    this.mergeEvents(evRes.events, evRes.latestEventId);
     let restartNote: string | undefined;
-    if (daemonStartChanged || evRes.latestEventId < this.latestEventId) {
-      // Daemon restarted: ids restarted from scratch. Reset and re-pull.
+    let pulled = sinceCursor;
+    if (daemonStartChanged || pulled.restarted) {
+      if (!pulled.restarted) pulled = await pullNewEvents(this.client, { id: 0 });
       const pid = status.daemon?.pid ?? "?";
       const newVersion = status.daemon?.daemonVersion;
       // Issue #39 (deliverable d): when the v1.3.0 handshake reports a
@@ -211,10 +210,9 @@ export class DashboardFeed {
         restartNote = `daemon restarted (pid ${pid}); event history re-synced`;
       }
       this.events = [];
-      this.latestEventId = 0;
-      const fresh = await this.client.request<P.EventsResult>("events", { sinceEventId: 0 });
-      this.mergeEvents(fresh.events, fresh.latestEventId);
+      this.cursor = { id: 0 };
     }
+    this.mergeEvents(pulled.events, pulled.cursor);
     this.lastDaemonVersion = status.daemon?.daemonVersion;
     this.restartNote = restartNote;
     if (this.inspectAt === 0 || Date.now() - this.inspectAt > this.opts.inspectEveryMs) {
@@ -260,13 +258,13 @@ export class DashboardFeed {
       // so the initial `events since 0` fetches full history and a
       // reconnect pulls the whole gap since the last seen id. Adopting
       // the bound here would skip everything between cursor and now.
-      // Daemon restarts (bound going backwards) are caught in resync()
-      // by comparing the pulled latestEventId against our cursor.
+      // Daemon restarts are caught in resync().
       return;
     }
     const ev = raw as unknown as P.MachineEvent;
-    if (typeof ev.id === "number" && ev.id > this.latestEventId) {
-      this.latestEventId = ev.id;
+    if (typeof ev.id === "number" && ev.id > this.cursor.id) {
+      // Before the first pull, moving the cursor would skip the history.
+      if (this.cursor.id > 0) this.cursor = { ...this.cursor, id: ev.id };
       this.events.push(ev);
       if (this.events.length > this.opts.eventHistory) {
         this.events.splice(0, this.events.length - this.opts.eventHistory);
@@ -285,7 +283,7 @@ export class DashboardFeed {
     this.emitChange();
   }
 
-  private mergeEvents(evs: P.MachineEvent[], latestEventId: number): void {
+  private mergeEvents(evs: P.MachineEvent[], cursor: EventCursor): void {
     const seen = new Set(this.events.map((e) => e.id));
     for (const e of evs) {
       if (seen.has(e.id)) continue;
@@ -296,7 +294,7 @@ export class DashboardFeed {
     if (this.events.length > this.opts.eventHistory) {
       this.events.splice(0, this.events.length - this.opts.eventHistory);
     }
-    if (latestEventId > this.latestEventId) this.latestEventId = latestEventId;
+    this.cursor = { ...cursor, id: Math.max(cursor.id, this.cursor.id) };
   }
 
   private handleDisconnect(): void {
@@ -357,7 +355,7 @@ export class DashboardFeed {
       status: this.status,
       inspect: this.inspect,
       events: this.events,
-      latestEventId: this.latestEventId,
+      latestEventId: this.cursor.id,
       state: this.state,
       lastSyncAt: this.lastSyncAt,
       daemonRestartNote: this.restartNote,

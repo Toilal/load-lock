@@ -119,3 +119,19 @@ test("top stays a working compat alias for dashboard", async () => {
       .replace(/^MACHINE.*\n\s*pressure:.*\n/m, "MACHINE <live telemetry>\n");
   assert.equal(norm(alias.stdout), norm(primary.stdout), "identical rendering");
 });
+
+// ---------------------------------------------------------------- events
+
+test("events: prints the epoch, and --epoch tells which daemon --since comes from", async () => {
+  const events = async (...args: string[]) => {
+    const r = await runCli(d, ["events", ...args]);
+    assert.equal(r.code, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const all = await events();
+  assert.equal(typeof all.epoch, "number");
+  const since = ["--since", String(all.latestEventId)];
+  assert.deepEqual((await events(...since)).events, []);
+  assert.deepEqual((await events(...since, "--epoch", String(all.epoch))).events, []);
+  assert.deepEqual((await events(...since, "--epoch", String(all.epoch - 1))).events, all.events);
+});

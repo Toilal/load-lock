@@ -323,6 +323,31 @@ test("wait_for_completion: old daemons without the method degrade to a light eve
   }
 });
 
+test("wait_for_completion: the poll fallback finds how the job ended after a restart, past its cursor", async (t) => {
+  const d = await startDaemon(t);
+  const real = d.client();
+  t.after(() => real.close());
+  const job = await startTrackedJob(t, real, "holderA", "opA");
+  let statusPulls = 0;
+  const client = Object.create(real) as LLClient;
+  client.request = async (method, params, timeoutMs) => {
+    if (method === "wait_for_completion") throw new ProtocolError("invalid", `unknown method "${method}"`);
+    if (method === "status" && ++statusPulls === 2) {
+      const { latestEventId } = await real.request("events", {});
+      await d.stop();
+      await d.respawn();
+      await real.request("release", { permitToken: job.permitToken });
+      for (let i = 0; i < latestEventId; i++) {
+        const { entry } = await real.request("acquire", ACQ("filler", `op${i}`));
+        await real.request("release", { permitToken: entry.permitToken });
+      }
+    }
+    return real.request(method, params, timeoutMs);
+  };
+  const r = await waitForTrackedJob({ client, requestId: job.requestId, timeoutMs: 20_000 });
+  assert.equal(r.state, "finished");
+});
+
 test("waitForLocalJob: adapter-parented job wakes on the child exit event with exit code, tail and duration", async () => {
   let resolveExit!: (code: number | null) => void;
   let resolveRelease!: () => void;

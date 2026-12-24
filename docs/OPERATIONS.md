@@ -677,8 +677,8 @@ Shows pools with capacity vs in-use, holder cards (label, reason, phase,
 pid/pgid, age, start-deadline or lease countdown), offer cards with the
 claim-window countdown, FIFO queue positions, paused requests, the recent
 event feed, and the `inspect_machine` panel. It reconnects with backoff if
-the daemon dies, and a daemon restart is announced and re-synced (durable
-event ids are per daemon lifetime; the cursor resets on restart).
+the daemon dies, and a daemon restart is announced and re-synced (event
+ids start again at 1 in each daemon, which its `epoch` tells apart).
 
 Zero extra dependencies: it renders plain text lines over the standard
 alternate screen, so it works anywhere the CLI works.
@@ -759,7 +759,8 @@ load-lock help             # one-screen usage of every command
 load-lock doctor            # state dir, socket, daemon reachability, effective cores, pressure
 load-lock status            # human view: usage, holders w/ phase+pid, offers, queue, paused
 load-lock pending           # your own offers/queue entries (JSON)
-load-lock events --follow   # durable event log (grants, offers, releases, reclaims...)
+load-lock events --follow   # events as they happen (grants, offers, releases, reclaims...)
+load-lock events --since <id> --epoch <epoch>   # events after that one; all of them if the daemon restarted since
 load-lock recover list      # holder diagnostics: tracked? alive? age, long-hold flags
 load-lock recover force-release --id <request-id>   # admin release (prints holder/job info)
 ```

@@ -147,6 +147,8 @@ class MockClient implements FeedClient {
   daemon: { pid: number; startedAt: number; protocolVersion: number; daemonVersion?: string };
   events: P.MachineEvent[];
   latestEventId: number;
+  /** Daemons older than the epoch give none. */
+  withEpoch = false;
   private watcher: ((ev: Record<string, unknown>) => void) | null = null;
 
   constructor(version: string | undefined) {
@@ -175,8 +177,11 @@ class MockClient implements FeedClient {
       } as T;
     }
     if (method === "events") {
-      const since = (params.sinceEventId as number) ?? 0;
+      const epoch = this.withEpoch ? this.daemon.startedAt : undefined;
+      const otherDaemon = epoch !== undefined && params.epoch !== undefined && params.epoch !== epoch;
+      const since = otherDaemon ? 0 : ((params.sinceEventId as number) ?? 0);
       return {
+        epoch,
         events: this.events.filter((e) => e.id > since),
         latestEventId: this.latestEventId,
       } as T;
@@ -194,6 +199,13 @@ class MockClient implements FeedClient {
   }
 
   close(): void {}
+
+  /** Emit an event, pushed to the watcher. */
+  push(): void {
+    const ev = { id: ++this.latestEventId, ts: this.daemon.startedAt, type: "config_changed" } as P.MachineEvent;
+    this.events.push(ev);
+    this.watcher?.({ ...ev, event: true });
+  }
 
   /** Simulate a daemon restart, optionally onto a different version. */
   restart(newVersion: string | undefined): void {
@@ -250,6 +262,42 @@ test("resync: pre-handshake daemon (no version) never gets an 'onto' note", asyn
   assert.doesNotMatch(note, /onto/);
   await feed.stop();
 });
+
+for (const withEpoch of [true, false]) {
+  const daemon = withEpoch ? "a daemon with an epoch" : "a daemon without one";
+
+  test(`resync: a restart is noticed when the new event ids are past the cursor (${daemon})`, async () => {
+    const c = new MockClient("1.4.0");
+    c.withEpoch = withEpoch;
+    const feed = mockFeed(c);
+    await feed.start();
+    c.restart("1.4.0");
+    c.push();
+    c.push();
+    await feed.resync();
+    const v = feed.view();
+    assert.match(v.daemonRestartNote ?? "", /daemon restarted/);
+    assert.deepEqual(v.events.map((e) => e.id).sort(), [1, 2, 3]);
+    await feed.stop();
+  });
+
+  test(`feed: an event pushed before the first pull hides no history and is no restart (${daemon})`, async () => {
+    const c = new MockClient("1.4.0");
+    c.withEpoch = withEpoch;
+    const watch = c.watch.bind(c);
+    c.watch = async (agentId, onEvent) => {
+      await watch(agentId, onEvent);
+      c.push();
+    };
+    const feed = mockFeed(c);
+    await feed.start();
+    const v = feed.view();
+    assert.deepEqual(v.events.map((e) => e.id).sort(), [1, 2]);
+    assert.equal(v.latestEventId, 2);
+    assert.equal(v.daemonRestartNote, undefined);
+    await feed.stop();
+  });
+}
 
 // ---------------------------------------------------------------- install drift
 
