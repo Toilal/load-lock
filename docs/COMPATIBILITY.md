@@ -22,12 +22,12 @@ Status labels mean exactly this:
 
 | Capability | Status |
 | --- | --- |
-| Machine-wide pool, atomic acquire, FIFO offers, claim tokens, expiry → paused → rejoin | Implemented + tested (`core.test` 14, `daemon.test` 8) |
+| Machine-wide pool, atomic acquire, FIFO offers, claim tokens, expiry → paused → rejoin | Implemented + tested (`core.test`, `daemon.test`) |
 | Idempotent acquire/release, duplicate suppression, weighted head-block | Implemented + tested |
 | Automatic cleanup: start deadline, tracked pgid process death, untracked lease, heartbeats, PID-reuse defense | Implemented + tested with real processes |
 | Daemon restart: journal reconciliation, idempotent late release, queued/offered requests re-queued with the same ids | Implemented + tested |
 | Config via tools, CAS versions, persisted history with author+reason | Implemented + tested |
-| Resource inspection incl. cgroup v2/v1 CPU+memory limits and pressure | Implemented + tested |
+| Resource inspection incl. cgroup v2/v1 CPU+memory limits and pressure | Implemented + tested on planted cgroup files (`sysinfo.test`) |
 | CLI: acquire/claim/release/run/wait/status/configure/doctor/recover/install | Implemented + tested + demoed |
 
 ### `run_with_permit` is a shell

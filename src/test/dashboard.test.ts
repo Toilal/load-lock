@@ -113,8 +113,9 @@ function inspectFixture(): P.InspectResult {
       logicalCores: 16,
       model: "Test CPU",
       loadavg: [0.4, 0.3, 0.25],
-      cgroupVersion: "2",
-      cgroupCpuQuota: 200,
+      cgroupVersion: "v2",
+      cgroupCpuQuota: 250_000,
+      cgroupCpuPeriod: 100_000,
       effectiveCores: 2,
       loadPerEffectiveCore: 0.2,
     },
@@ -269,7 +270,7 @@ test("buildDashboardView shapes pools, cards, machine and events", () => {
   assert.equal(pool.paused[0]!.pausedMs, 45_000);
 
   assert.equal(v.machine?.effectiveCores, 2);
-  assert.equal(v.machine?.cgroupCpuQuota, 200);
+  assert.equal(v.machine?.cgroupCpus, 2.5);
   assert.equal(v.machine?.memPressure, "moderate");
   assert.equal(v.machine?.suggestion, "1 parallel heavy job fits the quota");
 
@@ -372,6 +373,17 @@ test("a pool above its capacity says by how much", () => {
     return renderFrame(buildDashboardView(inputs({ status }))).find((l) => l[0]!.text.startsWith("POOL"))![0]!.role;
   };
   assert.deepEqual([role(2), role(0)], ["warn", "accent"]);
+});
+
+test("the frame says how many CPUs the cgroup quota allows, and nothing without one", () => {
+  const machineLine = (cpu: Partial<P.CpuInfo>) => {
+    const inspect = inspectFixture();
+    Object.assign(inspect.cpu, cpu);
+    return renderFrame(buildDashboardView(inputs({ inspect })), 200).map(lineText).find((l) => l.startsWith("MACHINE"))!;
+  };
+  assert.match(machineLine({}), /\(effective 2 · cgroup v2 quota 2\.5 CPU\)/);
+  assert.match(machineLine({ cgroupCpuQuota: 50_000, cgroupCpuPeriod: null }), /quota 0\.5 CPU/);
+  assert.match(machineLine({ cgroupCpuQuota: null }), /\(effective 2\)/);
 });
 
 test("the machine suggestion is on the frame", () => {
