@@ -116,15 +116,19 @@ test("a hook the user put in our group is kept by install and uninstall", async 
   assert.deepEqual(JSON.parse(read(rel)), { hooks: { Stop: [{ hooks: [mine] }] } });
 });
 
+/** The harnesses whose directory is in `~/.config`, which belongs to every program. */
+const IN_DOT_CONFIG = ["opencode", "goose", "omac"];
+
 for (const harness of ["claude-code", "opencode", "codex", "cursor", "gemini-cli", "copilot-cli", "cline", "roo-code", "goose", "omac"]) {
-  test(`${harness}: install then uninstall leaves an empty home empty`, async (t) => {
+  const left = IN_DOT_CONFIG.includes(harness) ? [".config"] : [];
+  test(`${harness}: install then uninstall in an empty home leaves ${left.length ? "an empty ~/.config only" : "nothing"}`, async (t) => {
     const { home, ok } = sandbox(t);
+    const files = () => readdirSync(home, { recursive: true });
+    assert.deepEqual(files(), []);
     await ok(["install", "--harness", harness]);
-    assert.notDeepEqual(readdirSync(home), []);
+    assert.ok(files().length > left.length);
     await ok(["uninstall", "--harness", harness]);
-    // ~/.config belongs to every program: only what is ours in it goes.
-    const left = readdirSync(home, { recursive: true });
-    assert.deepEqual(left, ["opencode", "goose", "omac"].includes(harness) ? [".config"] : []);
+    assert.deepEqual(files(), left);
   });
 }
 
