@@ -47,6 +47,12 @@ export interface ClientOptions {
 const RECONNECT_BASE_MS = 250;
 const RECONNECT_MAX_MS = 10_000;
 
+/** How long to wait for an answer: longer than the wait an `acquire` asks for. */
+function answerTimeoutMs(method: string, params: Record<string, unknown>): number {
+  const waitMs = method === "acquire" ? Number(params.waitMs) || 0 : 0;
+  return Math.max(20_000, waitMs + 10_000);
+}
+
 type EventCallback = (ev: Record<string, unknown>) => void;
 
 export interface WatchOptions {
@@ -262,7 +268,7 @@ export class LLClient {
   }
 
   /** Issue one RPC. Reconnects once if the connection was lost. */
-  async request<T = any>(method: string, params: Record<string, unknown> = {}, timeoutMs = 20_000): Promise<T> {
+  async request<T = any>(method: string, params: Record<string, unknown> = {}, timeoutMs = answerTimeoutMs(method, params)): Promise<T> {
     if (method === "acquire" && params.labelPrefix === undefined) {
       // Sandbox wrapper tagging (LOAD_LOCK_LABEL_PREFIX): applied by the
       // shared client so every adapter (CLI, MCP, plugin, hooks) gets it.

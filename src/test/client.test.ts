@@ -314,6 +314,27 @@ test("client: one connection at most, and none once closed", async (t) => {
 
 // -------------------------------------------------------------- late answers
 
+for (const [method, params, timeoutMs] of [
+  ["status", { waitMs: 60_000 }, 20_000],
+  ["acquire", ACQ("a"), 20_000],
+  ["acquire", { ...ACQ("a"), waitMs: 5_000 }, 20_000],
+  ["acquire", { ...ACQ("a"), waitMs: 60_000 }, 70_000],
+] as const) {
+  test(`client: ${method} with waitMs ${"waitMs" in params ? params.waitMs : "unset"} is given ${timeoutMs} ms to answer`, async (t) => {
+    const { client } = await fakeDaemon(t, () => {});
+    await client.connect();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let settled = false;
+    const request = assert.rejects(client.request(method, params), /timeout/).finally(() => (settled = true));
+    await new Promise(setImmediate);
+    t.mock.timers.tick(timeoutMs - 1);
+    await new Promise(setImmediate);
+    assert.equal(settled, false);
+    t.mock.timers.tick(1);
+    await request;
+  });
+}
+
 /** Time out an `acquire` that `d` answers only once `afterTimeout` is done. */
 async function timeOutAcquire(d: DaemonHandle, c: LLClient, afterTimeout: () => void = () => {}): Promise<void> {
   await c.connect();
