@@ -25,24 +25,57 @@ on:
 
 permissions:
   contents: read
-  id-token: write  # Required for OIDC
 
 jobs:
+  # Everything that runs dependency code happens here, without the OIDC token.
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false  # never use caching in release builds
+      - name: The release tag names the version of package.json
+        run: test "$TAG" = "v$(node -p 'require("./package.json").version')"
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+      - run: npm ci --ignore-scripts
+      # Lower severities are left to audit.yml: one without a fix must not block a release.
+      - run: npm audit --omit=dev --audit-level=high
+      - name: Build and test (full suite)
+        run: |
+          npm test
+          python3 -m unittest discover -s src/test/hermes
+      - name: Pack, and check the shrinkwrap of the tarball
+        run: |
+          npm pack
+          node scripts/shrinkwrap.mjs --check ./*.tgz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tarball
+          path: ./*.tgz
+          if-no-files-found: error
+
   publish:
+    needs: verify
     runs-on: ubuntu-latest
     environment: npm  # must match the npm Trusted Publisher environment field
+    permissions:
+      id-token: write  # Required for OIDC
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24          # OIDC needs npm >= 11.5.1 (bundled with Node 24)
           registry-url: https://registry.npmjs.org
-          package-manager-cache: false  # never use caching in release builds
-      - run: npm ci
-      - run: npm run build
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tarball
       # NODE_AUTH_TOKEN must be cleared: setup-node otherwise writes a
       # default (GitHub) token into .npmrc that breaks OIDC auth
       # (see actions/setup-node#1440).
-      - run: npm publish --access public
+      - run: npm publish ./*.tgz --access public
         env:
           NODE_AUTH_TOKEN: ""

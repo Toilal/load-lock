@@ -210,8 +210,8 @@ observed live on this machine before the feature existed.
 #### Locked dependency tree (npm-shrinkwrap.json)
 
 Since #103 the published tarball ships an `npm-shrinkwrap.json`, derived from
-`package-lock.json` with dev-only entries removed. Whether an installer
-uses it was checked with a registry package that ships one
+`package-lock.json` with only what production dependencies reach. Whether an
+installer uses it was checked with a registry package that ships one
 (`netlify-cli@17.38.1`, registry flag `_hasShrinkwrap: true`) and two
 transitive marker packages that float to newer versions without it
 (picocolors locked 1.1.0, @babel/helper-validator-identifier locked 7.25.9),
