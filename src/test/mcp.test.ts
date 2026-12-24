@@ -3,27 +3,15 @@
  * server (the way harnesses launch it) and exercise the tool round trips,
  * including the run_with_permit lifecycle.
  */
-import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, mcpMainPath, onCleanup, spawnSleep, startDaemon, tempDir } from "./testutil.js";
+import { cliMainPath, daemonEnv, type DaemonHandle, delay, spawnSleep, startDaemon, tempDir } from "./testutil.js";
+import { connectMcp } from "./surfaces.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIGURE_CHANGES_SCHEMA } from "../shared/configure.js";
-
-async function connectMcp(t: CleanupScope, d: Pick<DaemonHandle, "env">, extraEnv: Record<string, string> = {}, args = [mcpMainPath]): Promise<Client> {
-  const client = new Client({ name: "load-lock-test", version: "0.1.0" }, { capabilities: {} });
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args,
-    env: { ...d.env, ...extraEnv },
-  });
-  onCleanup(t, () => client.close());
-  await client.connect(transport);
-  return client;
-}
 
 async function callJson(c: Client, name: string, args: Record<string, unknown>): Promise<any> {
   const res = await c.callTool({ name, arguments: args });

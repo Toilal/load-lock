@@ -37,7 +37,8 @@ Rules:
    honestly with load_lock_wait_for_completion (job_id from run_with_permit,
    or request_id of a daemon-tracked permit) — a bounded sleep that wakes
    promptly when the job finishes (exit code + output tail; the permit is
-   freed before you are woken). On still_running it is a checkpoint: call
+   freed before you are woken, unless permit_released is false: background
+   processes of the job still hold it). On still_running it is a checkpoint: call
    again. Do NOT guess sleeps or poll job_status in a loop.
 6. Release immediately when done (load_lock_release), and cancel queued
    requests you no longer need (load_lock_cancel).

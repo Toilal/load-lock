@@ -562,6 +562,9 @@ export class Daemon {
         return [{ state: snap.state, entry: snap }, snap.agentId];
       }
 
+      case "permit_info":
+        return [m.permitInfo(String(p.permitToken)), undefined];
+
       case "start_job": {
         // Atomic execution association. pidStartTime read daemon-side
         // (/proc on Linux, ps on macOS) — pid-reuse-safe.
@@ -1132,7 +1135,10 @@ export function jobAlive(pid?: number, pgid?: number, pidStartTime?: string, pla
   return livenessChecker({ platform, ps })(pid, pgid, pidStartTime);
 }
 
-/** Scan /proc for any live process whose pgrp matches pgid. null = /proc unavailable. */
+/**
+ * Scan /proc for any live process whose pgrp matches pgid. null = /proc unavailable.
+ * A zombie is not live: a container's init may never reap the orphans it inherits.
+ */
 function scanProcessGroup(pgid: number): boolean | null {
   let names: string[];
   try {
@@ -1146,8 +1152,9 @@ function scanProcessGroup(pgid: number): boolean | null {
       const stat = readFileSync(`/proc/${name}/stat`, "utf8");
       const close = stat.lastIndexOf(")");
       const fields = stat.slice(close + 2).split(" ");
-      const pgrp = Number(fields[2]); // field 5 overall, minus pid + comm
-      if (pgrp === pgid) return true;
+      const state = fields[0]; // field 3 overall, minus pid + comm
+      const pgrp = Number(fields[2]); // field 5 overall
+      if (pgrp === pgid && state !== "Z" && state !== "X") return true;
     } catch {
       /* process vanished mid-scan */
     }

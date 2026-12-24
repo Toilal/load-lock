@@ -46,7 +46,8 @@ Rules:
    (MCP/plugin: run_with_permit job_id or tracked request_id; or run_with_permit
    with wait:true) or 'load-lock wait --job <request-id>' (CLI) — a bounded
    sleep that wakes promptly when the job finishes (exit code + output tail;
-   the permit is freed before you are woken). On still_running it is a
+   the permit is freed before you are woken, unless permit_released is false:
+   background processes of the job still hold it). On still_running it is a
    checkpoint: call again. Do NOT guess sleeps or poll job_status in a loop.
 6. Release immediately when done (success or failure), and cancel queued
    requests you no longer need.

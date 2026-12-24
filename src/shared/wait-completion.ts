@@ -48,11 +48,19 @@ export interface WaitableAdapterJob {
   exited: boolean;
   exitedAt?: number;
   exitCode?: number | null;
+  /** The signal that killed the child, if one did. */
+  signal?: string;
   output: string[];
   /** Set by job_stop before killing — a later wake reports stopped_by_request. */
   stopRequested?: boolean;
   /** True once the daemon confirmed the release RPC. */
   permitReleased?: boolean;
+  /** True when the child's process group outlived it: the daemon releases the permit once the group is gone. */
+  heldByBackground?: boolean;
+  /** Asks the daemon whether it still holds a permit left to background processes; rejects when it is unreachable. */
+  refreshHold?: () => Promise<void>;
+  /** Why the release RPC failed, when it did. */
+  releaseError?: Error;
   /** Resolves with the child's exit code when it exits. */
   exitPromise?: Promise<number | null>;
   /** The permit-release round-trip started by the exit handler. */
@@ -458,25 +466,38 @@ export async function waitForLocalJob(job: WaitableAdapterJob, opts: WaitForLoca
       detail = "job exited; the permit-release round-trip had not completed when the wait resolved — verify with status if in doubt";
     }
     const stopped = job.stopRequested === true;
+    let nextAction = stopped
+      ? "the job was stopped via job_stop — the permit is released; re-run when you actually need the work"
+      : "job finished and the permit is released — capacity is free; proceed with the next step";
+    if (job.heldByBackground) {
+      const wait = job.requestId ? `wait_for_completion(request_id: "${job.requestId}")` : "wait_for_completion(request_id)";
+      detail = "the command exited, but processes it left in the background hold the permit; the daemon releases it when they end";
+      nextAction = `the command exited but its background processes still run under the permit — sleep until they end with ${wait}, or end them with job_stop(job_id)`;
+    } else if (job.releaseError) {
+      detail = `job exited; releasing the permit failed: ${job.releaseError.message}`;
+      nextAction = "the job ended but the release of its permit is not confirmed — check status, and release the permit if it is still held";
+    } else if (!permitReleased && !stopped) {
+      nextAction = "job finished and its permit is being released — check status before counting on the capacity";
+    }
     return {
       state: stopped ? "stopped_by_request" : "finished",
       jobId: job.id,
       requestId: job.requestId,
       exitCode: job.exitCode ?? null,
+      signal: job.signal,
       outputTail: job.output.slice(-20).join(""),
       durationMs: exitedAt - job.startedAt,
       permitReleased,
       waitedMs: Date.now() - start,
       startedAt: job.startedAt,
-      nextAction: stopped
-        ? "the job was stopped via job_stop — the permit is released; re-run when you actually need the work"
-        : "job finished and the permit is released — capacity is free; proceed with the next step",
+      nextAction,
       detail,
     };
   };
 
   const checkOnly = budget === 0;
   if (signal?.aborted) return abortedResult(job, 0);
+  if (job.exited) await job.refreshHold?.().catch(() => {});
   if (checkOnly) {
     if (job.exited) return summarize();
     return {
