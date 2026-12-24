@@ -64,6 +64,7 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   dashboard panel (`tui.tsx`). Note: `package.json`'s root export (`.`)
   points at the plugin, not a library index.
 - `src/cli/` — `main.ts` (CLI + installer + doctor/top/run/wait),
+  `args.ts` (every command with its flags: parsing, refusals, help),
   `hook.ts` (harness hook handlers), `top.ts`.
 - `src/policy/text.ts` — the policy text injected into agent contexts;
   keep it in sync with actual tool semantics.

@@ -227,6 +227,11 @@ load-lock wait --id <request-id> --timeout 120000                # sleep until y
 load-lock help                                                    # one-screen usage of every command
 ```
 
+Flags come before the command given to `run`: `--`, or the first word that is
+not a flag, starts that command, which gets the rest as typed. An unknown flag
+or a malformed value exits 64, names the flag and does nothing else;
+`load-lock <command> -h` prints the flags a command takes.
+
 ## 4. Reading state
 
 - `status(pool?)` — snapshot of the whole machine: holders (with phase,
