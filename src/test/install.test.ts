@@ -1214,7 +1214,7 @@ test("omac: a global-style install (package outside any repo) adds the package-t
   assert.equal(r.code, 0, `install failed: ${r.stderr}`);
   assert.match(r.stdout, /filesystem\.read \+=/, "installer output must mention the package-tree read grant");
   const p = JSON.parse(readFileSync(profileFile, "utf8"));
-  // the installer realpaths the package root (macOS: tmpdir() is under the /var -> /private/var symlink)
+  // the installer realpaths the package root (macOS: test directories are under the /tmp -> /private/tmp symlink)
   const pkgReal = realpathSync(pkgMock);
   assert.deepEqual(p.filesystem.read, [pkgReal], "read grant is the realpath of the package root");
   assert.deepEqual(p.filesystem.allow_unix_dir, [join(stateDir, "sandbox")], "socket directory granted too");

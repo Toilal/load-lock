@@ -41,7 +41,7 @@ jobs:
           node --test --test-timeout=120000 --experimental-test-coverage
           --test-coverage-exclude='dist/test/**' --test-coverage-exclude='node_modules/**' dist/test/*.test.js
 
-  # macOS (issue #108): /var -> /private/var tmpdirs, ~/Library paths and the
+  # macOS (issue #108): /tmp -> /private/tmp, ~/Library paths and the
   # ps-based identity walk only show up here. Node 24 only, to keep CI fast.
   test-macos:
     runs-on: macos-latest
