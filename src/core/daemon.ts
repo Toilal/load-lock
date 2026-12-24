@@ -154,6 +154,7 @@ export class Daemon {
       ...(skipped > 0 ? [`skipped ${skipped} entr${skipped === 1 ? "y" : "ies"} malformed or of an unknown kind`] : []),
       ...(dropped > 0 ? [`dropped ${dropped} waiting request${dropped === 1 ? "" : "s"} of pools that are not configured`] : []),
     ];
+    if (recreatedPools.length > 0) this.persist("config.json", () => saveState(this.stateDirPath, this.machine.config, this.machine.history));
     this.reportRecovery(
       recreatedPools.map((name) => `pool "${name}" is not configured but has a held permit: it is back with capacity 0; set its capacity, or remove it once it is empty`),
     );
@@ -794,6 +795,7 @@ export class Daemon {
           }
         });
         this.configWarnings = [];
+        this.writeFailures.delete("config.json");
         return [res, undefined];
       }
 

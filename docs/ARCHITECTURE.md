@@ -213,8 +213,8 @@ a valid `config.json` gives way to its default, and a journal entry whose
 id, owner, weight, token or time is missing or mistyped is skipped: a permit
 without a numeric weight would disable the capacity limit. Its other fields are
 left out when mistyped, and the permit is kept. A permit held in a pool that is
-no longer configured brings that pool back with capacity 0, so that `status`
-shows it; a waiting request whose pool does not exist is dropped. When entries are skipped or dropped, the
+no longer configured brings that pool back with capacity 0, saved in the config, so that `status`
+shows it and requests can wait in it; a waiting request whose pool does not exist is dropped. When entries are skipped or dropped, the
 journal as it was is copied to `journal.json.corrupt`. The files are read once
 the lock and the socket are owned, so a daemon that loses the start race does not touch them. Each of these is a `state_recovered` event, a line
 in `daemon.log` and an entry of `warnings` in `status`, which `doctor` prints. A

@@ -333,7 +333,8 @@ test("a permit held in a pool lost with config.json brings the pool back with ca
     join(dir, "journal.json"),
     JSON.stringify([held("running", { pool: "gpu" }), held("next", { pool: "gpu", state: "queued", permitToken: undefined, phase: undefined })]),
   );
-  const c = await connected(await startDaemon(t, dir));
+  const first = await startDaemon(t, dir);
+  let c = await connected(first);
 
   const st = await status(c);
   assert.deepEqual(
@@ -346,6 +347,11 @@ test("a permit held in a pool lost with config.json brings the pool back with ca
   assert.match(st.warnings!.join(), /pool "gpu" is not configured but has a held permit: it is back with capacity 0/);
   assert.equal((await c.request("release", { permitToken: "prm_running" })).releasedNow, true);
   assert.equal((await status(c)).pools[1].queue.length, 1, "nothing is admitted before the capacity is set");
+
+  c.close();
+  await first.stop();
+  c = await connected(await startDaemon(t, dir));
+  assert.deepEqual((await status(c)).pools[1].queue.map((q) => q.requestId), ["next"], "it waits over a restart too");
   const { config } = await c.request("configure", { expectedVersion: st.config.version, changes: { pools: { gpu: { capacity: 1 } } }, reason: "r", author: "t" });
   assert.deepEqual(config.pools, { heavy: { capacity: 1 }, gpu: { capacity: 1 } });
   assert.equal((await status(c)).pools[1].offers.length, 1);
