@@ -100,12 +100,15 @@ function commandUsage(command: Command): void {
 
 async function main(): Promise<void> {
   const command = findCommand(cmd);
-  if (args.help || process.argv.length === 2) {
-    if (args.name !== undefined && command) commandUsage(command);
-    else usage();
+  if (process.argv.length === 2 || (args.help && args.name === undefined)) {
+    usage();
     return;
   }
   if (!command) fail(`unknown command "${cmd}" — run "load-lock help" for the list of commands` + (args.error ? ` (${args.error})` : ""));
+  if (args.help) {
+    commandUsage(command);
+    return;
+  }
   if (args.error) fail(args.error);
   // `--version` prints this copy's version (same as the `version` command).
   if (B("version")) {

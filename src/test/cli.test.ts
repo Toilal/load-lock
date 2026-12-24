@@ -190,6 +190,9 @@ test("-h and --help after any command print its help and do not run it", async (
     assert.equal(r.code, 0, `${args.join(" ")}: ${r.stderr}`);
     assert.match(r.stdout, /^load-lock (service|recover|run|update) — .*\n$/, args.join(" "));
   }
+  const unknown = await runCli(d, ["aquire", "-h"]);
+  assert.equal(unknown.code, 64);
+  assert.match(unknown.stderr, /unknown command "aquire"/);
   const { pid } = JSON.parse((await runCli(d, ["service", "status", "--json"])).stdout);
   assert.equal(pid, d.child.pid, "the daemon still runs");
 });
