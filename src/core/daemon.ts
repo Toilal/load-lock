@@ -31,10 +31,11 @@ import { AcquireParams, EventsParams, MAX_LINE_BYTES, MachineEvent, OwnerEntrySn
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
 import { checkRpcParams, isJsonObject } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
+import { createStateDir, restrictStateDir, setMode, socketDirMode, sandboxSocketMode, PRIVATE_FILE_MODE } from "../shared/permissions.js";
 import { hostInstalls } from "../shared/installs.js";
 import { psProcessTable, psReader, runPs, type ProcRow, type PsRunner } from "../shared/identity.js";
 import { packageVersion, packageRoot, compareVersions } from "../shared/version.js";
-import { DaemonInfo, RuntimeCopy, inspectPackageRoot, loadRuntimes, mergeRuntime, saveDaemonInfo, saveRuntimes } from "../shared/runtimes.js";
+import { DaemonInfo, RuntimeCopy, daemonElsewhere, inspectPackageRoot, loadRuntimes, mergeRuntime, saveDaemonInfo, saveRuntimes } from "../shared/runtimes.js";
 
 /** Package version of the copy of load-lock this daemon process runs from. */
 const DAEMON_VERSION = packageVersion();
@@ -163,6 +164,15 @@ export class Daemon {
     }
   }
 
+  /** Permissions that are not the ones wanted: shown in `status` as long as this daemon runs. */
+  private reportAccess(...problems: (string | undefined)[]): void {
+    for (const problem of problems) {
+      if (problem === undefined || this.recoveryWarnings.includes(problem)) continue;
+      this.recoveryWarnings.push(problem);
+      this.log(problem);
+    }
+  }
+
   /** Runs `write` for the state file `name`; a failure stays in `status` until a write succeeds. */
   private persist(name: string, write: () => void): void {
     if (!this.mayWrite()) return;
@@ -190,7 +200,7 @@ export class Daemon {
   // -------------------------------------------------------------------- start
 
   async start(): Promise<void> {
-    mkdirSync(this.stateDirPath, { recursive: true });
+    createStateDir(this.stateDirPath);
     await this.takeOver();
     // Clients are served as soon as this method yields, so what they need comes first.
     if (!this.machine) this.restoreState();
@@ -239,6 +249,13 @@ export class Daemon {
     }
     try {
       await this.claimSocket(this.socketPath);
+      const other = await daemonElsewhere(this.stateDirPath, this.socketPath);
+      if (other) {
+        const reason = `daemon pid ${other.pid} already serves ${this.stateDirPath} on ${other.socket}`;
+        this.log(`not started on ${this.socketPath}: ${reason}`);
+        throw new ProtocolError("denied", reason, { socket: other.socket });
+      }
+      this.reportAccess(sandboxSocketMode().problem, ...restrictStateDir(this.stateDirPath));
       await this.openMainSocket();
     } catch (err) {
       this.lock.release();
@@ -334,7 +351,14 @@ export class Daemon {
     return new Promise((resolve, reject) => {
       const server = createServer((sock) => this.onConnection(sock, trusted));
       server.on("error", reject);
-      server.listen(path, () => resolve(server));
+      // listen() binds before it returns. The umask gives the socket its mode: a
+      // chmod would follow whatever a sandbox puts in place of the socket.
+      const umask = process.umask(0o777 & ~(trusted ? PRIVATE_FILE_MODE : sandboxSocketMode().mode));
+      try {
+        server.listen(path, () => resolve(server));
+      } finally {
+        process.umask(umask);
+      }
     });
   }
 
@@ -349,7 +373,9 @@ export class Daemon {
       // Node 20 and 22 truncate a longer path and bind elsewhere.
       const max = maxSocketPathBytes();
       if (Buffer.byteLength(path) > max) throw new Error(`path is longer than the ${max} bytes a Unix socket allows`);
-      mkdirSync(sandboxDir(this.stateDirPath), { recursive: true });
+      const dir = sandboxDir(this.stateDirPath);
+      mkdirSync(dir, { recursive: true, mode: socketDirMode() });
+      this.reportAccess(setMode(dir, socketDirMode()));
       // The path belongs to the daemon alone, so anything else there is a leftover.
       if (lstatSync(path, { throwIfNoEntry: false })?.isSocket() === false) rmSync(path, { recursive: true });
       await this.claimSocket(path);
