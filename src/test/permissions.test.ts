@@ -158,7 +158,7 @@ test("the sockets have their mode from their creation, no chmod goes through the
 test("a client that may not open the socket says so, and starts no daemon", { skip: skip || (process.getuid?.() === 0 && "root opens everything") }, async (t) => {
   const d = await startDaemon(t);
   chmodSync(d.sock, 0);
-  for (const extra of [{}, { LOAD_LOCK_NO_SPAWN: "1" }]) {
+  for (const extra of [{}, { LOAD_LOCK_NO_SPAWN: "1" }] as Record<string, string>[]) {
     const { code, stderr } = await runCli({ env: { ...d.env, ...extra } }, ["status"]);
     assert.equal(code, 70);
     assert.ok(stderr.startsWith(`load-lock: access to the load-lock socket ${d.sock} is denied`), stderr);
