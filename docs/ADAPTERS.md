@@ -65,7 +65,8 @@ to the CLI:
 - `load-lock hook <harness> session-start` → prints `POLICY_BRIEF` +
   machine summary for context injection (register for post-compaction too,
   if the harness has a compact matcher).
-- `load-lock hook <harness> stop` → checks cwd-matched offers and, if one
+- `load-lock hook <harness> stop` → checks the offers of the
+  session (by cwd when the harness gives no session id) and, if one
   exists, prints the harness's "continue the session" JSON with the claim
   token. Honors any stop-loop flags the harness provides.
 - See `src/cli/hook.ts` for the implementation pattern and
@@ -129,8 +130,9 @@ newest state-dir copy → optional pinned `npx` fallback (`auto_install`,
 off by default).
 
 Known gap, documented honestly: Hermes has no idle-wakeup/synthetic
-message hook, so offers are surfaced tool-boundary only (every result
-embeds `pending`) and agents are steered to `wait_for_turn` — the same
+message hook, so offers are surfaced tool-boundary only (`pending`, in the
+results of the tools that act on a request or a permit, `decline` excepted)
+and agents are steered to `wait_for_turn` — the same
 baseline as tier 3. `docs/COMPATIBILITY.md` labels it live-verified
 against Hermes 0.23.0 (agent tools also verified on 0.19.0).
 
@@ -143,20 +145,27 @@ normally touches:
 
 | Method | Purpose |
 | --- | --- |
-| `acquire {pool?, agentId, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue (idempotent per agent+opKey; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client) |
-| `claim {offerToken}` | offer → permit (before starting heavy work) |
+| `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue (idempotent per agent+opKey; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client) |
+| `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work); send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
 | `release {permitToken, outcome?}` | idempotent |
-| `cancel {requestId}` / `rejoin {requestId}` / `decline {offerToken}` | queue hygiene |
-| `pending {agentId}` | the caller's offers/queue/holds (attach to every tool result) |
+| `cancel {requestId, agentId?, harness?, admin?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
+| `pending {agentId, harness?}` | the caller's offers/queue/holds (attach to every tool result) |
 | `status {pool?}` / `inspect` / `get_config` / `configure {expectedVersion, changes, reason, author}` | state + versioned CAS config |
 | `permit_info {permitToken}` | read-only `{held, startable, requestId?, phase?}`: whether `start_job` would accept the permit |
 | `start_job {permitToken, pid, pgid?}` | atomic permit↔process association (tracked) |
 | `attach_pid {permitToken, pid, ignorePgids?}` | same for a process that already runs; the daemon resolves its process group. Send the groups that outlive the job (the harness's, your server's) in `ignorePgids`: a pid in one of them, in the group of a shell still open that started it, or sent without the field, is tracked alone. Returns `{entry, tracks: "process_group"\|"pid", note?}`; daemons that return no `tracks` track the pid alone |
 | `mark_started {permitToken}` | untracked lease fallback |
-| `heartbeat {agentId}` | keep untracked leases alive |
+| `heartbeat {agentId, harness?}` | keep untracked leases alive |
 | `watch {agentId\|*}` / `events {sinceEventId, epoch?, agentId?, limit?}` | push/pull event streams (see below) |
-| `offers_for_cwd {cwd}` | for hook scripts without session identity |
+| `offers_for_cwd {cwd}` | the offers of any agent whose request has this cwd, for hook scripts without session identity |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
+
+To get the `pending` of the agent asking in any result, name that agent beside
+`params`: `{id, method, params, agentId}`, the last argument of
+`LLClient.request`. Without it, only a result that concerns an agent has a
+`pending`, that agent's; daemons that do not know the field do the same. `withOffers` and
+`requestWithOffers` (`src/shared/offers.ts`) turn it into the `offers` list of
+a tool result.
 
 Event ids increase from 1 in each daemon. `hello`, `events` and the
 `watch_started` push return the daemon's `epoch`: keep it with the last event

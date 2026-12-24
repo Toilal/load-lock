@@ -393,6 +393,10 @@ def _as_str(value: Any) -> Optional[str]:
     return text or None
 
 
+def _caller(args: Dict[str, Any], kwargs: Dict[str, Any]) -> str:
+    return _as_str(args.get("agent_id")) or agent_id(kwargs)
+
+
 # ---------------------------------------------------------------------------
 # handlers (one per tool); each returns a JSON-serializable dict
 # ---------------------------------------------------------------------------
@@ -404,7 +408,7 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     if not reason or not op_key:
         return {"ok": False, "error": "acquire requires 'reason' and 'op_key'"}
     cli = ["acquire", "--reason", reason, "--op-key", op_key,
-           "--agent", _as_str(args.get("agent_id")) or agent_id(kwargs)]
+           "--agent", _caller(args, kwargs)]
     pool = _as_str(args.get("pool"))
     if pool:
         cli += ["--pool", pool]
@@ -438,7 +442,7 @@ def h_claim(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     token = _as_str(args.get("offer_token"))
     if not token:
         return {"ok": False, "error": "claim requires 'offer_token'"}
-    envelope = _envelope(["claim", "--offer", token], kwargs, 60.0)
+    envelope = _envelope(["claim", "--offer", token, "--agent", _caller(args, kwargs)], kwargs, 60.0)
     _hoist_entry(envelope, "request_id", "permit_token", "phase", "start_deadline")
     envelope.setdefault(
         "next_action",
@@ -464,7 +468,7 @@ def h_cancel(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     request_id = _as_str(args.get("request_id"))
     if not request_id:
         return {"ok": False, "error": "cancel requires 'request_id'"}
-    return _envelope(["cancel", "--id", request_id], kwargs, 60.0)
+    return _envelope(["cancel", "--id", request_id, "--agent", _caller(args, kwargs)], kwargs, 60.0)
 
 
 def h_decline(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
@@ -478,7 +482,7 @@ def h_rejoin(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     request_id = _as_str(args.get("request_id"))
     if not request_id:
         return {"ok": False, "error": "rejoin requires 'request_id'"}
-    envelope = _envelope(["rejoin", "--id", request_id], kwargs, 60.0)
+    envelope = _envelope(["rejoin", "--id", request_id, "--agent", _caller(args, kwargs)], kwargs, 60.0)
     _hoist_entry(envelope, "request_id", "position", "offer_token")
     if envelope.get("position") is not None:
         envelope.setdefault("queue_position", envelope["position"])
@@ -508,7 +512,7 @@ def _pick_request(pending: Dict[str, Any]) -> Optional[str]:
 
 
 def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
-    agent = _as_str(args.get("agent_id")) or agent_id(kwargs)
+    agent = _caller(args, kwargs)
     request_id = _as_str(args.get("request_id"))
     if not request_id:
         probe = runtime.call_cli(["pending", "--agent", agent], timeout_s=30.0)
@@ -531,7 +535,7 @@ def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
 
 
 def h_pending(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
-    agent = _as_str(args.get("agent_id")) or agent_id(kwargs)
+    agent = _caller(args, kwargs)
     return _envelope(["pending", "--agent", agent], kwargs, 60.0)
 
 
@@ -942,7 +946,7 @@ def on_session_end(**kwargs):
             for entry in entries:
                 request_id = entry.get("request_id") if isinstance(entry, dict) else None
                 if request_id:
-                    runtime.call_cli(["cancel", "--id", request_id], timeout_s=20.0)
+                    runtime.call_cli(["cancel", "--id", request_id, "--agent", agent], timeout_s=20.0)
                     cancelled.append(request_id)
         with _INJECT_LOCK:
             _INJECT_STATE.pop(str(kwargs.get("session_id") or ""), None)

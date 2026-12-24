@@ -19,8 +19,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LLClient } from "../../shared/client.js";
-import { standingOffer } from "../../shared/offers.js";
-import type { MachineEvent } from "../../shared/protocol.js";
+import { requestWithOffers, standingOffer, withOffers } from "../../shared/offers.js";
+import type { MachineEvent, PendingResult } from "../../shared/protocol.js";
 import { POLICY_BRIEF } from "../../policy/text.js";
 import { waitForTurn, WaitAbortedError } from "../../shared/wait-turn.js";
 import { waitForLocalJob, waitForTrackedJob } from "../../shared/wait-completion.js";
@@ -47,7 +47,20 @@ async function statusBrief(): Promise<string> {
   }
 }
 
+const ACQUIRED_AS = { type: "string", description: "The agent id given when the request was acquired (e.g. by the CLI with --agent), if not this session" };
+
 const j = (v: unknown) => JSON.stringify(v, null, 2);
+
+/** A tool result for the session calling, with its offers. */
+const answer = (context: any, result: Record<string, unknown>, pending?: PendingResult) => withOffers(client, context.sessionID, result, pending);
+/** The answer has the session's `pending`, whoever the permit or the request is of. */
+const request = (context: any, method: string, params: Record<string, unknown>) => client.request(method, params, undefined, context.sessionID);
+/** The same, for the tools that act on a request of the session, or of the agent they are given. */
+const agentOf = (input: any, context: any): string => input.agent_id || context.sessionID;
+const answerAs = (input: any, context: any, result: Record<string, unknown>, pending?: PendingResult) => withOffers(client, agentOf(input, context), result, pending);
+const requestAs = (input: any, context: any, method: string, params: Record<string, unknown>) =>
+  client.request(method, { ...params, agentId: agentOf(input, context) }, undefined, agentOf(input, context));
+const relay = (context: any, method: string, params: Record<string, unknown>) => requestWithOffers(client, context.sessionID, method, params);
 
 function toolContent(v: unknown) {
   return { content: [{ type: "text" as const, text: j(v) }] };
@@ -103,78 +116,91 @@ export default Plugin.define({
           wait_ms: { type: "number", description: "Bounded blocking wait for capacity (optional)" },
           pool: { type: "string", description: "Resource pool (default 'heavy')" },
         },
-        (input, context) =>
-          client
-            .request("acquire", {
-              pool: input.pool,
-              agentId: context.sessionID,
-              agentLabel: "opencode:" + (context.agent?.name ?? "agent"),
-              cwd: ctx.location.directory,
-              opKey: input.op_key,
-              reason: input.reason,
-              waitMs: input.wait_ms,
-            })
-            .then((res: any) => ({
-              state: res.state,
-              request_id: res.entry?.requestId,
-              queue_position: res.entry?.position,
-              offer_token: res.entry?.offerToken,
-              offer_expires_at: res.entry?.offerExpiresAt,
-              permit_token: res.entry?.permitToken,
-              start_deadline: res.entry?.startDeadline,
-              next_action:
-                res.state === "granted"
-                  ? "You hold the permit. Start heavy work now via run_with_permit (best), attach_pid, or mark_started."
-                  : res.state === "offered"
-                    ? "You have a reserved offer: call claim(offer_token) NOW before it expires."
-                    : res.state === "queued"
-                      ? "Continue light work; you'll be offered capacity in FIFO order."
-                      : "Paused; call rejoin(request_id) when ready.",
-              entry: res.entry,
-              pending: res.pending,
-            })),
+        async (input, context) => {
+          const res = await client.request("acquire", {
+            pool: input.pool,
+            agentId: context.sessionID,
+            agentLabel: "opencode:" + (context.agent?.name ?? "agent"),
+            cwd: ctx.location.directory,
+            opKey: input.op_key,
+            reason: input.reason,
+            waitMs: input.wait_ms,
+          });
+          return answer(context, {
+            state: res.state,
+            request_id: res.entry?.requestId,
+            queue_position: res.entry?.position,
+            offer_token: res.entry?.offerToken,
+            offer_expires_at: res.entry?.offerExpiresAt,
+            permit_token: res.entry?.permitToken,
+            start_deadline: res.entry?.startDeadline,
+            next_action:
+              res.state === "granted"
+                ? "You hold the permit. Start heavy work now via run_with_permit (best), attach_pid, or mark_started."
+                : res.state === "offered"
+                  ? "You have a reserved offer: call claim(offer_token) NOW before it expires."
+                  : res.state === "queued"
+                    ? "Continue light work; you'll be offered capacity in FIFO order."
+                    : "Paused; call rejoin(request_id) when ready.",
+            entry: res.entry,
+            pending: res.pending,
+          });
+        },
       );
 
       add(
         "claim",
         "Claim an offered permit within its claim window (offers expire, default 30s). Only a successful claim authorizes heavy work. Then start execution (run_with_permit / attach_pid / mark_started) before the start deadline.",
-        { offer_token: { type: "string" } },
-        (input) =>
-          client.request("claim", { offerToken: input.offer_token }).then((res: any) => ({
-            state: "held",
-            request_id: res.entry?.requestId,
-            permit_token: res.entry?.permitToken,
-            phase: res.entry?.phase,
-            start_deadline: res.entry?.startDeadline,
-            next_action: "Permit claimed. Start the heavy work before the start deadline (run_with_permit / attach_pid / mark_started).",
-            entry: res.entry,
-          })),
+        { offer_token: { type: "string" }, agent_id: ACQUIRED_AS },
+        async (input, context) => {
+          const res = await requestAs(input, context, "claim", { offerToken: input.offer_token });
+          return answerAs(
+            input,
+            context,
+            {
+              state: "held",
+              request_id: res.entry?.requestId,
+              permit_token: res.entry?.permitToken,
+              phase: res.entry?.phase,
+              start_deadline: res.entry?.startDeadline,
+              next_action: "Permit claimed. Start the heavy work before the start deadline (run_with_permit / attach_pid / mark_started).",
+              entry: res.entry,
+            },
+            res.pending,
+          );
+        },
       );
 
       add(
         "release",
         "Release a held permit when the heavy work finishes (idempotent). Auto-release also happens when a tracked job exits — but release promptly yourself.",
         { permit_token: { type: "string" } },
-        (input) =>
-          client.request("release", { permitToken: input.permit_token }).then((res: any) => ({
-            released_now: res.releasedNow,
-            request_id: res.entry?.requestId,
-            note: res.releasedNow ? "Permit released; queued agents will be offered capacity." : "Already released (idempotent).",
-          })),
+        async (input, context) => {
+          const res = await request(context, "release", { permitToken: input.permit_token });
+          return answer(
+            context,
+            {
+              released_now: res.releasedNow,
+              request_id: res.entry?.requestId,
+              note: res.releasedNow ? "Permit released; queued agents will be offered capacity." : "Already released (idempotent).",
+            },
+            res.pending,
+          );
+        },
       );
 
       add(
         "cancel",
         "Cancel a queued/offered/paused request you no longer need.",
-        { request_id: { type: "string" } },
-        (input) => client.request("cancel", { requestId: input.request_id }),
+        { request_id: { type: "string" }, agent_id: ACQUIRED_AS },
+        async (input, context) => answerAs(input, context, await requestAs(input, context, "cancel", { requestId: input.request_id })),
       );
 
       add(
         "rejoin",
         "Rejoin the FIFO queue after your offer expired or you declined (paused requests never auto-recycle).",
-        { request_id: { type: "string" } },
-        (input) => client.request("rejoin", { requestId: input.request_id }),
+        { request_id: { type: "string" }, agent_id: ACQUIRED_AS },
+        async (input, context) => answerAs(input, context, await requestAs(input, context, "rejoin", { requestId: input.request_id })),
       );
 
       add(
@@ -193,7 +219,7 @@ export default Plugin.define({
               timeoutMs: input.timeout_ms,
               signal: context.signal as AbortSignal | undefined,
             });
-            return {
+            return answer(context, {
               state: r.state,
               request_id: r.requestId,
               auto_claimed: r.autoClaimed,
@@ -206,10 +232,10 @@ export default Plugin.define({
               holders: r.holders,
               next_action: r.nextAction,
               detail: r.detail,
-            };
+            });
           } catch (err) {
             if (err instanceof WaitAbortedError) {
-              return { state: "aborted", detail: "wait cancelled by the harness/caller; the request keeps its queue position" };
+              return answer(context, { state: "aborted", detail: "wait cancelled by the harness/caller; the request keeps its queue position" });
             }
             throw err;
           }
@@ -223,15 +249,15 @@ export default Plugin.define({
         (_input, context) => client.request("pending", { agentId: context.sessionID }),
       );
 
-      add("status", "Machine-wide pool snapshot: capacity, holders, offers, queue.", { pool: { type: "string" } }, (input) =>
-        client.request("status", input.pool ? { pool: input.pool } : {}),
+      add("status", "Machine-wide pool snapshot: capacity, holders, offers, queue.", { pool: { type: "string" } }, (input, context) =>
+        relay(context, "status", input.pool ? { pool: input.pool } : {}),
       );
 
-      add("inspect_machine", "Honest machine resources incl. cgroup/container limits and current pressure.", {}, () =>
-        client.request("inspect", {}),
+      add("inspect_machine", "Honest machine resources incl. cgroup/container limits and current pressure.", {}, (_input, context) =>
+        relay(context, "inspect", {}),
       );
 
-      add("get_config", "Current config and change history.", {}, () => client.request("get_config", {}));
+      add("get_config", "Current config and change history.", {}, (_input, context) => relay(context, "get_config", {}));
 
       add(
         "configure",
@@ -242,7 +268,7 @@ export default Plugin.define({
           reason: { type: "string" },
         },
         (input, context) =>
-          client.request("configure", {
+          relay(context, "configure", {
             expectedVersion: input.expected_version,
             changes: toConfigChanges(input.changes),
             reason: input.reason,
@@ -265,15 +291,15 @@ export default Plugin.define({
           try {
             job = await startJobUnderPermit(client, input.permit_token, input.command, { cwd: input.cwd || ctx.location.directory });
           } catch (err) {
-            if (err instanceof JobStartError) return { error: err.message };
+            if (err instanceof JobStartError) return answer(context, { error: err.message });
             throw err;
           }
           jobs.set(job.id, job);
           if (!input.wait) {
-            return { job_id: job.id, pid: job.pid, state: "running", note: "auto-releases when the job exits; sleep via wait_for_completion(job_id), quick-check via job_status" };
+            return answer(context, { job_id: job.id, pid: job.pid, state: "running", note: "auto-releases when the job exits; sleep via wait_for_completion(job_id), quick-check via job_status" });
           }
           const r = await waitForLocalJob(job, { timeoutMs: input.wait_timeout_ms, signal: context.signal });
-          return {
+          return answer(context, {
             job_id: job.id,
             pid: job.pid,
             command: job.command,
@@ -286,18 +312,18 @@ export default Plugin.define({
             waited_ms: r.waitedMs,
             next_action: r.nextAction,
             detail: r.detail,
-          };
+          });
         },
       );
 
-      add("job_status", "Poll a run_with_permit job: running/exited, exit code (128 + the signal's number when a signal killed it), output tail.", { job_id: { type: "string" } }, (input) => {
+      add("job_status", "Poll a run_with_permit job: running/exited, exit code (128 + the signal's number when a signal killed it), output tail.", { job_id: { type: "string" } }, async (input, context) => {
         const job = jobs.get(input.job_id);
-        return job ? jobStatusResult(job) : unknownJobResult(input.job_id);
+        return answer(context, job ? await jobStatusResult(job) : unknownJobResult(input.job_id));
       });
 
-      add("job_stop", "Terminate a run_with_permit job (SIGTERM then SIGKILL to its process group), or the background processes it left. stopping is false when nothing of it runs any more.", { job_id: { type: "string" } }, (input) => {
+      add("job_stop", "Terminate a run_with_permit job (SIGTERM then SIGKILL to its process group), or the background processes it left. stopping is false when nothing of it runs any more.", { job_id: { type: "string" } }, async (input, context) => {
         const job = jobs.get(input.job_id);
-        return job ? stopJobResult(job) : unknownJobResult(input.job_id);
+        return answer(context, job ? await stopJobResult(job) : unknownJobResult(input.job_id));
       });
 
       add(
@@ -310,17 +336,17 @@ export default Plugin.define({
         },
         async (input, context) => {
           if (!input.job_id && !input.request_id) {
-            return {
+            return answer(context, {
               state: "job_unknown",
               waited_ms: 0,
               next_action: "Pass job_id (a run_with_permit job) or request_id (a daemon-tracked permit).",
               detail: "no identifier given",
-            };
+            });
           }
           if (input.job_id && jobs.has(input.job_id)) {
             const job = jobs.get(input.job_id)!;
             const r = await waitForLocalJob(job, { timeoutMs: input.timeout_ms, signal: context.signal });
-            return {
+            return answer(context, {
               state: r.state,
               job_id: job.id,
               request_id: job.requestId,
@@ -333,11 +359,11 @@ export default Plugin.define({
               started_at: r.startedAt,
               next_action: r.nextAction,
               detail: r.detail,
-            };
+            });
           }
           const requestId = input.request_id ?? input.job_id;
           const r = await waitForTrackedJob({ client, requestId, timeoutMs: input.timeout_ms, signal: context.signal });
-          return {
+          return answer(context, {
             state: r.state,
             request_id: r.requestId ?? requestId,
             exit_code: r.exitCode,
@@ -349,7 +375,7 @@ export default Plugin.define({
             started_at: r.startedAt,
             next_action: r.nextAction,
             detail: r.detail,
-          };
+          });
         },
       );
 
@@ -357,14 +383,15 @@ export default Plugin.define({
         "attach_pid",
         "Associate a process you already started (e.g. a background shell task) with your claimed permit. Atomic; auto-releases once every process of its process group has exited, or when that process exits if the result says `tracks: pid` (its group also holds OpenCode or the shell that started it, no group is found, or on Windows).",
         { permit_token: { type: "string" }, pid: { type: "number" } },
-        (input) => attachPid(client, input.permit_token, input.pid, [processGroup(process.pid)]),
+        async (input, context) =>
+          answer(context, await attachPid({ request: (method, params) => request(context, method, params) }, input.permit_token, input.pid, [processGroup(process.pid)])),
       );
 
       add(
         "mark_started",
         "Tell load-lock you started the work when no process can be associated. Weaker guarantee: heartbeat lease applies (see docs). Prefer run_with_permit.",
         { permit_token: { type: "string" } },
-        (input) => client.request("mark_started", { permitToken: input.permit_token }),
+        async (input, context) => answer(context, await request(context, "mark_started", { permitToken: input.permit_token })),
       );
     });
 

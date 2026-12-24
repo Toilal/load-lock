@@ -1,5 +1,4 @@
 /** `attach_pid` as every TypeScript surface calls it. */
-import type { LLClient } from "./client.js";
 import type { AttachPidResult } from "./protocol.js";
 
 /**
@@ -10,14 +9,14 @@ import type { AttachPidResult } from "./protocol.js";
  * told of none, and tracks the pid alone.
  */
 export async function attachPid(
-  client: Pick<LLClient, "request">,
+  client: { request(method: string, params: Record<string, unknown>): Promise<any> },
   permitToken: string,
   pid: number,
   outliving: (number | undefined)[],
-): Promise<AttachPidResult> {
+): Promise<AttachPidResult & Record<string, unknown>> {
   const known = outliving.filter((pgid) => pgid !== undefined);
   const ignorePgids = known.length === outliving.length ? known : undefined;
-  const res = await client.request<AttachPidResult>("attach_pid", { permitToken, pid, ignorePgids });
+  const res: AttachPidResult & Record<string, unknown> = await client.request("attach_pid", { permitToken, pid, ignorePgids });
   if (res.tracks) return res;
   return { ...res, tracks: "pid", note: "The running daemon is an older version: it tracks this pid only, and the permit is released when it exits, even if its children still run." };
 }

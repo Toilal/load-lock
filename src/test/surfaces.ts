@@ -21,7 +21,7 @@ type Execute = (input: unknown, context: unknown) => Promise<{ content: { text: 
 /** Calls a tool of the OpenCode plugin and parses its answer. */
 export type CallTool = (name: string, input?: unknown) => Promise<any>;
 
-export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<CallTool> {
+export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<CallTool & { names: string[] }> {
   setEnv({ LOAD_LOCK_STATE_DIR: d.dir, LOAD_LOCK_SOCKET: d.sock, LOAD_LOCK_NO_SPAWN: "1", TMPDIR: tempDir("ll-oc-", t) }, t);
   const tools = new Map<string, Execute>();
   const ctx = {
@@ -35,5 +35,6 @@ export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<C
   };
   const dispose = await (plugin as any).setup(ctx);
   onCleanup(t, () => dispose());
-  return async (name, input = {}) => JSON.parse((await tools.get(name)!(input, { sessionID: "ses_1" })).content[0].text);
+  const call: CallTool = async (name, input = {}) => JSON.parse((await tools.get(name)!(input, { sessionID: "ses_1" })).content[0].text);
+  return Object.assign(call, { names: [...tools.keys()] });
 }

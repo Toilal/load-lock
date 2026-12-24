@@ -48,7 +48,7 @@ allow-listed environment.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **OpenCode** (v2) | Native plugin, `load_lock_*` (better than MCP) | Context hook every model call | Yes (hook re-fires per model call) | Yes — `session.synthetic` at execution boundary (live-verified; never interrupts in-flight shell) | Yes (live-verified) | Full: `run_with_permit` tracked jobs + session heartbeats | **Implemented + live-verified** |
 | **Claude Code** | MCP `mcp__load-lock__*` (user scope) — live-verified round-trip | `SessionStart` hook plain-stdout context (live-verified: model quoted the brief verbatim) | Yes (SessionStart matcher `compact`) — live-verified after `/compact` | Yes — `Stop` hook decision-block + async `await-offer` (`asyncRewake`), both live-verified | Yes, via asyncRewake (live-verified; the wake text itself is not rendered by the TTY, but the wake drives the full claim lifecycle) | Full via MCP `run_with_permit` + server heartbeats (live-verified incl. a job outliving the claude process) | **Implemented + live-verified** |
-| **Hermes Agent** | Native plugin, `load_lock_*` (19 tools wrapping the CLI) | `pre_llm_call` hook, first turn + after compaction | Yes — `post_compaction` hook (0.23+), history-shrink heuristic fallback on older builds | No idle-wakeup hook — tool-boundary `pending` in every result + `wait_for_turn` (documented gap, tier-3 baseline) | No | Full: local job registry for `run_with_permit`, per-session heartbeat thread, `on_session_end` queue cleanup | **Implemented + live-verified** (validate + doctor + live flow on 0.23.0; tool surface also verified on 0.19.0) |
+| **Hermes Agent** | Native plugin, `load_lock_*` (19 tools wrapping the CLI) | `pre_llm_call` hook, first turn + after compaction | Yes — `post_compaction` hook (0.23+), history-shrink heuristic fallback on older builds | No idle-wakeup hook — tool-boundary `pending` in the results that act on a request or a permit (not `decline`) + `wait_for_turn` (documented gap, tier-3 baseline) | No | Full: local job registry for `run_with_permit`, per-session heartbeat thread, `on_session_end` queue cleanup | **Implemented + live-verified** (validate + doctor + live flow on 0.23.0; tool surface also verified on 0.19.0) |
 | **Codex CLI** | MCP `mcp__load-lock__*` (config.toml) | `SessionStart` + `SubagentStart` additionalContext; `~/.codex/AGENTS.md` | Yes (SessionStart matcher `compact`) | Yes — `Stop` hook `decision:"block"` continuation | Partial: async background hooks do NOT start a new turn (documented limitation); stop-hook covers turn boundaries | Full via MCP `run_with_permit` + server heartbeats | **Implemented + live-verified** (interactive TUI in Docker; exec-mode MCP blocked upstream — see Tier 2 notes) |
 | **Gemini CLI** | Yes (`settings.json` mcpServers, first-class installer) | `GEMINI.md` global (config `context.fileName`) | Via global GEMINI.md (always loaded) | No hooks — `wait_for_turn` bounded sleep is the primary idle mechanism | No | Via MCP `run_with_permit` only | **Implemented (fallback tier, config-tested)** |
 | **GitHub Copilot CLI** | Yes (`~/.copilot/mcp-config.json`, merge-only installer; verify with `copilot mcp list`) | `~/.copilot/copilot-instructions.md` (marked section) | Via global instructions file | Hooks reported in ecosystem content but **not verified in official docs** — none installed; `wait_for_turn` bounded sleep is the primary idle mechanism | Unverified | Via MCP `run_with_permit` only | **Implemented (fallback tier, config-tested)** |
@@ -238,11 +238,12 @@ install of the tarball contains no devDependencies.
 - **SessionStart** → policy brief + machine summary as developer context
   (matchers include `compact` so it re-fires after auto-compaction).
 - **SubagentStart** (Codex) → same for spawned subagents.
-- **Stop** → if the daemon has an offer whose entry cwd matches the session
-  cwd, the hook continues the session with a claim instruction (decision
-  block). Honors `stop_hook_active` to avoid loops; silent otherwise.
+- **Stop** → if the daemon has an offer for the session (see
+  [Session identity](#session-identity-per-harness)), the hook continues the
+  session with a claim instruction (decision block). A hook that gets no
+  session id matches the cwd of the request instead. Honors `stop_hook_active` to avoid loops; silent otherwise.
 - **await-offer** (Claude Code, `async: true, asyncRewake: true`) → watches
-  daemon events; on a matching offer exits 2 with a message that wakes an
+  daemon events; on such an offer exits 2 with a message that wakes an
   idle Claude. The token is deliberately NOT in that message (stderr may be
   shown); the agent claims via `pending`/`claim`.
 
@@ -460,7 +461,7 @@ The handler's documented stop contract: stdin carries `workspace_roots`
 conversation); stdout JSON `{"followup_message":"..."}` is auto-submitted as
 the next user message — Cursor's loop-style idle wakeup, analogous to
 Claude/Codex `decision:"block"`. The handler is silent unless the daemon has
-an offer matching `workspace_roots[0]`, and silent when `loop_count > 0`
+an offer for the session (see "Session identity per harness"), and silent when `loop_count > 0`
 (Cursor's equivalent of `stop_hook_active` — prevents wakeup loops;
 Cursor's own `loop_limit` default of 5 per script is a second backstop).
 
@@ -656,6 +657,20 @@ of the MCP server (issue #50) comes from the shared resolver in
    without a session env var) the legacy default: `cli:$USER@$HOSTNAME` for the CLI, a
    random per-process `agt_…` id for the MCP server.
 
+Hooks look for the offers of the same id, and for those of requests acquired
+from the same harness process. The second covers a Claude Code session after
+`/clear`, whose MCP server keeps the session id it was started with, and an MCP
+server that is not given every variable the hooks get. The session ids of Codex
+and Cursor appear in none of their other processes, so only `LOAD_LOCK_AGENT`
+and the harness process count there, and since that process may serve several
+projects, their hooks keep only the offers whose cwd is the workspace of the
+hook, a folder of it or a parent. Sessions that share one `LOAD_LOCK_AGENT`
+are one agent. Offers are
+matched by cwd only when the hook gets no session id, or when the platform
+gives no harness ancestor. Not verified in a live Cursor: that its hooks and
+its MCP servers have the same ancestor process; when they do not, the Stop hook
+stays silent and offers are delivered at tool boundaries.
+
 So two MCP registrations in one session (plugin-bundled + standalone) share
 one id: an `acquire` through one shows in `pending` through the other, and
 both heartbeat the same id (idempotent). The CLI and the MCP server of one
@@ -671,8 +686,8 @@ Labels stay human-readable: session-derived ids get a short holder label
 | OpenCode | plugin context `sessionID` (also MCP `_meta` when used); CLI via `OPENCODE_SESSION_ID` (same id) | automatic |
 | Hermes | plugin handlers derive `hermes:<session_id>` from tool-call kwargs (falls back to task_id, else `hermes:pid-N`); `on_session_end` looks up the same id | automatic |
 | Claude Code | hooks get `session_id`; CLI and MCP server via `CLAUDE_CODE_SESSION_ID`, else the harness ancestor; MCP tools also take explicit `agent_id` | automatic; explicit `agent_id` still wins |
-| Codex | hooks get `session_id`; CLI and MCP server via harness ancestor process; MCP tools also take explicit `agent_id` | same |
-| Cursor | hooks get `conversation_id` (no `cwd` — `workspace_roots[0]` identifies the request); CLI and MCP server via harness ancestor process; MCP tools also take explicit `agent_id` | same |
+| Codex | hooks, CLI and MCP server via harness ancestor process; MCP tools also take explicit `agent_id` | same |
+| Cursor | hooks (`conversation_id`, no `cwd`: `workspace_roots[0]` stands for it), CLI and MCP server via harness ancestor process; MCP tools also take explicit `agent_id` | same |
 | omac (sandbox) | inner harness identity + `LOAD_LOCK_LABEL_PREFIX=omac` | dashboard shows holders as `omac:<label>` |
 | Tier 3 | explicit `agent_id` argument; CLI and MCP server via harness ancestor process | MCP falls back to a per-server-process id only when no session is found |
 

@@ -7,7 +7,7 @@
  * mid-wait cancellation, waits that carry on across a daemon restart, and
  * clean AbortSignal cancellation with no orphaned waiter.
  */
-import { delay, restartDuringNextRequest, startDaemon, until, type DaemonHandle } from "./testutil.js";
+import { delay, onCleanup, restartDuringNextRequest, startDaemon, until, type DaemonHandle } from "./testutil.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { LLClient } from "../shared/client.js";
@@ -581,4 +581,26 @@ test("wait_for_turn: nothing to watch resolves not_found immediately", async (t)
     for (const cl of clients) cl.close();
     await d.stop();
   }
+});
+
+test("wait_for_turn: a request of the same harness process under another agent id is waited for, claimed or reported cancelled", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const harness = "proc:10:5000";
+  const holder = await c.request("acquire", ACQ("holder", "h"));
+  const first = await c.request("acquire", ACQ("before-clear", "w1", { harness }));
+  const second = await c.request("acquire", ACQ("before-clear", "w2", { harness }));
+  const wait = (requestId?: string) => waitForTurn({ client: c, agentId: "after-clear", harness, requestId, timeoutMs: 8_000 });
+
+  const cancelled = wait(second.entry.requestId);
+  await delay(500);
+  await c.request("cancel", { requestId: second.entry.requestId });
+  assert.equal((await cancelled).state, "cancelled");
+
+  const granted = wait();
+  await delay(300);
+  await c.request("release", { permitToken: holder.entry.permitToken });
+  const r = await granted;
+  assert.deepEqual([r.state, r.requestId, r.autoClaimed], ["granted", first.entry.requestId, true]);
 });

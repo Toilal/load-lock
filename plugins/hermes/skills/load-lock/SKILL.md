@@ -69,12 +69,14 @@ you never have to pin an id. From the terminal, set `LOAD_LOCK_AGENT=<unique-nam
 request you made.
 
 **Notification honesty on Hermes.** Offers arrive in the `pending` section
-of every load_lock_* tool result (tool-boundary delivery) — check results
-after each call and claim promptly. Out of light work, sleep honestly with
-`load_lock_wait_for_turn` instead of idling. The plugin injects the short
-policy on your first turn and again after context compaction, and
-automatically heartbeats `load_lock_mark_started` permits while your session
-lives.
+of the results of `load_lock_acquire`, `_claim`, `_release`, `_cancel`,
+`_rejoin`, `_attach_pid` and `_mark_started`, and in `load_lock_pending`
+(tool-boundary delivery): claim promptly. The other tools do not show them, so
+call `load_lock_pending` between light tasks while you are queued. Out of light
+work, sleep honestly with `load_lock_wait_for_turn` instead of idling. The
+plugin injects the short policy on your first turn and again after context
+compaction, and automatically heartbeats `load_lock_mark_started` permits while
+your session lives.
 
 ## When to use it
 
@@ -99,7 +101,7 @@ pressure.
    bounded blocking sleep until your turn that auto-claims the offer and
    wakes you with the permit_token (holds no capacity; cancellation leaves
    nothing behind).
-3. When an offer arrives (in any tool result's `pending`): `load_lock_claim
+3. When an offer arrives (in a result's `pending`, or from `load_lock_pending`): `load_lock_claim
    (offer_token)` inside the claim window (default 30s). Expired offers are
    rejected; your request pauses until you `load_lock_rejoin`.
 4. Only after `granted`/`claim` succeeds, start the heavy work. Associate the

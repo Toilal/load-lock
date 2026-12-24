@@ -17,6 +17,10 @@
  *           runtime copy (runtimes.json) and never executes it. Also
  *           ignored by older daemons.
  *           Both fields are ignored on the sandbox socket.
+ *           An envelope may name the agent asking, {..., "agentId": "..."}:
+ *           the result then has its `pending` (PendingResult). Without it,
+ *           only a result that concerns an agent has one, that agent's.
+ *           Older daemons ignore the field.
  * Response: {"id": <number>, "ok": true, "result": {...}}
  *           {"id": <number>, "ok": false, "error": {"code": "...", "message": "..."}}
  * Watch push: {"event": true, ...event fields...}
@@ -36,7 +40,7 @@ export type ErrorCode =
   | "offer_expired" // offer window elapsed; capacity was passed on
   | "wrong_state" // e.g. cancel on a held permit, claim on a non-offer
   | "version_conflict" // configure() expected_version mismatch
-  | "denied" // subscribe_if_busy=false and pool is full, or duplicate daemon
+  | "denied" // subscribe_if_busy=false and pool is full, duplicate daemon, or the request belongs to another agent
   | "unavailable" // daemon not reachable
   | "internal";
 
@@ -172,7 +176,7 @@ export interface EntrySnapshot {
   startedAt?: number;
 }
 
-/** Owner-scoped snapshot: includes tokens. Never returned to non-owners. */
+/** Snapshot with tokens: for the owner, and for hooks that match offers by cwd. */
 export interface OwnerEntrySnapshot extends EntrySnapshot {
   offerToken?: string;
   permitToken?: string;
@@ -187,6 +191,7 @@ export interface JournalEntry {
   requestId: string;
   pool: string;
   agentId: string;
+  harness?: string;
   agentLabel?: string;
   cwd?: string;
   opKey: string;
@@ -343,7 +348,7 @@ export interface MachineEvent {
   /** Target agent for routing; "*" for broadcasts (config changes). */
   targetAgent?: string;
   entry?: EntrySnapshot;
-  /** Present on `offered` events delivered to the owner: the claim token. */
+  /** The claim token, on `offered` events pushed to the owner or to a "*" watcher. */
   offerToken?: string;
   detail?: string;
 }
@@ -354,6 +359,8 @@ export interface MachineEvent {
 export interface AcquireParams {
   pool?: string; // default "heavy"
   agentId: string;
+  /** SessionIdentity.harness of the caller, sent when it did not name itself. Daemons up to 1.7.4 ignore it. */
+  harness?: string;
   agentLabel?: string;
   /**
    * Optional prefix prepended to the holder label (composed daemon-side) so
@@ -386,6 +393,12 @@ export type AcquireResult =
 
 export interface ClaimParams {
   offerToken: string;
+  /**
+   * The caller, refused unless the request has its agent id or its harness
+   * process. Copies up to 1.7.4 send none and are not checked.
+   */
+  agentId?: string;
+  harness?: string;
 }
 export interface ClaimResult {
   entry: OwnerEntrySnapshot;
@@ -403,7 +416,11 @@ export interface ReleaseResult {
 
 export interface CancelParams {
   requestId: string;
-  admin?: boolean; // CLI recovery only
+  /** See ClaimParams.agentId. */
+  agentId?: string;
+  harness?: string;
+  /** Skips the owner check and force-releases a held permit. Declared by the caller, not a protection. */
+  admin?: boolean;
 }
 export interface CancelResult {
   entry: EntrySnapshot;
@@ -415,6 +432,9 @@ export interface DeclineParams {
 
 export interface RejoinParams {
   requestId: string;
+  /** See ClaimParams.agentId. */
+  agentId?: string;
+  harness?: string;
 }
 
 /** Start job: associate a claimed permit with a real process. Atomic wrt reclamation. */
@@ -463,10 +483,14 @@ export interface MarkStartedParams {
 
 export interface HeartbeatParams {
   agentId: string;
+  /** See PendingParams.harness. */
+  harness?: string;
 }
 
 export interface PendingParams {
   agentId: string;
+  /** Also lists what was acquired from this harness process, whatever its agent id. */
+  harness?: string;
 }
 export interface PendingResult {
   offers: OwnerEntrySnapshot[]; // offers addressed to this agent
