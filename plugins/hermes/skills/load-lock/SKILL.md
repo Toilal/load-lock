@@ -158,7 +158,7 @@ agent's: give the same id to `load_lock_claim`, `load_lock_cancel`,
 - `load_lock_inspect_machine` — cores, memory, cgroup/container limits,
   current pressure.
 - `load_lock_get_config` / `load_lock_configure(expected_version, changes,
-  reason)` — compare-and-swap capacity and timing changes; read the version
+  reason, author)` — compare-and-swap capacity and timing changes; read the version
   first, always explain why.
 - `load_lock_status` — machine-wide snapshot: holders, offers, queue.
 - Anyone may adjust the budget; changes are persisted with rationale+author.

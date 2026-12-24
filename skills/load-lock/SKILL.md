@@ -121,7 +121,8 @@ current pressure.
    — never release just because a tool call returned a background-task id.
 
 An `acquire` with an explicit `agent_id` makes the request that agent's: give
-the same id to `claim`, `cancel`, `rejoin`, `pending` and `wait_for_turn`.
+the same id to `claim`, `cancel`, `rejoin`, `pending` and `wait_for_turn`. The
+other tools show the offers of that agent only when they get it too.
 
 ## Cleanup rules (why you still see permits released)
 

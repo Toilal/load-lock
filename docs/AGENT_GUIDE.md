@@ -6,7 +6,7 @@ wide capacity budget. Before resource-intensive work, acquire a permit. The
 whole thing is cooperative: you decide what is heavy; the budget only works
 if everyone participates.
 
-This guide is also available as the `agent_guide` MCP tool, as
+This guide is also available as the `agent_guide` tool, as
 `load-lock agent-guide`, and as a skill in supported harnesses.
 
 ## 0. How to reach load-lock
@@ -129,7 +129,9 @@ Notes on the details:
   machine's `maxWaitMs`. `wait_for_turn` sleeps longer.
 - An `acquire` with an explicit `agent_id` (`--agent` on the CLI) makes the
   request that agent's: give the same id to `claim`, `cancel`, `rejoin`,
-  `pending` and `wait_for_turn`, or they refuse it or do not find it.
+  `pending` and `wait_for_turn`, or they refuse it or do not find it. The
+  other tools of the MCP server and of OpenCode take it too, and then show that
+  agent's offers: without it, they show those of your session only.
 - The daemon keeps 500 characters of a `reason` and 200 of an `op_key` (a
   key it changes ends with a hash, and still finds its request), on one line. A
   wakeup message names your request by its id: `pending` shows its `op_key`

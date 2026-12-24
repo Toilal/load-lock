@@ -563,12 +563,14 @@ def h_get_config(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
 def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     reason = _as_str(args.get("reason"))
     author = _as_str(args.get("author"))
-    if not reason or not author:
-        return {"ok": False, "error": "configure requires 'reason' and 'author'"}
-    cli = ["configure", "--reason", reason, "--author", author]
     expected = _as_int(args.get("expected_version"))
-    if expected is not None:
-        cli += ["--expected-version", str(expected)]
+    if not reason or not author or expected is None:
+        return {
+            "ok": False,
+            "error": "configure requires 'expected_version' (the version load_lock_get_config shows), 'reason' and 'author'",
+        }
+    cli = ["configure", "--reason", reason, "--author", author,
+           "--expected-version", str(expected)]
     changes = args.get("changes") or {}
     if not isinstance(changes, dict):
         return {"ok": False, "error": "configure 'changes' must be an object"}

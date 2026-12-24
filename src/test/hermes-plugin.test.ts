@@ -7,6 +7,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { TOOLS } from "../tools/table.js";
 import { acquireNextAction } from "../shared/next-action.js";
 
 /**
@@ -22,6 +23,8 @@ import { acquireNextAction } from "../shared/next-action.js";
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginDir = join(here, "..", "..", "plugins", "hermes");
 const read = (rel: string) => readFileSync(join(pluginDir, rel), "utf8");
+
+const noPython = spawnSync("python3", ["--version"]).status !== 0 && "python3 is not installed";
 
 function yamlStringList(text: string, key: string): string[] {
   const m = text.match(new RegExp(`^${key}:[ \\t]*\\n((?:[ \\t]+- [^\\n]*\\n?)+)`, "m"));
@@ -45,6 +48,32 @@ test("hermes plugin: manifest tools == registered handlers == schemas == provide
   assert.ok(declared.length >= 15, `provides_tools suspiciously small: ${declared.length}`);
   assert.deepEqual([...declared].sort(), [...handlers].sort(), "plugin.yaml provides_tools != tools.py HANDLERS keys");
   assert.deepEqual([...declared].sort(), [...schemaKeys].sort(), "plugin.yaml provides_tools != schemas.py SCHEMAS keys");
+});
+
+test("hermes plugin: the tools take the parameters of the shared table (#19)", { skip: noPython }, () => {
+  const { stdout } = spawnSync("python3", ["-B", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); import schemas; print(json.dumps(schemas.SCHEMAS))", pluginDir], { encoding: "utf8" });
+  const schemas: Record<string, any> = JSON.parse(stdout);
+  const params = (input: any) => ({
+    // Hermes takes agent_id only where the CLI has --agent.
+    names: Object.keys(input.properties).filter((name) => name !== "agent_id").sort(),
+    required: [...input.required].sort(),
+  });
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(schemas).map(([name, { parameters }]) => [name, params(parameters)])),
+    Object.fromEntries(TOOLS.map((tool) => [`load_lock_${tool.name}`, params(tool.input)])),
+  );
+});
+
+test("hermes plugin: configure without the version it was read at is refused (#19)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const call = hermesTools(d, t);
+  const input = { changes: { max_wait_ms: 1_000 }, reason: "r", author: "test" };
+  const refused = await call("h_configure", input);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /expected_version/);
+  assert.equal((await call("h_configure", { ...input, expected_version: 1 })).ok, true);
+  const stale = await call("h_configure", { ...input, expected_version: 1 });
+  assert.equal(stale.ok, false, JSON.stringify(stale));
 });
 
 test("hermes plugin: hooks and skill are declared and present", () => {
@@ -111,8 +140,6 @@ for line in sys.stdin:
     name, args = json.loads(line)
     print(json.dumps(getattr(tools, name)(args)), flush=True)
 `;
-
-const noPython = spawnSync("python3", ["--version"]).status !== 0 && "python3 is not installed";
 
 /** Calls the plugin's handlers, in one Python process, against the daemon. */
 function hermesTools(d: DaemonHandle, t: CleanupScope): (name: string, args: unknown) => Promise<any> {

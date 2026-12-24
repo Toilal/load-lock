@@ -92,7 +92,7 @@ Global plugin (`load-lock install --harness opencode`) registers:
 - `load_lock_*` tools with session-bound agent identity and cwd,
 - the policy brief injected into system context on **every** model call
   (survives compaction by construction),
-- a `load-lock` skill with the full agent guide,
+- a `load-lock` skill with the full agent guide (also the `agent_guide` tool),
 - daemon event watcher → `ctx.session.synthetic` offer messages with the
   real claim token, delivered at execution boundaries,
 - per-session heartbeats,
@@ -684,7 +684,7 @@ Labels stay human-readable: session-derived ids get a short holder label
 
 | Harness | Identity | Notes |
 | --- | --- | --- |
-| OpenCode | plugin context `sessionID` (also MCP `_meta` when used); CLI via `OPENCODE_SESSION_ID` (same id) | automatic |
+| OpenCode | plugin context `sessionID` (also MCP `_meta` when used); CLI via `OPENCODE_SESSION_ID` (same id) ; the tools also take explicit `agent_id` | automatic |
 | Hermes | plugin handlers derive `hermes:<session_id>` from tool-call kwargs (falls back to task_id, else `hermes:pid-N`); `on_session_end` looks up the same id | automatic |
 | Claude Code | hooks get `session_id`; CLI and MCP server via `CLAUDE_CODE_SESSION_ID`, else the harness ancestor; MCP tools also take explicit `agent_id` | automatic; explicit `agent_id` still wins |
 | Codex | hooks, CLI and MCP server via harness ancestor process; MCP tools also take explicit `agent_id` | same |

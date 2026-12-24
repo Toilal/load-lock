@@ -2,6 +2,8 @@
 import { type CleanupScope, type DaemonHandle, mcpMainPath, onCleanup, setEnv, tempDir } from "./testutil.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import plugin from "../adapters/opencode/plugin.js";
 
 export async function connectMcp(t: CleanupScope, d: Pick<DaemonHandle, "env">, extraEnv: Record<string, string> = {}, args = [mcpMainPath]): Promise<Client> {
@@ -16,26 +18,55 @@ export async function connectMcp(t: CleanupScope, d: Pick<DaemonHandle, "env">, 
   return client;
 }
 
-type Execute = (input: unknown, context: unknown) => Promise<{ content: { text: string }[] }>;
+/** A tool as the plugin registers it. */
+export interface RegisteredTool {
+  name: string;
+  input: { properties: Record<string, any>; required?: string[] };
+  execute: (input: unknown, context: unknown) => Promise<{ content: { text: string }[] }>;
+}
+
+export interface OpenCodePlugin {
+  names: string[];
+  registered: RegisteredTool[];
+  /** The text a tool answers with. */
+  text: (name: string, input?: unknown) => Promise<string>;
+  wakeups: string[];
+  skills: { path: string; content: string }[];
+  /** What the plugin adds to the system context of a model call. */
+  context: () => Promise<string>;
+  /** The shared temp dir, as the plugin sees it. */
+  tmp: string;
+}
 
 /** Calls a tool of the OpenCode plugin and parses its answer. */
 export type CallTool = (name: string, input?: unknown) => Promise<any>;
 
-export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<CallTool & { names: string[]; wakeups: string[] }> {
-  setEnv({ LOAD_LOCK_STATE_DIR: d.dir, LOAD_LOCK_SOCKET: d.sock, LOAD_LOCK_NO_SPAWN: "1", TMPDIR: tempDir("ll-oc-", t) }, t);
-  const tools = new Map<string, Execute>();
+export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<CallTool & OpenCodePlugin> {
+  const home = tempDir("ll-oc-", t);
+  const tmp = join(home, "tmp");
+  mkdirSync(tmp);
+  setEnv({ LOAD_LOCK_STATE_DIR: d.dir, LOAD_LOCK_SOCKET: d.sock, LOAD_LOCK_NO_SPAWN: "1", TMPDIR: tmp }, t);
+  const tools = new Map<string, RegisteredTool>();
+  const skills: OpenCodePlugin["skills"] = [];
+  let onContext: (event: { system: { text: string }[] }) => Promise<void>;
   const wakeups: string[] = [];
   const ctx = {
     location: { directory: d.dir },
     tool: {
       transform: (edit: (editor: unknown) => void) =>
-        edit({ namespace: () => {}, add: (tool: { name: string; execute: Execute }) => tools.set(tool.name, tool.execute) }),
+        edit({ namespace: () => {}, add: (tool: RegisteredTool) => tools.set(tool.name, tool) }),
     },
-    session: { hook: async () => {}, synthetic: async ({ text }: { text: string }) => void wakeups.push(text) },
-    skill: { transform: () => {} },
+    session: { hook: async (_name: string, hook: typeof onContext) => void (onContext = hook), synthetic: async ({ text }: { text: string }) => void wakeups.push(text) },
+    skill: { transform: (edit: (editor: unknown) => void) => edit({ add: (skill: OpenCodePlugin["skills"][number]) => skills.push(skill) }) },
   };
   const dispose = await (plugin as any).setup(ctx);
   onCleanup(t, () => dispose());
-  const call: CallTool = async (name, input = {}) => JSON.parse((await tools.get(name)!(input, { sessionID: "ses_1" })).content[0].text);
-  return Object.assign(call, { names: [...tools.keys()], wakeups });
+  const text: OpenCodePlugin["text"] = async (name, input = {}) => (await tools.get(name)!.execute(input, { sessionID: "ses_1" })).content[0].text;
+  const call: CallTool = async (name, input) => JSON.parse(await text(name, input));
+  const context = async () => {
+    const system: { text: string }[] = [];
+    await onContext({ system });
+    return system.map((part) => part.text).join("\n");
+  };
+  return Object.assign(call, { names: [...tools.keys()], registered: [...tools.values()], text, wakeups, skills, context, tmp });
 }

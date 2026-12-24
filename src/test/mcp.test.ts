@@ -11,7 +11,6 @@ import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CONFIGURE_CHANGES_SCHEMA } from "../shared/configure.js";
 import { acquireNextAction } from "../shared/next-action.js";
 
 async function callJson(c: Client, name: string, args: Record<string, unknown>): Promise<any> {
@@ -476,20 +475,6 @@ test("mcp: every configure field reaches the config, and the history holds the d
   })) as any;
   assert.equal(refused.isError, true);
   assert.match(refused.content[0].text, /unknown key "capacity"; valid keys: pools/);
-});
-
-test("mcp: configure takes the changes the OpenCode tool declares", async (t) => {
-  const d = await startDaemon(t);
-  const c = await connectMcp(t, d);
-  const tool = (await c.listTools()).tools.find((x) => x.name === "configure")!;
-  /** Property names, types and required keys, without what each generator adds. */
-  const shape = (s: any): unknown => ({
-    type: s.type,
-    required: s.required ?? [],
-    properties: Object.fromEntries(Object.entries(s.properties ?? {}).map(([k, v]) => [k, shape(v)])),
-    values: typeof s.additionalProperties === "object" && s.additionalProperties.type ? shape(s.additionalProperties) : null,
-  });
-  assert.deepEqual(shape((tool.inputSchema.properties as any).changes), shape(CONFIGURE_CHANGES_SCHEMA));
 });
 
 test("mcp: acquire with subscribe_if_busy: false on a busy pool is denied, without advice to rejoin", async (t) => {

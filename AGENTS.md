@@ -58,6 +58,10 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   spawn logic). All adapters and the CLI talk through this; protocol changes
   ripple everywhere. `run-job.ts` is the one lifecycle of a command under a
   permit, behind `run_with_permit` and `load-lock run`.
+- `src/tools/` — `table.ts`, the one definition of the agent tools (names,
+  parameters, handlers), registered by the MCP server and the OpenCode plugin;
+  `plugins/hermes/schemas.py` is its Python copy, compared by
+  `src/test/hermes-plugin.test.ts`.
 - `src/mcp/` — universal MCP stdio server (`main.ts` entry) for harnesses
   without a native adapter.
 - `src/adapters/opencode/` — native OpenCode plugin (`plugin.ts`) and TUI
