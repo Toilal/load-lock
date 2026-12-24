@@ -22,16 +22,28 @@ import { readdirSync } from "node:fs";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { spawn } from "node:child_process";
 
-import { Machine } from "./state.js";
+import { Machine, type FoundRequest } from "./state.js";
 import { DaemonLock } from "./daemon-lock.js";
 import { openLog } from "./log.js";
 import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
 import { inspectMachine } from "./sysinfo.js";
-import { AcquireParams, AcquireResult, AttachPidResult, CancelParams, ClaimParams, DAEMON_PROTOCOL_VERSION, EventsParams, MAX_LINE_BYTES, MachineEvent, ProtocolError, RejoinParams, WaitForCompletionResult } from "../shared/protocol.js";
-import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
+import {
+  type AcquireResult,
+  DAEMON_PROTOCOL_VERSION,
+  type DoneResult,
+  HOOK_ONCE_DEFAULT_TTL_MS,
+  HOOK_ONCE_MAX_TTL_MS,
+  MAX_LINE_BYTES,
+  type MachineEvent,
+  ProtocolError,
+  type RpcMethod,
+  type RpcParams,
+  type RpcResult,
+  type WaitForCompletionResult,
+} from "../shared/protocol.js";
 import { completionOutcome, stillRunning } from "../shared/completion.js";
 import { MAX_CWD, boundedText } from "../shared/text.js";
-import { checkRpcParams, isJsonObject } from "../shared/validate.js";
+import { checkRpcParams, isJsonObject, isRpcMethod } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
 import { createStateDir, restrictStateDir, setMode, socketDirMode, sandboxSocketMode, PRIVATE_FILE_MODE } from "../shared/permissions.js";
 import { hostInstalls } from "../shared/installs.js";
@@ -51,6 +63,20 @@ const RESTARTED_FOR_ENV = "LOAD_LOCK_RESTARTED_FOR";
 const RUNTIME_TOUCH_MS = 60_000;
 /** How long a refused client has to read the error before its connection is cut. */
 const REFUSED_CLOSE_MS = 1_000;
+
+/** Who sent a request. */
+interface Client {
+  sock: Socket;
+  /** False on the sandbox socket. */
+  trusted: boolean;
+}
+
+/** A result, and the agent whose `pending` goes with it unless the request names one. */
+type Answer<M extends RpcMethod> = [result: RpcResult<M>, agentId?: string];
+
+type Handlers = { [M in RpcMethod]: (params: RpcParams<M>, client: Client) => Answer<M> | Promise<Answer<M>> };
+
+const DONE: DoneResult = { ok: true };
 
 interface Watcher {
   socket: Socket;
@@ -567,7 +593,7 @@ export class Daemon {
     let result: unknown;
     let agentId: string | undefined;
     try {
-      const [res, agent] = await this.dispatch(sock, msg.method, msg.params ?? {}, trusted);
+      const [res, agent] = await this.dispatch(msg.method, msg.params ?? {}, { sock, trusted });
       result = res;
       agentId = typeof msg.agentId === "string" && msg.agentId ? msg.agentId : agent;
       this.afterOp();
@@ -672,218 +698,203 @@ export class Daemon {
 
   // --------------------------------------------------------------- dispatch
 
-  /** Returns [result, agentIdForPendingAttachment]. */
-  private async dispatch(
-    sock: Socket,
-    method: string,
-    p: Record<string, unknown>,
-    trusted: boolean,
-  ): Promise<[unknown, string | undefined]> {
-    checkRpcParams(method, p);
-    const m = this.machine;
-    switch (method) {
-      case "hello":
-        return [
-          {
-            protocolVersion: DAEMON_PROTOCOL_VERSION,
-            pid: process.pid,
-            startedAt: m.startedAt,
-            epoch: m.startedAt,
-            configVersion: m.config.version,
-            daemonVersion: DAEMON_VERSION,
-            ...(trusted ? {} : { sandbox: true }),
-          },
-          undefined,
-        ];
+  private async dispatch(method: unknown, params: unknown, client: Client): Promise<Answer<RpcMethod>> {
+    if (!isRpcMethod(method)) throw new ProtocolError("unknown_method", `unknown method "${method}"`);
+    return this.answer(method, params, client);
+  }
 
-      case "acquire": {
-        const params = p as unknown as AcquireParams;
-        let res = m.acquire(params);
-        if (res.state === "denied") return [res, params.agentId];
-        const { requestId } = res.entry;
-        const created = "created" in res;
-        if (created || this.unanswered.has(requestId)) {
-          this.unanswered.set(requestId, (this.unanswered.get(requestId) ?? 0) + 1);
-        }
-        if (res.state === "offered") {
-          // An offer was already waiting for this op (idempotent re-acquire):
-          // auto-claim to honor "wait" semantics without a second round trip.
-          res = { state: "granted", entry: m.claimByRequestId(requestId).entry };
-        } else if (res.state === "queued") {
-          const waitMs = Math.min(Math.max(0, params.waitMs ?? 0), m.config.maxWaitMs);
-          if (waitMs > 0) {
-            await this.waitForAdmission(requestId, waitMs, sock);
-            try {
-              res = m.acquireResult(requestId);
-            } catch (err) {
-              this.unanswered.delete(requestId);
-              throw err;
-            }
-            if (created) res = { ...res, created } as AcquireResult;
-          }
-        }
-        return [res, params.agentId];
+  private answer<M extends RpcMethod>(method: M, params: unknown, client: Client): Answer<M> | Promise<Answer<M>> {
+    checkRpcParams(method, params);
+    return this.handlers[method](params, client);
+  }
+
+  private readonly handlers: Handlers = {
+    hello: (_, { trusted }) => {
+      const m = this.machine;
+      return [
+        {
+          protocolVersion: DAEMON_PROTOCOL_VERSION,
+          pid: process.pid,
+          startedAt: m.startedAt,
+          epoch: m.startedAt,
+          configVersion: m.config.version,
+          daemonVersion: DAEMON_VERSION,
+          ...(trusted ? {} : { sandbox: true }),
+        },
+      ];
+    },
+
+    acquire: async (params, { sock }) => {
+      const m = this.machine;
+      const found = m.acquire(params);
+      if (found.state === "denied") return [found, params.agentId];
+      const { requestId } = found.entry;
+      const created = "created" in found;
+      if (created || this.unanswered.has(requestId)) {
+        this.unanswered.set(requestId, (this.unanswered.get(requestId) ?? 0) + 1);
       }
-
-      case "claim": {
-        const res = m.claim(String(p.offerToken), p as unknown as ClaimParams);
-        return [res, res.entry.agentId];
-      }
-
-      case "release": {
-        const res = m.release(String(p.permitToken));
-        return [res, res.entry.agentId];
-      }
-
-      case "decline": {
-        m.decline(String(p.offerToken));
-        return [{ ok: true }, undefined];
-      }
-
-      case "cancel": {
-        const res = m.cancel(p as unknown as CancelParams);
-        return [res, res.entry.agentId];
-      }
-
-      case "rejoin": {
-        const snap = m.rejoin(p as unknown as RejoinParams);
-        return [{ state: snap.state, entry: snap }, snap.agentId];
-      }
-
-      case "permit_info":
-        return [m.permitInfo(String(p.permitToken)), undefined];
-
-      case "start_job": {
-        // Atomic execution association. pidStartTime read daemon-side
-        // (/proc on Linux, ps on macOS) — pid-reuse-safe.
-        const snap = m.startJob(String(p.permitToken), Number(p.pid), p.pgid !== undefined ? Number(p.pgid) : undefined, processStartTime(Number(p.pid)));
-        return [{ entry: snap }, snap.agentId];
-      }
-
-      case "mark_started": {
-        const snap = m.markStarted(String(p.permitToken));
-        return [{ entry: snap }, snap.agentId];
-      }
-
-      case "attach_pid": {
-        const pid = Number(p.pid);
-        const { pgid, note } = groupToTrack(pid, p.ignorePgids as number[] | undefined);
-        const snap = m.startJob(String(p.permitToken), pid, pgid, processStartTime(pid));
-        const res: AttachPidResult = { entry: snap, tracks: pgid === undefined ? "pid" : "process_group", note };
-        return [res, snap.agentId];
-      }
-
-      case "heartbeat": {
-        m.heartbeat(String(p.agentId), p.harness as string | undefined);
-        return [{ ok: true }, String(p.agentId)];
-      }
-
-      case "pending": {
-        const res = m.pending(String(p.agentId), p.harness as string | undefined);
-        return [res, String(p.agentId)];
-      }
-
-      case "status": {
-        const res = m.status(p.pool ? String(p.pool) : undefined);
-        res.daemon.daemonVersion = DAEMON_VERSION;
-        res.warnings = [...this.configWarnings, ...this.poolWarnings(), ...this.recoveryWarnings, ...this.writeFailures.values()];
-        if (!trusted) res.daemon.sandbox = true;
-        return [res, undefined];
-      }
-
-      case "get_config":
-        return [m.getConfig(), undefined];
-
-      case "configure": {
-        const res = m.configure(p as never, (config, history) => {
-          if (!this.mayWrite()) throw new ProtocolError("unavailable", "the daemon is stopping");
+      let res = this.claimOffered(found);
+      if (res.state === "queued") {
+        const waitMs = Math.min(Math.max(0, params.waitMs ?? 0), m.config.maxWaitMs);
+        if (waitMs > 0) {
+          await this.waitForAdmission(requestId, waitMs, sock);
           try {
-            saveState(this.stateDirPath, config, history);
+            res = this.claimOffered(m.acquireResult(requestId));
           } catch (err) {
-            const failure = `configure: ${join(this.stateDirPath, "config.json")} cannot be written, so nothing changed: ${(err as Error).message}`;
-            this.log(failure);
-            throw new ProtocolError("internal", failure);
+            this.unanswered.delete(requestId);
+            throw err;
           }
-        });
-        this.configWarnings = [];
-        this.writeFailures.delete("config.json");
-        return [res, undefined];
+          if (created) res = { ...res, created } as AcquireResult;
+        }
       }
+      return [res, params.agentId];
+    },
 
-      case "inspect":
-        return [inspectMachine(m.config), undefined];
+    claim: ({ offerToken, ...caller }) => {
+      const res = this.machine.claim(offerToken, caller);
+      return [res, res.entry.agentId];
+    },
 
-      case "events": {
-        const params = p as EventsParams;
-        const { agentId } = params;
-        const res = m.pullEvents(params);
-        if (agentId) {
-          // Owner-filtered pulls carry claim tokens, which survive
-          // reconnects; unfiltered pulls never do.
-          for (const ev of res.events) {
-            if (ev.type === "offered" && ev.entry && ev.targetAgent === agentId) {
-              const t = m.offerTokenOf(ev.entry.requestId);
-              if (t) (ev as MachineEvent & { offerToken?: string }).offerToken = t;
-            }
+    release: ({ permitToken, ...how }) => {
+      const res = this.machine.release(permitToken, how);
+      return [res, res.entry.agentId];
+    },
+
+    decline: ({ offerToken }) => {
+      this.machine.decline(offerToken);
+      return [DONE];
+    },
+
+    cancel: (params) => {
+      const res = this.machine.cancel(params);
+      return [res, res.entry.agentId];
+    },
+
+    rejoin: (params) => {
+      const entry = this.machine.rejoin(params);
+      return [{ state: entry.state, entry }, entry.agentId];
+    },
+
+    permit_info: ({ permitToken }) => [this.machine.permitInfo(permitToken)],
+
+    // The start time is read here (/proc on Linux, ps on macOS), to tell a reused pid apart.
+    start_job: ({ permitToken, pid, pgid }) => {
+      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid));
+      return [{ entry }, entry.agentId];
+    },
+
+    mark_started: ({ permitToken }) => {
+      const entry = this.machine.markStarted(permitToken);
+      return [{ entry }, entry.agentId];
+    },
+
+    attach_pid: ({ permitToken, pid, ignorePgids }) => {
+      const { pgid, note } = groupToTrack(pid, ignorePgids);
+      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid));
+      return [{ entry, tracks: pgid === undefined ? "pid" : "process_group", note }, entry.agentId];
+    },
+
+    heartbeat: ({ agentId, harness }) => {
+      this.machine.heartbeat(agentId, harness);
+      return [DONE, agentId];
+    },
+
+    pending: ({ agentId, harness }) => [this.machine.pending(agentId, harness), agentId],
+
+    status: ({ pool }, { trusted }) => {
+      const res = this.machine.status(pool);
+      res.daemon.daemonVersion = DAEMON_VERSION;
+      res.warnings = [...this.configWarnings, ...this.poolWarnings(), ...this.recoveryWarnings, ...this.writeFailures.values()];
+      if (!trusted) res.daemon.sandbox = true;
+      return [res];
+    },
+
+    get_config: () => [this.machine.getConfig()],
+
+    configure: (params) => {
+      const res = this.machine.configure(params, (config, history) => {
+        if (!this.mayWrite()) throw new ProtocolError("unavailable", "the daemon is stopping");
+        try {
+          saveState(this.stateDirPath, config, history);
+        } catch (err) {
+          const failure = `configure: ${join(this.stateDirPath, "config.json")} cannot be written, so nothing changed: ${(err as Error).message}`;
+          this.log(failure);
+          throw new ProtocolError("internal", failure);
+        }
+      });
+      this.configWarnings = [];
+      this.writeFailures.delete("config.json");
+      return [res];
+    },
+
+    inspect: () => [inspectMachine(this.machine.config)],
+
+    events: (params) => {
+      const { agentId } = params;
+      const res = this.machine.pullEvents(params);
+      if (agentId) {
+        // Owner-filtered pulls carry claim tokens, which survive
+        // reconnects; unfiltered pulls never do.
+        for (const ev of res.events) {
+          if (ev.type === "offered" && ev.entry && ev.targetAgent === agentId) {
+            const token = this.machine.offerTokenOf(ev.entry.requestId);
+            if (token) ev.offerToken = token;
           }
         }
-        return [res, undefined];
       }
+      return [res];
+    },
 
-      case "watch": {
-        const agentId = p.agentId ? String(p.agentId) : "*";
-        this.watchers.add({ socket: sock, agentId });
-        this.send(sock, { event: true, type: "watch_started", targetAgent: agentId, latestEventId: m.latestEventId(), epoch: m.startedAt });
-        return [{ ok: true }, undefined];
-      }
+    watch: (params, { sock }) => {
+      const m = this.machine;
+      const agentId = params.agentId || "*";
+      this.watchers.add({ socket: sock, agentId });
+      this.send(sock, { event: true, type: "watch_started", targetAgent: agentId, latestEventId: m.latestEventId(), epoch: m.startedAt });
+      return [DONE];
+    },
 
-      case "offers_for_cwd": {
-        // For hooks without a session identity: match offers by the cwd
-        // recorded at acquire time, whoever owns them.
-        const cwd = boundedText(String(p.cwd), MAX_CWD);
-        return [{ offers: m.allOffers().filter((e) => e.cwd === cwd) }, undefined];
-      }
+    // For hooks without a session identity: match offers by the cwd
+    // recorded at acquire time, whoever owns them.
+    offers_for_cwd: (params) => {
+      const cwd = boundedText(params.cwd, MAX_CWD);
+      return [{ offers: this.machine.allOffers().filter((e) => e.cwd === cwd) }];
+    },
 
-      case "hook_once": {
-        // Duplicate hook wiring (loose + plugin, two plugins, ...) fires the
-        // same hook several times; the first caller per key acts, the rest
-        // stay silent. Keys are in-memory only and expire on their own
-        // (ttlMs) or, with hold, live exactly as long as this connection.
-        const params = p as unknown as HookOnceParams;
-        const now = Date.now();
-        for (const [k, v] of this.hookKeys) if (!v.sock && v.expiresAt <= now) this.hookKeys.delete(k);
-        const key = JSON.stringify([params.harness, params.sessionId, params.event, params.occurrence ?? ""]);
-        if (this.hookKeys.has(key)) return [{ first: false } satisfies HookOnceResult, undefined];
-        const ttl = Math.min(Math.max(Number(params.ttlMs ?? HOOK_ONCE_DEFAULT_TTL_MS) || HOOK_ONCE_DEFAULT_TTL_MS, 1_000), HOOK_ONCE_MAX_TTL_MS);
-        this.hookKeys.set(key, params.hold ? { expiresAt: Infinity, sock } : { expiresAt: now + ttl });
-        return [{ first: true } satisfies HookOnceResult, undefined];
-      }
+    // Duplicate hook wiring (loose + plugin, two plugins, ...) fires the
+    // same hook several times; the first caller per key acts, the rest
+    // stay silent. Keys are in-memory only and expire on their own
+    // (ttlMs) or, with hold, live exactly as long as this connection.
+    hook_once: ({ harness, sessionId, event, occurrence = "", ttlMs, hold }, { sock }) => {
+      const now = Date.now();
+      for (const [k, v] of this.hookKeys) if (!v.sock && v.expiresAt <= now) this.hookKeys.delete(k);
+      const key = JSON.stringify([harness, sessionId, event, occurrence]);
+      if (this.hookKeys.has(key)) return [{ first: false }];
+      const ttl = Math.min(Math.max(ttlMs || HOOK_ONCE_DEFAULT_TTL_MS, 1_000), HOOK_ONCE_MAX_TTL_MS);
+      this.hookKeys.set(key, hold ? { expiresAt: Infinity, sock } : { expiresAt: now + ttl });
+      return [{ first: true }];
+    },
 
-      case "admin_list":
-        return [{ holders: m.diagnose(byEntry(livenessChecker())), latestEventId: m.latestEventId() }, undefined];
+    admin_list: () => [{ holders: this.machine.diagnose(byEntry(livenessChecker())), latestEventId: this.machine.latestEventId() }],
 
-      case "admin_release": {
-        // Force-release recovery: reclaims the permit and frees capacity.
-        m.adminRelease(String(p.requestId));
-        return [{ ok: true }, undefined];
-      }
+    admin_release: ({ requestId }) => {
+      this.machine.adminRelease(requestId);
+      return [DONE];
+    },
 
-      case "wait_for_completion": {
-        // Bounded "sleep until the job finishes" for a daemon-tracked job
-        // (issue #36) — the execution-phase counterpart of wait_for_turn.
-        const requestId = String(p.requestId);
-        const requested = Number(p.timeoutMs ?? 0);
-        // Same bounded-sleep contract as wait_for_turn: one call is capped by
-        // maxTurnWaitMs; longer waits are checkpointed (still_running) and re-issued.
-        const timeoutMs = Math.min(requested, m.config.maxTurnWaitMs);
-        const res = await this.waitForJobCompletion(requestId, timeoutMs);
-        if (timeoutMs !== requested) res.effectiveWaitMs = timeoutMs;
-        return [res, undefined];
-      }
+    // Bounded like wait_for_turn: one call is capped by maxTurnWaitMs; longer
+    // waits are checkpointed (still_running) and re-issued.
+    wait_for_completion: async ({ requestId, timeoutMs: requested = 0 }) => {
+      const timeoutMs = Math.min(requested, this.machine.config.maxTurnWaitMs);
+      const res = await this.waitForJobCompletion(requestId, timeoutMs);
+      if (timeoutMs !== requested) res.effectiveWaitMs = timeoutMs;
+      return [res];
+    },
+  };
 
-      default:
-        throw new ProtocolError("unknown_method", `unknown method "${method}"`);
-    }
+  /** An `acquire` that finds an offer claims it, which saves the caller a round trip. */
+  private claimOffered(found: FoundRequest): AcquireResult {
+    if (found.state !== "offered") return found;
+    return { state: "granted", entry: this.machine.claimByRequestId(found.entry.requestId).entry };
   }
 
   /**

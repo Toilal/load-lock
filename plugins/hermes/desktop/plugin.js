@@ -341,7 +341,7 @@ function PoolCard({ pool, now }) {
 
 function EventRow({ event: ev }) {
   const tone = EVENT_TONE[ev.type] || 'hermes-ll-tone-muted'
-  const text = [ev.entry && ev.entry.reason, ev.detail].filter(Boolean).join(' — ')
+  const text = [ev.entry && ev.entry.reason, ev.outcome, ev.detail].filter(Boolean).join(' — ')
   return jsxs('div', { className: 'hermes-ll-evt', children: [
     h('span', { className: 'hermes-ll-evt-time', title: new Date(ev.ts).toLocaleString() }, fmtClock(ev.ts)),
     h('span', { className: 'hermes-ll-badge ' + tone }, String(ev.type || '?').replace(/_/g, ' ')),

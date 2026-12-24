@@ -53,7 +53,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   machine (`state.ts`), journal/persistence (`persist.ts`), machine
   inspection (`sysinfo.ts`). The daemon is a long-lived process,
   auto-spawned by clients on first use, communicating over a Unix socket.
-- `src/shared/` — `protocol.ts` (wire types), `validate.ts` (daemon-side
+- `src/shared/` — `protocol.ts` (wire types; its `RpcMethods` map types the
+  checks and the handlers of the daemon), `validate.ts` (daemon-side
   checks of RPC params, dependency-free) and `client.ts` (client + daemon
   spawn logic). All adapters and the CLI talk through this; protocol changes
   ripple everywhere. `run-job.ts` is the one lifecycle of a command under a
