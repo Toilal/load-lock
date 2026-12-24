@@ -434,7 +434,9 @@ The rule these follow: nothing sent through the sandbox socket, and nothing a
 sandbox can write, decides which file the host executes or which process it
 signals. `service stop` accordingly signals only the pid the answering daemon
 gives in `hello` or, when the socket is gone, the process `daemon.lock` names if
-its start time matches; `daemon.json` is informative.
+its start time matches. `daemon.json` tells where to ask a daemon that takes no
+lock (1.7.4 and earlier): the pid it gives counts only if that daemon answers
+with the same one.
 
 A sandbox socket that cannot be opened (a path over the Unix-socket length
 limit, for instance) is recorded in `daemon.json`, shown by `doctor`, and

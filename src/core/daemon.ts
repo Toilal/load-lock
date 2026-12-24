@@ -35,7 +35,7 @@ import { createStateDir, restrictStateDir, setMode, socketDirMode, sandboxSocket
 import { hostInstalls } from "../shared/installs.js";
 import { psProcessTable, psReader, runPs, type ProcRow, type PsRunner } from "../shared/identity.js";
 import { packageVersion, packageRoot, compareVersions } from "../shared/version.js";
-import { DaemonInfo, RuntimeCopy, inspectPackageRoot, loadRuntimes, mergeRuntime, saveDaemonInfo, saveRuntimes } from "../shared/runtimes.js";
+import { DaemonInfo, RuntimeCopy, daemonElsewhere, inspectPackageRoot, loadRuntimes, mergeRuntime, saveDaemonInfo, saveRuntimes } from "../shared/runtimes.js";
 
 /** Package version of the copy of load-lock this daemon process runs from. */
 const DAEMON_VERSION = packageVersion();
@@ -249,6 +249,12 @@ export class Daemon {
     }
     try {
       await this.claimSocket(this.socketPath);
+      const other = await daemonElsewhere(this.stateDirPath, this.socketPath);
+      if (other) {
+        const reason = `daemon pid ${other.pid} already serves ${this.stateDirPath} on ${other.socket}`;
+        this.log(`not started on ${this.socketPath}: ${reason}`);
+        throw new ProtocolError("denied", reason, { socket: other.socket });
+      }
       this.reportAccess(sandboxSocketMode().problem, ...restrictStateDir(this.stateDirPath));
       await this.openMainSocket();
     } catch (err) {

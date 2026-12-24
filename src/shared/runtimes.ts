@@ -14,6 +14,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { PKG_NAME } from "./pkginfo.js";
+import { rawHello } from "./raw-hello.js";
 import { replaceFile } from "./replace-file.js";
 
 /**
@@ -116,4 +117,15 @@ export function readDaemonInfo(stateDir: string): DaemonInfo | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The daemon that daemon.json names on another socket than `socket`, when it
+ * answers there with the pid the file gives. This is how a daemon that takes
+ * no lock (1.7.4 and earlier) is found once the default socket is another.
+ */
+export async function daemonElsewhere(stateDir: string, socket: string): Promise<{ pid: number; socket: string } | null> {
+  const info = readDaemonInfo(stateDir);
+  if (typeof info?.socket !== "string" || typeof info.pid !== "number" || info.socket === socket) return null;
+  return (await rawHello(info.socket, 1_000))?.pid === info.pid ? { pid: info.pid, socket: info.socket } : null;
 }

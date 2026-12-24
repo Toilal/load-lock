@@ -421,10 +421,12 @@ load-lock service restart  # stop then start; both phases reported; failures nam
 ```
 
 `service stop` is honest, not fire-and-forget: it signals the pid the
-answering daemon gives (never the one written in `daemon.json`; a daemon that
+answering daemon gives (never one that only `daemon.json` gives; a daemon that
 does not answer is reported with nothing signalled), or, when nothing listens
 because the socket file was deleted, the live process that `daemon.lock` names
-(`--timeout <ms>` bounds the wait, default 5s), escalates to SIGKILL if the
+(`--timeout <ms>` bounds the wait, default 5s). Without `LOAD_LOCK_SOCKET`, when
+nothing answers on the default socket, it stops the daemon that answers on the
+socket `daemon.json` names, if both give the same pid. It escalates to SIGKILL if the
 socket still answers, and only reports success once the endpoint is
 verifiably free (stale `daemon.json`/socket files are cleaned up either way).
 `service start` refuses loudly when something else owns the endpoint —
@@ -1637,8 +1639,10 @@ Caveats to watch for (unverified expectations):
 - **One pipe per user.** Pipe names are machine-wide, so the name ends with
   `USERNAME` in lowercase, characters other than `a-z 0-9 . _ -` written as
   their code (`=20=` for a space). Versions up to 1.7.4 use `\\.\pipe\load-lock`:
-  a copy of one of them does not see a newer daemon, nor the reverse, so
-  upgrade every copy, or set `LOAD_LOCK_SOCKET` to the same pipe for all.
+  a copy of one of them does not see a newer daemon, so upgrade every copy, or
+  set `LOAD_LOCK_SOCKET` to the same pipe for all. A daemon of one of them that
+  still runs keeps the state dir: a newer one does not start (`daemon.log` says
+  why) until `load-lock service restart` from the newer copy stops it.
 - `inspect_machine` cgroup detection reads `/sys/fs/cgroup` and will
   degrade gracefully (`cgroupVersion: "none"`), reporting raw host numbers.
 

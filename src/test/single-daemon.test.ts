@@ -141,6 +141,50 @@ test("a daemon that takes no lock, as earlier versions, keeps its socket and sta
   assert.deepEqual(readdirSync(dir), ["daemon.sock"], "no lock is left either");
 });
 
+test("a daemon that takes no lock and answers on another socket keeps the state dir until service stop", { skip: !POSIX }, async (t) => {
+  const dir = tempDir("ll-single-", t);
+  const other = join(dir, "former.sock");
+  // As 1.7.4: it writes daemon.json, answers hello and takes no lock.
+  const former = trackChild(
+    spawn(
+      process.execPath,
+      [
+        "-e",
+        `const socket = ${JSON.stringify(other)};
+         require("net").createServer((s) => s.on("data", () => s.write(JSON.stringify({ id: 1, ok: true, result: { pid: process.pid } }) + "\\n"))).listen(socket, () =>
+           require("fs").writeFileSync(${JSON.stringify(join(dir, "daemon.json"))}, JSON.stringify({ pid: process.pid, startedAt: 1, socket })));`,
+      ],
+      { stdio: "ignore" },
+    ),
+    t,
+  );
+  const info = () => (existsSync(join(dir, "daemon.json")) ? readFileSync(join(dir, "daemon.json"), "utf8") : "");
+  await until("it serves", () => info().endsWith("}"), 5_000, 20);
+  const before = info();
+  const { LOAD_LOCK_SOCKET: sock, ...env } = daemonEnv(dir);
+
+  assert.equal((await runNode([daemonMainPath, "--state-dir", dir, "--socket", sock], { env })).code, 0);
+  assert.match(logOf(dir), new RegExp(`not started on ${sock}: daemon pid ${former.pid} already serves ${dir} on ${other}\\n$`));
+  assert.equal(info(), before);
+  assert.deepEqual([existsSync(sock), existsSync(lockPath(dir))], [false, false]);
+
+  const named = await runCli({ env: { ...env, LOAD_LOCK_SOCKET: sock } }, ["service", "stop"]);
+  assert.equal(named.code, 0, named.stderr);
+  assert.ok(isRunning(former.pid!), "only the daemon of the socket the user names is stopped");
+  writeFileSync(join(dir, "daemon.json"), before);
+
+  writeFileSync(join(dir, "daemon.json"), JSON.stringify({ ...JSON.parse(before), pid: process.pid }));
+  await runCli({ env }, ["service", "stop"]);
+  assert.ok(isRunning(former.pid!), "a pid that the daemon does not confirm is not believed");
+  writeFileSync(join(dir, "daemon.json"), before);
+
+  const restart = await runCli({ env }, ["service", "restart"]);
+  assert.equal(restart.code, 0, restart.stderr);
+  assert.ok(restart.stdout.includes(`daemon (pid ${former.pid}) stopped`), restart.stdout);
+  await until("it is gone", () => former.signalCode !== null, 5_000, 20);
+  assert.equal(await probe(sock), true);
+});
+
 test("a daemon whose lock another one holds exits and leaves the state dir as it is", { skip: !POSIX }, async (t) => {
   for (const signal of [undefined, "SIGTERM"] as const) {
     const d = await startDaemon(t);
