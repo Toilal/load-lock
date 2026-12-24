@@ -17,36 +17,82 @@ const BLOCK = new RegExp(
   String.raw`^${TAG.replace(/[()]/g, "\\$&")}\r?\n\[mcp_servers\.load-lock\][ \t]*\r?\ncommand[ \t]*=[ \t]*${STRING}[ \t]*\r?\nargs[ \t]*=[ \t]*\[(${STRING})\][ \t]*(?:\r?\n|$(?![^]))`,
   "m",
 );
-const KEY = String.raw`(?:[\w-]+|"[^"\r\n]*"|'[^'\r\n]*')`;
+const KEY = String.raw`(?:[\w-]+|"(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*')`;
 const KEYS = String.raw`${KEY}(?:[ \t]*\.[ \t]*${KEY})*`;
-const TABLE = new RegExp(String.raw`^[ \t]*\[[ \t]*(${KEYS})[ \t]*\][ \t]*(?:#.*)?\r?$`, "gm");
-const ASSIGNMENT = new RegExp(String.raw`^[ \t]*(${KEYS})[ \t]*=`, "gm");
+/** `[table]` or `[[array of tables]]`. */
+const HEADER = new RegExp(String.raw`^(?:\[[ \t]*(${KEYS})[ \t]*\]|\[\[[ \t]*(${KEYS})[ \t]*\]\])[ \t]*(?:#.*)?$`);
+const ASSIGNMENT = new RegExp(String.raw`^(${KEYS})[ \t]*=`);
+/** A string, over several lines or not, a comment, or one character. */
+const TOKEN = /"""(?:[^\\]|\\[^])*?"{3,5}|'''[^]*?'{3,5}|"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|#[^\n]*|[^]/g;
 const keysOf = (dotted: string) => (dotted.match(new RegExp(KEY, "g")) ?? []).map((k) => k.replace(/^["']|["']$/g, ""));
 const isOurName = (keys: string[]) => keys[0] === "mcp_servers" && keys[1] === "load-lock";
 
-interface Table {
+interface Span {
   keys: string[];
   start: number;
-  /** Where its lines start, after the header. */
-  body: number;
-  /** The next header. */
   end: number;
 }
 
-function tablesIn(text: string): Table[] {
-  const found = [...text.matchAll(TABLE)];
-  return found.map((m, i) => ({ keys: keysOf(m[1]), start: m.index, body: m.index + m[0].length, end: found[i + 1]?.index ?? text.length }));
+interface Table extends Span {
+  /** Where its lines start, after the header. */
+  body: number;
+  entries: Span[];
 }
+
+/** The statements of a TOML text, blank lines and comments left out; a value may take several lines. */
+function statementsIn(text: string): [start: number, end: number][] {
+  const out: [start: number, end: number][] = [];
+  let start = 0;
+  let depth = 0;
+  const close = (end: number) => {
+    if (/^\s*[^\s#]/.test(text.slice(start, end))) out.push([start, end]);
+    start = end;
+  };
+  for (const { 0: token, index } of text.matchAll(TOKEN)) {
+    if (token === "[" || token === "{") depth++;
+    else if (token === "]" || token === "}") depth--;
+    else if (token === "\n" && depth <= 0) {
+      close(index + 1);
+      depth = 0;
+    }
+  }
+  if (depth <= 0) close(text.length);
+  else out.push([start, start]);
+  return out;
+}
+
+/**
+ * The tables of a TOML text, the first one being what precedes any header. A
+ * statement that is not understood starts a table without a name, so that
+ * neither it nor what follows is taken for a part of ours.
+ */
+function tablesIn(text: string): Table[] {
+  const tables: Table[] = [{ keys: [], start: 0, body: 0, end: text.length, entries: [] }];
+  for (const [start, end] of statementsIn(text)) {
+    const statement = text.slice(start, end).trim();
+    const last = tables[tables.length - 1];
+    const assigned = ASSIGNMENT.exec(statement);
+    if (assigned) {
+      last.entries.push({ keys: keysOf(assigned[1]), start, end });
+      continue;
+    }
+    const header = HEADER.exec(statement);
+    last.end = start;
+    tables.push({ keys: keysOf(header?.[1] ?? header?.[2] ?? ""), start, body: end, end: text.length, entries: [] });
+  }
+  return tables;
+}
+
+const isInside = (t: Table, block: [start: number, end: number]) => t.start > block[0] && t.start < block[1];
 
 /** [start, end) of our table with the keys added to it, then of each of its subtables: the comments above the next header are not in it. */
 function ourSpans(text: string, block: [start: number, end: number]): [start: number, end: number][] {
   const spans: [start: number, end: number][] = [];
   let last = -1;
   for (const [i, t] of tablesIn(text).entries()) {
-    const main = t.start > block[0] && t.start < block[1];
+    const main = isInside(t, block);
     if (!main && !(t.keys.length > 2 && isOurName(t.keys))) continue;
-    const from = main ? block[1] : t.body;
-    const end = from + text.slice(from, t.end).replace(/(?:^[ \t]*(?:#.*)?(?:\r?\n|$(?![^])))+$(?![^])/m, "").length;
+    const end = t.entries[t.entries.length - 1]?.end ?? t.body;
     if (last === i - 1 && spans.length) spans[spans.length - 1][1] = end;
     else spans.push([main ? block[0] : t.start, end]);
     last = i;
@@ -58,10 +104,10 @@ function ourSpans(text: string, block: [start: number, end: number]): [start: nu
 function hasServer(file: string, text: string): boolean {
   const tables = tablesIn(text);
   if (tables.some((t) => t.keys.length === 2 && isOurName(t.keys))) return true;
-  for (const t of [{ keys: [], body: 0, end: tables[0]?.start ?? text.length }, ...tables]) {
-    if (t.keys.length > 1) continue;
-    for (const m of text.slice(t.body, t.end).matchAll(ASSIGNMENT)) {
-      const keys = [...t.keys, ...keysOf(m[1])];
+  for (const [i, t] of tables.entries()) {
+    if (t.keys.length > 1 || (t.keys.length === 0 && i > 0)) continue;
+    for (const entry of t.entries) {
+      const keys = [...t.keys, ...entry.keys];
       if (isOurName(keys)) return true;
       if (keys.length === 1 && keys[0] === "mcp_servers") throw new ConfigFileError(file, "has an inline `mcp_servers` value, which load-lock does not edit");
     }
@@ -80,7 +126,10 @@ function parseString(s: string | undefined): string | undefined {
 /** [start, end) of our table. */
 function findBlock(text: string): [start: number, end: number] | undefined {
   const m = BLOCK.exec(text);
-  return m && copyOfEntry(parseString(m[1]) ?? "", "mcp") ? [m.index, m.index + m[0].length] : undefined;
+  if (!m || !copyOfEntry(parseString(m[1]) ?? "", "mcp")) return undefined;
+  const block: [number, number] = [m.index, m.index + m[0].length];
+  // The same text in a string of the user's is no table.
+  return tablesIn(text).some((t) => t.keys.length === 2 && isOurName(t.keys) && isInside(t, block)) ? block : undefined;
 }
 
 const blockOf = (pkg: Package) => `[mcp_servers.load-lock]\ncommand = ${JSON.stringify(pkg.node)}\nargs = [${JSON.stringify(pkg.mcp)}]\n`;
@@ -98,7 +147,7 @@ function serversIn(file: string): Integration[] {
     const args = new RegExp(`^args\\s*=\\s*\\[\\s*(${STRING})`, "m").exec(body)?.[1];
     const m = mcpEntry(name, { command: parseString(command), args: [parseString(args) ?? body] });
     if (!m) continue;
-    const ours = block !== undefined && t.start > block[0] && t.start < block[1];
+    const ours = block !== undefined && isInside(t, block);
     out.push({ kind: "mcp", scope: "user", file, detail: `[mcp_servers.${name}]`, ...m, owner: ours ? "installer" : "other" });
   }
   return out;

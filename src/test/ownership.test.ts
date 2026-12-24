@@ -319,13 +319,15 @@ test("codex: install never declares the server twice, however the config spells 
     `  [ mcp_servers . load-lock ]\n${server}`,
     '[mcp_servers]\nload-lock = { command = "npx" }\n',
     '[mcp_servers]\nload-lock.command = "npx"\n',
+    'x = [\n  [1, 2],\n]\nmcp_servers.load-lock.command = "npx"\n',
+    '[mcp_servers]\nother.matrix = [\n  ["a"]\n]\nload-lock = { command = "npx" }\n',
     'mcp_servers.load-lock.command = "npx"\n',
   ]) {
     write(rel, theirs);
     assert.match(await ok(["install", "--harness", "codex"]), /kept \[mcp_servers\.load-lock\]/, theirs);
     assert.equal(read(rel), theirs);
   }
-  for (const theirs of ['[mcp_servers.load-lock.env]\nA = "1"\n', '# [mcp_servers.load-lock]\n[other]\nload-lock = 1\n']) {
+  for (const theirs of ['a = """\n[mcp_servers.load-lock]\n"""\n', "a = '''\n[mcp_servers]\nload-lock = 1\n'''\n", '[mcp_servers.load-lock.env]\nA = "1"\n', '# [mcp_servers.load-lock]\n[other]\nload-lock = 1\n']) {
     write(rel, theirs);
     await ok(["install", "--harness", "codex"]);
     assert.ok(read(rel).startsWith(theirs) && read(rel).includes("\n[mcp_servers.load-lock]\ncommand"), theirs);
@@ -343,12 +345,24 @@ test("codex: uninstall removes our table with the keys and the subtables added t
   await ok(["install", "--harness", "codex"]);
   const ours = read(rel);
   const sub = '\n[mcp_servers.load-lock.tools.acquire]\napproval_mode = "approve"\n';
+  const quoted = `[profiles.p]\ninstructions = """\n${sub}keep "this"\n"""\nmodel = "m"\n`;
   const cases: [text: string, left: string | undefined][] = [
     [`${ours}startup_timeout_sec = 20\n`, undefined],
     [`${ours}# slow machine\nstartup_timeout_sec = 20\n${sub}`, undefined],
     [`model = "x"\n\n${ours}startup_timeout_sec = 20\n${sub}\n# theirs\n[other]\na = 1\n`, 'model = "x"\n\n# theirs\n[other]\na = 1\n'],
     [`${ours}\n[other]\na = 1\n${sub}\n[last]\nb = 2\n`, "\n[other]\na = 1\n\n[last]\nb = 2\n"],
-    [`${ours}\n[mcp_servers.other]\ncommand = "x"\n`, '\n[mcp_servers.other]\ncommand = "x"\n'],
+    ...["[mcp_servers.other]", "[[skills.config]]", "  [[ skills . config ]] # theirs", '[projects."/a\\"b"]', "[projects.'/a.b']", "[not understood]"].map((header): [string, string] => [
+      `${ours}${sub}\n${header}\ncommand = "x"\n\n[[skills.config]]\npath = "y"\n`,
+      `\n${header}\ncommand = "x"\n\n[[skills.config]]\npath = "y"\n`,
+    ]),
+    [`${ours}matrix = [\n  ["a"],\n  [1]\n]\nnote = """\n[y]\n"""\n\n[other]\na = 1\n`, "\n[other]\na = 1\n"],
+    [`${ours}# last\n`, "# last\n"],
+    [`${ours}broken = [\n\n[other]\na = 1\n`, "broken = [\n\n[other]\na = 1\n"],
+    [`${ours}\n[mcp_servers.load-lock.x] junk\na = 1\n`, "\n[mcp_servers.load-lock.x] junk\na = 1\n"],
+    [`${quoted}\n${ours}`, quoted],
+    [`model = "x"\n\n${ours}startup_timeout_sec = 20\n${sub}\n[other]\na = 1\n`.replaceAll("\n", "\r\n"), 'model = "x"\r\n\r\n[other]\r\na = 1\r\n'],
+    [`[[skills.config]]\npath = "y"\n\n${ours}`, '[[skills.config]]\npath = "y"\n'],
+    [`${ours}\n[[mcp_servers.load-lock.more]]\na = 1\n\n[[theirs]]\na = 1\n`, "\n[[theirs]]\na = 1\n"],
   ];
   for (const [text, left] of cases) {
     write(rel, text);
