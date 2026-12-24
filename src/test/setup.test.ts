@@ -571,3 +571,15 @@ test("setup --yes: a project path naming load-lock in a broken .claude.json is n
   assert.match(r.stdout, /! .*\.claude\.json is not valid JSON/);
   rmSync(sb.root, { recursive: true, force: true });
 });
+
+test("setup: a config.toml or config.yaml install would refuse is a finding (#2)", async () => {
+  const sb = sandbox();
+  for (const [h, rel] of [["codex", ".codex/config.toml"], ["goose", ".config/goose/config.yaml"]]) {
+    const file = join(sb.home, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, Buffer.from([0x23, 0xff, 0x0a]));
+    const { findings } = harness(await setupJson(sb), h);
+    assert.ok(findings.some((x: string) => x.includes(`${file} is not valid UTF-8`)), findings.join("\n"));
+  }
+  rmSync(sb.root, { recursive: true, force: true });
+});

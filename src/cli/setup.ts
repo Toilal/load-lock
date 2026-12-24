@@ -551,9 +551,13 @@ function scanRoo(c: Ctx): Integration[] {
   ];
 }
 
+function gooseConfig(c: Ctx): string {
+  return path.join(configHome(c), "goose", "config.yaml");
+}
+
 function scanGoose(c: Ctx): Integration[] {
   const out: Integration[] = [];
-  const file = path.join(configHome(c), "goose", "config.yaml");
+  const file = gooseConfig(c);
   const text = readText(file);
   if (text !== undefined) {
     const lines = text.split("\n");
@@ -619,15 +623,15 @@ const SCANNERS: Record<Harness, (c: Ctx) => Integration[]> = {
   omac: scanOmac,
 };
 
-/** The JSON files `load-lock install --harness <h>` rewrites. */
-function installerJsonFiles(h: Harness, c: Ctx): string[] {
+/** The config files `load-lock install --harness <h>` rewrites. */
+function installerConfigs(h: Harness, c: Ctx): string[] {
   switch (h) {
     case "claude-code":
       return [path.join(c.home, ".claude.json"), path.join(c.home, ".claude", "settings.json")];
     case "opencode":
       return [path.join(c.home, ".config", "opencode", "opencode.json")];
     case "codex":
-      return [path.join(codexHome(c), "hooks.json")];
+      return ["hooks.json", "config.toml"].map((f) => path.join(codexHome(c), f));
     case "cursor":
       return ["mcp.json", "hooks.json"].map((f) => path.join(c.project, ".cursor", f));
     case "gemini-cli":
@@ -641,7 +645,7 @@ function installerJsonFiles(h: Harness, c: Ctx): string[] {
     case "omac":
       return [omacProfile(c)];
     case "goose":
-      return [];
+      return [gooseConfig(c)];
   }
 }
 
@@ -659,9 +663,10 @@ function mentionsLoadLock(h: Harness, text: string | undefined): boolean {
 
 function unreadableConfigs(h: Harness, c: Ctx): UnreadableConfig[] {
   const out: UnreadableConfig[] = [];
-  for (const file of installerJsonFiles(h, c)) {
+  for (const file of installerConfigs(h, c)) {
     try {
-      readJsonConfig(file);
+      if (/\.(toml|yaml)$/.test(file)) readConfigText(file);
+      else readJsonConfig(file);
     } catch (e) {
       if (!(e instanceof ConfigFileError)) throw e;
       out.push({ file, reason: e.reason, mentionsLoadLock: mentionsLoadLock(h, readText(file)) });
