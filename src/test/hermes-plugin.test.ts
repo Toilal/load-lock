@@ -85,7 +85,7 @@ test("hermes plugin: run_with_permit refuses a non-local terminal backend", () =
 test("hermes plugin: run_with_permit recognizes what `load-lock run` says", () => {
   const tools = read("tools.py");
   const cli = ["shared/run-job.ts", "cli/main.ts"].map((rel) => readFileSync(join(here, "..", "..", "src", rel), "utf8")).join("\n");
-  for (const text of ["cannot start command", "permit no longer startable", "permit already in use", "permit not associated", "the permit was released"]) {
+  for (const text of ["cannot start command", "permit no longer startable", "permit already in use", "permit not associated"]) {
     assert.ok(tools.includes(`"${text}"`), `tools.py does not look for "${text}"`);
     assert.ok(cli.includes(text), `load-lock run does not say "${text}"`);
   }
@@ -98,6 +98,10 @@ root, node, cli = sys.argv[1:4]
 package = types.ModuleType("hermes"); package.__path__ = [root]; sys.modules["hermes"] = package
 from hermes import runtime, tools
 runtime.resolve_runtime = lambda *a, **k: ([node, cli], "test")
+call_cli = runtime.call_cli
+def fail_pending(args):
+    runtime.call_cli = lambda a, **k: {"ok": False, "exit_code": 70, "stderr": "pending failed"} if args["on"] and a[0] == "pending" else call_cli(a, **k)
+tools.fail_pending = fail_pending
 runtime.terminal_backend = lambda: "local"
 tools.HEARTBEAT.touch = lambda *a: None
 for line in sys.stdin:
@@ -116,7 +120,7 @@ test("hermes plugin: job results say what became of the command and its permit",
   const holders = async (): Promise<any[]> => (await c.request("status")).pools[0].holders;
 
   const python = trackChild(
-    spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cliMainPath], { env: d.env, stdio: ["pipe", "pipe", "inherit"] }),
+    spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cliMainPath], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: "1" }, stdio: ["pipe", "pipe", "inherit"] }),
     t,
   );
   const lines = createInterface({ input: python.stdout! })[Symbol.asyncIterator]();
@@ -142,10 +146,10 @@ test("hermes plugin: job results say what became of the command and its permit",
   assert.match(dots.output_tail, /^first\n\.{300}$/, "small writes all stay in the tail");
 
   const permit = await acquire("background");
-  const bg = await run(permit, "sleep 60 >/dev/null 2>&1 & true");
-  assert.deepEqual(outcome(bg), ["finished", true, 0, false]);
+  const bg = await run(permit, "printf unterminated >&2; sleep 60 >/dev/null 2>&1 & true");
   const [holder] = await holders();
   onCleanup(t, () => process.kill(-holder.pgid, "SIGKILL"));
+  assert.deepEqual(outcome(bg), ["finished", true, 0, false]);
   assert.ok(bg.next_action.includes(`request ${holder.requestId}, process group ${holder.pgid}`), bg.next_action);
   const stop = await call("h_job_stop", { job_id: bg.job_id });
   assert.deepEqual([stop.stopping, stop.permit_released], [false, false]);
@@ -154,26 +158,35 @@ test("hermes plugin: job results say what became of the command and its permit",
   const busy = await run(permit, "true");
   assert.deepEqual(outcome(busy), ["failed", false, 69, false]);
   assert.match(busy.error, /permit already in use/);
-  python.stdin!.end();
-});
+  await call("fail_pending", { on: true });
+  const unasked = await run(permit, "true");
+  assert.equal(unasked.permit_released, false);
+  assert.match(unasked.next_action, /could not be asked \(pending failed\)/);
+  await call("fail_pending", { on: false });
 
-test("hermes plugin: a killed `load-lock run` is not a released permit", { skip: noPython }, () => {
-  const script = `
-import subprocess, sys, types
-package = types.ModuleType("hermes"); package.__path__ = [sys.argv[1]]; sys.modules["hermes"] = package
-from hermes import tools
-def outcome(command):
-    proc = subprocess.Popen(["sh", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    job = tools.Job(proc, command, "prm", "agent")
-    pump = tools.threading.Thread(target=tools.JobManager._pump, args=(proc.stderr, job, True)); pump.start()
-    tools.JobManager._reap(proc, job, pump)
-    r = tools.wait_local_job(job, 0)
-    return "%s:%s" % (r["state"], r["permit_released"])
-print(outcome("kill -KILL $$"), outcome("echo 'load-lock: daemon connection lost' >&2; exit 70"), outcome("echo 'load-lock: command killed by SIGTERM' >&2; exit 143"),
-      outcome("echo 'load-lock: permit no longer startable (permit is running_tracked; cannot start); job not started' >&2; exit 69"))
-`;
-  const r = spawnSync("python3", ["-B", "-c", script, pluginDir], { encoding: "utf8" });
-  assert.equal(r.stdout.trim(), "finished:False finished:False finished:True failed:False", r.stderr);
+  await c.request("release", { permitToken: permit });
+  for (const [tool, input] of [["h_wait_for_completion", { job_id: bg.job_id }], ["h_job_stop", { job_id: bg.job_id }]] as const) {
+    assert.equal((await call(tool, input)).permit_released, true, `${tool} asks again`);
+  }
+
+  const cut = await run(await acquire("cut"), "printf 'compilingload-lock: permit no longer startable (gone)' >&2; exit 69");
+  assert.deepEqual([cut.state, cut.error], ["failed", "load-lock: permit no longer startable (gone)"], "no line break before the refusal");
+
+  const inner = "echo 'load-lock: permit already in use (permit is running_tracked; cannot start)' >&2";
+  assert.deepEqual(outcome(await run(await acquire("inner"), `${inner}; true`)), ["finished", true, 0, true], "the command's own notes");
+
+  const killed = await run(await acquire("killed"), "kill -KILL $PPID; exec sleep 60");
+  const [orphan] = await holders();
+  onCleanup(t, () => process.kill(-orphan.pgid, "SIGKILL"));
+  assert.deepEqual(outcome(killed), ["finished", true, -9, false], "load-lock run killed, its command alive");
+  await c.request("release", { permitToken: (await c.request("pending", { agentId: "hermes" })).held[0].permitToken });
+
+  const lost = await acquire("lost");
+  await d.stop();
+  const unreachable = await run(lost, "true");
+  assert.equal(unreachable.permit_released, false);
+  assert.match(unreachable.next_action, /could not be asked/);
+  python.stdin!.end();
 });
 
 test("hermes plugin: dashboard surface is coherent", () => {
