@@ -106,11 +106,7 @@ export function sessionIdentity(opts: ResolveOptions): SessionIdentity {
 
 /** The harness the caller runs in, as an agent id; undefined when none is found. */
 export function harnessProcess(opts: Omit<ResolveOptions, "fallback"> = {}): { id: string; label: string } | undefined {
-  const platform = opts.platform ?? process.platform;
-  const reader =
-    platform === "linux" ? procfsReader(opts.procRoot ?? "/proc")
-    : platform === "darwin" ? psReader(opts.ps ?? runPs)
-    : null;
+  const reader = processReader(opts.platform, opts.procRoot, opts.ps);
   const anc = reader && harnessAncestor(opts.startPid ?? process.ppid, reader);
   return anc ? { id: `proc:${anc.pid}:${anc.startTime}`, label: `${anc.comm}:${anc.pid}` } : undefined;
 }
@@ -139,6 +135,11 @@ export function runPs(args: string[]): string | null {
   // LC_ALL=C pins the lstart format (it is strftime %c, locale-dependent).
   const r = spawnSync("/bin/ps", args, { encoding: "utf8", env: { ...process.env, LC_ALL: "C" }, timeout: 2000 });
   return r.status === 0 && typeof r.stdout === "string" ? r.stdout : null;
+}
+
+function processReader(platform: NodeJS.Platform = process.platform, procRoot = "/proc", ps: PsRunner = runPs): ProcReader | null {
+  if (platform === "linux") return procfsReader(procRoot);
+  return platform === "darwin" ? psReader(ps) : null;
 }
 
 function procfsReader(procRoot: string): ProcReader {
@@ -218,6 +219,29 @@ export function psProcessTable(ps: PsRunner = runPs): Map<number, ProcRow> | nul
   return table.size > 0 ? table : null;
 }
 
+export function parentPid(pid: number): number | undefined {
+  return processReader()?.stat(pid)?.ppid;
+}
+
+/** Process group of a pid; undefined on Windows, or when it cannot be read or lies outside this pid namespace. */
+export function processGroup(pid: number, platform: NodeJS.Platform = process.platform, ps: PsRunner = runPs): number | undefined {
+  if (platform === "win32") return undefined;
+  if (platform === "darwin") return psProcessTable(ps)?.get(pid)?.pgid || undefined;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Process group of the harness this process runs under, init's when there is none; undefined when it cannot be read. */
+export function harnessGroup(startPid = process.ppid): number | undefined {
+  const reader = processReader();
+  const harness = reader && firstNonWrapper(startPid, reader);
+  return harness ? processGroup(harness === "init" ? 1 : harness.pid) : undefined;
+}
+
 export function readProc(pid: number, procRoot = "/proc"): ProcInfo | null {
   try {
     const stat = readFileSync(join(procRoot, String(pid), "stat"), "utf8");
@@ -248,9 +272,14 @@ function isWrapper(p: ProcInfo, reader: ProcReader): boolean {
  * share an identity with. `source` is a /proc root or a ProcReader.
  */
 export function harnessAncestor(startPid: number, source: string | ProcReader = "/proc"): ProcInfo | null {
-  const reader = typeof source === "string" ? procfsReader(source) : source;
+  const found = firstNonWrapper(startPid, typeof source === "string" ? procfsReader(source) : source);
+  return found === "init" ? null : found;
+}
+
+function firstNonWrapper(startPid: number, reader: ProcReader): ProcInfo | "init" | null {
   let pid = startPid;
-  for (let depth = 0; depth < 32 && pid > 1; depth++) {
+  for (let depth = 0; depth < 32; depth++) {
+    if (pid <= 1) return "init";
     const p = reader.stat(pid);
     if (!p) return null;
     if (!isWrapper(p, reader)) return p;

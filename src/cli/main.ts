@@ -31,7 +31,8 @@ import { topCommand } from "./top.js";
 import { awaitDaemonUpgraded, serviceRestart, serviceStart, serviceStop, ServiceError } from "./service.js";
 import { updateCommand } from "./update.js";
 import { applyPlan, claudeCodeMode, formatInventory, formatPlan, inventory, inventoryHarness, planConverge, selfCopy } from "./setup.js";
-import { sessionIdentity, type SessionIdentity } from "../shared/identity.js";
+import { attachPid } from "../shared/attach-pid.js";
+import { harnessGroup, sessionIdentity, type SessionIdentity } from "../shared/identity.js";
 
 // ---------------------------------------------------------------- arg parsing
 
@@ -318,7 +319,7 @@ async function main(): Promise<void> {
     case "attach-pid": {
       const token = S("permit") || fail("attach-pid: --permit <token> required");
       const pid = N("pid") || fail("attach-pid: --pid required");
-      out(await withClient((c) => c.request("attach_pid", { permitToken: token, pid })));
+      out(await withClient((c) => attachPid(c, token, pid, [harnessGroup()])));
       return;
     }
 

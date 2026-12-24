@@ -30,7 +30,8 @@ import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, st
 import { toConfigChanges } from "../shared/configure.js";
 import { detectCliDrift, type CliDrift } from "../shared/drift.js";
 import { packageVersion } from "../shared/version.js";
-import { sessionIdentity } from "../shared/identity.js";
+import { attachPid } from "../shared/attach-pid.js";
+import { harnessGroup, processGroup, sessionIdentity } from "../shared/identity.js";
 import { agentGuideText } from "../shared/agent-guide.js";
 
 const ACQUIRE_DESC = `Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
@@ -393,10 +394,10 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     {
       title: "Attach pid to permit",
       description:
-        "Associate a process you already started (e.g. a harness background task's shell) with your claimed permit. Atomic: fails if the permit was reclaimed. The permit is then released automatically when the process (and its process group) exits — including for background jobs. On Linux this is pid-reuse-safe via /proc start times. Prefer run_with_permit for full lifecycle ownership.",
+        "Associate a process you already started (e.g. a harness background task's shell) with your claimed permit. Atomic: fails if the permit was reclaimed. The permit is then released automatically once every process of its process group has exited, background children included. The result's `tracks` says what is watched: `pid` when only that process is, because its group also holds the harness or the shell that started it (no job control), no group is found, or on Windows; the permit is then released when it exits, even if its children still run. A reused pid is told apart by its start time on Linux and macOS. Prefer run_with_permit for full lifecycle ownership.",
       inputSchema: { permit_token: z.string(), pid: z.number().int().positive() },
     },
-    async (input) => answer(defaultAgent, await request("attach_pid", { permitToken: input.permit_token, pid: input.pid })),
+    async (input) => answer(defaultAgent, await attachPid({ request }, input.permit_token, input.pid, [processGroup(process.pid), harnessGroup()])),
   );
 
   server.registerTool(

@@ -95,12 +95,19 @@ becomes **paused** — it will not be re-offered until the agent explicitly
 1. **Claimed, awaiting execution** — has a configurable start deadline
    (default 120s). If execution never starts, the permit is reclaimed.
 2. **Running, tracked** — associated with a real OS process via
-   `attach_pid`/`run_with_permit` (pid + process-group id + `/proc` start
+   `attach_pid`/`run_with_permit` (pid + process-group id + start
    time). The permit lives as long as the associated job: parent shells may
    exit, background children keep the group alive, and the daemon
    auto-releases only on confirmed termination. It is never auto-expired
    merely because time passed. PID reuse is defended by comparing
-   `/proc/<pid>/stat` start times.
+   start times (`/proc/<pid>/stat` on Linux, `ps` on macOS). For
+   `attach_pid`, the daemon resolves the group itself. A job started without
+   job control shares the group of what launched it, which may be the harness
+   or a shell it keeps open: callers send the groups that outlive the job
+   (`ignorePgids`), and a pid in one of them is tracked alone, as it is when
+   what started it still runs in its group, on Windows, when no group is
+   found, or when the caller sends no `ignorePgids`. The result says so
+   (`tracks: "pid"` and a `note`).
 3. **Running, untracked** — `mark_started` for jobs the daemon cannot
    observe. Held under a lease (default 15 min) kept alive by heartbeats
    (the MCP server and OpenCode plugin heartbeat automatically every 30s).

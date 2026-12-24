@@ -444,6 +444,25 @@ export interface StartJobParams {
   pgid?: number; // process group of the job (covers subprocesses/background jobs)
 }
 
+/** Associate a process that already runs with a claimed permit. */
+export interface AttachPidParams {
+  permitToken: string;
+  pid: number;
+  /**
+   * Process groups that outlive the job, such as the harness's own: a pid in
+   * one of them is tracked alone. Absent, the caller knows none and the pid is
+   * tracked alone too.
+   */
+  ignorePgids?: number[];
+}
+export interface AttachPidResult {
+  entry: OwnerEntrySnapshot;
+  /** What holds the permit. Absent from older daemons, which track the pid only. */
+  tracks?: "process_group" | "pid";
+  /** Why only the pid is tracked. */
+  note?: string;
+}
+
 /** Read-only: may a command be started under this permit? Daemons without it answer `unknown method`. */
 export interface PermitInfoParams {
   permitToken: string;

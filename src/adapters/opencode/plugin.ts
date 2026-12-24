@@ -26,6 +26,8 @@ import { POLICY_BRIEF } from "../../policy/text.js";
 import { waitForTurn, WaitAbortedError } from "../../shared/wait-turn.js";
 import { waitForLocalJob, waitForTrackedJob } from "../../shared/wait-completion.js";
 import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJobResult, unknownJobResult } from "../../shared/run-job.js";
+import { attachPid } from "../../shared/attach-pid.js";
+import { processGroup } from "../../shared/identity.js";
 import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../../shared/configure.js";
 import { detectCliDrift } from "../../shared/drift.js";
 import { packageVersion } from "../../shared/version.js";
@@ -375,9 +377,10 @@ export default Plugin.define({
 
       add(
         "attach_pid",
-        "Associate a process you already started (e.g. a background shell task) with your claimed permit. Atomic; auto-releases when the process group exits.",
+        "Associate a process you already started (e.g. a background shell task) with your claimed permit. Atomic; auto-releases once every process of its process group has exited, or when that process exits if the result says `tracks: pid` (its group also holds OpenCode or the shell that started it, no group is found, or on Windows).",
         { permit_token: { type: "string" }, pid: { type: "number" } },
-        async (input, context) => answer(context, await request(context, "attach_pid", { permitToken: input.permit_token, pid: input.pid })),
+        async (input, context) =>
+          answer(context, await attachPid({ request: (method, params) => request(context, method, params) }, input.permit_token, input.pid, [processGroup(process.pid)])),
       );
 
       add(

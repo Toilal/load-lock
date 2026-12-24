@@ -24,6 +24,7 @@ const finite: Kind = { accepts: Number.isFinite, expected: "a finite number" };
 const nonNegative: Kind = { accepts: (v) => Number.isFinite(v) && (v as number) >= 0, expected: "a non-negative number" };
 const integer: Kind = { accepts: Number.isInteger, expected: "an integer" };
 const positiveInteger: Kind = { accepts: (v) => Number.isInteger(v) && (v as number) > 0, expected: "a positive integer" };
+const positiveIntegers: Kind = { accepts: (v) => Array.isArray(v) && v.every(positiveInteger.accepts), expected: "a list of positive integers" };
 const object: Kind = { accepts: isJsonObject, expected: "an object" };
 
 interface ParamSpec {
@@ -56,7 +57,7 @@ const RPC_PARAMS = new Map<string, ParamSpec>([
   ["permit_info", { required: { permitToken: nonEmptyText } }],
   ["start_job", { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { pgid: positiveInteger } }],
   ["mark_started", { required: { permitToken: nonEmptyText } }],
-  ["attach_pid", { required: { permitToken: nonEmptyText, pid: positiveInteger } }],
+  ["attach_pid", { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { ignorePgids: positiveIntegers } }],
   ["heartbeat", { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } }],
   ["pending", { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } }],
   ["status", { optional: { pool: text } }],
