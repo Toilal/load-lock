@@ -82,10 +82,15 @@ test("a failed assertion leaves no process and no directory", async (t) => {
   const dir = tempDir("ll-harness-", t);
   const tmp = nestedTmp(t);
   const report = join(dir, "pids.json");
-  const file = writeFixture(dir, `test("fails", async (t) => {${busyTest(report)} assert.fail("on purpose"); });`);
+  const file = writeFixture(dir, `test("fails", async (t) => {${busyTest(report)} assert.fail("on purpose"); });
+    test("next", async () => {
+      await util.delay(2_000);
+      assert.deepEqual(util.daemonsIn([${JSON.stringify(tmp)}]), [], "no daemon while the file goes on");
+    });`);
   const r = await runNode(["--test", file], { env: testEnv({ LL_TEST_TMP: tmp }) });
   assert.equal(r.code, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /on purpose/);
+  assert.doesNotMatch(r.stdout, /no daemon while/);
   await assertNothingLeft(tmp, report);
 });
 
