@@ -3,12 +3,12 @@
  * neither a process nor a directory behind when a test fails or is killed.
  * Each case runs a throwaway test file in a process of its own.
  */
-import { daemonsIn, isRunning, runNode, tempDir, testEnv, trackChild, until } from "./testutil.js";
+import { type CleanupScope, daemonsIn, isRunning, runNode, tempDir, testEnv, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -40,6 +40,9 @@ const busyTest = (report: string) => `
   void util.runCli(d, ["wait", "--id", queued.entry.requestId, "--agent", "B", "--timeout", "120000"]);
   writeFileSync(${JSON.stringify(report)}, JSON.stringify([spawned, sleeper.pid]));
 `;
+
+/** LL_TEST_TMP of a fixture; a longer name puts its sockets over the 104 bytes macOS allows. */
+const nestedTmp = (t: CleanupScope) => tempDir("h-", t);
 
 function writeFixture(dir: string, body: string): string {
   const file = join(dir, "fixture.test.mjs");
@@ -77,7 +80,7 @@ test("ambient variables and the real home reach neither the test process nor its
 
 test("a failed assertion leaves no process and no directory", async (t) => {
   const dir = tempDir("ll-harness-", t);
-  const tmp = tempDir("ll-harness-tmp-", t);
+  const tmp = nestedTmp(t);
   const report = join(dir, "pids.json");
   const file = writeFixture(dir, `test("fails", async (t) => {${busyTest(report)} assert.fail("on purpose"); });`);
   const r = await runNode(["--test", file], { env: testEnv({ LL_TEST_TMP: tmp }) });
@@ -88,7 +91,7 @@ test("a failed assertion leaves no process and no directory", async (t) => {
 
 test("a test file killed on its time bound leaves no process and no directory", async (t) => {
   const dir = tempDir("ll-harness-", t);
-  const tmp = tempDir("ll-harness-tmp-", t);
+  const tmp = nestedTmp(t);
   const report = join(dir, "pids.json");
   const file = writeFixture(dir, `test("hangs", async (t) => {${busyTest(report)} await new Promise(() => {}); });`);
   const child = trackChild(spawn(process.execPath, [file], { env: testEnv({ LL_TEST_TMP: tmp }), stdio: "ignore" }), t);
@@ -97,6 +100,11 @@ test("a test file killed on its time bound leaves no process and no directory", 
   child.kill("SIGTERM");
   await exited;
   await assertNothingLeft(tmp, report);
+});
+
+test("the sockets of a fixture fit in the 104 bytes macOS allows", (t) => {
+  const macTmp = `/var/folders/xx/${"x".repeat(30)}/T/opencode`;
+  assert.ok(join(macTmp, basename(nestedTmp(t)), "ll-daemon-XXXXXX", "daemon.sock").length < 104);
 });
 
 test("test files that start processes or need directories go through testutil, imported first", () => {
