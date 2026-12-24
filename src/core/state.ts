@@ -970,9 +970,10 @@ export class Machine {
    *  - forward compatibility (issue #51): entries of an unknown `state`
    *    (written by a newer daemon) or with a missing or mistyped field are
    *    skipped and reported, never fatal; a held entry with an unknown `phase`,
-   *    or tracked without a process, is kept as untracked with a fresh lease (capacity stays accounted, but
-   *    the lease reclaims it if nobody heartbeats). Unknown fields are kept
-   *    and written back to the journal while the entry lives.
+   *    or tracked without a process, is kept as untracked with a fresh lease
+   *    (capacity stays accounted, but the lease reclaims it if nobody
+   *    heartbeats). Unknown fields are kept and written back to the journal
+   *    while the entry lives.
    */
   restore(journal: unknown[], liveness: (e: { pid?: number; pgid?: number; pidStartTime?: string }) => boolean | null): {
     kept: number;
