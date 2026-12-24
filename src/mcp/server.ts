@@ -72,7 +72,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
   const content = (result: ToolResult) => [{ type: "text" as const, text: typeof result === "string" ? result : JSON.stringify(result, null, 2) }];
 
   for (const tool of TOOLS) {
-    const inputSchema: Record<string, z.ZodTypeAny> = zodShape(tool.input);
+    const inputSchema = z.object(zodShape(tool.input)).meta({ additionalProperties: false });
     server.registerTool(tool.name, { title: tool.title, description: tool.description, inputSchema }, async (input, extra) => {
       try {
         return { content: content(await tool.run(input, { ...host, signal: extra?.signal })) };
@@ -113,12 +113,16 @@ function zodType(schema: InputSchema): z.ZodTypeAny {
   switch (schema.type) {
     case "string":
       return schema.minLength === undefined ? z.string() : z.string().min(schema.minLength);
-    case "integer":
-      return schema.minimum === undefined ? z.number().int() : z.number().int().min(schema.minimum);
+    case "integer": {
+      // Not int(): it refuses what lies beyond the safe integers, and advertises these bounds.
+      const integer = z.number().refine(Number.isInteger, "expected an integer").meta({ type: "integer" });
+      return schema.minimum === undefined ? integer : integer.min(schema.minimum);
+    }
     case "boolean":
       return z.boolean();
     case "object":
-      if (schema.additionalProperties && !schema.properties) return z.record(z.string(), toZod(schema.additionalProperties));
+      // catchall: z.record advertises `propertyNames`, which some model APIs refuse.
+      if (schema.additionalProperties && !schema.properties) return z.object({}).catchall(toZod(schema.additionalProperties));
       // passthrough: the daemon refuses unknown keys, which zod would drop in silence.
       return z.object(zodShape(schema)).passthrough();
   }

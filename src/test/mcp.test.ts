@@ -93,6 +93,8 @@ test("mcp: tool listing + acquire/release/configure round trip", async (t) => {
       "acquire", "agent_guide", "attach_pid", "cancel", "claim", "configure", "decline", "get_config", "inspect_machine", "job_status", "job_stop",
       "mark_started", "pending", "rejoin", "release", "run_with_permit", "status", "wait_for_completion", "wait_for_turn",
     ]);
+    assert.doesNotMatch(JSON.stringify(tools.tools), /"propertyNames"/, "a keyword some model APIs refuse");
+    assert.deepEqual(tools.tools.filter((tool) => tool.inputSchema.additionalProperties !== false).map((tool) => tool.name), [], "a misspelled argument shows in the schema");
 
     // agent_guide (issue #61): the same text `load-lock agent-guide` prints.
     const guide = await c.callTool({ name: "agent_guide", arguments: {} });
@@ -490,6 +492,16 @@ test("mcp: mark_started on a permit of the same harness process under another id
   const marked = await callJson(after, "mark_started", { permit_token });
   assert.equal(marked.entry.agentId, "claude-code:before-clear");
   assert.equal(marked.note, undefined);
+});
+
+test("mcp: an integer has only the bounds of the tool table (#28)", async (t) => {
+  const c = await connectMcp(t, { env: daemonEnv(tempDir("ll-mcp-int-", t)) }, { LOAD_LOCK_NO_SPAWN: "1" });
+  assert.doesNotMatch(JSON.stringify((await c.listTools()).tools), new RegExp(String(Number.MAX_SAFE_INTEGER)));
+  const refused = async (name: string, args: Record<string, unknown>) => /validation/i.test(JSON.stringify(await c.callTool({ name, arguments: args })));
+  const timeout = (timeout_ms: unknown) => refused("wait_for_completion", { request_id: "req_x", timeout_ms });
+  assert.deepEqual([await timeout(0), await timeout(1e18), await timeout(1.5), await timeout("1")], [false, false, true, true]);
+  const pid = (value: number) => refused("attach_pid", { permit_token: "prm_x", pid: value });
+  assert.deepEqual([await pid(1), await pid(0)], [false, true]);
 });
 
 test("mcp: acquire with subscribe_if_busy: false on a busy pool is denied, without advice to rejoin", async (t) => {

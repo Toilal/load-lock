@@ -225,10 +225,14 @@ on 2026-11-27, macOS:
 | `bun add` (bun 1.3.14) | **No**, markers floated. If an OpenCode version installs plugins through bun, its plugin path still floats. Which OpenCode release moved from bun to arborist was not established |
 | Installing a local tarball (`npm i -g ./load-lock-x.y.z.tgz`) | **No**, on any npm version: npm uses a dependency's shrinkwrap only when the registry metadata marks it (`_hasShrinkwrap`) |
 
-The npm 10/11 result for load-lock's own tarball has not been checked
-end-to-end against a registry. CI checks that the tarball ships the
-shrinkwrap and that it matches the committed lockfile, and that a global
-install of the tarball contains no devDependencies.
+load-lock's own tarball was checked end to end on 2026-12-25, Linux, with
+`npm i -g` from a local registry that sets `_hasShrinkwrap`: on Node 20.0.0
+with npm 9.6.4 and on Node 26.15.1 with npm 11.21.3, the locked versions were
+installed (95 packages) without an `EBADENGINE` warning. Where the
+shrinkwrap is not honoured, `@hono/node-server` floats to 2.2.0, which
+declares Node >= 22.12. CI checks that the tarball ships the shrinkwrap and
+that it matches the committed lockfile, and that a global install of the
+tarball contains no devDependencies.
 
 ### Tier 2 — Claude Code / Codex CLI (hooks + MCP, live-verified)
 
