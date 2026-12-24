@@ -9,10 +9,10 @@
 #     - run_with_permit background job that outlives the tool call AND the
 #       claude process; daemon auto-releases on process-group death
 #   Phase 1b (headless -p, async watcher disabled):
-#     - the async await-offer watcher usually wins the wake
-#       race, so it is stripped from settings.json for this phase; the Stop
-#       hook is then the only wakeup path and its decision-block/claim
-#       instruction is live-verified in isolation
+#     - the await-offer hooks are stripped from settings.json for this
+#       phase, so that the Stop hook's decision-block/claim instruction is
+#       live-verified in isolation (a run of one prompt keeps no watcher
+#       either way)
 #   Phase 2 (headless -p):
 #     - subagent behavior: a Task-tool subagent uses the load-lock MCP tools
 #       and reports what context it sees
@@ -202,14 +202,10 @@ done
 fi
 
 # ------------------------------------------------------------------ phase 1b
-# The async await-offer watcher (async + asyncRewake) always
-# wins the wake race - in phase 1 the wakeup arrived while the model was
-# still mid-turn (bash sleep), so the Stop hook's decision-block branch
-# never fired. Issue #3 task 3 requires BOTH paths live-verified, so here
-# the watcher entry is temporarily removed from settings.json: the Stop
-# hook (turn-end) is then the ONLY wakeup path and its claimInstruction
-# ("capacity ... is now reserved for you (request ...)") is the only text
-# that can reach the model.
+# The await-offer hooks are removed for this phase: the Stop hook (turn end) is
+# the only wakeup path, and its claimInstruction ("capacity ... is now reserved
+# for you (request ...") the only text that can reach the model. Both paths are
+# live-verified (issue #3 task 3); phase 3b covers the watcher.
 if has_phase 1; then
 note "Phase 1b: Stop-hook decision-block wakeup (async watcher disabled)"
 
@@ -376,7 +372,7 @@ H3B=$(permit_of /tmp/holder3b.json)
 # Event-driven release: wait for the model's verify/async-wake request to be
 # QUEUED, give the model time to end its turn and go idle (its Stop hook sees
 # no offer while the holder still holds), THEN release -> offer -> the async
-# watcher armed by Stop (asyncRewake) exits 2 and wakes the idle session.
+# watcher (asyncRewake), armed since the acquire, exits 2 and wakes the idle session.
 (
   for _ in $(seq 1 450); do
     load-lock status --json 2>/dev/null | grep -q 'verify/async-wake' && break
@@ -395,7 +391,7 @@ raw \r
 sleep 8
 # Long prompts must be typed (chunked), not `send`-burst: a large single
 # write is treated by the TUI as a paste and is never submitted (seen live).
-type Call the MCP tool @NS@acquire with reason "idle wakeup verification" and op_key "verify/async-wake". It will be queued. Reply with only the single word STANDBY and end your turn. Then wait without doing anything. When a wakeup message tells you capacity was reserved for a request from this directory, call @NS@pending, then claim the offer with @NS@claim (offer_token), then call @NS@release with the permit_token, and finish by replying with only the single word DONE.
+type Call the MCP tool @NS@acquire with reason "idle wakeup verification" and op_key "verify/async-wake". It will be queued. Reply with only the single word STANDBY and end your turn. Then wait without doing anything. When a wakeup message tells you capacity was reserved for your request, call @NS@pending, then claim the offer with @NS@claim (offer_token), then call @NS@release with the permit_token, and finish by replying with only the single word DONE.
 sleep 1
 mark
 # Hedge: isolated Enter retry - no-op if the prompt already submitted.
@@ -522,18 +518,17 @@ if has_phase 1; then
   # Distinctive substrings that appear ONLY in real adapter output, never in
   # the prompts themselves. Phase 1 accepts EITHER wake path: the Stop-hook
   # claimInstruction ("...is now reserved for you (request ...") or the async
-  # await-offer watcher text ("was just reserved for a request from this
-  # directory") - live runs show the async watcher usually wins the race.
+  # await-offer watcher text ("was just reserved for your request").
   grep -q "judge by expected CPU/memory/IO cost" /workspace/claude-phase1-stream.jsonl \
     || { echo "FAIL: model did not quote the policy first rule (startup policy not visible)"; exit 66; }
-  grep -Eq "reserved for (you \(request|a request from this directory)" /workspace/claude-phase1-stream.jsonl \
+  grep -Eq "reserved for (you \(request|your request)" /workspace/claude-phase1-stream.jsonl \
     || { echo "FAIL: no offer-wakeup instruction in phase 1 transcript"; exit 66; }
   # Phase 1b: with the async watcher stripped, the ONLY possible wakeup is
   # the Stop-hook decision-block, whose claimInstruction text is unique to
   # src/cli/hook.ts's stop branch.
   grep -q "reserved for you (request" /workspace/claude-phase1b-stream.jsonl \
     || { echo "FAIL: no Stop-hook decision-block claim instruction in phase 1b transcript"; exit 66; }
-  if grep -q "was just reserved for a request from this directory" /workspace/claude-phase1b-stream.jsonl; then
+  if grep -q "was just reserved for your request" /workspace/claude-phase1b-stream.jsonl; then
     echo "FAIL: async watcher text present in phase 1b - watcher was not disabled"
     exit 66
   fi
@@ -552,7 +547,7 @@ if has_phase 3; then
   # phase 3b: the asyncRewake stderr wakeup text is the async hook's mark;
   # report-but-do-not-fail if the TUI chose not to render it (the event chain
   # and the driver's STANDBY->DONE progression already prove the wake).
-  if clean_log /workspace/claude-phase3b.log | grep -q "was just reserved for a request from this directory"; then
+  if clean_log /workspace/claude-phase3b.log | grep -q "was just reserved for your request"; then
     echo "note: async await-offer wakeup message visible in TTY"
   else
     echo "WARN: async wakeup message not rendered in TTY (round-trip events still asserted)"
