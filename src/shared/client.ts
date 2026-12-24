@@ -358,7 +358,7 @@ export class LLClient {
     const undo =
       state === "granted"
         ? this.request("release", { permitToken: entry.permitToken })
-        : this.request("cancel", { requestId: entry.requestId });
+        : this.request("cancel", { requestId: entry.requestId, agentId: entry.agentId });
     undo.catch(() => {});
   }
 

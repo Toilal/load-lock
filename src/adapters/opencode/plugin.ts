@@ -45,12 +45,19 @@ async function statusBrief(): Promise<string> {
   }
 }
 
+const ACQUIRED_AS = { type: "string", description: "The agent id given when the request was acquired (e.g. by the CLI with --agent), if not this session" };
+
 const j = (v: unknown) => JSON.stringify(v, null, 2);
 
 /** A tool result for the session calling, with its offers. */
 const answer = (context: any, result: Record<string, unknown>, pending?: PendingResult) => withOffers(client, context.sessionID, result, pending);
 /** The answer has the session's `pending`, whoever the permit or the request is of. */
 const request = (context: any, method: string, params: Record<string, unknown>) => client.request(method, params, undefined, context.sessionID);
+/** The same, for the tools that act on a request of the session, or of the agent they are given. */
+const agentOf = (input: any, context: any): string => input.agent_id || context.sessionID;
+const answerAs = (input: any, context: any, result: Record<string, unknown>, pending?: PendingResult) => withOffers(client, agentOf(input, context), result, pending);
+const requestAs = (input: any, context: any, method: string, params: Record<string, unknown>) =>
+  client.request(method, { ...params, agentId: agentOf(input, context) }, undefined, agentOf(input, context));
 const relay = (context: any, method: string, params: Record<string, unknown>) => requestWithOffers(client, context.sessionID, method, params);
 
 function toolContent(v: unknown) {
@@ -142,10 +149,11 @@ export default Plugin.define({
       add(
         "claim",
         "Claim an offered permit within its claim window (offers expire, default 30s). Only a successful claim authorizes heavy work. Then start execution (run_with_permit / attach_pid / mark_started) before the start deadline.",
-        { offer_token: { type: "string" } },
+        { offer_token: { type: "string" }, agent_id: ACQUIRED_AS },
         async (input, context) => {
-          const res = await request(context, "claim", { offerToken: input.offer_token });
-          return answer(
+          const res = await requestAs(input, context, "claim", { offerToken: input.offer_token });
+          return answerAs(
+            input,
             context,
             {
               state: "held",
@@ -182,15 +190,15 @@ export default Plugin.define({
       add(
         "cancel",
         "Cancel a queued/offered/paused request you no longer need.",
-        { request_id: { type: "string" } },
-        async (input, context) => answer(context, await request(context, "cancel", { requestId: input.request_id })),
+        { request_id: { type: "string" }, agent_id: ACQUIRED_AS },
+        async (input, context) => answerAs(input, context, await requestAs(input, context, "cancel", { requestId: input.request_id })),
       );
 
       add(
         "rejoin",
         "Rejoin the FIFO queue after your offer expired or you declined (paused requests never auto-recycle).",
-        { request_id: { type: "string" } },
-        async (input, context) => answer(context, await request(context, "rejoin", { requestId: input.request_id })),
+        { request_id: { type: "string" }, agent_id: ACQUIRED_AS },
+        async (input, context) => answerAs(input, context, await requestAs(input, context, "rejoin", { requestId: input.request_id })),
       );
 
       add(

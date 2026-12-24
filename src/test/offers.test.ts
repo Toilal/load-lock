@@ -100,7 +100,7 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     assert.deepEqual([...untested], []);
   });
 
-  test(`${name}: acting on another agent's permit or request shows the caller's offers only (#18)`, async (t) => {
+  test(`${name}: acting on another agent's permit shows the caller's offers, acting as that agent shows its own (#18, #11)`, async (t) => {
     const d = await startDaemon(t);
     const { call } = await connect(t, d);
     const other = d.client();
@@ -115,7 +115,8 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     const { config } = await call("get_config");
     await call("configure", { expected_version: config.version, changes: { pools: { heavy: { capacity: 3 } } }, reason: "r", author: "test" });
     assert.equal((await other.request("pending", { agentId: "other" })).offers.length, 2);
-    assert.deepEqual(opKeys(await call("cancel", { request_id: spare.requestId })), ["mine"]);
+    await assert.rejects(call("cancel", { request_id: spare.requestId }));
+    assert.deepEqual(opKeys(await call("cancel", { request_id: spare.requestId, agent_id: "other" })), ["theirs-offered"]);
   });
 
   test(`${name}: job tools answer without the offers when the daemon is unreachable (#18)`, async (t) => {

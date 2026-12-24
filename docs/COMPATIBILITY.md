@@ -238,11 +238,12 @@ install of the tarball contains no devDependencies.
 - **SessionStart** → policy brief + machine summary as developer context
   (matchers include `compact` so it re-fires after auto-compaction).
 - **SubagentStart** (Codex) → same for spawned subagents.
-- **Stop** → if the daemon has an offer whose entry cwd matches the session
-  cwd, the hook continues the session with a claim instruction (decision
-  block). Honors `stop_hook_active` to avoid loops; silent otherwise.
+- **Stop** → if the daemon has an offer for the session (see
+  [Session identity](#session-identity-per-harness)), the hook continues the
+  session with a claim instruction (decision block). A hook that gets no
+  session id matches the cwd of the request instead. Honors `stop_hook_active` to avoid loops; silent otherwise.
 - **await-offer** (Claude Code, `async: true, asyncRewake: true`) → watches
-  daemon events; on a matching offer exits 2 with a message that wakes an
+  daemon events; on such an offer exits 2 with a message that wakes an
   idle Claude. The token is deliberately NOT in that message (stderr may be
   shown); the agent claims via `pending`/`claim`.
 
@@ -460,7 +461,7 @@ The handler's documented stop contract: stdin carries `workspace_roots`
 conversation); stdout JSON `{"followup_message":"..."}` is auto-submitted as
 the next user message — Cursor's loop-style idle wakeup, analogous to
 Claude/Codex `decision:"block"`. The handler is silent unless the daemon has
-an offer matching `workspace_roots[0]`, and silent when `loop_count > 0`
+an offer for the session (see "Session identity per harness"), and silent when `loop_count > 0`
 (Cursor's equivalent of `stop_hook_active` — prevents wakeup loops;
 Cursor's own `loop_limit` default of 5 per script is a second backstop).
 
@@ -656,6 +657,20 @@ of the MCP server (issue #50) comes from the shared resolver in
    without a session env var) the legacy default: `cli:$USER@$HOSTNAME` for the CLI, a
    random per-process `agt_…` id for the MCP server.
 
+Hooks look for the offers of the same id, and for those of requests acquired
+from the same harness process. The second covers a Claude Code session after
+`/clear`, whose MCP server keeps the session id it was started with, and an MCP
+server that is not given every variable the hooks get. The session ids of Codex
+and Cursor appear in none of their other processes, so only `LOAD_LOCK_AGENT`
+and the harness process count there, and since that process may serve several
+projects, their hooks keep only the offers whose cwd is the workspace of the
+hook, a folder of it or a parent. Sessions that share one `LOAD_LOCK_AGENT`
+are one agent. Offers are
+matched by cwd only when the hook gets no session id, or when the platform
+gives no harness ancestor. Not verified in a live Cursor: that its hooks and
+its MCP servers have the same ancestor process; when they do not, the Stop hook
+stays silent and offers are delivered at tool boundaries.
+
 So two MCP registrations in one session (plugin-bundled + standalone) share
 one id: an `acquire` through one shows in `pending` through the other, and
 both heartbeat the same id (idempotent). The CLI and the MCP server of one
@@ -671,8 +686,8 @@ Labels stay human-readable: session-derived ids get a short holder label
 | OpenCode | plugin context `sessionID` (also MCP `_meta` when used); CLI via `OPENCODE_SESSION_ID` (same id) | automatic |
 | Hermes | plugin handlers derive `hermes:<session_id>` from tool-call kwargs (falls back to task_id, else `hermes:pid-N`); `on_session_end` looks up the same id | automatic |
 | Claude Code | hooks get `session_id`; CLI and MCP server via `CLAUDE_CODE_SESSION_ID`, else the harness ancestor; MCP tools also take explicit `agent_id` | automatic; explicit `agent_id` still wins |
-| Codex | hooks get `session_id`; CLI and MCP server via harness ancestor process; MCP tools also take explicit `agent_id` | same |
-| Cursor | hooks get `conversation_id` (no `cwd` — `workspace_roots[0]` identifies the request); CLI and MCP server via harness ancestor process; MCP tools also take explicit `agent_id` | same |
+| Codex | hooks, CLI and MCP server via harness ancestor process; MCP tools also take explicit `agent_id` | same |
+| Cursor | hooks (`conversation_id`, no `cwd`: `workspace_roots[0]` stands for it), CLI and MCP server via harness ancestor process; MCP tools also take explicit `agent_id` | same |
 | omac (sandbox) | inner harness identity + `LOAD_LOCK_LABEL_PREFIX=omac` | dashboard shows holders as `omac:<label>` |
 | Tier 3 | explicit `agent_id` argument; CLI and MCP server via harness ancestor process | MCP falls back to a per-server-process id only when no session is found |
 

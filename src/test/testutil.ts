@@ -341,6 +341,12 @@ export async function until(desc: string, fn: () => boolean | Promise<boolean>, 
 
 // ----------------------------------------------------------------- processes
 
+/** `args` of a node command that runs `argv` as another harness would: with another ancestor process. */
+export function inOtherHarness(argv: string[]): string[] {
+  const run = 'require("node:child_process").spawn(process.execPath, process.argv.slice(1), { stdio: "inherit" }).on("exit", (code) => process.exit(code ?? 1))';
+  return ["-e", run, "--", ...argv];
+}
+
 export interface CliResult {
   code: number | null;
   stdout: string;

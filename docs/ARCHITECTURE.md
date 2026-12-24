@@ -136,8 +136,34 @@ server, hooks) acts as one agent (details in
 cwd, op key (for idempotent duplicate suppression), and reason. Idempotency:
 a duplicate `acquire` from the same agent for the same pending op key returns
 the existing request rather than a second one; multiple distinct ops per
-agent are supported. All tokens (permits, offers) are opaque; releasing or
-claiming with someone else's token fails.
+agent are supported.
+
+**Ownership.** A request belongs to the agent id that acquired it, and to the
+session of the harness process it was acquired from. `claim`, `cancel` and
+`rejoin` take the caller's `agentId`, and its `harness` process
+(`proc:<pid>:<start time>`): when neither is the request's, the daemon refuses
+with `denied`, and the request, or the offer, stays as it was. The harness
+process is needed because one Claude Code session can have two ids: after
+`/clear` its shells and hooks get another session id, while its MCP server
+keeps the one it was started with. The CLI and the MCP server send it unless
+the agent id was given (`--agent`, `agent_id`, `LOAD_LOCK_AGENT`), and never
+for OpenCode, whose one process serves several sessions. `pending` and
+`heartbeat` take it too, and it is journaled with the request.
+
+The CLI, the MCP server, the OpenCode plugin and the Hermes plugin always send
+an agent id. A caller that sends none is not checked, since copies up to 1.7.4 do
+not. `release`, `decline` and the calls that start a job take the token alone.
+
+Tokens (permits, offers) are opaque. A permit token is given to its owner
+only. An offer token is also pushed to a `watch "*"` subscriber, since the
+OpenCode plugin routes offers to its sessions from there, and returned by
+`offers_for_cwd`, for hooks without a session identity: seeing a token is not
+owning the offer.
+
+`cancel --admin` skips the owner check, and on a held permit does what
+`recover force-release` does. The agent id and the admin flag are what the
+caller declares: they prevent mistakes between cooperating agents, not a
+process of the same user that means to cheat. The budget is cooperative.
 
 **Restart behavior.** Config is persisted (atomic write + rename). Held
 permits are journaled: on daemon restart, tracked permits are reconciled
@@ -298,8 +324,8 @@ mechanisms, and labels exactly which apply per harness:
      to an idle session at its next execution boundary — it never
      interrupts an in-flight shell command.
    - Claude Code (live-verified in Docker with the loose install, and for
-     the plugin in a host session, #63): a `Stop` hook checks for cwd-matching
-     offers and continues the session with a claim instruction; an async
+     the plugin in a host session, #63): a `Stop` hook checks for the
+     session's offers and continues the session with a claim instruction; an async
      `await-offer` watcher with `asyncRewake: true` wakes idle sessions.
    - Codex CLI (live-verified in Docker): `Stop` hook with `decision: "block"`
      continuation. Note: Codex async background hooks do **not** start a new
@@ -376,7 +402,7 @@ any error means the hook acts exactly as before.
 | Several daemons started at once, or over what a crash left | `daemon.lock` lets one serve; the others exit without touching the sockets or the state files |
 | State dir not writable, disk full | No daemon can start, and the client says why at once. A running one keeps serving from memory; `status` reports the failed write until one succeeds; `configure` fails and changes nothing |
 | Daemon unreachable when an MCP session opens | The MCP server starts anyway; tool calls that need the daemon return an error naming the cause, and connect by themselves once the daemon is up |
-| Stale/forged token | Opaque tokens; wrong-owner claim/release rejected; expired offers rejected with a precise error |
+| Stale/forged token | Opaque tokens; a claim that names another agent than the owner is `denied`; expired offers rejected with a precise error |
 | Forgotten release | start deadline (claimed), process death (tracked), lease expiry (untracked), plus human `recover force-release` |
 | PID reuse | `/proc` start-time comparison |
 | Config change while offers outstanding | Capacity increase admits queued agents immediately; capacity decrease lets holders finish and delays new admissions; outstanding offers keep their reservations |
