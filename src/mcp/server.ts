@@ -456,7 +456,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     },
     async (input) => {
       const job = jobs.get(input.job_id);
-      return json(job ? jobStatusResult(job) : unknownJobResult(input.job_id));
+      return json(job ? await jobStatusResult(job) : unknownJobResult(input.job_id));
     },
   );
 
@@ -469,7 +469,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     },
     async (input) => {
       const job = jobs.get(input.job_id);
-      return json(job ? await stopJobResult(client, job) : unknownJobResult(input.job_id));
+      return json(job ? await stopJobResult(job) : unknownJobResult(input.job_id));
     },
   );
 

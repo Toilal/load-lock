@@ -55,6 +55,8 @@ export interface WaitableAdapterJob {
   permitReleased?: boolean;
   /** True when the child's process group outlived it: the daemon releases the permit once the group is gone. */
   heldByBackground?: boolean;
+  /** Asks the daemon whether it still holds a permit left to background processes; rejects when it is unreachable. */
+  refreshHold?: () => Promise<void>;
   /** Why the release RPC failed, when it did. */
   releaseError?: Error;
   /** Resolves with the child's exit code when it exits. */
@@ -497,6 +499,7 @@ export async function waitForLocalJob(job: WaitableAdapterJob, opts: WaitForLoca
 
   const checkOnly = budget === 0;
   if (signal?.aborted) return abortedResult(job, 0);
+  if (job.exited) await job.refreshHold?.().catch(() => {});
   if (checkOnly) {
     if (job.exited) return summarize();
     return {

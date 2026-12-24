@@ -293,7 +293,7 @@ export default Plugin.define({
 
       add("job_stop", "Terminate a run_with_permit job (SIGTERM then SIGKILL to its process group), or the background processes it left. stopping is false when nothing of it runs any more.", { job_id: { type: "string" } }, (input) => {
         const job = jobs.get(input.job_id);
-        return job ? stopJobResult(client, job) : unknownJobResult(input.job_id);
+        return job ? stopJobResult(job) : unknownJobResult(input.job_id);
       });
 
       add(

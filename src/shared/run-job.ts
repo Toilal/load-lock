@@ -12,7 +12,7 @@ import { statSync } from "node:fs";
 import { constants } from "node:os";
 
 import type { LLClient } from "./client.js";
-import { type PermitInfoResult, ProtocolError } from "./protocol.js";
+import { type PermitInfoResult, ProtocolError, type StatusResult } from "./protocol.js";
 import { killProcessGroup, processGroupAlive } from "./transport.js";
 import type { WaitableAdapterJob } from "./wait-completion.js";
 
@@ -23,6 +23,7 @@ export interface PermitJob extends WaitableAdapterJob {
   command: string;
   exitCode: number | null;
   exitPromise: Promise<number | null>;
+  refreshHold: () => Promise<void>;
 }
 
 export interface StartJobOpts {
@@ -85,6 +86,7 @@ export async function startJobUnderPermit(
     exitCode: null,
     output: [],
     exitPromise: undefined!,
+    refreshHold: () => refreshHold(client, job),
   };
   if (capture) {
     const push = (chunk: string) => {
@@ -123,32 +125,43 @@ export async function startJobUnderPermit(
 
 /**
  * Terminates the job's process group, SIGKILL following SIGTERM. False when
- * nothing of it runs any more.
+ * nothing of it runs any more. Throws when only the daemon can tell and it is
+ * unreachable.
  */
-export async function stopJob(client: LLClient, job: PermitJob): Promise<boolean> {
-  if (job.exited) {
-    if (!job.heldByBackground || !processGroupAlive(job.pid)) return false;
-    // A permit the daemon has let go means the group ended: its id may be another's by now.
-    const info = await permitInfo(client, job.permitToken).catch(() => undefined);
-    if (info && !info.held) return false;
-  } else {
-    job.stopRequested = true;
-  }
+export async function stopJob(job: PermitJob): Promise<boolean> {
+  if (!(await stillRuns(job))) return false;
+  if (!job.exited) job.stopRequested = true;
   killProcessGroup(job.pid, "SIGTERM");
   setTimeout(() => {
-    if (!job.exited || (job.heldByBackground && processGroupAlive(job.pid))) killProcessGroup(job.pid, "SIGKILL");
+    stillRuns(job).then(
+      (runs) => runs && killProcessGroup(job.pid, "SIGKILL"),
+      () => {},
+    );
   }, KILL_AFTER_MS).unref?.();
   return true;
 }
 
+/**
+ * Whether a process of the job runs. Once the command has exited, only a
+ * permit still held proves that its group is the job's: an ended group's id
+ * may be another's by now.
+ */
+async function stillRuns(job: PermitJob): Promise<boolean> {
+  if (!job.exited) return true;
+  await job.releasePromise;
+  await job.refreshHold();
+  return job.heldByBackground === true && processGroupAlive(job.pid);
+}
+
 /** What `job_stop` answers. */
-export async function stopJobResult(client: LLClient, job: PermitJob): Promise<Record<string, unknown>> {
-  const stopping = await stopJob(client, job);
+export async function stopJobResult(job: PermitJob): Promise<Record<string, unknown>> {
+  const stopping = await stopJob(job);
   return { job_id: job.id, stopping, ...(stopping ? {} : { exit_code: job.exitCode, signal: job.signal, note: "the job had already ended" }) };
 }
 
 /** What `job_status` answers. */
-export function jobStatusResult(job: PermitJob): Record<string, unknown> {
+export async function jobStatusResult(job: PermitJob): Promise<Record<string, unknown>> {
+  await job.refreshHold().catch(() => {});
   return {
     job_id: job.id,
     request_id: job.requestId,
@@ -156,6 +169,8 @@ export function jobStatusResult(job: PermitJob): Record<string, unknown> {
     running: !job.exited,
     exit_code: job.exitCode,
     signal: job.signal,
+    permit_released: job.permitReleased === true,
+    note: job.heldByBackground ? "background processes of the command still run and hold the permit" : undefined,
     output_tail: job.output.slice(-20).join(""),
   };
 }
@@ -232,6 +247,15 @@ async function settlePermit(client: LLClient, job: PermitJob): Promise<void> {
   }
   job.releaseError = await release(client, job.permitToken, job.exitCode === 0 ? "success" : "failure");
   job.permitReleased = job.releaseError === undefined;
+}
+
+/** Notes that the daemon has released the permit left to it, when it has. */
+async function refreshHold(client: LLClient, job: PermitJob): Promise<void> {
+  if (!job.heldByBackground) return;
+  const { pools } = await client.request<StatusResult>("status");
+  if (pools.some((pool) => pool.holders.some((holder) => holder.requestId === job.requestId))) return;
+  job.heldByBackground = false;
+  job.permitReleased = true;
 }
 
 async function outlivesShell(pgid: number): Promise<boolean> {

@@ -10,7 +10,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { LLClient } from "../shared/client.js";
 import { ProtocolError } from "../shared/protocol.js";
-import { JobStartError, startJobUnderPermit, stopJob } from "../shared/run-job.js";
+import { JobStartError, jobStatusResult, startJobUnderPermit, stopJob } from "../shared/run-job.js";
 
 const posix = { skip: process.platform === "win32" ? "POSIX process groups" : false };
 
@@ -111,6 +111,21 @@ for (const [name, open] of Object.entries(adapters)) {
     assert.equal(end.permit_released, true);
     assert.equal(isRunning(bg.pid()), false);
     assert.equal((await call("job_stop", { job_id: res.job_id })).stopping, false);
+    const again = await call("wait_for_completion", { job_id: res.job_id });
+    assert.equal(again.permit_released, true);
+    assert.doesNotMatch(again.next_action, /background/);
+    const status = await call("job_status", { job_id: res.job_id });
+    assert.deepEqual([status.permit_released, status.note], [true, undefined]);
+  });
+
+  test(`${name}: job_stop right after the shell exits ends its background processes`, posix, async (t) => {
+    const d = await startDaemon(t);
+    const [c, call] = [await connected(t, d), await open(t, d)];
+    const bg = backgrounding(t);
+    const job = await call("run_with_permit", { permit_token: await acquire(c, "early"), command: bg.command });
+    await until("the shell exits", async () => !(await call("job_status", { job_id: job.job_id })).running, 5_000, 10);
+    assert.equal((await call("job_stop", { job_id: job.job_id })).stopping, true);
+    await until("the background process ends", () => !isRunning(bg.pid()));
   });
 
   test(`${name}: a job killed by a signal reports 128 + its number, and unknown jobs what to do`, posix, async (t) => {
@@ -184,7 +199,7 @@ test("run-job: a daemon without permit_info keeps the order spawn, then start_jo
 
   const permit = await acquire(c, "old-busy");
   const running = await startJobUnderPermit(old, permit, "sleep 30");
-  onCleanup(t, () => stopJob(c, running));
+  onCleanup(t, () => stopJob(running));
   await assert.rejects(startJobUnderPermit(old, permit, "sleep 30"), (e: Error) => {
     assert.ok(e instanceof JobStartError);
     assert.match(e.message, /permit already in use .* had started and was killed/);
@@ -223,4 +238,37 @@ test("run-job: a failed release is kept on the job", async (t) => {
   await job.releasePromise;
   assert.equal(job.releaseError?.message, "daemon gone");
   assert.equal(job.permitReleased, false);
+});
+
+test("run-job: stopping reaches a background process that ignores SIGTERM and outlives its shell", posix, async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const job = await startJobUnderPermit(c, await acquire(c, "stubborn"), "sh -c 'trap \"\" TERM; echo ready; sleep 60; true' & wait");
+  await until("the child ignores SIGTERM", () => job.output.join("").includes("ready"), 5_000, 20);
+  assert.equal(await stopJob(job), true);
+  await job.exitPromise;
+  await job.releasePromise;
+  assert.equal(job.heldByBackground, true);
+  assert.equal((await jobStatusResult(job)).permit_released, false);
+  await until("SIGKILL ends it and the sweep releases the permit", async () => (await holders(c)).length === 0);
+});
+
+test("run-job: an exited job's group is signalled only while the daemon holds its permit", posix, async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const bg = backgrounding(t);
+  const permit = await acquire(c, "reused");
+  const job = await startJobUnderPermit(c, permit, bg.command);
+  await job.exitPromise;
+  await job.releasePromise;
+  assert.equal(job.heldByBackground, true);
+
+  const request = c.request;
+  c.request = () => Promise.reject(new ProtocolError("unavailable", "daemon gone"));
+  await assert.rejects(stopJob(job), /daemon gone/);
+  c.request = request;
+
+  await c.request("release", { permitToken: permit });
+  assert.equal(await stopJob(job), false);
+  assert.equal(isRunning(bg.pid()), true);
 });
