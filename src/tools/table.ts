@@ -53,11 +53,13 @@ const relay = (input: MaybeAs, host: ToolHost, method: string, params: Record<st
 const NOT_RENEWED =
   "This permit was acquired under another agent_id than your session's: its lease is not renewed, and it is taken back at entry.leaseDeadline even if the work still runs. Release it before then; run longer work through run_with_permit or attach_pid, which need no lease.";
 
-/** Whether the heartbeats of the adapter, sent as its session, reach the permit. */
-async function isRenewed({ client, agentId, harness }: ToolHost, entry: EntrySnapshot): Promise<boolean> {
-  if (entry.agentId === agentId) return true;
-  const { held }: PendingResult = await client.request("pending", { agentId, harness });
-  return held.some((permit) => permit.requestId === entry.requestId);
+/** Whether the heartbeats of the adapter reach the permit; undefined when the daemon does not answer. */
+async function isRenewed({ client, agentId, harness, renewed }: ToolHost, entry: EntrySnapshot): Promise<boolean | undefined> {
+  if (entry.agentId === agentId || renewed?.has(entry.agentId)) return true;
+  return client.request("pending", { agentId, harness }).then(
+    ({ held }: PendingResult) => held.some((permit) => permit.requestId === entry.requestId),
+    () => undefined,
+  );
 }
 
 /** The full guide, or the brief in a copy that ships without docs/. */
@@ -349,7 +351,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     required: ["permit_token"],
     async run(input, host) {
       const res = await request(input, host, "mark_started", { permitToken: input.permit_token });
-      return answer(input, host, (await isRenewed(host, res.entry)) ? res : { ...res, note: NOT_RENEWED });
+      return answer(input, host, (await isRenewed(host, res.entry)) === false ? { ...res, note: NOT_RENEWED } : res);
     },
   }),
 

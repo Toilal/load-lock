@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import type { EndCause, EntrySnapshot } from "../shared/protocol.js";
 import { releaseNote } from "../shared/next-action.js";
 import { withOffers } from "../shared/offers.js";
+import { TOOLS } from "../tools/table.js";
 
 interface Surface {
   call: CallTool;
@@ -219,6 +220,14 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     assert.equal((await call("job_stop", { job_id })).stopping, true);
   });
 }
+
+test("mark_started succeeds when the daemon does not say whose permit it is (#19)", async () => {
+  const entry = { requestId: "req_1", agentId: "worker" };
+  const client = { request: async (method: string) => (method === "mark_started" ? { entry } : Promise.reject(new Error("daemon connection closed"))) };
+  const markStarted = TOOLS.find((tool) => tool.name === "mark_started")!;
+  const host = { client: client as any, agentId: "A", cwd: "/", jobs: new Map(), outlivingGroups: () => [] };
+  assert.deepEqual(await markStarted.run({ permit_token: "prm_1" }, host), { entry });
+});
 
 test("a tool result does not wait long for a daemon that does not answer (#18)", async () => {
   const result = { running: true };

@@ -100,6 +100,14 @@ test("opencode: the session that acquired under another agent_id is woken for it
   assert.equal((await call("claim", { offer_token, agent_id: "worker-name" })).state, "held");
 });
 
+test("opencode: the permit of another session of the plugin is renewed, and mark_started says nothing (#19)", async (t) => {
+  const call = await openCodeTools(t, await startDaemon(t));
+  const { permit_token } = await call.from("ses_a", "acquire", { reason: "test", op_key: "k" });
+  const marked = await call.from("ses_b", "mark_started", { permit_token });
+  assert.equal(marked.entry.agentId, "ses_a");
+  assert.equal(marked.note, undefined);
+});
+
 test("opencode: of two sessions acting under one agent_id, the one whose request it is gets woken (#19)", async (t) => {
   const d = await startDaemon(t);
   const c = d.client();

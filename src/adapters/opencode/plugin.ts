@@ -61,6 +61,7 @@ async function runTool(tool: Tool, input: any, context: any, cwd: string): Promi
       agentLabel: "opencode:" + (context.agent?.name ?? "agent"),
       cwd,
       jobs,
+      renewed: knownSessions,
       outlivingGroups: () => [processGroup(process.pid)],
       signal: context.signal,
     });
