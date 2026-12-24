@@ -10,7 +10,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync } from "node:fs";
 import { connect, createServer } from "node:net";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import type { LLClient } from "../shared/client.js";
 import type { PoolStatus } from "../shared/protocol.js";
 
@@ -392,7 +392,8 @@ test("run: the request records the directory of --cwd, made absolute", async (t)
   const c = await connected(t, d);
   mkdirSync(join(d.dir, "wt"));
   await fill(c);
-  const res = await runCli(d, ["run", "--cwd", join(d.dir, "x", "..", "wt"), "--op-key", "K", "--wait-ms", "0", "--", "true"]);
+  const res = await runCli(d, ["run", "--cwd", relative(process.cwd(), join(d.dir, "wt")), "--op-key", "K", "--wait-ms", "0", "--", "true"]);
   assert.equal(res.code, 68, res.stderr);
   assert.equal((await poolOf(c)).queue[0].cwd, join(d.dir, "wt"));
+  assert.ok(res.stderr.includes(`--permit <permit_token> --cwd '${join(d.dir, "wt")}' -- <cmd>`), res.stderr);
 });

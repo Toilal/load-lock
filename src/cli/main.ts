@@ -798,7 +798,9 @@ async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: 
 
 /** A flag given to this command, for the commands its output suggests. */
 function sameFlag(name: "agent" | "cwd"): string {
-  return S(name) ? ` --${name} '${S(name).replaceAll("'", `'\\''`)}'` : "";
+  if (!S(name)) return "";
+  const value = name === "cwd" ? resolve(S(name)) : S(name);
+  return ` --${name} '${value.replaceAll("'", `'\\''`)}'`;
 }
 
 /** What to do about a request that waits for its turn, or missed it. */
@@ -811,7 +813,7 @@ function notGranted(entry: OwnerEntrySnapshot): string {
       : `queued at position ${entry.position ?? "?"} (request ${id}); the command was not started. Sleep until its turn, then run the command under the permit it prints:`,
     ...(paused ? [`  load-lock rejoin --id ${id}`] : []),
     `  load-lock wait --id ${id}${sameFlag("agent")}`,
-    `  load-lock run --permit <permit_token> -- <cmd>`,
+    `  load-lock run --permit <permit_token>${sameFlag("cwd")} -- <cmd>`,
   ].join("\n");
 }
 
