@@ -80,6 +80,22 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/** What `load-lock wait --id` and the wait_for_turn tools answer. */
+export const waitForTurnAnswer = (r: WaitForTurnResult) => ({
+  state: r.state,
+  request_id: r.requestId,
+  auto_claimed: r.autoClaimed,
+  permit_token: r.state === "granted" ? r.entry?.permitToken : undefined,
+  waited_ms: r.waitedMs,
+  effective_wait_ms: r.effectiveWaitMs,
+  entry: r.entry,
+  queue_position: r.queuePosition,
+  queue_length: r.queueLength,
+  holders: r.holders,
+  next_action: r.nextAction,
+  detail: r.detail,
+});
+
 /**
  * Bounded blocking wait for a queued request to reach this caller's turn.
  * Resolves with a STRUCTURED result on every path — granted (with the

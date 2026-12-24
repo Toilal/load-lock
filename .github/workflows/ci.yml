@@ -38,6 +38,16 @@ jobs:
       - name: Test (full suite)
         run: node --test --test-timeout=120000 dist/test/*.test.js
 
+  hermes-plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: The Python of the plugin compiles
+        run: python3 -m compileall -q plugins/hermes src/test/hermes
+      - name: Test (handlers against a fake CLI)
+        run: python3 -m unittest discover -s src/test/hermes
+
   pins:
     runs-on: ubuntu-latest
     steps:
