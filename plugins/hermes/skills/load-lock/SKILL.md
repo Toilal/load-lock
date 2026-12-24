@@ -132,7 +132,7 @@ and its current pressure.
    *process* exits — never release just because a tool call returned a
    background-task id.
 
-An `load_lock_acquire` with an explicit `agent_id` makes the request that
+A `load_lock_acquire` with an explicit `agent_id` makes the request that
 agent's: give the same id to `load_lock_claim`, `load_lock_cancel`,
 `load_lock_rejoin`, `load_lock_pending` and `load_lock_wait_for_turn`.
 
