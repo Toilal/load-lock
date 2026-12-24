@@ -21,6 +21,8 @@ const WRITE_GRACE_MS = 1_000;
 /** Without a start time to compare, a live pid proves a holder only while it may still be starting. */
 const START_GRACE_MS = 15_000;
 
+/** How long a lock moved by mistake may take to come back. */
+const PUT_BACK_MS = 20;
 const HELLO_TIMEOUT_MS = 1_000;
 
 export interface Holder {
@@ -76,10 +78,18 @@ function createLock(path: string, content: string): boolean {
   }
 }
 
+interface FoundLock {
+  text: string;
+  mtimeMs: number;
+  ageMs: number;
+}
+
 /** A time in the future, left by a clock set back, counts as that long ago. */
-function readLock(path: string): { text: string; ageMs: number } | null {
+function readLock(path: string): FoundLock | null {
   try {
-    return { text: readFileSync(path, "utf8"), ageMs: Math.abs(Date.now() - statSync(path).mtimeMs) };
+    const text = readFileSync(path, "utf8");
+    const { mtimeMs } = statSync(path);
+    return { text, mtimeMs, ageMs: Math.abs(Date.now() - mtimeMs) };
   } catch (err) {
     if (codeOf(err) === "ENOENT") return null;
     throw err;
@@ -94,10 +104,12 @@ async function isHeldBy(holder: Holder, ageMs: number, isAlive: LockOptions["isA
 }
 
 /** Removes the lock `stale` unless another one took its place. */
-function removeStale(path: string, stale: string, aside: string): void {
+function removeStale(path: string, stale: FoundLock, aside: string): void {
   renameSync(path, aside);
   // Put back over a lock created meanwhile: the one moved may be of a daemon already serving.
-  if (readFileSync(aside, "utf8") !== stale) renameSync(aside, path);
+  const moved = readLock(aside);
+  // The date tells apart two locks that are not written yet.
+  if (moved && (moved.text !== stale.text || moved.mtimeMs !== stale.mtimeMs)) renameSync(aside, path);
   else rmSync(aside, { force: true });
 }
 
@@ -126,7 +138,7 @@ export class DaemonLock {
         }
         if (holder || found.ageMs > WRITE_GRACE_MS) {
           try {
-            removeStale(path, found.text, `${path}.${id}`);
+            removeStale(path, found, `${path}.${id}`);
             continue;
           } catch (err) {
             // ENOENT: another daemon removed it first.
@@ -147,14 +159,17 @@ export class DaemonLock {
     if (this.released) return false;
     try {
       const found = readLock(this.path);
-      if (!found) return createLock(this.path, this.content) || this.isHeldNow();
-      return this.isHeldNow(found.text);
+      if (found ? this.isOwn(found.text) : createLock(this.path, this.content)) return true;
+      // A starter that moved this lock by mistake is about to put it back (see removeStale).
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, PUT_BACK_MS);
+      return this.isOwn(readLock(this.path)?.text ?? "");
     } catch {
       return true;
     }
   }
 
-  private isHeldNow(text = readLock(this.path)?.text ?? ""): boolean {
+  /** True too for a lock that is not written yet: it names nobody. */
+  private isOwn(text: string): boolean {
     const holder = parseHolder(text);
     return holder === null || holder.id === this.id;
   }

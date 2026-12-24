@@ -3,10 +3,12 @@
  * behind, a daemon that lost the state dir, and a stopped one.
  */
 import { type DaemonHandle, daemonEnv, daemonMainPath, daemonsIn, deadPids, delay, isRunning, plantRuntime, probe, runCli, runNode, setCopyVersion, spawnSleep, startDaemon, tempDir, terminate, trackChild, until } from "./testutil.js";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
+import { syncBuiltinESMExports } from "node:module";
+import fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DaemonLock, lockPath } from "../core/daemon-lock.js";
@@ -345,6 +347,83 @@ test("daemon.lock: a lock taken while the stale one was examined is put back", a
   const dir = tempDir("ll-lock-", t);
   writeFileSync(lockPath(dir), JSON.stringify({ id: "stale", pid: 1, startTime: "gone", socket: join(dir, "none") }));
   const theirs = JSON.stringify({ id: "theirs", pid: process.pid, startTime: "live", socket: join(dir, "none") });
+  const taken = take(dir, (_pid, startTime) => {
+    if (startTime === "live") return true;
+    writeFileSync(lockPath(dir), theirs);
+    return false;
+  });
+  await assert.rejects(taken, { code: "denied" });
+  assert.equal(readFileSync(lockPath(dir), "utf8"), theirs);
+  assert.deepEqual(readdirSync(dir), ["daemon.lock"]);
+});
+
+/** Replaces an fs function for the code under test; gives what puts it back, done when the test ends anyway. */
+function patchFs(t: TestContext, name: "renameSync" | "statSync", fn: (...args: string[]) => unknown): () => void {
+  const patched = fs as unknown as Record<string, unknown>;
+  const original = patched[name];
+  const set = (value: unknown) => {
+    patched[name] = value;
+    syncBuiltinESMExports();
+  };
+  t.after(() => set(original));
+  set(fn);
+  return () => set(original);
+}
+
+test("daemon.lock: an unwritten lock is told from the stale empty one it replaced", async (t) => {
+  const dir = tempDir("ll-lock-", t);
+  writeFileSync(lockPath(dir), "");
+  const old = Date.now() / 1000 - 5;
+  utimesSync(lockPath(dir), old, old);
+  const { renameSync: rename } = fs;
+  let replaced: number | undefined;
+  let moves = 0;
+  patchFs(t, "renameSync", (from, to) => {
+    if (replaced === undefined) {
+      rmSync(lockPath(dir));
+      writeFileSync(lockPath(dir), "");
+      replaced = statSync(lockPath(dir)).ino;
+    }
+    rename(from, to);
+    if (to === lockPath(dir)) assert.equal(statSync(lockPath(dir)).ino, replaced);
+    else moves++;
+  });
+  const from = Date.now();
+  await take(dir);
+  assert.equal(moves, 2, "put back, then removed once it is stale itself");
+  assert.ok(Date.now() - from >= 900);
+});
+
+test("daemon.lock: a holder whose lock is moved and put back meanwhile still holds it", async (t) => {
+  const dir = tempDir("ll-lock-", t);
+  const lock = await take(dir);
+  const own = readFileSync(lockPath(dir), "utf8");
+  writeFileSync(lockPath(dir), JSON.stringify({ id: "third", pid: process.pid, socket: "s" }));
+  const { statSync: stat } = fs;
+  const restore = patchFs(t, "statSync", (path) => {
+    restore();
+    const seen = stat(path);
+    writeFileSync(lockPath(dir), own);
+    return seen;
+  });
+  assert.equal(lock.isHeld(), true);
+  lock.release();
+});
+
+test("daemon.lock: a live lock moved by mistake is put back over one created meanwhile", async (t) => {
+  const dir = tempDir("ll-lock-", t);
+  const none = join(dir, "none");
+  writeFileSync(lockPath(dir), JSON.stringify({ id: "stale", pid: 1, startTime: "gone", socket: none }));
+  const theirs = JSON.stringify({ id: "theirs", pid: process.pid, startTime: "live", socket: none });
+  const third = JSON.stringify({ id: "third", pid: process.pid, startTime: "live", socket: none });
+
+  const { renameSync: rename } = fs;
+  const restore = patchFs(t, "renameSync", (from, to) => {
+    restore();
+    rename(from, to);
+    writeFileSync(lockPath(dir), third, { flag: "wx" });
+  });
+
   const taken = take(dir, (_pid, startTime) => {
     if (startTime === "live") return true;
     writeFileSync(lockPath(dir), theirs);
