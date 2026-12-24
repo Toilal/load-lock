@@ -467,4 +467,12 @@ test("a line over 1 MiB is refused and its connection closed; the others keep wo
     assert.match(answers()[0].error.message, /line longer than 1048576 bytes/);
   }
   assert.equal(((await c.request("hello", {})) as any).pid, d.child.pid, "another connection still works");
+
+  await assert.rejects(
+    c.request("acquire", ACQ("a", "o", { reason: "x".repeat(MAX_LINE_BYTES) })),
+    (e: any) => e.code === "invalid" && /line longer than/.test(e.message),
+    "the shared client reports why",
+  );
+  await until("the client noticed the close", () => (c as any).sock === null, 5_000, 20);
+  assert.equal(((await c.request("hello", {})) as any).pid, d.child.pid, "and reconnects");
 });

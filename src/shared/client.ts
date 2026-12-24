@@ -114,6 +114,11 @@ export class LLClient {
           this.eventCb?.(msg);
           continue;
         }
+        if (msg.id === null) {
+          // The daemon could not tell which request it refused.
+          this.failAll(new ProtocolError(msg.error?.code ?? "internal", msg.error?.message ?? "daemon error"));
+          continue;
+        }
         const p = this.pending.get(msg.id);
         if (p) {
           this.pending.delete(msg.id);
