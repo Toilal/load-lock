@@ -32,7 +32,7 @@
  * feed emits a new view snapshot or the 1s countdown tick fires; below
  * that boundary, eager evaluation is exactly the semantics we want.
  */
-import { Plugin } from "@opencode/plugin/tui";
+import type { Plugin } from "@opencode/plugin/tui";
 import type { Context, PanelInput, PanelPresentation } from "@opencode/plugin/tui/context";
 import { createComponent, createSignal, Show } from "solid-js";
 import type { MouseEvent, RGBA } from "@opentui/core";
@@ -175,7 +175,7 @@ export function forceReleaseMessage(h: HolderCard): string {
 
 // ---------------------------------------------------------------- plugin
 
-export default Plugin.define({
+const plugin: Plugin.Definition = {
   id: "load-lock.tui",
   setup(ctx: Context) {
     const [view, setView] = createSignal<DashboardView | null>(null);
@@ -354,4 +354,6 @@ export default Plugin.define({
       void feed.stop();
     };
   },
-});
+};
+
+export default plugin;

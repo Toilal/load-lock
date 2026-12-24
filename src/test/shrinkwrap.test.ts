@@ -73,10 +73,8 @@ test("shrinkwrap: this repo's lock derives one, without devDependencies", () => 
     scripts: Record<string, string>;
     devDependencies: Record<string, string>;
   };
-  // devDependencies that are dev-only in the lock (typescript, solid-js,
-  // @opentui/*) are dropped; one a runtime dep also needs (@types/node) stays.
-  for (const dev of ["typescript", "solid-js", "@opentui/core", "@opentui/solid", "@opencode/theme"]) {
-    assert.ok(dev in pkg.devDependencies, `${dev} is a devDependency`);
+  assert.ok("@opencode/plugin" in pkg.devDependencies);
+  for (const dev of Object.keys(pkg.devDependencies)) {
     assert.equal(out.packages[`node_modules/${dev}`], undefined, `${dev} must not be in the shrinkwrap`);
   }
   assert.ok(out.packages["node_modules/zod"], "runtime dependencies stay locked");
