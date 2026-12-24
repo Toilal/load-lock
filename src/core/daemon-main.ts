@@ -5,6 +5,8 @@
  * `load-lock service stop`.
  */
 import { Daemon } from "./daemon.js";
+import { openLog } from "./log.js";
+import { stateDir as defaultStateDir } from "./persist.js";
 import { ProtocolError } from "../shared/protocol.js";
 
 function arg(name: string): string | undefined {
@@ -15,15 +17,16 @@ function arg(name: string): string | undefined {
 const stateDir = arg("--state-dir");
 const socket = arg("--socket");
 
-const d = new Daemon({ stateDir, socket });
 try {
-  await d.start();
+  await new Daemon({ stateDir, socket }).start();
 } catch (err) {
   // E.g. another daemon already owns the socket: auto-spawn races resolve
   // themselves, so exit quietly in that case.
   if (err instanceof ProtocolError && err.code === "denied") {
     process.exit(0);
   }
-  process.stderr.write(`load-lock daemon failed to start: ${(err as Error).message}\n`);
+  const failure = `failed to start: ${(err as Error).message}`;
+  openLog(defaultStateDir(stateDir))(failure);
+  process.stderr.write(`load-lock daemon ${failure}\n`);
   process.exit(1);
 }

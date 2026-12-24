@@ -1,0 +1,251 @@
+/**
+ * Damaged state files and writes that fail: the daemon starts on what it can
+ * read, keeps the damaged file, and says so in `status`, an event, `doctor`
+ * and daemon.log.
+ */
+import { type DaemonHandle, daemonEnv, runCli, startDaemon, tempDir, until } from "./testutil.js";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { LOG_MAX_BYTES, openLog } from "../core/log.js";
+import { loadState } from "../core/persist.js";
+import { Machine, defaultConfig } from "../core/state.js";
+import type { LLClient } from "../shared/client.js";
+import type { MachineEvent, StatusResult } from "../shared/protocol.js";
+
+const held = (requestId: string, extra: Record<string, unknown> = {}) => ({
+  requestId,
+  pool: "heavy",
+  agentId: "A",
+  opKey: requestId,
+  reason: "build",
+  weight: 1,
+  state: "held",
+  permitToken: `prm_${requestId}`,
+  phase: "running_untracked",
+  claimedAt: Date.now(),
+  ...extra,
+});
+
+async function connected(d: DaemonHandle): Promise<LLClient> {
+  const c = d.client();
+  await c.connect();
+  return c;
+}
+
+const status = (c: LLClient) => c.request<StatusResult>("status", {});
+
+async function recoveries(c: LLClient): Promise<string[]> {
+  const { events } = await c.request<{ events: MachineEvent[] }>("events", { sinceEventId: 0 });
+  return events.filter((e) => e.type === "state_recovered").map((e) => String(e.detail));
+}
+
+const logOf = (dir: string) => readFileSync(join(dir, "daemon.log"), "utf8");
+
+test("an invalid config.json is kept aside and the daemon starts on defaults, saying so", async (t) => {
+  const dir = tempDir("ll-persist-", t);
+  const config = join(dir, "config.json");
+  writeFileSync(`${config}.corrupt`, "an older one");
+  writeFileSync(config, '{ "config": { "version": 7, ');
+  const c = await connected(await startDaemon(t, dir));
+
+  assert.deepEqual((await c.request("get_config")).config, defaultConfig());
+  assert.equal(existsSync(config), false);
+  assert.equal(readFileSync(`${config}.corrupt`, "utf8"), '{ "config": { "version": 7, ', "the latest damaged file is kept");
+  const expected = `${config} is not valid JSON; kept as ${config}.corrupt, started with the default configuration`;
+  assert.deepEqual(await recoveries(c), [expected]);
+  assert.deepEqual((await status(c)).warnings, [expected]);
+  assert.ok(logOf(dir).includes(expected));
+  c.close();
+});
+
+for (const content of ["", "null", "[]", '{"config":3}']) {
+  test(`config.json containing ${JSON.stringify(content)} is damaged`, (t) => {
+    const dir = tempDir("ll-persist-", t);
+    writeFileSync(join(dir, "config.json"), content);
+    const { config, problems } = loadState(dir);
+    assert.deepEqual(config, defaultConfig());
+    assert.equal(problems.length, 1);
+    assert.ok(existsSync(join(dir, "config.json.corrupt")));
+  });
+}
+
+test("a bad value in config.json gives way to its default; the rest of the file is used", (t) => {
+  const dir = tempDir("ll-persist-", t);
+  const path = join(dir, "config.json");
+  const agents = `{"ok":{"note":"n"},"bad":{"note":1},"__proto__":{"note":"n"}}`;
+  writeFileSync(
+    path,
+    `{"config":{"version":5,"offerTimeoutMs":"30000","maxWaitMs":null,"startTimeoutMs":60000,
+      "pools":{"heavy":{"capacity":"4","kept":1},"gpu":{"capacity":3},"odd":2,"__proto__":{"capacity":9}},
+      "guidance":{"notes":4,"heavyWorkHeuristic":"h","agents":${agents}},"future":true},
+      "history":[{"author":"a"},"junk"]}`,
+  );
+  const { config, history, problems } = loadState(dir);
+  assert.deepEqual(config, {
+    ...defaultConfig(),
+    version: 5,
+    startTimeoutMs: 60_000,
+    pools: { heavy: { capacity: 1, kept: 1 }, gpu: { capacity: 3 }, odd: { capacity: 1 } },
+    guidance: { heavyWorkHeuristic: "h", agents: { ok: { note: "n" } } },
+    future: true,
+  });
+  assert.deepEqual(history, [{ author: "a" }]);
+  assert.deepEqual(
+    problems.map((p) => p.replace(`${path}: `, "")),
+    [
+      "offerTimeoutMs must be an integer within [1000, 600000]; using the default, 30000",
+      "maxWaitMs must be an integer within [0, 600000]; using the default, 5000",
+      'pool name cannot be "__proto__"; the pool is left out',
+      'pool "heavy": capacity must be a non-negative integer; using 1',
+      'pool "odd": capacity must be a non-negative integer; using 1',
+      "guidance.notes must be a string; it is left out",
+      'guidance.agents "bad": note must be a string; it is left out',
+      'guidance.agents id cannot be "__proto__"; it is left out',
+      "history has malformed entries; they are left out",
+    ],
+  );
+  assert.ok(existsSync(path), "the file is not set aside");
+});
+
+test("a held journal entry without a numeric weight is skipped and counted; capacity stays enforced", async (t) => {
+  const dir = tempDir("ll-persist-", t);
+  const journal = join(dir, "journal.json");
+  writeFileSync(journal, JSON.stringify([held("bad", { weight: undefined }), held("good")]));
+  const c = await connected(await startDaemon(t, dir));
+
+  const st = await status(c);
+  assert.deepEqual(st.pools[0].holders.map((h) => h.requestId), ["good"]);
+  assert.equal(st.pools[0].used, 1);
+  assert.deepEqual(st.warnings, [`${journal}: 1 entry malformed or of an unknown kind; skipped`]);
+  const res = await c.request("acquire", { agentId: "B", opKey: "op", reason: "r" });
+  assert.equal(res.state, "queued", "the pool is full");
+  c.close();
+});
+
+test("journal entries with a missing or mistyped field are skipped", () => {
+  const bad = [
+    { weight: "1" },
+    { weight: 0 },
+    { opKey: undefined },
+    { permitToken: undefined },
+    { permitToken: 3 },
+    { claimedAt: undefined },
+    { claimedAt: "now" },
+    { pid: null },
+    { state: "queued", enqueuedAt: "1" },
+  ].map((extra, i) => held(`bad${i}`, extra));
+  const m = new Machine();
+  const res = m.restore([...bad, null, held("good")], () => null);
+  assert.deepEqual([res.kept, res.queued, res.skipped], [1, 0, bad.length + 1]);
+  assert.equal(m.used("heavy"), 1);
+});
+
+test("a tracked journal entry without a process gets a lease, so that it cannot be held forever", () => {
+  const m = new Machine();
+  m.restore([held("lost", { phase: "running_tracked" })], () => null);
+  const entry = m.entryById("lost");
+  assert.equal(entry.phase, "running_untracked");
+  assert.ok(entry.leaseDeadline! > Date.now());
+});
+
+test("an unreadable journal.json is kept aside and reported; no token leaks", async (t) => {
+  const dir = tempDir("ll-persist-", t);
+  const journal = join(dir, "journal.json");
+  writeFileSync(journal, '[{"permitToken": prm_secret');
+  const c = await connected(await startDaemon(t, dir));
+
+  assert.equal(readFileSync(`${journal}.corrupt`, "utf8"), '[{"permitToken": prm_secret');
+  const expected = `${journal} is not valid JSON; kept as ${journal}.corrupt, started without its permits and requests`;
+  assert.deepEqual(await recoveries(c), [expected]);
+  assert.deepEqual((await status(c)).warnings, [expected]);
+  assert.ok(logOf(dir).includes(expected));
+  assert.equal((await c.request("acquire", { agentId: "A", opKey: "op", reason: "r" })).state, "granted");
+  c.close();
+});
+
+test("a journal that cannot be written is reported until a write succeeds, and logged once", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(d);
+  assert.deepEqual((await status(c)).warnings, []);
+
+  const journal = join(d.dir, "journal.json");
+  await until("a directory takes the journal's place", () => {
+    rmSync(journal, { force: true });
+    try {
+      mkdirSync(journal);
+      return true;
+    } catch {
+      return false;
+    }
+  }, 5_000, 10);
+  const warning = async () => ((await status(c)).warnings ?? []).join();
+  await until("status reports the failure", async () => (await warning()).startsWith(`${journal} cannot be written: `), 5_000, 20);
+  for (let i = 0; i < 5; i++) await c.request("heartbeat", { agentId: "A" });
+  assert.equal(logOf(d.dir).split("cannot be written").length - 1, 1);
+
+  rmdirSync(journal);
+  await until("the warning goes", async () => (await warning()) === "", 5_000, 20);
+  assert.match(logOf(d.dir), /journal\.json is written again/);
+  c.close();
+});
+
+test("configure: when the config cannot be saved it fails and changes nothing", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(d);
+  await c.request("acquire", { agentId: "A", opKey: "op", reason: "r" });
+  await c.request("acquire", { agentId: "B", opKey: "op", reason: "r" });
+  const before = await c.request("get_config");
+  mkdirSync(join(d.dir, "config.json"));
+
+  const raise = { expectedVersion: 1, changes: { pools: { heavy: { capacity: 4 } } }, reason: "r", author: "t" };
+  await assert.rejects(c.request("configure", raise), /config\.json cannot be written, so nothing changed/);
+  assert.deepEqual(await c.request("get_config"), before);
+  assert.equal((await status(c)).pools[0].queue.length, 1, "nobody is admitted");
+  assert.match(logOf(d.dir), /configure: .*cannot be written/);
+
+  rmdirSync(join(d.dir, "config.json"));
+  assert.equal((await c.request("configure", raise)).config.pools.heavy.capacity, 4);
+  assert.equal((await status(c)).pools[0].offers.length, 1);
+  c.close();
+});
+
+test("doctor names a damaged config.json, with the daemon started by it or none", async (t) => {
+  for (const noSpawn of ["1", "0"]) {
+    const dir = tempDir("ll-persist-", t);
+    const config = join(dir, "config.json");
+    writeFileSync(config, "{");
+    const env = { ...daemonEnv(dir), LOAD_LOCK_NO_SPAWN: noSpawn };
+    const { code, stdout, stderr } = await runCli({ env }, ["doctor", "--json"]);
+    assert.equal(code, 0, stderr);
+    const named = JSON.parse(stdout).warnings.filter((w: string) => w.startsWith(`${config} is not valid JSON`));
+    assert.equal(named.length, 1, stdout);
+    assert.equal(existsSync(config), noSpawn === "1", "doctor itself changes nothing");
+  }
+});
+
+test("status and doctor say a bad config value once", async (t) => {
+  const dir = tempDir("ll-persist-", t);
+  writeFileSync(join(dir, "config.json"), '{"config":{"offerTimeoutMs":"1"}}');
+  const d = await startDaemon(t, dir);
+  assert.match((await runCli(d, ["status"])).stdout, /warning: .*offerTimeoutMs must be an integer/);
+  const { warnings } = JSON.parse((await runCli(d, ["doctor", "--json"])).stdout);
+  assert.equal(warnings.filter((w: string) => w.includes("offerTimeoutMs")).length, 1);
+});
+
+test("daemon.log: start and stop, one line each, rotated once at its size limit", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(d);
+  await status(c); // an answer means that the daemon handles SIGTERM
+  c.close();
+  await d.stop();
+  assert.match(logOf(d.dir), /^\S+Z \[\d+\] started v\S+ on \S+\n\S+Z \[\d+\] stopped\n$/);
+
+  const path = join(d.dir, "daemon.log");
+  writeFileSync(`${path}.1`, "older");
+  writeFileSync(path, "x".repeat(LOG_MAX_BYTES));
+  openLog(d.dir)("two\nlines");
+  assert.match(logOf(d.dir), /^\S+Z \[\d+\] two lines\n$/);
+  assert.equal(readFileSync(`${path}.1`, "utf8").length, LOG_MAX_BYTES);
+});

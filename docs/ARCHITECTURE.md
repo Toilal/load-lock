@@ -127,6 +127,19 @@ a newer client than the daemon) persists state and respawns onto the daemon's
 own updated copy or the PATH install, when one is at least that new — see the update lifecycle in
 [OPERATIONS.md](OPERATIONS.md#update-lifecycle).
 
+**Damaged state (issue #6).** The daemon always starts on what it can read. A
+`config.json` or `journal.json` that is not valid JSON, or cannot be read, is
+kept as `<file>.corrupt` (the latest one only) and the daemon goes on with the
+default configuration, or without the lost permits and requests. A bad value in
+a valid `config.json` gives way to its default, and a journal entry with a
+missing or mistyped field is skipped: a permit without a numeric weight would
+disable the capacity limit. Each of these is a `state_recovered` event, a line
+in `daemon.log` and an entry of `warnings` in `status`, which `doctor` prints. A
+write that fails is logged once and stays in `warnings` until a write succeeds;
+`configure` saves the next config before applying it, so a failed save changes
+nothing. Files are not fsynced: a file truncated by a power cut is handled at
+the next start.
+
 **Persisted format compatibility (issue #51).** Several runtime copies may
 share one state dir, so a downgrade is possible: a newer daemon dies and an
 older client starts its older copy, which must then load files the newer one
@@ -310,6 +323,8 @@ any error means the hook acts exactly as before.
 | Agent process crashes | Tracked permit auto-releases on confirmed process death; untracked reclaims after lease expiry |
 | Background job outlives the tool call | pgid tracking retains the permit until the whole group exits |
 | Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens |
+| Damaged `config.json` / `journal.json` | Kept as `<file>.corrupt`; the daemon starts on defaults / without the lost entries, and says so in `status`, `doctor` and `daemon.log` |
+| State dir not writable, disk full | The daemon keeps serving from memory; `status` reports the failed write until one succeeds; `configure` fails and changes nothing |
 | Stale/forged token | Opaque tokens; wrong-owner claim/release rejected; expired offers rejected with a precise error |
 | Forgotten release | start deadline (claimed), process death (tracked), lease expiry (untracked), plus human `recover force-release` |
 | PID reuse | `/proc` start-time comparison |
@@ -349,7 +364,7 @@ respawned onto, keeps a restart from repeating.
 ```
 <state dir>/
   daemon.sock      main socket
-  config.json  journal.json  daemon.json  runtimes.json
+  config.json  journal.json  daemon.json  runtimes.json  daemon.log
   sandbox/
     daemon.sock    sandbox socket, alone in its directory
 ```

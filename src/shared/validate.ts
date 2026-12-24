@@ -1,13 +1,14 @@
 /**
- * Checks of what the daemon receives, without a dependency: the daemon and
- * the CLI load only `node:` modules. A bad value is refused with an `invalid`
- * error naming the field, never converted.
+ * Checks of what the daemon receives and reads from disk, without a
+ * dependency: the daemon and the CLI load only `node:` modules. A bad value is
+ * refused with an `invalid` error naming the field, never converted; in a
+ * stored config it gives way to its default.
  *
  * Unknown keys are ignored in RPC params, since copies of different versions
  * share one daemon, and refused in `configure.changes`, where they mean a
  * lost setting.
  */
-import { ConfigChange, ProtocolError } from "./protocol.js";
+import { ConfigChange, JournalEntry, MachineConfig, ProtocolError } from "./protocol.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -79,13 +80,16 @@ export function isJsonObject(value: unknown): value is JsonObject {
 /** Throws unless `params` fits `method`. Methods without a spec take no params. */
 export function checkRpcParams(method: string, params: unknown): void {
   if (!isJsonObject(params)) throw invalid(`${method}: params must be an object`);
-  const { required = {}, optional = {} } = RPC_PARAMS.get(method) ?? {};
+  checkFields(method, params, RPC_PARAMS.get(method) ?? {});
+}
+
+function checkFields(what: string, given: JsonObject, { required = {}, optional = {} }: ParamSpec): void {
   for (const [name, kind] of Object.entries(required)) {
-    if (params[name] === undefined) throw invalid(`${method}: ${name} is required`);
-    expectKind(`${method}: ${name}`, params[name], kind);
+    if (given[name] === undefined) throw invalid(`${what}: ${name} is required`);
+    expectKind(`${what}: ${name}`, given[name], kind);
   }
   for (const [name, kind] of Object.entries(optional)) {
-    if (params[name] !== undefined) expectKind(`${method}: ${name}`, params[name], kind);
+    if (given[name] !== undefined) expectKind(`${what}: ${name}`, given[name], kind);
   }
 }
 
@@ -99,20 +103,29 @@ const DURATION_RANGES = {
   untrackedLeaseMs: [10_000, 24 * 3_600_000],
 } as const;
 
-const CHANGE_KEYS = ["pools", ...Object.keys(DURATION_RANGES), "guidance"];
+const DURATIONS = Object.keys(DURATION_RANGES) as (keyof typeof DURATION_RANGES)[];
+
+const CHANGE_KEYS = ["pools", ...DURATIONS, "guidance"];
 
 /** Throws unless `changes` is made of known keys with valid values and changes something. */
 export function checkConfigChanges(changes: unknown): asserts changes is ConfigChange {
   const c = strictObject("changes", changes, CHANGE_KEYS);
   if (c.pools !== undefined) checkPools(c.pools);
-  for (const [name, [min, max]] of Object.entries(DURATION_RANGES)) {
-    const value = c[name];
-    if (value === undefined) continue;
-    if (!Number.isInteger(value) || (value as number) < min || (value as number) > max) {
-      throw invalid(`${name} must be an integer within [${min}, ${max}]`);
-    }
-  }
+  for (const name of DURATIONS) if (c[name] !== undefined) checkDuration(name, c[name]);
   if (c.guidance !== undefined) checkGuidance(c.guidance);
+}
+
+function checkDuration(name: keyof typeof DURATION_RANGES, value: unknown): void {
+  const [min, max] = DURATION_RANGES[name];
+  if (!Number.isInteger(value) || (value as number) < min || (value as number) > max) {
+    throw invalid(`${name} must be an integer within [${min}, ${max}]`);
+  }
+}
+
+function checkCapacity(pool: string, capacity: unknown): void {
+  if (!Number.isInteger(capacity) || (capacity as number) < 0) {
+    throw invalid(`pool "${pool}": capacity must be a non-negative integer`);
+  }
 }
 
 function checkPools(pools: unknown): void {
@@ -122,9 +135,7 @@ function checkPools(pools: unknown): void {
   for (const [name, value] of entries) {
     checkMapKey("pool name", name);
     const { capacity } = strictObject(`pool "${name}"`, value, ["capacity"]);
-    if (!Number.isInteger(capacity) || (capacity as number) < 0) {
-      throw invalid(`pool "${name}": capacity must be a non-negative integer`);
-    }
+    checkCapacity(name, capacity);
   }
 }
 
@@ -143,6 +154,115 @@ function checkGuidance(guidance: unknown): void {
   for (const name of ["parallelism", "note"]) {
     if (agent[name] !== undefined) expectKind(`guidance.agent.${name}`, agent[name], text);
   }
+}
+
+// --------------------------------------------------------------- stored state
+
+/** Capacity of a stored pool whose own is unusable. */
+const FALLBACK_CAPACITY = 1;
+
+/**
+ * `stored` over `defaults`, each unusable value replaced by its default and
+ * named in `problems`. Unknown fields are kept: a newer version wrote them.
+ */
+export function checkStoredConfig(stored: JsonObject, defaults: MachineConfig): { config: MachineConfig; problems: string[] } {
+  const problems: string[] = [];
+  const accepts = (check: () => void, fallback: string): boolean => {
+    try {
+      check();
+      return true;
+    } catch (err) {
+      problems.push(`${(err as Error).message}; ${fallback}`);
+      return false;
+    }
+  };
+
+  const config: JsonObject = { ...defaults, ...stored };
+  const useDefaultUnless = (name: "version" | keyof typeof DURATION_RANGES, check: () => void) => {
+    if (!accepts(check, `using the default, ${defaults[name]}`)) config[name] = defaults[name];
+  };
+  useDefaultUnless("version", () => expectKind("version", config.version, positiveInteger));
+  for (const name of DURATIONS) useDefaultUnless(name, () => checkDuration(name, config[name]));
+
+  if (accepts(() => expectNonEmptyMap("pools", config.pools), "using the default pools")) {
+    config.pools = Object.fromEntries(
+      Object.entries(config.pools as JsonObject)
+        .filter(([name]) => accepts(() => checkMapKey("pool name", name), "the pool is left out"))
+        .map(([name, pool]) => {
+          const capacity = isJsonObject(pool) ? pool.capacity : undefined;
+          if (accepts(() => checkCapacity(name, capacity), `using ${FALLBACK_CAPACITY}`)) return [name, pool];
+          return [name, { ...(isJsonObject(pool) ? pool : {}), capacity: FALLBACK_CAPACITY }];
+        }),
+    );
+  } else {
+    config.pools = defaults.pools;
+  }
+
+  if (accepts(() => expectKind("guidance", config.guidance, object), "it is left out")) {
+    config.guidance = checkStoredGuidance(config.guidance as JsonObject, accepts);
+  } else {
+    config.guidance = defaults.guidance;
+  }
+  return { config: config as unknown as MachineConfig, problems };
+}
+
+const AGENT_GUIDANCE: ParamSpec = { optional: { parallelism: text, note: text, updatedBy: text, updatedAt: finite } };
+
+function checkStoredGuidance(stored: JsonObject, accepts: (check: () => void, fallback: string) => boolean): JsonObject {
+  const guidance = { ...stored };
+  for (const name of ["heavyWorkHeuristic", "notes"]) {
+    if (guidance[name] === undefined) continue;
+    if (!accepts(() => expectKind(`guidance.${name}`, guidance[name], text), "it is left out")) delete guidance[name];
+  }
+  if (guidance.agents === undefined) return guidance;
+  if (!accepts(() => expectKind("guidance.agents", guidance.agents, object), "it is left out")) {
+    delete guidance.agents;
+    return guidance;
+  }
+  guidance.agents = Object.fromEntries(
+    Object.entries(guidance.agents as JsonObject).filter(([id, agent]) =>
+      accepts(() => {
+        checkMapKey("guidance.agents id", id);
+        expectKind(`guidance.agents "${id}"`, agent, object);
+        checkFields(`guidance.agents "${id}"`, agent as JsonObject, AGENT_GUIDANCE);
+      }, "it is left out"),
+    ),
+  );
+  return guidance;
+}
+
+const JOURNAL_ENTRY: ParamSpec = {
+  required: { requestId: nonEmptyText, pool: text, agentId: nonEmptyText, opKey: nonEmptyText, reason: text, weight: positiveInteger, claimedAt: finite },
+  optional: {
+    agentLabel: text,
+    cwd: text,
+    phase: text,
+    pid: positiveInteger,
+    pgid: positiveInteger,
+    pidStartTime: text,
+    startedAt: finite,
+    leaseDeadline: finite,
+    enqueuedAt: finite,
+  },
+};
+
+/** Whether a stored journal entry can be restored: of a known state, with every field of its type. */
+export function isJournalEntry(value: unknown): value is JournalEntry {
+  if (!isJsonObject(value)) return false;
+  const { state = "held", permitToken } = value;
+  if (state !== "held" && state !== "queued") return false;
+  try {
+    checkFields("journal entry", value, JOURNAL_ENTRY);
+    if (state === "held") expectKind("permitToken", permitToken, nonEmptyText);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function expectNonEmptyMap(what: string, value: unknown): void {
+  expectKind(what, value, object);
+  if (Object.keys(value as JsonObject).length === 0) throw invalid(`${what} is empty`);
 }
 
 /** Assigning the key `__proto__` sets a prototype instead of adding an entry. */

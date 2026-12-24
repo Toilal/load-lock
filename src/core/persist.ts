@@ -9,11 +9,12 @@
  * permit tokens so late releases stay idempotent); queued requests are
  * re-queued FIFO with the same requestIds (see docs/ARCHITECTURE.md).
  */
-import { mkdirSync, writeFileSync, renameSync, readFileSync, existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, writeFileSync, renameSync, readFileSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { MachineConfig, ConfigHistoryEntry, JournalEntry } from "../shared/protocol.js";
 import { defaultConfig } from "./state.js";
 import { resolveStateDir, resolveSocketPath } from "../shared/transport.js";
+import { checkStoredConfig, isJsonObject } from "../shared/validate.js";
 
 export function stateDir(override?: string): string {
   return resolveStateDir(process.platform, process.env, override);
@@ -40,21 +41,99 @@ export const STATE_FORMAT_VERSION = 1;
 
 const KNOWN_STATE_KEYS = new Set(["formatVersion", "config", "history"]);
 
-function isObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
+/** What reading a state file gave: a damaged one still yields a usable value. */
+export interface StoredConfig {
+  config: MachineConfig;
+  history: ConfigHistoryEntry[];
+  formatVersion: number;
+  problems: string[];
 }
 
-export function loadState(dir: string): { config: MachineConfig; history: ConfigHistoryEntry[]; formatVersion: number } {
+export interface StoredJournal {
+  /** Entries as stored: `Machine.restore` checks each of them. */
+  entries: unknown[];
+  problems: string[];
+}
+
+/** The parsed file; undefined when there is none. Throws when it is damaged. */
+function readJson(path: string): unknown {
+  let content: string;
+  try {
+    content = readFileSync(path, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(`${path} cannot be read (${(err as NodeJS.ErrnoException).code})`);
+  }
+  try {
+    return JSON.parse(content);
+  } catch {
+    // The parser's message quotes the file, which may hold permit tokens.
+    throw new Error(`${path} is not valid JSON`);
+  }
+}
+
+function readConfig(dir: string): StoredConfig {
   const path = join(dir, "config.json");
-  if (!existsSync(path)) return { config: defaultConfig(), history: [], formatVersion: STATE_FORMAT_VERSION };
-  const raw = JSON.parse(readFileSync(path, "utf8"));
-  // Unknown fields inside `config` ride along in memory and are written back
-  // by saveState (configure() mutates in place).
-  const config = { ...defaultConfig(), ...(isObject(raw?.config) ? raw.config : {}) } as MachineConfig;
-  // Defensive: always at least the default pool.
-  if (!isObject(config.pools) || Object.keys(config.pools).length === 0) config.pools = { heavy: { capacity: 1 } };
-  const formatVersion = typeof raw?.formatVersion === "number" ? raw.formatVersion : 0;
-  return { config, history: Array.isArray(raw?.history) ? raw.history : [], formatVersion };
+  const raw = readJson(path);
+  if (raw === undefined) return { config: defaultConfig(), history: [], formatVersion: STATE_FORMAT_VERSION, problems: [] };
+  if (!isJsonObject(raw) || !isJsonObject(raw.config)) throw new Error(`${path} holds no configuration`);
+  // Unknown fields inside `config` ride along in memory and are written back by saveState.
+  const { config, problems } = checkStoredConfig(raw.config, defaultConfig());
+  const stored = raw.history ?? [];
+  const history = Array.isArray(stored) ? stored.filter(isJsonObject) : [];
+  if (!Array.isArray(stored) || history.length < stored.length) problems.push("history has malformed entries; they are left out");
+  return {
+    config,
+    history: history as unknown as ConfigHistoryEntry[],
+    formatVersion: typeof raw.formatVersion === "number" ? raw.formatVersion : 0,
+    problems: problems.map((problem) => `${path}: ${problem}`),
+  };
+}
+
+function readJournal(dir: string): unknown[] {
+  const path = journalPath(dir);
+  const raw = readJson(path);
+  if (raw === undefined) return [];
+  if (Array.isArray(raw)) return raw;
+  if (isJsonObject(raw) && Array.isArray(raw.entries)) return raw.entries;
+  throw new Error(`${path} holds no journal`);
+}
+
+/** Keeps the latest damaged file as `<path>.corrupt`, out of the way of the next write. */
+function setAside(path: string): string {
+  const aside = `${path}.corrupt`;
+  try {
+    renameSync(path, aside);
+    return `kept as ${aside}`;
+  } catch (err) {
+    return `it could not be kept as ${aside} (${(err as NodeJS.ErrnoException).code})`;
+  }
+}
+
+/** Never throws: a damaged config.json is set aside, a bad value in it gives way to its default. */
+export function loadState(dir: string): StoredConfig {
+  try {
+    return readConfig(dir);
+  } catch (err) {
+    const problem = `${(err as Error).message}; ${setAside(join(dir, "config.json"))}, started with the default configuration`;
+    return { config: defaultConfig(), history: [], formatVersion: STATE_FORMAT_VERSION, problems: [problem] };
+  }
+}
+
+/** What is wrong with the state files as they are on disk; changes nothing. */
+export function stateFileProblems(dir: string): string[] {
+  const problems: string[] = [];
+  try {
+    problems.push(...readConfig(dir).problems);
+  } catch (err) {
+    problems.push(`${(err as Error).message}; the daemon sets it aside and uses the default configuration when it starts`);
+  }
+  try {
+    readJournal(dir);
+  } catch (err) {
+    problems.push(`${(err as Error).message}; the daemon sets it aside and starts without its permits and requests`);
+  }
+  return problems;
 }
 
 export function saveState(dir: string, config: MachineConfig, history: ConfigHistoryEntry[]): void {
@@ -65,13 +144,27 @@ export function saveState(dir: string, config: MachineConfig, history: ConfigHis
   const extra: Record<string, unknown> = {};
   try {
     const prev = JSON.parse(readFileSync(path, "utf8"));
-    if (isObject(prev)) for (const [k, v] of Object.entries(prev)) if (!KNOWN_STATE_KEYS.has(k)) extra[k] = v;
+    if (isJsonObject(prev)) for (const [k, v] of Object.entries(prev)) if (!KNOWN_STATE_KEYS.has(k)) extra[k] = v;
   } catch {
     /* missing or corrupt: nothing to preserve */
   }
-  const tmp = join(dirname(path), ".config.json.tmp-" + process.pid);
-  writeFileSync(tmp, JSON.stringify({ formatVersion: STATE_FORMAT_VERSION, ...extra, config, history }, null, 2) + "\n", { mode: 0o644 });
-  renameSync(tmp, path); // atomic on POSIX
+  replaceFile(path, { formatVersion: STATE_FORMAT_VERSION, ...extra, config, history });
+}
+
+/** Atomic on POSIX: readers never see a partial file. */
+function replaceFile(path: string, content: unknown): void {
+  const tmp = join(dirname(path), `.${basename(path)}.tmp-${process.pid}`);
+  try {
+    writeFileSync(tmp, JSON.stringify(content, null, 2) + "\n", { mode: 0o644 });
+    renameSync(tmp, path);
+  } catch (err) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      /* the write error is the one to report */
+    }
+    throw err;
+  }
 }
 
 // --------------------------------------------------------------------------
@@ -87,20 +180,16 @@ export function journalPath(dir: string): string {
 // The journal stays a bare JSON array (what every released daemon reads); the
 // format version is stamped per entry. An object form `{ entries: [...] }` is
 // accepted too, so a future format may wrap the array without breaking us.
-export function loadJournal(dir: string): JournalEntry[] {
+/** Never throws: a damaged journal.json is set aside. */
+export function loadJournal(dir: string): StoredJournal {
   try {
-    const raw = JSON.parse(readFileSync(journalPath(dir), "utf8"));
-    const list = Array.isArray(raw) ? raw : isObject(raw) && Array.isArray(raw.entries) ? raw.entries : [];
-    return list.filter(isObject) as unknown as JournalEntry[];
-  } catch {
-    return [];
+    return { entries: readJournal(dir), problems: [] };
+  } catch (err) {
+    const problem = `${(err as Error).message}; ${setAside(journalPath(dir))}, started without its permits and requests`;
+    return { entries: [], problems: [problem] };
   }
 }
 
 export function saveJournal(dir: string, entries: JournalEntry[]): void {
-  const path = journalPath(dir);
-  const tmp = join(dirname(path), ".journal.json.tmp-" + process.pid);
-  const stamped = entries.map((e) => ({ formatVersion: STATE_FORMAT_VERSION, ...e }));
-  writeFileSync(tmp, JSON.stringify(stamped, null, 2) + "\n", { mode: 0o644 });
-  renameSync(tmp, path);
+  replaceFile(journalPath(dir), entries.map((e) => ({ formatVersion: STATE_FORMAT_VERSION, ...e })));
 }
