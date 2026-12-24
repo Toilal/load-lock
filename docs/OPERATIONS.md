@@ -47,7 +47,8 @@ How to install each rung:
   installing copy by path, see below), or add `@aron98/load-lock@<version>`
   (an exact pin; OpenCode downloads it once) or the bare
   `@aron98/load-lock` (OpenCode downloads latest and refreshes it) to the
-  `plugins` array of `~/.config/opencode/opencode.json` yourself.
+  `plugins` array of `~/.config/opencode/opencode.json` (under
+  `$XDG_CONFIG_HOME` when it is set) yourself.
 - **Loose wiring.** The installers below.
 
 ### `npm i -g` + `load-lock install`
@@ -67,7 +68,16 @@ load-lock install --harness generic   # prints MCP snippets for other harnesses
 ```
 
 What each installer does (all merges are non-destructive; uninstall removes
-exactly the entries it added):
+exactly the entries an install wrote, from this copy of load-lock or another):
+
+An entry is load-lock's when it has the shape an installer writes, whatever copy
+it points at: `mcpServers.load-lock` running an absolute node path on one
+absolute `…/dist/mcp/main.js`, a hook running `…/dist/cli/main.js hook
+<harness> <event>`. An MCP server you registered yourself (`npx … mcp`,
+say) is not, under any name: `uninstall` leaves it and says so. Running
+`install` again, from the same copy or a newer or moved one, replaces our
+entries, the policy section and the Codex table in place; the text around them
+is untouched.
 
 Every file is written through a temp file and a rename, beside the real
 file when the path is a symlink: the link and the file's mode are kept.
@@ -79,22 +89,26 @@ hand, and exits 65. It does the same, without the entry for an instructions or
 rule file, when a file it has to change is read-only or cannot be replaced (a
 file mounted on its own, a directory it cannot write). `uninstall` leaves such a file, removes the rest, reports
 it and exits 65. An absent or empty file counts as an empty config. A file
-left with nothing but our entries is deleted by `uninstall`, unless it is a
-symlink: the link stays and our entries are removed from the file it points to.
+left with nothing but our entries is deleted by `uninstall`, then its directory
+when that is empty, up to the harness's own one (`~/.gemini`,
+`~/.config/goose`) and never above it: an empty `~/.config` stays, and so do a
+`CODEX_HOME` you set and the global Roo/Zoo settings files. A symlink stays
+too: our entries are removed from the file it points to.
 
 The policy section in an instructions file (`CLAUDE.md`, `AGENTS.md`,
 `GEMINI.md`, `copilot-instructions.md`, `.goosehints`) sits between
 `<!-- load-lock:begin -->` and `<!-- load-lock:end -->`, each alone on its
-line; removal cuts that span only. If the end marker is missing, the file is
-left untouched and the output says so: remove the section by hand.
+line; removal cuts that span only. If the end marker is missing, `install` and
+`uninstall` leave the file untouched and say so: remove the section by hand.
 
-Hook-bearing installers (claude-code, codex, cursor) recognize their own
-hook entries by the JSON-quoted CLI path embedded in the hook command, so
-re-running an installer is idempotent and uninstall removes exactly our
-entries, leaving user hooks alone. This is contract-tested via temp-HOME
-round-trips in `src/test/install.test.ts` for all three (an earlier matcher
-never matched its own entries — duplicate installs and hooks that survived
-uninstall — see issue #19); not live-verified inside the real CLIs.
+Hook-bearing installers (claude-code, codex, cursor) recognize the hooks of any
+copy by their command, `<node> <…/dist/cli/main.js> hook <harness> <event>`,
+its two paths quoted for the shell (single quotes; double quotes on Windows) or
+as load-lock 1.7.4 and before wrote them. So re-running an installer never
+duplicates a hook, and uninstall removes ours only, leaving a hook you added
+beside them. This is contract-tested via temp-HOME round-trips in
+`src/test/install.test.ts` and `src/test/ownership.test.ts`; not live-verified
+inside the real CLIs.
 
 Hooks and MCP entries run the CLI with an absolute node path. The
 installer writes a `node` symlink from `PATH` (or `/opt/homebrew/bin`,
@@ -107,6 +121,10 @@ to a node that path no longer exists for, re-run `load-lock install`.
   `~/.config/opencode/opencode.json`, tied to the copy that runs `install`
   (#110), and removes the legacy plugin stub
   `~/.config/opencode/plugins/load-lock/` if an older install left one.
+  With `XDG_CONFIG_HOME` set, as OpenCode does, it uses
+  `$XDG_CONFIG_HOME/opencode/` instead, and removes our entry from
+  `~/.config/opencode/opencode.json`, which OpenCode does not read then;
+  `setup` reports one found there, and `uninstall` removes both.
   `--pin` picks the entry:
   - `--pin path` (the default): the installing copy's absolute package
     root, e.g. `/usr/local/lib/node_modules/@aron98/load-lock`. OpenCode
@@ -160,8 +178,9 @@ to a node that path no longer exists for, re-run `load-lock install`.
   removes loose entries only and names the `/plugin uninstall …` command
   for the plugin (#62).
 - **codex** — writes `~/.codex/hooks.json` (`SessionStart`, `SubagentStart`,
-  `Stop`), appends `[mcp_servers.load-lock]` to `~/.codex/config.toml` if
-  absent, adds a marked section to `~/.codex/AGENTS.md`. **Then run `/hooks`
+  `Stop`), adds `[mcp_servers.load-lock]` under a comment naming load-lock to
+  `~/.codex/config.toml` (a table of that name you wrote is kept as it is),
+  adds a marked section to `~/.codex/AGENTS.md`. **Then run `/hooks`
   inside Codex once to trust the hooks.**
 - **gemini-cli** — writes `mcpServers.load-lock` (stdio: `node` + absolute
   path to `dist/mcp/main.js`) into `~/.gemini/settings.json`, adds a marked
@@ -255,7 +274,7 @@ The plan only uses moves the installers can reverse:
 | Situation | Step |
 |---|---|
 | Claude Code plugin enabled **and** loose `install` wiring | `remove-loose`: drop the loose MCP server, hooks and `CLAUDE.md` section (the plugin provides them). The skill stays: the plugin ships none. Undo: `load-lock install --harness claude-code --legacy`. |
-| Installer wiring incomplete, pointing at a missing copy, or hooks from several copies / duplicated | `install`: remove the installer-shaped hooks of every copy (and a stale codex `[mcp_servers.load-lock]` block), then `load-lock install --harness <h>` from the running copy |
+| Installer wiring incomplete, pointing at a missing copy, or hooks from several copies / duplicated | `install`: `load-lock install --harness <h>` from the running copy, which replaces the entries of every copy; installer-shaped hooks in the project's `.claude/settings.json` are removed first |
 | Only an MCP registration or only the skill | `install` (moves up to the installer's rung) |
 | Anything not written by `load-lock install` (plugin state, ACE entries, manual / npx entries, extra skill copies) | `manual`: printed with what to remove or run (`/plugin uninstall …`), never applied |
 

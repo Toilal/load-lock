@@ -10,7 +10,9 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync, cpSync, symlinkSync
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mdSection, readJsonConfig, removeMdSection, writeFileAtomic } from "../cli/md-section.js";
-import { inPrunableCache, openCodeEntry, stableNodePath } from "../cli/install.js";
+import { hookCommand } from "../cli/harnesses/entries.js";
+import { openCodeEntry } from "../cli/harnesses/opencode.js";
+import { hookLine, inPrunableCache, type Package, shellQuote, stableNodePath } from "../cli/harnesses/package.js";
 import { opencodeCacheDir, opencodeCacheRoot } from "../shared/pkginfo.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -104,9 +106,7 @@ test("gemini-cli: install on a bare HOME creates both files; uninstall cleans th
 
   r = await runCli(home, ["uninstall", "--harness", "gemini-cli"]);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
-  const s2 = JSON.parse(readFileSync(settingsFile, "utf8"));
-  assert.ok(!("load-lock" in (s2.mcpServers ?? {})), "load-lock key gone");
-  assert.ok(!readFileSync(geminiMd, "utf8").includes(MARKER_BEGIN), "section gone");
+  assert.ok(!existsSync(geminiDir), "files and directory removed");
 });
 
 test("gemini-cli: uninstall with nothing installed is a harmless no-op", async (t) => {
@@ -306,8 +306,7 @@ test("copilot-cli: bare HOME install via alias `copilot`; uninstall is clean", a
 
   r = await runCli(home, ["uninstall", "--harness", "copilot-cli"]);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
-  assert.ok(!("load-lock" in JSON.parse(readFileSync(cfgFile, "utf8")).mcpServers), "our key removed");
-  assert.ok(!readFileSync(instructions, "utf8").includes(MARKER_BEGIN), "section removed");
+  assert.ok(!existsSync(join(home, ".copilot")), "files and directory removed");
 });
 
 test("copilot-cli: uninstall with nothing installed is a harmless no-op", async (t) => {
@@ -369,7 +368,7 @@ test("cline: honors CLINE_MCP_SETTINGS_PATH and prunes empty dirs on uninstall",
 
   r = await runCli(home, ["uninstall", "--harness", "cline"], { CLINE_MCP_SETTINGS_PATH: custom });
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
-  assert.ok(!("load-lock" in JSON.parse(readFileSync(custom, "utf8")).mcpServers), "our key removed from the overridden path");
+  assert.ok(!existsSync(custom), "the overridden file held nothing else");
   assert.ok(!existsSync(join(home, ".cline")), "empty ~/.cline tree pruned");
 });
 
@@ -408,8 +407,7 @@ test("roo-code: project .roo/mcp.json round-trip; honest note when no global fil
   // -- uninstall (same --project)
   r = await runCli(home, ["uninstall", "--harness", "roo-code", "--project", proj], { XDG_CONFIG_HOME: xdg });
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
-  const s2 = JSON.parse(readFileSync(projMcp, "utf8"));
-  assert.ok(!("load-lock" in s2.mcpServers), "our key removed from the project file");
+  assert.ok(!existsSync(join(proj, ".roo")), "project file and directory removed");
   assert.ok(!existsSync(join(home, ".roo", "rules", "load-lock.md")), "our rule file removed");
   assert.ok(!existsSync(join(home, ".roo")), "empty ~/.roo tree pruned");
 });
@@ -450,7 +448,7 @@ test("roo-code: aliases `roo`/`zoo-code`/`zoo` map to the same installer", async
   }
   const r = await runCli(home, ["uninstall", "--harness", "roo", "--project", proj], { XDG_CONFIG_HOME: join(home, ".config") });
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
-  assert.ok(!("load-lock" in JSON.parse(readFileSync(join(proj, ".roo", "mcp.json"), "utf8")).mcpServers), "uninstalled via alias");
+  assert.ok(!existsSync(join(proj, ".roo")), "uninstalled via alias");
 });
 
 // -------------------------------------------------------------------- goose
@@ -605,7 +603,7 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   assert.equal(s.theme, "dark", "unrelated user settings preserved");
   assert.equal(s.hooks.PreToolUse.length, 1, "unrelated event untouched");
   assert.equal(s.hooks.SessionStart.length, 2, "our policy hook + await-offer watcher");
-  assert.ok(s.hooks.SessionStart[0].hooks[0].command.includes(JSON.stringify(cliMainPath)), "command embeds the JSON-quoted cli path");
+  assert.ok(s.hooks.SessionStart[0].hooks[0].command.includes(shellQuote(cliMainPath)), "command embeds the quoted cli path");
   assert.ok(s.hooks.SessionStart[0].hooks[0].command.endsWith("hook claude-code session-start"));
   assert.equal(s.hooks.SessionStart[1].hooks[0].async, true, "await-offer watcher is async");
   assert.ok(s.hooks.SessionStart[1].hooks[0].command.endsWith("hook claude-code await-offer"));
@@ -664,10 +662,7 @@ test("claude-code: bare HOME install then uninstall removes exactly what we adde
 
   r = await runCli(home, ["uninstall", "--harness", "claude-code"]);
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
-  assert.ok(!existsSync(settingsFile), "settings.json was ours alone — removed");
-  assert.ok(!existsSync(join(home, ".claude", "skills")), "our skill removed");
-  const cj = JSON.parse(readFileSync(join(home, ".claude.json"), "utf8"));
-  assert.ok(!("load-lock" in cj.mcpServers), "our MCP server key removed");
+  assert.deepEqual(readdirSync(home), [], "every file was ours alone — removed");
 });
 
 test("claude-code: an ACE-stamped skill survives install and uninstall byte for byte (#89)", async (t) => {
@@ -883,7 +878,7 @@ test("codex: install/uninstall round-trip on a populated HOME; re-install never 
   assert.equal(h.hooks.PreToolUse.length, 1, "unrelated event untouched");
   assert.equal(h.hooks.SessionStart.length, 1, "one SessionStart entry (ours)");
   assert.equal(h.hooks.SessionStart[0].matcher, "startup|resume|clear|compact|fork", "SessionStart matcher preserved");
-  assert.ok(h.hooks.SessionStart[0].hooks[0].command.includes(JSON.stringify(cliMainPath)), "command embeds the JSON-quoted cli path");
+  assert.ok(h.hooks.SessionStart[0].hooks[0].command.includes(shellQuote(cliMainPath)), "command embeds the quoted cli path");
   assert.ok(h.hooks.SessionStart[0].hooks[0].command.endsWith("hook codex session-start"));
   assert.equal(h.hooks.SubagentStart.length, 1, "one SubagentStart entry (ours)");
   assert.equal(h.hooks.SubagentStart[0].matcher, "*");
@@ -940,9 +935,7 @@ test("codex: bare HOME install then uninstall removes exactly what we added", as
 
   r = await runCli(home, ["uninstall", "--harness", "codex"], { CODEX_HOME: codexDir });
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
-  assert.ok(!existsSync(hooksFile), "hooks.json was ours alone — removed");
-  assert.ok(!readFileSync(join(codexDir, "config.toml"), "utf8").includes("[mcp_servers.load-lock]"), "toml block removed");
-  assert.ok(!readFileSync(join(codexDir, "AGENTS.md"), "utf8").includes(MARKER_BEGIN), "AGENTS.md section removed");
+  assert.deepEqual(readdirSync(codexDir), [], "every file was ours alone; the CODEX_HOME Codex is given must exist");
 });
 
 test("codex: uninstall with nothing installed is a harmless no-op", async (t) => {
@@ -1002,7 +995,7 @@ test("cursor: project install/uninstall round-trip preserves user config", async
   assert.equal(h.hooks.stop.length, 2, "user's stop hook preserved, ours appended");
   assert.equal(h.hooks.stop[0].command, "/usr/local/bin/my-checker --staged", "user's stop hook untouched");
   assert.equal(h.hooks.stop[1].type, "command");
-  assert.ok(h.hooks.stop[1].command.includes(JSON.stringify(cliMainPath)), "our stop hook invokes the load-lock CLI");
+  assert.ok(h.hooks.stop[1].command.includes(shellQuote(cliMainPath)), "our stop hook invokes the load-lock CLI");
   assert.ok(h.hooks.stop[1].command.endsWith("hook cursor stop"), "our stop hook is the cursor stop handler");
   assert.ok(Array.isArray(h.hooks.PreToolUse) && h.hooks.PreToolUse.length === 1, "unrelated event untouched");
 
@@ -1557,7 +1550,7 @@ test("uninstall: one invalid config doesn't keep the rest of the wiring (#2)", a
   assert.ok(r.stdout.includes(file), r.stdout);
   assert.equal(readFileSync(file, "utf8"), before);
   assert.ok(!existsSync(join(home, ".claude", "settings.json")), "hooks removed");
-  assert.ok(!readFileSync(join(home, ".claude", "CLAUDE.md"), "utf8").includes(MARKER_BEGIN), "section removed");
+  assert.ok(!existsSync(join(home, ".claude", "CLAUDE.md")), "section removed");
 });
 
 test("readJsonConfig: absent or empty is undefined; anything unusable throws and names the file (#2)", (t) => {
@@ -1667,6 +1660,8 @@ for (const [harness, rel, text] of [
   ["codex", ".codex/hooks.json", '{"hooks": []}'],
   ["opencode", ".config/opencode/opencode.json", '{"plugins": "my-plugin"}'],
   ["cursor", ".cursor/hooks.json", '{"hooks": {"stop": {}}}'],
+  ["omac", ".config/omac/sandbox-profiles/default.json", '{"environment": {"allow_vars": [1]}}'],
+  ["goose", ".config/goose/config.yaml", "extensions: {developer: 1}\n"],
 ]) {
   test(`${harness}: a section of another type is refused, not overwritten: ${text} (#2)`, async (t) => {
     const home = tempHome(t);
@@ -1676,6 +1671,7 @@ for (const [harness, rel, text] of [
     const r = await runCli(home, ["install", "--harness", harness, "--project", home], configEnv(home));
     assert.equal(r.code, 65, r.stdout + r.stderr);
     assert.ok(r.stderr.includes(file), r.stderr);
+    assert.match(r.stderr, /by hand:\n[^]*(load-lock|LOAD_LOCK_|dist\/cli|plugins)/, "with the entry to add");
     assert.equal(readFileSync(file, "utf8"), text);
     assert.deepEqual(tree(home), [rel]);
   });
@@ -1898,4 +1894,42 @@ test("goose: a read-only config.yaml is refused with the entry; hints that are n
     assert.equal(r.code, 0, r.stdout + r.stderr);
   }
   assert.deepEqual(readFileSync(join(dir, ".goosehints")), hints);
+});
+
+test("hook commands: each path is one shell word, and the commands of any version are the installer's (#22)", () => {
+  const pkg = { node: "/opt/my node/it's/node", cli: "/opt/$(x) `y`/dist/cli/main.js" } as Package;
+  const line = hookLine(pkg, "codex", "stop", "linux");
+  assert.equal(line, "'/opt/my node/it'\\''s/node' '/opt/$(x) `y`/dist/cli/main.js' hook codex stop");
+  const windows = { node: "C:\\Program Files\\nodejs\\node.exe", cli: "C:\\new\\dist\\cli\\main.js" } as Package;
+  const cli = "/gone/dist/cli/main.js";
+  for (const [cmd, owner] of [
+    [line, "installer"],
+    [hookLine(windows, "codex", "stop", "win32"), "installer"],
+    [`/usr/bin/node ${JSON.stringify(cli)} hook codex stop`, "installer"],
+    [`/opt/my node/node ${JSON.stringify(cli)} hook codex stop`, "installer"],
+    [`${windows.node} ${JSON.stringify(windows.cli)} hook codex stop`, "installer"],
+    ["load-lock hook codex stop", "other"],
+    [`cd /x && /usr/bin/node ${JSON.stringify(cli)} hook codex stop`, undefined],
+    [`/usr/bin/node ${JSON.stringify(cli)} hook claude-code stop`, undefined],
+  ] as const) {
+    assert.equal(hookCommand(cmd, "codex")?.owner, owner, cmd);
+  }
+  assert.equal(hookCommand(line, "codex")?.copy, "/opt/$(x) `y`");
+});
+
+test("mdSection: replaces the section in place, drops a second one, leaves one without its end marker (#22)", (t) => {
+  const file = join(tempHome(t), "f.md");
+  const S = (text: string) => `${MARKER_BEGIN}\n${text}\n${MARKER_END}`;
+  const next = S("new \u2713") + "\n";
+  for (const [name, before, after, outcome] of [
+    ["in place", `caf\u00e9\n\n${S("old")}\n\nafter\n`, `caf\u00e9\n\n${next}\nafter\n`, "written"],
+    ["at the end, without a newline", `a\n${S("old")}`, `a\n${S("new \u2713")}`, "written"],
+    ["two sections", `${S("old")}\nb\n\n${S("older")}\nc\n`, `${next}b\nc\n`, "written"],
+    ["up to date", `a\n\n${next}b\n`, `a\n\n${next}b\n`, "unchanged"],
+    ["unterminated", `${MARKER_BEGIN}\nold\n`, `${MARKER_BEGIN}\nold\n`, "left"],
+  ]) {
+    writeFileSync(file, before);
+    assert.equal(mdSection(file, next).outcome, outcome, name);
+    assert.equal(readFileSync(file, "utf8"), after, name);
+  }
 });

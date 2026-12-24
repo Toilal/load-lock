@@ -1,0 +1,248 @@
+/**
+ * What `install`, `uninstall` and `setup` hold for load-lock's in the configs
+ * of a harness (#22), run through the CLI against a temp HOME.
+ */
+import { type CleanupScope, cliMainPath, type CliResult, homeEnv, runNode, tempDir } from "./testutil.js";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+const DIST = resolve(dirname(cliMainPath), "..");
+
+/** A home that is also the project, and the CLI run from there. */
+function sandbox(t: CleanupScope, extra: Record<string, string> = {}) {
+  const home = tempDir("ll-own-", t);
+  const env = homeEnv(home, { LOAD_LOCK_STATE_DIR: join(home, "ll-state"), ...extra });
+  const run = (args: string[], cli = cliMainPath): Promise<CliResult> => runNode([cli, ...args, "--project", home], { env, cwd: home });
+  const ok = async (args: string[], cli?: string) => {
+    const r = await run(args, cli);
+    assert.equal(r.code, 0, `${args.join(" ")}: ${r.stdout}${r.stderr}`);
+    return r.stdout;
+  };
+  const write = (rel: string, data: unknown) => {
+    const file = join(home, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, typeof data === "string" ? data : JSON.stringify(data, null, 2) + "\n");
+    return file;
+  };
+  const read = (rel: string) => readFileSync(join(home, rel), "utf8");
+  return { home, env, run, ok, write, read };
+}
+
+/** Another copy of this build, where a global install would be. */
+function otherCopy(home: string): string {
+  const root = join(home, "my prefix", "node_modules", "@aron98", "load-lock");
+  mkdirSync(root, { recursive: true });
+  cpSync(DIST, join(root, "dist"), { recursive: true, filter: (f) => !f.startsWith(join(DIST, "test")) });
+  cpSync(resolve(DIST, "..", "skills"), join(root, "skills"), { recursive: true });
+  cpSync(resolve(DIST, "..", "package.json"), join(root, "package.json"));
+  symlinkSync(resolve(DIST, "..", "node_modules"), join(root, "node_modules"));
+  return root;
+}
+
+const NPX = { command: "npx", args: ["-y", "@aron98/load-lock@1.7.4", "mcp"] };
+const MCP_FILES: Record<string, string> = {
+  "claude-code": ".claude.json",
+  cursor: ".cursor/mcp.json",
+  "gemini-cli": ".gemini/settings.json",
+  "copilot-cli": ".copilot/mcp-config.json",
+  cline: ".cline/data/settings/cline_mcp_settings.json",
+  "roo-code": ".roo/mcp.json",
+};
+
+for (const [harness, rel] of Object.entries(MCP_FILES)) {
+  test(`${harness}: uninstall keeps an MCP server the user registered, whatever its name, and says so`, async (t) => {
+    const { ok, write, read } = sandbox(t);
+    const local = { command: "node", args: ["/src/load-lock/dist/mcp/main.js"] };
+    for (const servers of [{ "load-lock": NPX }, { ll: NPX }, { "load-lock": local }]) {
+      write(rel, { mcpServers: servers });
+      const before = read(rel);
+      const [name] = Object.keys(servers);
+      const out = await ok(["uninstall", "--harness", harness]);
+      assert.equal(read(rel), before);
+      assert.match(out, new RegExp(`kept mcpServers\\.${name} in .*not written by load-lock install`));
+    }
+  });
+}
+
+test("codex, goose: uninstall keeps an MCP server the user registered, and says so", async (t) => {
+  const { ok, write, read } = sandbox(t);
+  for (const [harness, rel, text] of [
+    ["codex", ".codex/config.toml", '[mcp_servers.load-lock]\ncommand = "npx"\nargs = ["-y", "@aron98/load-lock", "mcp"]\n'],
+    ["codex", ".codex/config.toml", '# load-lock (added by `load-lock install`)\n[mcp_servers.load-lock]\ncommand = "npx"\nargs = ["-y", "@aron98/load-lock", "mcp"]\n'],
+    ["goose", ".config/goose/config.yaml", "extensions:\n  load-lock:\n    type: stdio\n    cmd: npx\n"],
+  ]) {
+    write(rel, text);
+    assert.match(await ok(["uninstall", "--harness", harness]), /kept .*load-lock.* not written by load-lock install/);
+    assert.equal(read(rel), text);
+  }
+});
+
+const HOOK_FILES: Record<string, string> = { "claude-code": ".claude/settings.json", codex: ".codex/hooks.json", cursor: ".cursor/hooks.json" };
+
+for (const [harness, rel] of Object.entries(HOOK_FILES)) {
+  test(`${harness}: uninstall removes the hooks of a copy at another path, as each version quotes them`, async (t) => {
+    const { home, ok, write, read } = sandbox(t);
+    const cli = join(home, "gone", "dist", "cli", "main.js");
+    await ok(["install", "--harness", harness]);
+    const installed = read(rel);
+    const asOf = (command: (sub: string) => string) => installed.replace(/"command": ".* hook \S+ (\S+)"/g, (_, sub: string) => `"command": ${JSON.stringify(command(sub))}`);
+    for (const command of [
+      (sub: string) => `/usr/bin/node ${JSON.stringify(cli)} hook ${harness} ${sub}`,
+      (sub: string) => `'/usr/bin/node' '${cli}' hook ${harness} ${sub}`,
+    ]) {
+      const text = asOf(command);
+      assert.ok(text.includes("gone") && !text.includes(cliMainPath), text);
+      write(rel, text);
+      await ok(["uninstall", "--harness", harness]);
+      assert.ok(!existsSync(join(home, rel)), "nothing else was in it");
+    }
+  });
+}
+
+test("a hook the user put in our group is kept by install and uninstall", async (t) => {
+  const { ok, write, read } = sandbox(t);
+  const rel = HOOK_FILES["claude-code"];
+  await ok(["install", "--harness", "claude-code"]);
+  const cfg = JSON.parse(read(rel));
+  const mine = { type: "command", command: "/usr/local/bin/mine" };
+  cfg.hooks.Stop[0].hooks.push(mine);
+  write(rel, cfg);
+  await ok(["install", "--harness", "claude-code"]);
+  assert.equal(read(rel).split("hook claude-code stop").length, 2, "not duplicated");
+  await ok(["uninstall", "--harness", "claude-code"]);
+  assert.deepEqual(JSON.parse(read(rel)), { hooks: { Stop: [{ hooks: [mine] }] } });
+});
+
+for (const harness of ["claude-code", "opencode", "codex", "cursor", "gemini-cli", "copilot-cli", "cline", "roo-code", "goose", "omac"]) {
+  test(`${harness}: install then uninstall leaves an empty home empty`, async (t) => {
+    const { home, ok } = sandbox(t);
+    await ok(["install", "--harness", harness]);
+    assert.notDeepEqual(readdirSync(home), []);
+    await ok(["uninstall", "--harness", harness]);
+    // ~/.config belongs to every program: only what is ours in it goes.
+    const left = readdirSync(home, { recursive: true });
+    assert.deepEqual(left, ["opencode", "goose", "omac"].includes(harness) ? [".config"] : []);
+  });
+}
+
+test("install from a moved copy refreshes the policy section, the hooks and the Codex table in place", async (t) => {
+  const { home, ok, write, read } = sandbox(t);
+  const [md, toml, hooks] = [".codex/AGENTS.md", ".codex/config.toml", ".codex/hooks.json"];
+  write(md, "# Mine\n");
+  write(toml, 'model = "o3"\n');
+  await ok(["install", "--harness", "codex"]);
+  const section = read(md);
+  write(md, section.replace("## load-lock", "## An older policy\n\nload-lock") + "\n# After\n");
+  write(toml, read(toml) + '\n[tui]\ntheme = "dark"\n');
+
+  const copy = otherCopy(home);
+  const cli = join(copy, "dist", "cli", "main.js");
+  const mcp = join(copy, "dist", "mcp", "main.js");
+  await ok(["install", "--harness", "codex"], cli);
+  assert.equal(read(md), section + "\n# After\n");
+  assert.match(read(toml), /^model = "o3"\n\n# load-lock [^\n]*\n\[mcp_servers\.load-lock\]\ncommand = [^\n]*\nargs = \[[^\n]*\]\n\n\[tui\]\ntheme = "dark"\n$/);
+  assert.ok(read(toml).includes(JSON.stringify(mcp)) && !read(toml).includes(DIST), read(toml));
+  assert.ok(read(hooks).includes(cli) && !read(hooks).includes(cliMainPath), read(hooks));
+
+  await ok(["uninstall", "--harness", "codex"]);
+  assert.equal(read(md), "# Mine\n\n# After\n");
+  assert.equal(read(toml), 'model = "o3"\n\n[tui]\ntheme = "dark"\n');
+});
+
+test("codex: a config.toml without a final newline is restored, and never joined with what follows our table", async (t) => {
+  const { ok, write, read } = sandbox(t);
+  const toml = ".codex/config.toml";
+  for (const [after, restored] of [["", 'model = "o3"'], ["[tui]\n", 'model = "o3"\n[tui]\n']]) {
+    write(toml, 'model = "o3"');
+    await ok(["install", "--harness", "codex"]);
+    write(toml, read(toml) + after);
+    await ok(["uninstall", "--harness", "codex"]);
+    assert.equal(read(toml), restored);
+  }
+});
+
+test("install leaves a section without its end marker and says so, setup --yes too", async (t) => {
+  const { ok, write, read } = sandbox(t);
+  const md = ".gemini/GEMINI.md";
+  await ok(["install", "--harness", "gemini-cli"]);
+  const text = read(md).replace("<!-- load-lock:end -->\n", "mine\n");
+  write(md, text);
+  const left = /left the load-lock section in .*GEMINI\.md .*line 1 has no end marker/;
+  assert.match(await ok(["install", "--harness", "gemini-cli"]), left);
+  const settings = JSON.parse(read(".gemini/settings.json"));
+  settings.mcpServers["load-lock"].args = ["/gone/dist/mcp/main.js"];
+  write(".gemini/settings.json", settings);
+  assert.match(await ok(["setup", "--yes"]), left);
+  assert.equal(read(md), text);
+});
+
+test("the installed hooks run when the node and package paths hold spaces", { skip: process.platform === "win32" }, async (t) => {
+  const bin = join(tempDir("ll own bin-", t), "it's node");
+  mkdirSync(bin);
+  symlinkSync(process.execPath, join(bin, "node"));
+  const { home, env, ok, read } = sandbox(t, { PATH: `${bin}:${process.env.PATH}` });
+  await ok(["install", "--harness", "claude-code"], join(otherCopy(home), "dist", "cli", "main.js"));
+  const { command } = JSON.parse(read(".claude/settings.json")).hooks.SessionStart[0].hooks[0];
+  assert.ok(command.includes("s node/node") && command.includes("my prefix"), command);
+  const out = execFileSync("/bin/sh", ["-c", command], { env: { ...env, LOAD_LOCK_NO_SPAWN: "1" }, input: "{}", encoding: "utf8" });
+  assert.match(out, /load-lock/);
+});
+
+test("opencode: XDG_CONFIG_HOME is where install writes; an entry at ~/.config is still seen, and moved or removed", async (t) => {
+  const xdg = join(tempDir("ll-own-xdg-", t), "cfg");
+  const { home, env, ok, write, read } = sandbox(t, { XDG_CONFIG_HOME: xdg });
+  const old = ".config/opencode/opencode.json";
+  const entries = { plugins: ["mine", "@aron98/load-lock"] };
+  write(old, entries);
+  const setup = async (...args: string[]) => JSON.parse(await ok(["setup", "--json", ...args]));
+  const steps = (out: any) => out.plan.steps.filter((s: any) => s.harness === "opencode").map((s: any) => s.action);
+
+  const out = await setup();
+  const oc = out.inventory.harnesses.find((h: any) => h.harness === "opencode");
+  assert.equal(oc.rung, "none", "OpenCode does not load it");
+  assert.ok(oc.findings.some((f: string) => f.includes(join(home, old))), oc.findings.join("\n"));
+  assert.deepEqual(steps(out), ["install"]);
+
+  await setup("--yes");
+  assert.equal(JSON.parse(readFileSync(join(xdg, "opencode", "opencode.json"), "utf8")).plugins.length, 1);
+  assert.deepEqual(JSON.parse(read(old)).plugins, ["mine"]);
+  assert.deepEqual(steps(await setup()), []);
+
+  write(old, entries);
+  await ok(["uninstall", "--harness", "opencode"]);
+  assert.ok(!existsSync(join(xdg, "opencode")));
+  assert.deepEqual(JSON.parse(read(old)).plugins, ["mine"]);
+
+  // The two paths may lead to one file.
+  mkdirSync(join(xdg, "opencode"), { recursive: true });
+  symlinkSync(join(home, old), join(xdg, "opencode", "opencode.json"));
+  assert.equal((await runNode([cliMainPath, "install", "--harness", "opencode"], { env })).code, 0);
+  assert.equal(JSON.parse(read(old)).plugins.length, 2);
+  assert.deepEqual(steps(await setup()), []);
+});
+
+test("setup from the home directory counts each file once, as the user's", async (t) => {
+  const { ok } = sandbox(t);
+  await ok(["install", "--harness", "claude-code"]);
+  await ok(["install", "--harness", "cursor"]);
+  const out = JSON.parse(await ok(["setup", "--json"]));
+  const harness = (id: string) => out.inventory.harnesses.find((h: any) => h.harness === id);
+  assert.deepEqual(harness("claude-code").integrations.map((i: any) => `${i.kind}:${i.scope}`).sort(), ["hooks:user", "mcp:user", "policy:user", "skill:user"]);
+  assert.deepEqual(harness("cursor").integrations.map((i: any) => `${i.kind}:${i.owner}`).sort(), ["hooks:installer", "mcp:installer", "policy:installer"]);
+  assert.deepEqual([...harness("claude-code").findings, ...harness("cursor").findings, ...out.plan.steps], []);
+});
+
+test("a file where a harness's directory would be is no wiring: setup and uninstall pass, install refuses", async (t) => {
+  const { run, ok, write } = sandbox(t);
+  for (const [harness, dir] of [["roo-code", ".roo"], ["cursor", ".cursor"], ["gemini-cli", ".gemini"], ["codex", ".codex"], ["goose", ".config/goose"]]) {
+    write(dir, "mine\n");
+    assert.match(await ok(["uninstall", "--harness", harness]), /nothing to remove/);
+    const r = await run(["install", "--harness", harness]);
+    assert.equal(r.code, 65, r.stdout + r.stderr);
+    assert.match(r.stderr, /cannot be written/);
+  }
+  await ok(["setup", "--yes"]);
+});

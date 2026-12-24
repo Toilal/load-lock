@@ -5,7 +5,7 @@
  * hand-written plugin / ACE / foreign entries.
  */
 import { type CleanupScope, cliMainPath, type CliResult, homeEnv, runNode, tempDir } from "./testutil.js";
-import { INSTALLED_HOOKS } from "../cli/setup.js";
+import { DESCRIPTORS } from "../cli/harnesses/index.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, symlinkSync, lstatSync, chmodSync, rmSync } from "node:fs";
@@ -132,7 +132,7 @@ test("setup: each installer's wiring is inventoried with its rung, owner and cop
   }
   for (const h of ["claude-code", "codex", "cursor"] as const) {
     const { detail } = harness(inv, h).integrations.find((i: any) => i.kind === "hooks");
-    assert.deepEqual(detail.split(", ").sort(), [...INSTALLED_HOOKS[h]!].sort(), h);
+    assert.deepEqual(detail.split(", ").sort(), [...DESCRIPTORS[h].hooks!].sort(), h);
     assert.ok(!plan.steps.some((s: any) => s.harness === h), `${h}: nothing to converge after install`);
   }
   assert.deepEqual(snapshot(sb.root), before, "setup must not write anything");

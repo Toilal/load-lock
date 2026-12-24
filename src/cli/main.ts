@@ -552,7 +552,7 @@ async function main(): Promise<void> {
       for (const i of ocPlugins) {
         if (i.stale && i.copy) {
           warnings.push(`OpenCode: plugins entry points at a missing copy ${i.copy}; re-run \`load-lock install --harness opencode\``);
-        } else if (i.version && i.version !== cliVersion) {
+        } else if (!i.legacy && i.version && i.version !== cliVersion) {
           warnings.push(
             `OpenCode: ${i.detail} loads load-lock v${i.version}, this CLI is v${cliVersion}; ` +
               "re-run `load-lock install --harness opencode` from the copy OpenCode should use",

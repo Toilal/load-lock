@@ -23,12 +23,12 @@ export function isSymlink(file: string): boolean {
   return fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 }
 
-/** Bytes of a file, none when it does not exist; throws a ConfigFileError when it cannot be read. */
+/** Bytes of a file, none when it does not exist (or cannot: a file sits where its directory would); throws a ConfigFileError when it cannot be read. */
 export function readBytes(file: string): Buffer {
   try {
     return fs.readFileSync(file);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return Buffer.alloc(0);
+    if (["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "")) return Buffer.alloc(0);
     throw new ConfigFileError(file, `cannot be read (${errorText(e)})`);
   }
 }
@@ -101,7 +101,7 @@ export function checkReplaceable(file: string): void {
   const target = writeTarget(file);
   const stat = fs.statSync(target, { throwIfNoEntry: false });
   let dir = path.dirname(target);
-  while (!fs.existsSync(dir) && !isSymlink(dir)) dir = path.dirname(dir);
+  while (!fs.existsSync(dir) && !isSymlink(dir) && dir !== path.dirname(dir)) dir = path.dirname(dir);
   if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new ConfigFileError(file, `cannot be written (${dir} is not a directory)`);
   try {
     if (stat) fs.accessSync(target, fs.constants.W_OK);
@@ -160,8 +160,8 @@ export function dropEmptiedJson(file: string, rest: unknown): boolean {
   return dropEmptiedConfig(file, toJson(rest));
 }
 
-const MD_BEGIN = "<!-- load-lock:begin -->";
-const MD_END = "<!-- load-lock:end -->";
+export const MD_BEGIN = "<!-- load-lock:begin -->";
+export const MD_END = "<!-- load-lock:end -->";
 
 export type MdRemoval = { outcome: "removed" | "absent" } | { outcome: "left"; line: number };
 
@@ -201,21 +201,40 @@ export function hasMdSection(text: string): boolean {
   return unterminated !== undefined || spans.length > 0;
 }
 
-/** Throws a ConfigFileError when `mdSection(file)` cannot read the file, or cannot write a section it lacks. */
-export function checkMdSection(file: string): void {
-  if (!hasMdSection(readBytes(file).toString("latin1"))) checkReplaceable(file);
-}
+export type MdWrite = { outcome: "written" | "unchanged" } | { outcome: "left"; line: number };
 
 /**
- * Append a marked section to a markdown file once. Exactly one newline
- * separates the user's existing bytes from it, so a removeMdSection
- * round-trip restores the original bytes exactly.
+ * `text` with `section` in the place of its first one and without any other,
+ * or appended when it has none. Exactly one newline separates the user's
+ * existing text from an appended one, so a removeMdSection round-trip
+ * restores the original bytes exactly.
  */
-export function mdSection(file: string, section: string): boolean {
-  const existing = readBytes(file);
-  if (hasMdSection(existing.toString("latin1"))) return false;
-  writeFileAtomic(file, existing.length === 0 ? section : Buffer.concat([existing, Buffer.from("\n" + section)]));
-  return true;
+function withMdSection(text: string, section: string, { spans }: MdSections): string {
+  if (spans.length === 0) return text === "" ? section : text + "\n" + section;
+  const [[start, end], ...others] = spans;
+  const last = /\n$/.test(text.slice(start, end)) ? section : section.replace(/\n$/, "");
+  return text.slice(0, start) + last + cutSpans(text, end, others);
+}
+
+/** Throws a ConfigFileError when `mdSection(file, section)` cannot read the file, or cannot make the change it needs. */
+export function checkMdSection(file: string, section: string): void {
+  const text = readBytes(file).toString("latin1");
+  const found = findMdSections(text);
+  if (found.unterminated === undefined && withMdSection(text, latin1(section), found) !== text) checkReplaceable(file);
+}
+
+/** UTF-8 text as the latin1 characters of its bytes, like the text read from a file. */
+const latin1 = (text: string) => Buffer.from(text).toString("latin1");
+
+/** Write the marked section of a markdown file. A file with a section that has no end marker is "left" untouched. */
+export function mdSection(file: string, section: string): MdWrite {
+  const text = readBytes(file).toString("latin1");
+  const found = findMdSections(text);
+  if (found.unterminated !== undefined) return { outcome: "left", line: found.unterminated };
+  const next = withMdSection(text, latin1(section), found);
+  if (next === text) return { outcome: "unchanged" };
+  writeFileAtomic(file, Buffer.from(next, "latin1"));
+  return { outcome: "written" };
 }
 
 /** Throws a ConfigFileError when `removeMdSection(file)` cannot read the file, or cannot rewrite it without its section. */
@@ -235,8 +254,13 @@ export function removeMdSection(file: string): MdRemoval {
   const { spans, unterminated } = findMdSections(text);
   if (unterminated !== undefined) return { outcome: "left", line: unterminated };
   if (spans.length === 0) return { outcome: "absent" };
+  writeFileAtomic(file, Buffer.from(cutSpans(text, 0, spans), "latin1"));
+  return { outcome: "removed" };
+}
+
+/** `text` from `from` on, without `spans` nor the newline install puts before each. */
+function cutSpans(text: string, from: number, spans: MdSections["spans"]): string {
   let kept = "";
-  let from = 0;
   for (const [start, end] of spans) {
     const before = kept + text.slice(from, start);
     kept = before.replace(/\r?\n$/, "");
@@ -244,21 +268,25 @@ export function removeMdSection(file: string): MdRemoval {
     if (kept !== "" && !kept.endsWith("\n") && /[^\r\n]/.test(text.charAt(end))) kept = before;
     from = end;
   }
-  writeFileAtomic(file, Buffer.from(kept + text.slice(from), "latin1"));
-  return { outcome: "removed" };
+  return kept + text.slice(from);
 }
 
-/** Run the removal and word its outcome; nothing to say when there was no section. */
+export function unterminatedSection(file: string, line: number): string {
+  return (
+    `left the load-lock section in ${file} (file unchanged): the begin marker on line ${line} has no end marker ` +
+    `(${MD_END}) after it; remove the section by hand, or restore the marker and run this again`
+  );
+}
+
+/** Run the removal, delete a file that held nothing else, and word the outcome; nothing to say when there was no section. */
 export function describeMdRemoval(file: string, removed: string): string[] {
   const removal = removeMdSection(file);
   switch (removal.outcome) {
     case "removed":
-      return [removed];
+      if (readBytes(file).toString("latin1").trim() !== "" || !dropEmptiedConfig(file, "")) return [removed];
+      return [removed, `removed ${file} (nothing else was in it)`];
     case "left":
-      return [
-        `left the load-lock section in ${file} (file unchanged): the begin marker on line ${removal.line} has no end marker ` +
-          `(${MD_END}) after it; remove the section by hand, or restore the marker and run this again`,
-      ];
+      return [unterminatedSection(file, removal.line)];
     case "absent":
       return [];
   }
@@ -270,6 +298,7 @@ export function describeMdRemoval(file: string, removed: string): string[] {
  * whether the file is gone.
  */
 export function dropEmptiedConfig(file: string, rest: string): boolean {
+  checkReplaceable(file);
   if (isSymlink(file)) {
     writeFileAtomic(file, rest);
     return false;

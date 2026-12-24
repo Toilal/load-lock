@@ -69,6 +69,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   points at the plugin, not a library index.
 - `src/cli/` — `main.ts` (CLI + installer + doctor/top/run/wait),
   `args.ts` (every command with its flags: parsing, refusals, help),
+  `harnesses/` (one descriptor per harness: its files, what install writes,
+  how our entries are recognised; read by `install.ts`, `setup.ts`, `doctor`),
   `hook.ts` (harness hook handlers), `top.ts`.
 - `src/policy/text.ts` — the policy text injected into agent contexts and
   written by the installers; keep it in sync with actual tool semantics. The
