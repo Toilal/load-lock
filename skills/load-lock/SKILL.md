@@ -140,6 +140,6 @@ Judge by *expected* CPU/memory/IO impact, not by command name. When unsure,
 - `load-lock status` / `load-lock recover list` (human CLI) shows orphaned
   permits with process liveness; `load-lock recover force-release --id` is the
   explicit escape hatch (it prints holder/job info first).
-- Daemon restart: running tracked permits and queued/offered requests survive
-  (journaled, same request ids); offer tokens and paused requests do not — wait
-  for a fresh offer, or re-`acquire` a paused request.
+- Daemon restart: running tracked permits and queued/offered/paused requests
+  survive (journaled, same request ids); offer tokens do not — wait for a fresh
+  offer.

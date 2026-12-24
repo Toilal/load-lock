@@ -120,6 +120,56 @@ test("offer expiry pauses the request and passes capacity to the next waiter", (
   assert.ok(rejoined.offerToken);
 });
 
+/** B's request, paused by a decline. */
+function paused() {
+  const machine = mk();
+  const a = grant(machine.m);
+  const { requestId } = machine.m.acquire({ agentId: B, opKey: "op1", reason: "b" }).entry!;
+  machine.m.release(a.permitToken!);
+  machine.m.decline(offerOf(machine.m, B));
+  return { ...machine, requestId };
+}
+
+test("a request paused for an hour is cancelled, saying why, and its op key can be acquired afresh", () => {
+  const { m, advance, requestId } = paused();
+  advance(60 * 60_000 - 1);
+  m.tick(m.now());
+  assert.equal(m.acquire({ agentId: B, opKey: "op1", reason: "b" }).state, "paused");
+
+  advance(1);
+  m.tick(m.now());
+  assert.deepEqual(m.status().pools[0].paused, []);
+  const event = m.lastEventForRequest(requestId, 0)!;
+  assert.deepEqual([event.type, event.detail], ["cancelled", "paused for 60 min without rejoining"]);
+  const again = m.acquire({ agentId: B, opKey: "op1", reason: "b" });
+  assert.equal(again.state, "granted");
+  assert.notEqual(again.entry!.requestId, requestId);
+
+  assert.throws(() => m.rejoin({ requestId }), { code: "wrong_state" });
+  advance(60 * 60_000 + 1);
+  m.tick(m.now());
+  assert.throws(() => m.rejoin({ requestId }), { code: "not_found" });
+});
+
+test("journal: a paused request stays paused across restarts, takes no capacity, and expires an hour after its pause", () => {
+  const { m, advance, now, requestId } = paused();
+  advance(40 * 60_000);
+  const later = mk();
+  later.advance(now() - later.now());
+  later.m.restore(m.journalEntries(), () => null);
+  assert.equal(stateOf(later.m, requestId), "paused");
+  assert.equal(later.m.used("heavy"), 0);
+  assert.equal(later.m.acquire({ agentId: B, opKey: "op1", reason: "b" }).entry!.requestId, requestId);
+
+  const rejoining = mk().m;
+  rejoining.restore(later.m.journalEntries(), () => null);
+  assert.equal(rejoining.rejoin({ requestId, agentId: B }).state, "offered");
+
+  later.advance(20 * 60_000);
+  later.m.tick(later.m.now());
+  assert.equal(stateOf(later.m, requestId), "cancelled");
+});
+
 test("explicit decline frees the reserved capacity", () => {
   const { m } = mk();
   const a = grant(m, A, "op1");

@@ -132,7 +132,7 @@ test("setup: each installer's wiring is inventoried with its rung, owner and cop
   const cc = harness(inv, "claude-code");
   assert.deepEqual(
     cc.integrations.find((i: any) => i.kind === "hooks").detail.split(", ").sort(),
-    ["SessionStart:await-offer", "SessionStart:session-start", "Stop:stop"],
+    ["SessionEnd:session-end", "SessionStart:await-offer", "SessionStart:session-start", "Stop:stop"],
   );
   assert.deepEqual(snapshot(sb.root), before, "setup must not write anything");
 });

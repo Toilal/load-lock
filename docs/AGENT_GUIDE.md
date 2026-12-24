@@ -116,7 +116,7 @@ Notes on the details:
   and `reason`.
 - Offers have a **claim window** (default 30s). If it lapses, the request
   becomes **paused** — capacity moves on and your request waits until you
-  explicitly `rejoin(request_id)`. If you know you can't start in time,
+  explicitly `rejoin(request_id)`, for up to an hour: it is cancelled then. If you know you can't start in time,
   `decline` instead of letting it expire.
 
 ### Sleeping until your turn (`wait_for_turn`)
@@ -139,14 +139,14 @@ Every resolution is a structured result, never an opaque error:
 - `cancelled` — the request was cancelled meanwhile.
 - `reclaimed` — the permit was claimed elsewhere, then reclaimed meanwhile;
   acquire again.
-- `not_found` — the daemon does not know the request: it ended, or was paused
-  when the daemon restarted; acquire again.
+- `not_found` — the daemon does not know the request: it ended; acquire
+  again.
 
 The sleep is bounded and **safe by construction**: it holds no permit and
 no capacity, cancelling the tool call just stops the local sleep (nothing
 is orphaned — your request keeps its queue position), and it carries on
-through a daemon restart: queued and offered requests survive it under the
-same request id, while paused requests and offer tokens do not. `timeout_ms`
+through a daemon restart: the request survives it under the same request id,
+while offer tokens do not. `timeout_ms`
 defaults to 600000 (10 minutes) and is clamped to the machine's
 `maxTurnWaitMs` cap (`get_config` shows it; `configure` can set it, valid
 range 1000–3600000 ms). `timeout_ms: 0` means check-only. The CLI form is

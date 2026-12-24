@@ -258,7 +258,7 @@ const JOURNAL_ENTRY = {
 export function readJournalEntry(value: unknown): JournalEntry | null {
   if (!isJsonObject(value)) return null;
   const { state = "held", permitToken, reason } = value;
-  if (state !== "held" && state !== "queued") return null;
+  if (state !== "held" && state !== "queued" && state !== "paused") return null;
   if (state === "held" && !nonEmptyText.accepts(permitToken)) return null;
   if (!Object.entries(JOURNAL_ENTRY.required).every(([name, kind]) => kind.accepts(value[name]))) return null;
   const entry: JsonObject = { ...value, reason: text.accepts(reason) ? reason : "" };

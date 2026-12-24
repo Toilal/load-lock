@@ -26,6 +26,7 @@ import { POLICY_BRIEF } from "../../policy/text.js";
 import { waitForTurn, WaitAbortedError } from "../../shared/wait-turn.js";
 import { waitForLocalJob, waitForTrackedJob } from "../../shared/wait-completion.js";
 import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJobResult, unknownJobResult } from "../../shared/run-job.js";
+import { cancelWaiting } from "../../shared/cancel-waiting.js";
 import { attachPid } from "../../shared/attach-pid.js";
 import { processGroup } from "../../shared/identity.js";
 import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../../shared/configure.js";
@@ -201,7 +202,7 @@ export default Plugin.define({
 
       add(
         "wait_for_turn",
-        "Sleep until it is your turn (bounded blocking wait for a queued request). Returns a structured result on every path: granted (offer auto-claimed for you — permit_token in entry), still_queued (timed out; queue_position + holders shown), paused (rejoin instructions), cancelled, reclaimed (acquire again), or not_found (the request ended, or was paused when the daemon restarted — acquire again). A queued or offered request survives a daemon restart and the wait carries on; paused requests and offer tokens do not. Holds NO permit and NO capacity; cancelling this call is safe and never strands anything — the request keeps its queue position.",
+        "Sleep until it is your turn (bounded blocking wait for a queued request). Returns a structured result on every path: granted (offer auto-claimed for you — permit_token in entry), still_queued (timed out; queue_position + holders shown), paused (rejoin instructions), cancelled, reclaimed (acquire again), or not_found (the request ended — acquire again). The request survives a daemon restart and the wait carries on; offer tokens do not. Holds NO permit and NO capacity; cancelling this call is safe and never strands anything — the request keeps its queue position.",
         {
           request_id: { type: "string", description: "Request to watch (default: your oldest offered/front-most queued/oldest paused request)" },
           timeout_ms: { type: "number", description: "Bounded sleep in ms (default 600000, clamped to the machine's maxTurnWaitMs cap; 0 = check-only)" },
@@ -419,6 +420,14 @@ export default Plugin.define({
       })
       .catch(() => {});
 
+    // ---------------------------------------------------- deleted sessions
+    const unloaded = new AbortController();
+    void (async () => {
+      for await (const ev of ctx.event.subscribe({ signal: unloaded.signal })) {
+        if (ev.type === "session.deleted") void cancelWaiting(client, { agentId: ev.data.sessionID }).catch(() => {});
+      }
+    })().catch(() => {});
+
     // -------------------------------------------- automatic heartbeats
     const hb = setInterval(() => {
       for (const s of knownSessions) {
@@ -454,6 +463,7 @@ export default Plugin.define({
 
     return () => {
       clearInterval(hb);
+      unloaded.abort();
       client.close();
     };
   },

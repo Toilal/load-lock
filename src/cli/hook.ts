@@ -11,6 +11,8 @@
  *  - Claude Code Stop: {"decision":"block","reason":...} continues Claude
  *    with the reason as a new user prompt (idle wakeup); stop_hook_active
  *    guards against loops.
+ *  - Claude Code SessionEnd: runs on exit, /clear and interactive /resume; all
+ *    the hooks of the event share 1.5 s by default, and their output is ignored.
  *  - Claude Code async hooks (async + asyncRewake): exit code 2 + stderr
  *    wakes Claude with a system reminder — used by await-offer.
  *  - Codex SessionStart/SubagentStart: plain stdout = additionalContext.
@@ -23,6 +25,7 @@
  *    against the official docs only (contract-tested, not live-verified).
  */
 import { isAbsolute, relative, sep } from "node:path";
+import { cancelWaiting } from "../shared/cancel-waiting.js";
 import { LLClient } from "../shared/client.js";
 import { HARNESS_SESSION_ENV, harnessProcess, sessionIdentity } from "../shared/identity.js";
 import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
@@ -132,6 +135,25 @@ async function sessionOffers(c: LLClient, harness: string, sessionId: string | u
   return !agentId || exported?.oneSessionPerProcess ? offers : offers.filter((o) => !o.cwd || sameWorkspace(o.cwd, cwd));
 }
 
+/** Longest the daemon is waited for when a session ends. */
+const SESSION_END_ANSWER_MS = 1_000;
+
+/**
+ * Cancels what a Claude Code session still waits for. LOAD_LOCK_AGENT is left
+ * out: other sessions may run under the same one.
+ */
+async function endSession(sessionId: string): Promise<void> {
+  const { id } = HARNESS_SESSION_ENV.find((h) => h.harness === "claude-code")!;
+  const c = new LLClient({ spawnDaemon: false });
+  try {
+    await cancelWaiting(c, { agentId: id(sessionId), harness: harnessProcess()?.id }, SESSION_END_ANSWER_MS);
+  } catch {
+    /* daemon down or slow: what stays is paused once offered, then expires */
+  } finally {
+    c.close();
+  }
+}
+
 /** One is the other, or a folder of it. */
 function sameWorkspace(a: string, b: string): boolean {
   [a, b] = [a, b].map((path) => boundedText(path, MAX_CWD));
@@ -214,6 +236,10 @@ export async function hookCommand(rest: string[]): Promise<void> {
         input.workspace_roots?.[0] || process.cwd(),
         (followup_message) => ({ followup_message }),
       );
+
+    case "claude-code/session-end":
+      if (input.session_id) await endSession(input.session_id);
+      return;
 
     // async + asyncRewake watcher (Claude Code only; Codex async hooks cannot
     // wake an idle session — documented).

@@ -246,6 +246,11 @@ install of the tarball contains no devDependencies.
   daemon events; on such an offer exits 2 with a message that wakes an
   idle Claude. The token is deliberately NOT in that message (stderr may be
   shown); the agent claims via `pending`/`claim`.
+- **SessionEnd** (Claude Code) → cancels the queued, offered and paused
+  requests of the session, never a held permit. It runs on exit, `/clear` and
+  interactive `/resume`, within the 1.5 s that all `SessionEnd` hooks share by
+  default. Requests acquired under an explicit agent id (`LOAD_LOCK_AGENT`,
+  `--agent`, `agent_id`) are left: another session may use the same one.
 
 **Tool names depend on the wiring.** A loose install (`load-lock install`)
 registers the MCP server as `load-lock`, so Claude Code exposes
@@ -526,7 +531,7 @@ the load-lock `wait_for_turn` tool (optionally with `timeout_ms`, default
 structured result on every path: `granted` (the offer was auto-claimed —
 `permit_token` included), `still_queued` (timeout, with queue position
 and holders), `paused`/`cancelled`/`reclaimed`, or `not_found` (the
-request ended, or was paused when the daemon restarted). The wait itself holds no permit and consumes no capacity;
+request ended). The wait itself holds no permit and consumes no capacity;
 harness tool cancellation aborts it cleanly. (Codex CLI note: async
 background hooks never wake an idle session there either — the Stop hook
 covers turn boundaries only — so the same `wait_for_turn` sleep is the

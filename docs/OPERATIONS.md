@@ -147,7 +147,7 @@ to a node that path no longer exists for, re-run `load-lock install`.
   `load-lock 1.7.2 @aron98/load-lock@1.7.2`. OpenCode 1.x used the
   `plugin` key and was not checked.
 - **claude-code** — adds `mcpServers.load-lock` to `~/.claude.json`; hooks
-  (`SessionStart`, `Stop`, async `await-offer`) to `~/.claude/settings.json`;
+  (`SessionStart`, `Stop`, `SessionEnd`, async `await-offer`) to `~/.claude/settings.json`;
   a marked section to `~/.claude/CLAUDE.md`; copies the skill to
   `~/.claude/skills/load-lock/`. A skill dir it didn't write (an ACE
   install with an `.ace.json` stamp, or a symlink) is left alone by both
@@ -290,8 +290,9 @@ in `plugins/claude-code/`:
 - **MCP server** `load-lock`, declared inline in `plugin.json` and started
   through the launcher (`--bin load-lock-mcp`). Tools are named
   `mcp__plugin_load-lock-plugin_load-lock__<tool>`.
-- **Hooks** in `hooks/hooks.json`, the same three as the loose install:
-  `SessionStart` (policy + machine summary), `Stop` (offer continuation)
+- **Hooks** in `hooks/hooks.json`, the same four as the loose install:
+  `SessionStart` (policy + machine summary), `Stop` (offer continuation),
+  `SessionEnd` (cancels what the session still waits for)
   and the `async` + `asyncRewake` `await-offer` watcher. Each runs in shell
   form, one command string `node "${CLAUDE_PLUGIN_ROOT}/scripts/load-lock.mjs"
   hook claude-code <event>` with the root quoted (#63). Shell form is the
@@ -830,8 +831,12 @@ Recovery policy summary:
   whenever possible for real guarantees.
 - After a daemon restart, `journal.json` reconciles held permits against
   actual process liveness (dead ⇒ released, alive ⇒ kept with same tokens).
-  Queued and offered requests are re-queued with the same request ids;
-  paused requests and offer tokens do not survive.
+  Queued and offered requests are re-queued with the same request ids, and
+  paused ones stay paused; offer tokens do not survive.
+- A request paused for 1 hour is cancelled, and its op key is free again. The
+  requests that a session waits for are cancelled earlier when it ends, where
+  the harness tells: Claude Code (`SessionEnd` hook), OpenCode (session
+  deleted), Hermes (`on_session_end`). Held permits are left to the rules above.
 
 ## Troubleshooting
 
