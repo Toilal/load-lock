@@ -584,7 +584,7 @@ def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         spec = spec if isinstance(spec, dict) else {}
         capacity = _as_int(spec.get("capacity"))
         remove = spec.get("remove") is True
-        if capacity is None and not remove:
+        if capacity is None and (not remove or spec.get("capacity") is not None):
             return {"ok": False, "error": "pool capacity must be an integer"}
         cli += ["--pool", str(name)]
         if capacity is not None:
