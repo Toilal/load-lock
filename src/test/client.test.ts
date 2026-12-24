@@ -236,7 +236,7 @@ test("await-offer: an offer made after a daemon restart wakes the session", asyn
 
   await restarted;
   const d = await startDaemon(t, dir);
-  await (await queueBehindHolder(clientOf(d, t), "waiter", { cwd }))();
+  await (await queueBehindHolder(clientOf(d, t), "claude-code:s1", { cwd }))();
   assert.equal(await exited, 2);
   assert.match(stderr, /claim the offer/);
 });
