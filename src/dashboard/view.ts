@@ -136,7 +136,7 @@ export interface DashboardView {
   /** False when no daemon has answered yet: `pools` says nothing. */
   hasStatus: boolean;
   /**
-   * Age of the data when it is not live. Its durations are those of the last
+   * Age of the data once the connection is lost. Its durations are those of the last
    * update.
    */
   staleMs?: number;
@@ -304,7 +304,7 @@ function holderCard(e: P.EntrySnapshot, now: number): HolderCard {
 }
 
 export function buildDashboardView(inps: DashboardInputs): DashboardView {
-  const stale = inps.status !== null && inps.state !== "live";
+  const stale = inps.status !== null && (inps.state === "reconnecting" || inps.state === "down");
   const now = stale ? inps.lastSyncAt : inps.now;
   const pools: PoolView[] = [];
   for (const p of inps.status?.pools ?? []) {

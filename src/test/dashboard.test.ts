@@ -353,7 +353,7 @@ test("stale data shows its age, and its durations stop", () => {
     assert.match(lineText(frame[0]!), /last update 40s ago/);
     assert.match(frame.map(lineText).join("\n"), /POOL heavy/);
   }
-  assert.equal(buildDashboardView(inputs()).staleMs, undefined);
+  for (const state of ["live", "connecting"] as const) assert.equal(buildDashboardView(inputs({ state })).staleMs, undefined);
   assert.doesNotMatch(frameText({}), /last update/);
 });
 
