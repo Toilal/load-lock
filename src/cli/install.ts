@@ -89,7 +89,6 @@ export interface InstallOptions {
   harness: string;
   project: string;
   json?: boolean;
-  global?: boolean;
   binDir?: string; // dist/cli — lets us locate package root
   /** claude-code: install the loose wiring even when the plugin is enabled (#62). */
   legacy?: boolean;

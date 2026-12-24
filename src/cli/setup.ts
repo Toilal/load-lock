@@ -1147,7 +1147,7 @@ export async function applyPlan(inv: Inventory, plan: Plan, opts: ApplyOptions):
       if (step.action === "remove-loose") {
         done.push(...removeClaudeLoose(h).map((d) => `${h.harness}: ${d}`));
       } else if (step.action === "install") {
-        const install = { harness: h.harness, project: opts.project, json: true, global: true, binDir: opts.binDir };
+        const install = { harness: h.harness, project: opts.project, json: true, binDir: opts.binDir };
         const hookFiles = new Set(installerOwned(h.integrations, "hooks").map((i) => i.file));
         const staleTomls = h.harness === "codex" ? installerOwned(h.integrations, "mcp").filter((i) => i.stale).map((i) => i.file) : [];
         // A refusal must come before the old hooks are removed.

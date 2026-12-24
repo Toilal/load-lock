@@ -253,7 +253,6 @@ export interface JournalEntry {
   /** Claimed permits only. Absent from journals of daemons up to 1.7.4: claimedAt plus the configured timeout. */
   startDeadline?: number;
   startedAt?: number;
-  leaseDeadline?: number;
   /**
    * Journaled lifecycle state (issue #34): "held" (permit — liveness is
    * reconciled on restore) or "queued" (FIFO position preserved across
@@ -399,6 +398,8 @@ export interface MachineEvent {
   entry?: EntrySnapshot;
   /** The claim token, on `offered` events pushed to the owner or to a "*" watcher. */
   offerToken?: string;
+  /** On `released` events: ReleaseParams.outcome. Its `reason` is the `detail`. */
+  outcome?: string;
   detail?: string;
 }
 
@@ -425,8 +426,6 @@ export interface AcquireParams {
   weight?: number; // default 1; at most the pool's capacity, or 1 in a pool of capacity 0
   subscribeIfBusy?: boolean; // default true
   waitMs?: number; // bounded blocking wait, clamped to config.maxWaitMs
-  pid?: number; // deprecated shorthand: associate immediately (running_tracked)
-  pidStartTime?: string;
 }
 
 /** The highest `maxWaitMs` a daemon accepts. */
@@ -435,7 +434,6 @@ export const MAX_WAIT_MS = 600_000;
 /** `created`: the request is this call's, not a live one it found. Older daemons never say. */
 export type AcquireResult =
   | { state: "granted"; entry: OwnerEntrySnapshot; created?: true }
-  | { state: "offered"; entry: OwnerEntrySnapshot } // queued earlier; an offer is waiting for claim()
   | { state: "queued"; entry: OwnerEntrySnapshot; created?: true }
   | { state: "paused"; entry: OwnerEntrySnapshot }
   | { state: "denied"; entry: null }; // subscribeIfBusy: false and no capacity, or others wait for it; nothing was queued
@@ -457,7 +455,10 @@ export interface ClaimResult {
 
 export interface ReleaseParams {
   permitToken: string;
-  outcome?: "success" | "failure" | "terminated" | "done";
+  /** How the work ended, usually "success" or "failure"; any text is accepted. */
+  outcome?: string;
+  /** More about how it ended, e.g. "tests passed". Daemons up to 1.7.4 ignore both. */
+  reason?: string;
 }
 export interface ReleaseResult {
   entry: EntrySnapshot;
@@ -477,6 +478,11 @@ export interface CancelResult {
   entry: EntrySnapshot;
 }
 
+/** The answer of a method that has nothing to say. */
+export interface DoneResult {
+  ok: true;
+}
+
 export interface DeclineParams {
   offerToken: string;
 }
@@ -487,12 +493,20 @@ export interface RejoinParams {
   agentId?: string;
   harness?: string;
 }
+export interface RejoinResult {
+  state: EntryState;
+  entry: OwnerEntrySnapshot;
+}
 
 /** Start job: associate a claimed permit with a real process. Atomic wrt reclamation. */
 export interface StartJobParams {
   permitToken: string;
   pid: number;
   pgid?: number; // process group of the job (covers subprocesses/background jobs)
+}
+/** Of `start_job` and `mark_started`. */
+export interface StartedResult {
+  entry: OwnerEntrySnapshot;
 }
 
 /** Associate a process that already runs with a claimed permit. */
@@ -568,6 +582,17 @@ export interface ConfigureParams {
 export interface ConfigureResult {
   config: MachineConfig;
   history: ConfigHistoryEntry[];
+}
+
+export interface WatchParams {
+  agentId?: string; // whose events are pushed; omitted or "*" = all
+}
+
+export interface OffersForCwdParams {
+  cwd: string;
+}
+export interface OffersForCwdResult {
+  offers: OwnerEntrySnapshot[];
 }
 
 export interface EventsParams {
@@ -698,6 +723,14 @@ export interface HolderDiag {
     note: string; // human explanation incl. which cleanup applies
   };
 }
+export interface AdminListResult {
+  holders: HolderDiag[];
+  latestEventId: number;
+}
+
+export interface AdminReleaseParams {
+  requestId: string;
+}
 
 // ---------------------------------------------------------------------------
 // hook_once (issue #54): daemon-side dedupe for duplicate hook wiring.
@@ -729,3 +762,44 @@ export interface HookOnceResult {
   /** True when the caller is the first for this key and should act. */
   first: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Methods
+
+type NoParams = {};
+
+/**
+ * Every method, with its params and its result. The daemon's validator and its
+ * handlers are typed by this map: a method, or a param, missing from either
+ * does not compile.
+ */
+export interface RpcMethods {
+  hello: { params: NoParams; result: HelloResult };
+  acquire: { params: AcquireParams; result: AcquireResult };
+  claim: { params: ClaimParams; result: ClaimResult };
+  release: { params: ReleaseParams; result: ReleaseResult };
+  decline: { params: DeclineParams; result: DoneResult };
+  cancel: { params: CancelParams; result: CancelResult };
+  rejoin: { params: RejoinParams; result: RejoinResult };
+  permit_info: { params: PermitInfoParams; result: PermitInfoResult };
+  start_job: { params: StartJobParams; result: StartedResult };
+  mark_started: { params: MarkStartedParams; result: StartedResult };
+  attach_pid: { params: AttachPidParams; result: AttachPidResult };
+  heartbeat: { params: HeartbeatParams; result: DoneResult };
+  pending: { params: PendingParams; result: PendingResult };
+  status: { params: StatusParams; result: StatusResult };
+  get_config: { params: NoParams; result: GetConfigResult };
+  configure: { params: ConfigureParams; result: ConfigureResult };
+  inspect: { params: NoParams; result: InspectResult };
+  events: { params: EventsParams; result: EventsResult };
+  watch: { params: WatchParams; result: DoneResult };
+  offers_for_cwd: { params: OffersForCwdParams; result: OffersForCwdResult };
+  hook_once: { params: HookOnceParams; result: HookOnceResult };
+  admin_list: { params: NoParams; result: AdminListResult };
+  admin_release: { params: AdminReleaseParams; result: DoneResult };
+  wait_for_completion: { params: WaitForCompletionParams; result: WaitForCompletionResult };
+}
+
+export type RpcMethod = keyof RpcMethods;
+export type RpcParams<M extends RpcMethod> = RpcMethods[M]["params"];
+export type RpcResult<M extends RpcMethod> = RpcMethods[M]["result"];

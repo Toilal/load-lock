@@ -160,7 +160,7 @@
   };
 
   function eventText(ev) {
-    return [ev.entry && ev.entry.reason, ev.detail].filter(Boolean).join(" — ");
+    return [ev.entry && ev.entry.reason, ev.outcome, ev.detail].filter(Boolean).join(" — ");
   }
 
   function eventAgent(ev) {
