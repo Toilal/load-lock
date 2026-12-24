@@ -272,6 +272,26 @@ test("hooks: codex and cursor, one process for several projects: only the offers
   assert.ok(claude.stdout.includes(offer.offerToken), "a Claude Code process has one session, wherever it works");
 });
 
+test("hooks: a session with two offers is told of the second at its next stop", async (t) => {
+  const d = await startDaemon(t);
+  const cwd = tempDir("ll-hook-wt-", t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const { config } = await c.request("get_config");
+  const capacity = (n: number, expectedVersion: number) =>
+    c.request("configure", { expectedVersion, changes: { pools: { heavy: { capacity: n } } }, reason: "test", author: "test" });
+  await c.request("acquire", { agentId: "holder", opKey: "h", reason: "holding" });
+  for (const opKey of ["w1", "w2"]) await c.request("acquire", { agentId: "claude-code:s1", opKey, reason: "waiting", cwd });
+  await capacity(3, config.version);
+  const { offers } = await c.request("pending", { agentId: "claude-code:s1" });
+  const told: string[] = [];
+  for (let i = 0; i < 3; i++) told.push((await runHook(d, ["claude-code", "stop"], { session_id: "s1", cwd })).stdout);
+  assert.equal(offers.length, 2);
+  assert.ok(told[0].includes(offers[0].offerToken), told[0]);
+  assert.ok(told[1].includes(offers[1].offerToken), told[1]);
+  assert.equal(told[2], "", "each once");
+});
+
 test("hooks: without a session id, offers are matched by cwd", async (t) => {
   const cwd = tempDir("ll-hook-wt-", t);
   const elsewhere = tempDir("ll-hook-wt-", t);

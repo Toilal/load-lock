@@ -135,7 +135,7 @@ function sameWorkspace(a: string, b: string): boolean {
   return inside(relative(a, b)) || inside(relative(b, a));
 }
 
-/** Continues a stopping session with its oldest offer, if it has one. */
+/** Continues a stopping session with its oldest offer it was not told of, if any. */
 async function deliverOffer(
   harness: string,
   event: string,
@@ -146,11 +146,13 @@ async function deliverOffer(
   const c = new LLClient({ spawnDaemon: false });
   try {
     await c.connect();
-    const [o] = await sessionOffers(c, harness, sessionId, cwd);
-    // Occurrence = the offer: each offer is delivered once per session.
-    if (!o || !(await firstHook(c, harness, event, sessionId, { occurrence: o.offerToken }))) return;
-    const seconds = Math.max(0, Math.round(((o.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
-    process.stdout.write(JSON.stringify(answer(claimInstruction(o, seconds))) + "\n");
+    for (const o of await sessionOffers(c, harness, sessionId, cwd)) {
+      // Occurrence = the offer: each offer is delivered once per session.
+      if (!(await firstHook(c, harness, event, sessionId, { occurrence: o.offerToken }))) continue;
+      const seconds = Math.max(0, Math.round(((o.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
+      process.stdout.write(JSON.stringify(answer(claimInstruction(o, seconds))) + "\n");
+      return;
+    }
   } catch {
     /* daemon down: nothing to deliver */
   } finally {
