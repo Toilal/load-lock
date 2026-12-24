@@ -1,8 +1,9 @@
 """load-lock runtime resolution and CLI invocation for the Hermes plugin.
 
-Mirrors the resolution ladder of the committed Claude Code launcher
-(plugins/claude-code/scripts/load-lock.mjs), so both adapters find the same
-runtime in the same order:
+The steps below are tried in order. 2 and 3 are those of the Claude Code
+launcher (plugins/claude-code/scripts/load-lock.mjs), so both adapters share a
+local runtime; that launcher has no step 1, and needs no setting for its npx
+step:
 
   1. the ``load_lock_command`` setting (operator-provided argv prefix);
   2. ``load-lock`` on PATH, when its version is >= PIN;
@@ -313,8 +314,12 @@ def _state_copy() -> Optional[Tuple[str, str]]:
     return best
 
 
+def _still_there(prefix: List[str], source: str) -> bool:
+    return shutil.which(prefix[0]) is not None and (source != "state" or Path(prefix[1]).exists())
+
+
 def resolve_runtime(force: bool = False) -> Tuple[List[str], str]:
-    """Return (argv prefix, source) for the load-lock CLI; cached per process.
+    """Return (argv prefix, source) for the load-lock CLI; cached as long as its files exist.
 
     The prefix is a list: ["/usr/bin/load-lock"] or
     ["node", "/path/to/copy/dist/cli/main.js"] or
@@ -322,7 +327,7 @@ def resolve_runtime(force: bool = False) -> Tuple[List[str], str]:
     """
     global _resolved
     with _resolve_lock:
-        if _resolved is not None and not force:
+        if _resolved is not None and not force and _still_there(*_resolved):
             return _resolved
         settings = get_settings()
 
@@ -375,14 +380,23 @@ def camel_to_snake(name: str) -> str:
     return "".join(out)
 
 
+# Maps of the config whose keys are names given by the user: pools, and agent ids (guidance.agents).
+_NAMED_MAPS = frozenset({"pools", "agents"})
+
+
 def snake_keys(obj: Any) -> Any:
-    """Recursively convert dict keys from camelCase to snake_case.
+    """Recursively convert dict keys from camelCase to snake_case, but for the names of _NAMED_MAPS.
 
     CLI JSON output is mostly raw protocol objects (requestId, offerToken);
     `wait` already prints snake_case. Normalizing gives the model one shape.
     """
     if isinstance(obj, dict):
-        return {camel_to_snake(k): snake_keys(v) for k, v in obj.items()}
+        return {
+            camel_to_snake(k): {name: snake_keys(x) for name, x in v.items()}
+            if k in _NAMED_MAPS and isinstance(v, dict)
+            else snake_keys(v)
+            for k, v in obj.items()
+        }
     if isinstance(obj, list):
         return [snake_keys(v) for v in obj]
     return obj
@@ -417,7 +431,7 @@ def run_cli(
         stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         return EXIT_INTERNAL, stdout, f"load-lock: timed out after {timeout_s:.0f}s"
     except FileNotFoundError:
-        return EXIT_INTERNAL, "", f"load-lock: launcher not found: {argv[0]}"
+        return EXIT_INTERNAL, "", f"load-lock: launcher not found: {argv[0]}; check the load_lock_command setting, or install the CLI again"
     except OSError as exc:
         return EXIT_INTERNAL, "", f"load-lock: failed to run launcher: {exc}"
 

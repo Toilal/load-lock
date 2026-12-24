@@ -16,7 +16,7 @@ Routes (all read-only — the dashboard never mutates pool state):
 * ``GET /snapshot``   — pools, holders, offers, queue, paused, daemon + config
                         (``load-lock status --json``)
 * ``GET /machine``    — cores, memory, pressure summary (``load-lock inspect --json``)
-* ``GET /events``     — incremental activity feed (``load-lock events --since N``)
+* ``GET /events``     — incremental activity feed (``load-lock events --since N --epoch E``)
 
 Every handler returns HTTP 200 with ``{"ok": false, "error": ...}`` on
 failure so the frontend can render a clean error banner instead of a
@@ -29,8 +29,7 @@ Plugin HTTP routes sit behind the dashboard's session-token auth middleware
 SDK's ``fetchJSON``/``authedFetch`` attach the session token automatically.
 No extra auth handling is needed (and none is bypassed).
 
-Runtime resolution reuses the agent plugin's ``runtime.py`` (same ladder
-as ``plugins/claude-code/scripts/load-lock.mjs``: config override →
+Runtime resolution reuses the agent plugin's ``runtime.py`` (config override →
 PATH → state-dir copy → optional pinned-npx fallback), loaded by file path
 so this file stays self-contained for the standalone import.
 """
@@ -40,6 +39,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import os
 import subprocess
 import threading
 import time
@@ -144,21 +144,40 @@ def _broadcast(latest_event_id: int, event_type: str) -> None:
         pass
 
 
+# The tail notices a closed pipe only when it next writes, so it would outlive a
+# Hermes that was killed: this shell ends it as soon as its stdin closes.
+_TAIL_GUARD = '"$@" </dev/null & tail=$!; exec >&-; read -r _; kill "$tail"'
+
+
+def _start_tail() -> subprocess.Popen:
+    prefix, _source = _runtime().resolve_runtime()
+    argv = list(prefix) + ["events", "--follow", "--json"]
+    if os.name != "nt":
+        argv = ["/bin/sh", "-c", _TAIL_GUARD, "load-lock-tail"] + argv
+    return subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+        env=_runtime().child_env(),
+    )
+
+
+def _end_tail(proc: subprocess.Popen) -> None:
+    proc.stdout.close()
+    proc.stdin.close()
+    if os.name == "nt":
+        proc.terminate()
+    proc.wait(timeout=5)
+
+
 def _push_loop() -> None:
     backoff = 1.0
     while not _PUSH_STOP.is_set():
         try:
-            prefix, _source = _runtime().resolve_runtime()
-            proc = subprocess.Popen(
-                list(prefix)
-                + ["events", "--follow", "--json"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                bufsize=1,
-                env=_runtime().child_env(),
-            )
-            assert proc.stdout is not None
+            proc = _start_tail()
             following = False  # the backlog printed first is no change
             for line in proc.stdout:
                 if _PUSH_STOP.is_set():
@@ -177,8 +196,7 @@ def _push_loop() -> None:
                     _broadcast(
                         int(ev.get("id") or 0), str(ev.get("type") or "event")
                     )
-            proc.stdout.close()
-            proc.terminate()
+            _end_tail(proc)
         except Exception:
             pass  # runtime missing, daemon gone, import failed — retry later
         if _PUSH_STOP.is_set():
@@ -241,11 +259,14 @@ def machine() -> Dict[str, Any]:
 
 
 @router.get("/events")
-def events(since: int = 0, limit: int = 60) -> Dict[str, Any]:
+def events(since: int = 0, limit: int = 60, epoch: Optional[int] = None) -> Dict[str, Any]:
     """Incremental activity feed (``load-lock events --since <id> --json``).
 
-    ``since`` is the last event id the client has seen (0 = everything);
-    the response carries only newer events, capped to the newest ``limit``.
+    ``since`` is the last event id the client has seen (0 = everything) and
+    ``epoch`` the one answered with it: ids start again in each daemon, and the
+    epoch says which one numbered them. The response carries only newer events,
+    or all of them once the daemon is another one, capped to the newest
+    ``limit``. A CLI or daemon up to 1.7.4 gives no epoch.
     """
     try:
         _ensure_push()
@@ -257,7 +278,10 @@ def events(since: int = 0, limit: int = 60) -> Dict[str, Any]:
             limit = min(max(1, int(limit)), 200)
         except (TypeError, ValueError):
             limit = 60
-        payload = _cli_json(["events", "--since", str(since)], timeout_s=10.0)
+        args = ["events", "--since", str(since)]
+        if epoch is not None:
+            args += ["--epoch", str(epoch)]
+        payload = _cli_json(args, timeout_s=10.0)
         if not payload.get("ok"):
             return payload
         evts = payload.get("events")
@@ -266,7 +290,8 @@ def events(since: int = 0, limit: int = 60) -> Dict[str, Any]:
         return {
             "ok": True,
             "events": evts[-limit:],
-            "latest_event_id": payload.get("latestEventId") or since,
+            "latest_event_id": payload.get("latestEventId") or 0,
+            "epoch": payload.get("epoch"),
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

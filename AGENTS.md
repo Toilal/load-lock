@@ -10,6 +10,7 @@ Node >= 20 required.
 npm run build        # tsc -p tsconfig.json  (compiles src/ -> dist/)
 npm test             # removes dist/test, builds, then node --test dist/test/*.test.js
 npm run typecheck    # tsc --noEmit
+python3 -m unittest discover -s src/test/hermes   # Hermes handlers against a fake CLI
 ```
 
 There is no lint or formatter config — don't add one unasked.

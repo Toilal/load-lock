@@ -109,11 +109,13 @@ What it registers:
   the bundled `load-lock:agent-guide` skill), wrapping the CLI with
   `--agent hermes:<session_id>` derived from handler kwargs. CLI exit codes
   (68 not granted / 69 wait-resolution) map into structured JSON results — tools
-  never raise.
+  never raise. `ok` is false only for a call that failed: a wait that resolves
+  as `paused` or `still_running` is an answer.
 - A local Python job registry for `run_with_permit` mirroring the MCP
   server's semantics: spawn via `load-lock run --permit ... -- <cmd>`,
   output ring buffer, watcher/reaper threads, auto-release on exit,
-  `job_status` / `job_stop` / `wait_for_completion(job_id)`.
+  `job_status` / `job_stop` / `wait_for_completion(job_id)`. `job_stop` kills
+  after 5 s the process group the daemon tracks for the permit.
 - `pre_llm_call` hook injecting `POLICY_BRIEF` on the first turn and
   re-injecting after compaction (the `post_compaction` hook on 0.23+,
   with a shrinking-history heuristic as the fallback for older builds),
@@ -128,13 +130,13 @@ What it registers:
   `status` / `inspect` / `events --since`, the frontend polls them.
 - A desktop half (`desktop/plugin.js`, Hermes Desktop 0.23+): a Load Lock
   tiling pane on the workspace's right edge, an `LL used/total` status-bar
-  chip colored by pressure, and a command-palette row — all fed by the
+  chip (red when a pool is over its capacity, `LL offline` on a failure), and a command-palette row — all fed by the
   same routes through `ctx.rest`. Polling (2s) stays the source of truth;
   the backend additionally tails `events --follow` and broadcasts
   `plugin.load-lock.state.changed` (0.23+ plugin events) so an attached
   Desktop invalidates instantly.
 
-Runtime resolution mirrors `plugins/claude-code/scripts/load-lock.mjs`:
+Runtime resolution, looked up again when the copy in use is gone:
 `load_lock_command` setting → `load-lock` on PATH (version-checked) →
 newest state-dir copy → optional pinned `npx` fallback (`auto_install`,
 off by default).

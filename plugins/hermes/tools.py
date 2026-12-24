@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import policy, runtime
-from .runtime import EXIT_INTERNAL, EXIT_PENDING, EXIT_PROTOCOL, EXIT_WAIT_FAIL, RuntimeNotFound
+from .runtime import EXIT_INTERNAL, EXIT_PROTOCOL, EXIT_WAIT_FAIL, RuntimeNotFound
 
 TOOLSET = "load-lock"
 
@@ -137,6 +137,9 @@ _NOT_STARTED = tuple(
     for text in ("cannot start command", "permit no longer startable", "permit already in use", "permit not associated")
 )
 
+# How long the processes of a job may take to end after SIGTERM.
+_KILL_AFTER_S = 5.0
+
 
 class Job:
     __slots__ = (
@@ -204,16 +207,21 @@ class Job:
         }
 
 
-def _permit_holder(token: str) -> str:
-    """Who still holds the permit and what to do about it, as the daemon says; "" when nobody does.
+def _held_entry(token: str) -> Optional[Dict[str, Any]]:
+    """The held request of a permit, None once it is released. Raises when the daemon cannot be asked.
 
     Tokens show only in the holder's own pending list, and the permit may have
     been acquired by another session, so each current holder is asked.
     """
+    holders = {h["agent_id"] for pool in _ask(["status"])["pools"] for h in pool["holders"]}
+    held = [e for agent in sorted(holders) for e in _ask(["pending", "--agent", agent])["held"]]
+    return next((e for e in held if e["permit_token"] == token), None)
+
+
+def _permit_holder(token: str) -> str:
+    """Who still holds the permit and what to do about it, as the daemon says; "" when nobody does."""
     try:
-        holders = {h["agent_id"] for pool in _ask(["status"])["pools"] for h in pool["holders"]}
-        held = [e for agent in sorted(holders) for e in _ask(["pending", "--agent", agent])["held"]]
-        entry = next((e for e in held if e["permit_token"] == token), None)
+        entry = _held_entry(token)
         if entry is None:
             return ""
         request = f"request {entry['request_id']}"
@@ -325,8 +333,7 @@ class JobManager:
 
     def stop(self, job: Job) -> bool:
         """SIGTERM the CLI run (it forwards to the job's process group),
-        escalating to SIGKILL after 5s (then the daemon's process-group
-        liveness watch still releases the permit when the job dies)."""
+        escalating to SIGKILL of that group after _KILL_AFTER_S."""
         if job.proc.poll() is None and not job.stop_requested:
             job.stop_requested = True
             try:
@@ -334,16 +341,38 @@ class JobManager:
             except Exception:
                 pass
 
-            def _escalate():
-                if job.running:
-                    try:
-                        job.proc.kill()
-                    except Exception:
-                        pass
-
-            threading.Timer(5.0, _escalate).start()
+            threading.Thread(
+                target=self._escalate, args=(job,), daemon=True,
+                name=f"load-lock-kill-{job.id}",
+            ).start()
             return True
         return False
+
+    @staticmethod
+    def _escalate(job: Job) -> None:
+        """SIGKILL what still runs under the permit.
+
+        The job has a process group of its own, which outlives the CLI run: the
+        run is killed only when the daemon knows of no group.
+        """
+        while True:
+            time.sleep(_KILL_AFTER_S)
+            if job.permit_released:
+                return
+            try:
+                entry = _held_entry(job.permit_token)
+            except Exception:
+                if job.running:
+                    continue
+                return
+            try:
+                if entry and entry.get("pgid"):
+                    os.killpg(entry["pgid"], signal.SIGKILL)
+                elif job.running:
+                    job.proc.kill()
+            except OSError:
+                pass  # ended meanwhile
+            return
 
 
 # ---------------------------------------------------------------------------
@@ -403,6 +432,29 @@ def _as_str(value: Any) -> Optional[str]:
     return text or None
 
 
+def _hermes_names(text: str) -> str:
+    """A text of the CLI, with the tools it names as they are called here."""
+    return re.sub(
+        r"\b(run_with_permit|attach_pid|mark_started|wait_for_turn|wait_for_completion|job_stop|job_status|rejoin(?=\())",
+        r"load_lock_\1", text,
+    )
+
+
+def _wait_answer(envelope: Dict[str, Any]) -> Dict[str, Any]:
+    """The answer of `load-lock wait`: ok for each state a wait resolves to, whatever its exit code."""
+    if not envelope.get("state"):
+        return envelope
+    envelope["ok"] = True
+    envelope.pop("stderr", None)
+    # A CLI up to 1.7.4 gives the advice as detail only.
+    advice = envelope.get("next_action") or envelope.get("detail")
+    if advice:
+        if envelope.get("detail") == advice:
+            del envelope["detail"]
+        envelope["next_action"] = _hermes_names(advice)
+    return envelope
+
+
 def _caller(args: Dict[str, Any], kwargs: Dict[str, Any]) -> str:
     return _as_str(args.get("agent_id")) or agent_id(kwargs)
 
@@ -419,7 +471,7 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         return {"ok": False, "error": "acquire requires 'reason' and 'op_key'"}
     cli = ["acquire", "--reason", reason, "--op-key", op_key,
            "--agent", _caller(args, kwargs)]
-    pool = _as_str(args.get("pool"))
+    pool = _as_str(args.get("pool")) or _as_str(runtime.get_settings().get("pool"))
     if pool:
         cli += ["--pool", pool]
     prefix = _as_str(args.get("label_prefix"))
@@ -467,7 +519,7 @@ def h_release(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         cli += ["--outcome", outcome]
     envelope = _envelope(cli, kwargs, 60.0)
     if isinstance(envelope.get("note"), str):
-        envelope["note"] = re.sub(r"\b(run_with_permit|attach_pid|mark_started)\b", r"load_lock_\1", envelope["note"])
+        envelope["note"] = _hermes_names(envelope["note"])
     return envelope
 
 
@@ -493,12 +545,13 @@ def h_rejoin(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     _hoist_entry(envelope, "request_id", "position", "offer_token")
     if envelope.get("position") is not None:
         envelope.setdefault("queue_position", envelope["position"])
-    envelope.setdefault(
-        "next_action",
-        "Capacity was free: you have a new offer — load_lock_claim(offer_token) now."
-        if envelope.get("state") == "offered"
-        else f"Queued at position {envelope.get('queue_position') or envelope.get('position') or '?'}; continue light work.",
-    )
+    if envelope.get("ok"):
+        envelope.setdefault(
+            "next_action",
+            "Capacity was free: you have a new offer — load_lock_claim(offer_token) now."
+            if envelope.get("state") == "offered"
+            else f"Queued at position {envelope.get('queue_position') or envelope.get('position') or '?'}; continue light work.",
+        )
     return envelope
 
 
@@ -523,11 +576,13 @@ def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     request_id = _as_str(args.get("request_id"))
     if not request_id:
         probe = runtime.call_cli(["pending", "--agent", agent], timeout_s=30.0)
-        request_id = _pick_request(probe if isinstance(probe, dict) else {})
+        if not probe["ok"]:
+            return probe
+        request_id = _pick_request(probe)
         if not request_id:
             return {
                 "state": "not_found",
-                "ok": False,
+                "ok": True,
                 "next_action": "No queued/offered/paused request. Acquire first.",
             }
     timeout_ms = _as_int(args.get("timeout_ms"))
@@ -537,8 +592,7 @@ def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         kwargs,
         timeout_ms / 1000.0 + 60.0,
     )
-    envelope.setdefault("state", "still_queued" if envelope.get("exit_code") == EXIT_PENDING else "unknown")
-    return envelope
+    return _wait_answer(envelope)
 
 
 def h_pending(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
@@ -732,7 +786,7 @@ def wait_local_job(job: Job, timeout_ms: int) -> Dict[str, Any]:
         }
     return {
         "state": "still_running",
-        "ok": False,
+        "ok": True,
         "job_id": job.id,
         "command": job.command,
         "exit_code": None,
@@ -794,9 +848,7 @@ def h_wait_for_completion(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         kwargs,
         timeout_ms / 1000.0 + 60.0,
     )
-    if envelope.get("exit_code") == EXIT_PENDING:
-        envelope.setdefault("state", "still_running")
-    return envelope
+    return _wait_answer(envelope)
 
 
 def h_agent_guide(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
@@ -976,7 +1028,7 @@ def on_session_end(**kwargs):
 # slash command
 # ---------------------------------------------------------------------------
 
-_SLASH_SUBCOMMANDS = {
+SLASH_SUBCOMMANDS = {
     "status": ["status"],
     "pending": ["pending"],
     "queue": ["status"],
@@ -987,21 +1039,46 @@ _SLASH_SUBCOMMANDS = {
 }
 
 
-def slash_load_lock(raw_args: str):
-    """``/load-lock [status|pending|machine|config|guide]``."""
+def _bound_session_id() -> str:
+    """The session Hermes runs this command for; "" when it does not say."""
+    try:
+        from gateway.session_context import get_session_env
+
+        return get_session_env("HERMES_SESSION_ID") or ""
+    except Exception:
+        return ""
+
+
+def slash_load_lock(raw_args: str, session_id: str = ""):
+    """``/load-lock`` and one of SLASH_SUBCOMMANDS, ``status`` by default.
+
+    Recent Hermes builds pass session_id to a handler that names it; for the
+    others it is read from the context the command runs in.
+    """
     sub = (raw_args or "").strip().lower() or "status"
-    cli = _SLASH_SUBCOMMANDS.get(sub)
+    cli = SLASH_SUBCOMMANDS.get(sub)
     if cli is None:
         return json.dumps(
             {
                 "ok": False,
                 "error": f"unknown subcommand '{sub}'",
-                "available": sorted(_SLASH_SUBCOMMANDS),
+                "available": sorted(SLASH_SUBCOMMANDS),
             }
         )
     if cli[0] == "agent-guide":
-        code, stdout, _ = runtime.run_cli(cli, json_output=False, timeout_s=30.0)
+        try:
+            code, stdout, _ = runtime.run_cli(cli, json_output=False, timeout_s=30.0)
+        except RuntimeNotFound as exc:
+            return json.dumps({"ok": False, "error": str(exc)})
         return stdout if code == 0 and stdout.strip() else policy.POLICY_BRIEF
+    if cli[0] == "pending":
+        session_id = session_id or _bound_session_id()
+        if not session_id:
+            return json.dumps({
+                "ok": False,
+                "error": "Hermes does not say which session this is; /load-lock status lists the requests of all",
+            })
+        cli = cli + ["--agent", agent_id({"session_id": session_id})]
     return json.dumps(runtime.call_cli(cli, timeout_s=30.0), indent=2)
 
 
