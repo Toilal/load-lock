@@ -11,7 +11,8 @@ import { connect } from "node:net";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LLClient } from "../shared/client.js";
-import { MAX_LINE_BYTES, isProcessAlive, processStartTime, sweepIntervalMs } from "../core/daemon.js";
+import { MAX_LINE_BYTES } from "../shared/protocol.js";
+import { isProcessAlive, processStartTime, sweepIntervalMs } from "../core/daemon.js";
 
 const ACQ = (agentId: string, opKey: string, extra: Record<string, unknown> = {}) => ({
   agentId,
@@ -468,11 +469,11 @@ test("a line over 1 MiB is refused and its connection closed; the others keep wo
   }
   assert.equal(((await c.request("hello", {})) as any).pid, d.child.pid, "another connection still works");
 
+  const waiting = c.request("wait_for_completion", { requestId: "none" });
   await assert.rejects(
     c.request("acquire", ACQ("a", "o", { reason: "x".repeat(MAX_LINE_BYTES) })),
-    (e: any) => e.code === "invalid" && /line longer than/.test(e.message),
-    "the shared client reports why",
+    (e: any) => e.code === "invalid" && /acquire: the request is longer than/.test(e.message),
+    "the shared client refuses it before sending it",
   );
-  await until("the client noticed the close", () => (c as any).sock === null, 5_000, 20);
-  assert.equal(((await c.request("hello", {})) as any).pid, d.child.pid, "and reconnects");
+  assert.equal(((await waiting) as any).state, "job_unknown", "its other requests are answered");
 });

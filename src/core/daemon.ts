@@ -25,7 +25,7 @@ import { spawn } from "node:child_process";
 import { Machine } from "./state.js";
 import { loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
 import { inspectMachine } from "./sysinfo.js";
-import { AcquireParams, MachineEvent, OwnerEntrySnapshot, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
+import { AcquireParams, MAX_LINE_BYTES, MachineEvent, OwnerEntrySnapshot, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
 import { checkRpcParams, isJsonObject } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
@@ -44,8 +44,6 @@ const DAEMON_VERSION = packageVersion();
 const RESTARTED_FOR_ENV = "LOAD_LOCK_RESTARTED_FOR";
 /** Re-persist a known copy's lastSeen at most this often (issue #52). */
 const RUNTIME_TOUCH_MS = 60_000;
-/** Longest line a client may send, its newline excluded. */
-export const MAX_LINE_BYTES = 1024 * 1024;
 /** How long a refused client has to read the error before its connection is cut. */
 const REFUSED_CLOSE_MS = 1_000;
 
