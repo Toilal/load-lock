@@ -687,7 +687,7 @@ export class Daemon {
           const waitMs = Math.min(Math.max(0, params.waitMs ?? 0), m.config.maxWaitMs);
           if (waitMs > 0) {
             const waited = await this.waitForAdmission(res.entry.requestId, waitMs);
-            if (waited) res = waited;
+            if (waited) res = res.created ? { ...waited, created: true } : waited;
           }
         }
         return [res, params.agentId];

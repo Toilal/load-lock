@@ -798,7 +798,7 @@ load-lock help             # one-screen usage of every command
 load-lock doctor            # state dir, socket, daemon reachability, effective cores, pressure
 load-lock status            # human view: usage, holders w/ phase+pid, offers, queue, paused
 load-lock pending           # your own offers/queue entries (JSON)
-load-lock events --follow   # events as they happen (grants, offers, releases, reclaims...)
+load-lock events --follow   # the events so far, then new ones as they happen (grants, offers, releases, reclaims...), one JSON per line, across daemon restarts; with --since, only those after it
 load-lock events --since <id> --epoch <epoch>   # events after that one; all of them if the daemon restarted since
 load-lock recover list      # holder diagnostics: tracked? alive? age, long-hold flags
 load-lock recover force-release --id <request-id>   # admin release (prints holder/job info)
@@ -813,9 +813,15 @@ Recovery policy summary:
   `load-lock run` then exits with the command's code, says on stderr that the
   permit is still held, and the sweep releases it when they end.
 - `load-lock run` exits with the command's code, 128 + the signal's number when
-  a signal killed it, 65 when the command cannot start and 69 when the permit
-  is refused. Nothing ran in those two cases, except when the message says that
-  the command had started and was killed: the permit was lost in between.
+  a signal killed it, 65 when the command cannot start, 68 when no permit is
+  granted yet and 69 when the permit is refused. Nothing ran in those three
+  cases, except when the message says that the command had started and was
+  killed: the permit was lost in between. It then leaves no request nor permit
+  behind, except a request named by `--op-key`, whose id it prints, and a permit
+  the caller already held (`--permit`, or taken earlier under the same key):
+  that one is released only when the command cannot start.
+- When the final release of `load-lock run` fails (daemon restarting), it warns
+  on stderr and keeps the command's exit code; the sweep releases the permit.
 - A claimed-but-never-started permit is reclaimed after the start deadline.
 - An untracked (`mark_started`) permit lives under a heartbeat lease; if the
   owning agent (MCP server / plugin / CLI heartbeat) disappears, it is

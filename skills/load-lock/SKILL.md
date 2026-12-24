@@ -51,6 +51,10 @@ load-lock run --reason "full test suite" --op-key test/all -- npm test
   wakes you on your turn, claims the offer, and prints a `permit_token`.
   Then `load-lock run --permit <permit_token> -- npm test`. A `wait` that
   exits 68 again (still queued) is a checkpoint: call it again.
+- Exit code **68** with `request <id> is paused` means you missed its offer:
+  `load-lock rejoin --id <request-id>`, then `load-lock wait` as above.
+- Without `--op-key`, `run` cancels its request before exiting 68: nothing is
+  left to wait on. `--no-queue` exits 68 at once when the pool is busy.
 - No longer need a queued request: `load-lock cancel --id <request-id>`.
   Your own offers, queue entries and paused requests: `load-lock pending`.
 

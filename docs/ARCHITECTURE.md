@@ -314,7 +314,10 @@ mechanisms, and labels exactly which apply per harness:
    out: an answer holds the newest 500 at most, and the daemon keeps the last
    2000. With an `agentId` filter, those left out may all be other agents'.
    The waits and the dashboard feed share this logic
-   (`src/shared/event-cursor.ts`); a daemon that gives no epoch is taken for
+   (`src/shared/event-cursor.ts`), as does `LLClient.watch()`, which
+   subscribes again by itself (after 250 ms, doubling to 10 s) each time the
+   daemon goes away, without starting one itself, so that a stopped daemon
+   stays stopped until a request; a daemon that gives no epoch is taken for
    another one when its newest id is below the cursor. A notification NEVER grants permission — only
    `claim(offer_token)` does; expired offers are rejected and stale
    notifications authorize nothing.

@@ -30,11 +30,16 @@ acquires, runs the command, and releases when it exits, success or failure
 load-lock run --reason "full test suite" --op-key test/all -- npm test
 ```
 
-Exit code **68** means "not granted yet" (queued, with the request id in
-the message): don't start the work. Keep doing light work; when you run out,
+Exit code **68** means "not granted yet": don't start the work. The message on
+stderr gives the request id and the next commands. A request stays in the
+queue only when you named it with `--op-key`; without it, `run` cancels its
+request before exiting. Keep doing light work; when you run out,
 `load-lock wait --id <request-id>` sleeps until your turn, claims the offer
 and prints a `permit_token` for `load-lock run --permit <permit_token> -- <cmd>`.
-A `wait` that exits 68 again is a checkpoint: call it again. Your own
+A `wait` that exits 68 again is a checkpoint: call it again. When the message
+says that the request is paused (you missed its offer), `load-lock rejoin --id
+<request-id>` puts it back in the queue. `--no-queue` never queues: a busy pool
+is an immediate 68. Your own
 requests and offers: `load-lock pending`.
 
 Your agent id is derived from your harness session, so all calls from one

@@ -313,7 +313,7 @@ async function oldDaemon(cwd: string, t: CleanupScope) {
         if (msg.method === "offers_for_cwd") reply({ id: msg.id, ok: true, result: { offers: [entry] } });
         else if (msg.method === "watch") {
           reply({ id: msg.id, ok: true, result: { ok: true } });
-          setTimeout(() => reply({ event: true, type: "offered", entry }), 300);
+          setTimeout(() => reply({ event: true, type: "offered", entry, offerToken: entry.offerToken }), 300);
         } else reply({ id: msg.id, ok: false, error: { code: "invalid", message: `unknown method "${msg.method}"` } });
       }
     });
