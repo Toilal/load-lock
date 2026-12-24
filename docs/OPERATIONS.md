@@ -1760,7 +1760,10 @@ reaches users by itself: update `package-lock.json` (`npm update <dep>` /
 is due: every week it runs `npm audit --omit=dev` on the tree of the latest
 published version (`published` job) and on the default branch's lockfile
 (`lockfile` job), and fails on an advisory of any severity. `published` alone
-failing means that the fix is merged and waits for a release. Advisories on devDependencies, `@opencode/plugin`
+failing means that the fix is merged and waits for a release. GitHub turns
+scheduled workflows off in a public repository after 60 days without activity,
+and leaves them off in a fork: turn it on again in the Actions tab, or run
+`npm audit --omit=dev` by hand. Advisories on devDependencies, `@opencode/plugin`
 and its tree included, never reach users. An update may also raise a package's
 Node floor above ours, which `src/test/runtime-deps.test.ts` refuses:
 `@hono/node-server` is held at 2.1.x because 2.2.0 needs Node 22.12.
