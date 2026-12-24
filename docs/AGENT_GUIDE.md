@@ -280,7 +280,7 @@ or a malformed value exits 64, names the flag and does nothing else;
   (with phase, reason, age), outstanding offers, queue depth, paused requests.
 - `pending()` — *your* requests and offers (with claim tokens).
 - `inspect_machine()` — cores/memory incl. cgroup limits, pressure.
-- `get_config()` / `configure(expected_version, changes, reason)` —
+- `get_config()` / `configure(expected_version, changes, reason, author)` —
   versioned CAS budget changes; every change is recorded with author and
   rationale. On `version_conflict`, re-read and retry with the fresh
   version.
