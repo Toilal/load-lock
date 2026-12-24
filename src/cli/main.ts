@@ -15,7 +15,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { LLClient, answeringSocket, withClient } from "../shared/client.js";
 import { cursorAt } from "../shared/event-cursor.js";
 import { type AcquireResult, type EventsResult, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type StatusResult } from "../shared/protocol.js";
-import { boundedOpKey, printableJson, printableLines } from "../shared/text.js";
+import { MAX_REASON, boundedOpKey, printableJson, printableLines } from "../shared/text.js";
 import { waitForTurn } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
@@ -646,9 +646,9 @@ async function main(): Promise<void> {
 
 /** The command as the daemon stores it: a long one, such as a list of files, is cut and told apart by its digest. */
 function describeCommand(command: string): string {
-  if (command.length <= 1_000) return command;
-  const digest = createHash("sha256").update(command).digest("hex").slice(0, 12);
-  return `${command.slice(0, 1_000)}… (sha256 ${digest})`;
+  if (command.length <= MAX_REASON) return command;
+  const end = `… (sha256 ${createHash("sha256").update(command).digest("hex").slice(0, 12)})`;
+  return command.slice(0, MAX_REASON - end.length) + end;
 }
 
 /** How long giving a request or a permit back may delay the exit. */

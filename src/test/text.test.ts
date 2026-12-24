@@ -115,6 +115,18 @@ test("run gives back its request when its command is longer than an op key", asy
   assert.deepEqual((await c.request("status", {})).pools[0].queue, []);
 });
 
+test("run keeps the digest of a long command in its reason", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const { code } = await runCli(d, ["run", "--", "true", "x".repeat(5_000)]);
+  assert.equal(code, 0);
+  const { events } = await c.request("events", {});
+  const { reason } = events.find((e: any) => e.type === "granted").entry;
+  assert.match(reason, /^true x+… \(sha256 [0-9a-f]{12}\)$/);
+  assert.equal(reason.length, MAX_REASON);
+});
+
 test("no control character of a request reaches the terminal", async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
