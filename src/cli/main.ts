@@ -707,7 +707,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
     if (!permitToken) {
       const request = acquireParams({
         agentLabel: S("label") || "load-lock run",
-        opKey: boundedOpKey(S("op-key") || `run/${described}/${Date.now()}-${process.pid}`),
+        opKey: S("op-key") || `run/${described}/${Date.now()}-${process.pid}`,
         reason: S("reason") || described,
         waitMs: B("no-queue") ? 0 : (N("wait-ms") ?? 5_000),
       });
@@ -793,7 +793,7 @@ async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const { offers, queue, paused, held } = await client.request<PendingResult>("pending", { agentId });
-      const entry = [...offers, ...queue, ...paused, ...held].find((e) => e.opKey === opKey);
+      const entry = [...offers, ...queue, ...paused, ...held].find((e) => e.opKey === opKey || e.opKey === boundedOpKey(opKey));
       if (!entry) return "nothing left";
       if (entry.state !== "held") {
         if (named) return entry;

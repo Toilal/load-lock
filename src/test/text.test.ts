@@ -1,5 +1,8 @@
 /** Free text of requests (#12): bounded and cleaned when stored, and harmless to a terminal. */
 import { onCleanup, runCli, startDaemon } from "./testutil.js";
+import { once } from "node:events";
+import { connect, createServer } from "node:net";
+import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Machine } from "../core/state.js";
@@ -125,6 +128,31 @@ test("run keeps the digest of a long command in its reason", async (t) => {
   const { reason } = events.find((e: any) => e.type === "granted").entry;
   assert.match(reason, /^true x+… \(sha256 [0-9a-f]{12}\)$/);
   assert.equal(reason.length, MAX_REASON);
+});
+
+test("run sends its op key as given: a daemon of an earlier version matches it so", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  let sent = "";
+  const proxy = createServer((from) => {
+    const to = connect(d.sock);
+    to.pipe(from);
+    from.on("data", (data) => {
+      sent += data;
+      to.write(data);
+    });
+    from.on("close", () => to.destroy());
+    for (const s of [from, to]) s.on("error", () => {});
+  });
+  onCleanup(t, () => proxy.close());
+  const sock = join(d.dir, "proxy.sock");
+  await once(proxy.listen(sock), "listening");
+  await c.request("acquire", { agentId: "a", opKey: "h", reason: "r" });
+  const opKey = "k".repeat(MAX_OP_KEY + 1);
+  const { code, stderr } = await runCli({ env: { ...d.env, LOAD_LOCK_SOCKET: sock } }, ["run", "--op-key", opKey, "--wait-ms", "0", "--", "true"]);
+  assert.equal(code, 68, stderr);
+  assert.ok(sent.includes(`"opKey":"${opKey}"`));
 });
 
 test("no control character of a request reaches the terminal", async (t) => {
