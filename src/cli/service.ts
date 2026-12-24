@@ -21,10 +21,10 @@ import { join } from "node:path";
 import { connect } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { withClient } from "../shared/client.js";
+import { answeringSocket, noSpawnReason, withClient } from "../shared/client.js";
 import { isWindows, probeTransport } from "../shared/transport.js";
 import { compareVersions, packageVersion } from "../shared/version.js";
-import { stateDir, socketPath } from "../core/persist.js";
+import { stateDir } from "../core/persist.js";
 
 /** A service-phase failure with the exit code the CLI should use. */
 export class ServiceError extends Error {
@@ -121,9 +121,11 @@ export async function awaitDaemonUpgraded(
  */
 export async function serviceStop(timeoutMs: number): Promise<string> {
   const dir = stateDir();
-  const sock = socketPath();
+  const sock = await answeringSocket();
   const answering = await probeTransport(sock);
   if (!answering) {
+    const clientOnly = noSpawnReason();
+    if (clientOnly) return `no daemon answers on ${sock}; nothing cleaned, this client is client-only (${clientOnly})`;
     // Nothing is listening: no daemon to stop. Clean crash leftovers.
     try {
       if (!isWindows() && existsSync(sock)) unlinkSync(sock);
@@ -189,10 +191,11 @@ export async function serviceStop(timeoutMs: number): Promise<string> {
  * failure.
  */
 export async function serviceStart(timeoutMs: number): Promise<string> {
-  const sock = socketPath();
+  let sock = await answeringSocket();
   const installed = packageVersion();
   try {
     const r = (await withClient((c) => c.request("hello", {}, timeoutMs))) as any;
+    sock = await answeringSocket();
     const dv = typeof r.daemonVersion === "string" ? r.daemonVersion : undefined;
     if (dv && compareVersions(dv, installed) < 0) {
       // The handshake lets this old daemon self-restart if it finds newer

@@ -389,6 +389,35 @@ test("inside omac the client uses the sandbox socket, and the main one when only
   }
 });
 
+test("inside omac, doctor and service stop find the daemon on the main socket when only that is served", { skip: !POSIX }, async () => {
+  const d = await startDaemon();
+  try {
+    rmSync(await sandboxSock(d.dir));
+    const env = { ...d.env, OMAC_SOCKET: "/tmp/omac-x/bridge.sock", LOAD_LOCK_SOCKET: "" };
+    const cli = (...args: string[]) => runCli({ ...d, env }, args);
+    const report = JSON.parse((await cli("doctor", "--json")).stdout);
+    assert.equal(report.socket, d.sock);
+    assert.equal(report.socketExists, true);
+    assert.equal(report.hello.pid, d.child.pid);
+
+    rmSync(d.sock); // no socket is reachable, the daemon still runs
+    const none = await cli("service", "stop");
+    assert.match(none.stdout, /no daemon answers .*nothing cleaned/);
+    assert.ok(existsSync(join(d.dir, "daemon.json")), "daemon.json of the running daemon kept");
+  } finally {
+    await d.stop();
+  }
+  const e = await startDaemon();
+  try {
+    rmSync(await sandboxSock(e.dir));
+    const env = { ...e.env, OMAC_SOCKET: "/tmp/omac-x/bridge.sock", LOAD_LOCK_SOCKET: "" };
+    const stopped = await runCli({ ...e, env }, ["service", "stop"]);
+    assert.ok(stopped.stdout.includes(`daemon (pid ${e.child.pid}) stopped`), stopped.stdout + stopped.stderr);
+  } finally {
+    await e.stop();
+  }
+});
+
 test("a daemon given the sandbox path as its socket serves the main path too", { skip: !POSIX }, async () => {
   const { dir, sock, cleanup } = freshDir("ll-swap-");
   mkdirSync(dir);

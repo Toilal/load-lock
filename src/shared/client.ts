@@ -43,6 +43,25 @@ export interface ClientOptions {
   spawnDaemon?: boolean; // default true
 }
 
+/**
+ * The sockets a client tries, in order. After the default sandbox socket
+ * comes the main one: a daemon older than the sandbox socket serves only
+ * that one, and grants on the whole state dir still reach it.
+ */
+function defaultSockets(): string[] {
+  const path = defaultSocket();
+  if (isWindows() || process.env.LOAD_LOCK_SOCKET) return [path];
+  const dir = defaultStateDir();
+  return path === sandboxSocketPath(dir) ? [path, mainSocketPath(dir)] : [path];
+}
+
+/** The socket a client with no explicit one reaches a daemon on, else the first it tries. */
+export async function answeringSocket(): Promise<string> {
+  const paths = defaultSockets();
+  for (const path of paths) if (await probeTransport(path)) return path;
+  return paths[0];
+}
+
 export class LLClient {
   private sock: Socket | null = null;
   private nextId = 1;
@@ -65,20 +84,8 @@ export class LLClient {
     return this.opts.stateDir || defaultStateDir();
   }
 
-  /**
-   * Main socket to try when the default sandbox socket does not answer: a
-   * daemon older than the sandbox socket serves only that one, and grants on
-   * the whole state dir still reach it.
-   */
-  private fallbackSocket(): string | undefined {
-    if (isWindows() || this.opts.socket || process.env.LOAD_LOCK_SOCKET) return undefined;
-    const dir = defaultStateDir();
-    return this.socketPath() === sandboxSocketPath(dir) ? mainSocketPath(dir) : undefined;
-  }
-
   async connect(): Promise<void> {
-    for (const path of [this.socketPath(), this.fallbackSocket()]) {
-      if (!path) continue;
+    for (const path of this.opts.socket ? [this.opts.socket] : defaultSockets()) {
       try {
         await this.tryConnect(path);
         return;

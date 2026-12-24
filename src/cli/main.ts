@@ -10,11 +10,11 @@ import { spawn, ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { LLClient, withClient } from "../shared/client.js";
+import { LLClient, answeringSocket, withClient } from "../shared/client.js";
 import { ProtocolError } from "../shared/protocol.js";
 import { waitForTurn } from "../shared/wait-turn.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
-import { stateDir, socketPath } from "../core/persist.js";
+import { stateDir } from "../core/persist.js";
 import { loadRuntimes, readDaemonInfo } from "../shared/runtimes.js";
 import { isWindows, probeTransport, killProcessGroup } from "../shared/transport.js";
 import { packageVersion, compareVersions, DAEMON_SKEW_HINT } from "../shared/version.js";
@@ -509,7 +509,7 @@ async function main(): Promise<void> {
       report.platform = process.platform;
       const dir = stateDir();
       report.stateDir = dir;
-      const sock = socketPath();
+      const sock = await answeringSocket();
       report.socket = sock;
       // Named pipes are kernel objects, not filesystem entries — probe by
       // connecting on Windows; on POSIX a file check is enough.
