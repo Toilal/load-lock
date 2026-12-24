@@ -27,10 +27,11 @@
  *    probe ("did not come up") instead of crashing the host process with an
  *    uncaught ENOENT (subprocess test).
  */
-import { type CleanupScope, daemonEnv, type DaemonHandle, daemonMainPath, runNode, startDaemon, tempDir, until } from "./testutil.js";
+import { type CleanupScope, daemonEnv, type DaemonHandle, daemonMainPath, onCleanup, runNode, startDaemon, tempDir, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import type * as P from "../shared/protocol.js";
 import { DashboardFeed, type FeedClient } from "../dashboard/feed.js";
@@ -45,6 +46,25 @@ import {
   type InstallDrift,
 } from "../shared/installs.js";
 import { packageVersion } from "../shared/version.js";
+
+test("client: concurrent callers share one connection (#27)", async (t) => {
+  const sock = join(tempDir("ll-shared-connect-", t), "daemon.sock");
+  const accepted: Socket[] = [];
+  const server = createServer((s) => {
+    accepted.push(s);
+    s.on("data", (data) => s.write(JSON.stringify({ id: JSON.parse(data.toString()).id, ok: true, result: {} }) + "\n"));
+  });
+  await new Promise<void>((resolve) => server.listen(sock, resolve));
+  const client = new LLClient({ socket: sock, spawnDaemon: false });
+  onCleanup(t, () => {
+    client.close();
+    for (const s of accepted) s.destroy();
+    server.close();
+  });
+  await Promise.all([client.connect(), client.request("status")]);
+  await client.request("status");
+  assert.equal(accepted.length, 1);
+});
 
 // ---------------------------------------------------------------- H3 regression
 

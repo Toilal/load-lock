@@ -3,8 +3,8 @@
  * server (the way harnesses launch it) and exercise the tool round trips,
  * including the run_with_permit lifecycle.
  */
-import { type CleanupScope, cliMainPath, type DaemonHandle, delay, mcpMainPath, onCleanup, spawnSleep, startDaemon } from "./testutil.js";
-import test from "node:test";
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, mcpMainPath, onCleanup, spawnSleep, startDaemon, tempDir } from "./testutil.js";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CONFIGURE_CHANGES_SCHEMA } from "../shared/configure.js";
 
-async function connectMcp(t: CleanupScope, d: DaemonHandle, extraEnv: Record<string, string> = {}, args = [mcpMainPath]): Promise<Client> {
+async function connectMcp(t: CleanupScope, d: Pick<DaemonHandle, "env">, extraEnv: Record<string, string> = {}, args = [mcpMainPath]): Promise<Client> {
   const client = new Client({ name: "load-lock-test", version: "0.1.0" }, { capabilities: {} });
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -66,6 +66,34 @@ test("mcp: initialize reports this package's version from package.json (#97)", a
     await viaBin.close();
     await d.stop();
   }
+});
+
+test("mcp: the server outlives an unreachable daemon and reaches it once it is up (#27)", async (t: TestContext) => {
+  const dir = tempDir("ll-mcp-late-", t);
+  const c = await connectMcp(t, { env: daemonEnv(dir) }, { LOAD_LOCK_NO_SPAWN: "1" });
+  assert.ok((await c.listTools()).tools.some((tool) => tool.name === "acquire"), "tools are listed without a daemon");
+
+  const calls: [string, Record<string, unknown>][] = [
+    ["status", {}],
+    ["acquire", { reason: "build", op_key: "late" }],
+    ["run_with_permit", { permit_token: "prm_x", command: "true" }],
+    ["wait_for_turn", { timeout_ms: 1_000 }],
+    ["wait_for_turn", { request_id: "req_x", timeout_ms: 1_000 }],
+    ["wait_for_turn", { request_id: "req_x", timeout_ms: 0 }],
+    ["wait_for_completion", { request_id: "req_x", timeout_ms: 1_000 }],
+    ["wait_for_completion", { request_id: "req_x", timeout_ms: 0 }],
+  ];
+  for (const [name, args] of calls) {
+    await t.test(`${name} ${JSON.stringify(args)}`, async () => {
+      const failed = await c.callTool({ name, arguments: args }, undefined, { timeout: 5_000 });
+      const message = (failed.content as any)[0].text;
+      assert.equal(failed.isError, true, message);
+      assert.ok(message.includes(`daemon is not reachable at ${join(dir, "daemon.sock")}`), message);
+    });
+  }
+
+  await startDaemon(t, dir);
+  assert.equal((await callJson(c, "status", {})).pools[0].pool, "heavy");
 });
 
 test("mcp: tool listing + acquire/release/configure round trip", async (t) => {

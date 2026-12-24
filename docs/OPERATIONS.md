@@ -986,7 +986,9 @@ Docker, seatbelt, WSL2). To allow spawning a daemon here instead, set
 LOAD_LOCK_NO_SPAWN=0. (code: unavailable)
 ```
 
-The CLI exits with code 70 for this failure (unavailable transport).
+The CLI exits with code 70 for this failure (unavailable transport). The MCP
+server stays up and lists its tools: each tool call that needs the daemon
+returns this error until the daemon is reachable.
 
 **Inside omac it is automatic** (issue #109, load-lock >= 1.7.3): omac's
 sandbox profile can only *allow* environment variables, not *set* them, so
