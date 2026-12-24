@@ -477,6 +477,16 @@ test("mcp: every configure field reaches the config, and the history holds the d
   assert.match(refused.content[0].text, /unknown key "capacity"; valid keys: pools/);
 });
 
+test("mcp: mark_started on a permit of the same harness process under another id is renewed, and says nothing (#19)", async (t) => {
+  const d = await startDaemon(t);
+  const before = await connectMcp(t, d, { CLAUDE_CODE_SESSION_ID: "before-clear" });
+  const after = await connectMcp(t, d, { CLAUDE_CODE_SESSION_ID: "after-clear" });
+  const { permit_token } = await callJson(before, "acquire", { reason: "r", op_key: "k" });
+  const marked = await callJson(after, "mark_started", { permit_token });
+  assert.equal(marked.entry.agentId, "claude-code:before-clear");
+  assert.equal(marked.note, undefined);
+});
+
 test("mcp: acquire with subscribe_if_busy: false on a busy pool is denied, without advice to rejoin", async (t) => {
   const d = await startDaemon(t);
   const c = await connectMcp(t, d);

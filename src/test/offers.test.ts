@@ -190,6 +190,25 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     assert.deepEqual(opKeys(tracked), ["standing"]);
   });
 
+  test(`${name}: mark_started says when the lease of the permit is not renewed (#19)`, async (t) => {
+    const d = await startDaemon(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    const { call } = await connect(t, d);
+    const mark = async (acquired: object, marked: object) => {
+      const { permit_token, entry } = await call("acquire", { reason: "r", op_key: "op", ...acquired });
+      const { note } = await call("mark_started", { permit_token, ...marked });
+      await call("release", { permit_token });
+      return { note, entry };
+    };
+    const own = await mark({}, {});
+    assert.equal(own.note, undefined);
+    assert.equal((await mark({ agent_id: own.entry.agentId }, {})).note, undefined, "named as the session itself");
+    for (const marked of [{}, { agent_id: "worker" }]) {
+      assert.match((await mark({ agent_id: "worker" }, marked)).note, /not renewed.*leaseDeadline/);
+    }
+  });
+
   test(`${name}: job tools answer without the offers when the daemon is unreachable (#18)`, async (t) => {
     const d = await startDaemon(t);
     const { call } = await connect(t, d);

@@ -10,7 +10,7 @@ import { attachPid } from "../shared/attach-pid.js";
 import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../shared/configure.js";
 import { acquireNextAction, releaseNote, START_WORK } from "../shared/next-action.js";
 import { requestWithOffers, withOffers } from "../shared/offers.js";
-import type { AcquireResult, PendingResult } from "../shared/protocol.js";
+import type { AcquireResult, EntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJobResult, unknownJobResult } from "../shared/run-job.js";
 import { waitForLocalJob, waitForTrackedJob } from "../shared/wait-completion.js";
 import { waitForTurn, WaitAbortedError } from "../shared/wait-turn.js";
@@ -49,6 +49,16 @@ const requestAs = (input: MaybeAs, host: ToolHost, method: string, params: Recor
 
 const relay = (input: MaybeAs, host: ToolHost, method: string, params: Record<string, unknown>) =>
   requestWithOffers(host.client, callerOf(input, host).agentId, method, params);
+
+const NOT_RENEWED =
+  "This permit was acquired under another agent_id than your session's: its lease is not renewed, and it is taken back at entry.leaseDeadline even if the work still runs. Release it before then; run longer work through run_with_permit or attach_pid, which need no lease.";
+
+/** Whether the heartbeats of the adapter, sent as its session, reach the permit. */
+async function isRenewed({ client, agentId, harness }: ToolHost, entry: EntrySnapshot): Promise<boolean> {
+  if (entry.agentId === agentId) return true;
+  const { held }: PendingResult = await client.request("pending", { agentId, harness });
+  return held.some((permit) => permit.requestId === entry.requestId);
+}
 
 /** The full guide, or the brief in a copy that ships without docs/. */
 export function guideOrBrief(): string {
@@ -334,10 +344,13 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     name: "mark_started",
     title: "Mark execution started (untracked)",
     description:
-      "Tell load-lock that the heavy work starts when you cannot associate a process (no run_with_permit, no attach_pid). Call it right before a command that blocks you: called after it, the start deadline may have passed. The permit then runs on a heartbeat lease: your load-lock adapter heartbeats automatically while your session lives; if your agent dies, the lease reclaims the permit. WEAKER GUARANTEE: if your process survives your dead session, another heavy job may overlap it. Prefer run_with_permit whenever possible.",
+      "Tell load-lock that the heavy work starts when you cannot associate a process (no run_with_permit, no attach_pid). Call it right before a command that blocks you: called after it, the start deadline may have passed. The permit then runs on a heartbeat lease: your load-lock adapter heartbeats automatically while your session lives; if your agent dies, the lease reclaims the permit. A permit acquired under another agent_id than your session's is not renewed: the note of the result then says so, and the permit is taken back at the lease deadline. WEAKER GUARANTEE: if your process survives your dead session, another heavy job may overlap it. Prefer run_with_permit whenever possible.",
     params: { permit_token: PERMIT_TOKEN, agent_id: SHOW_OFFERS_OF },
     required: ["permit_token"],
-    run: async (input, host) => answer(input, host, await request(input, host, "mark_started", { permitToken: input.permit_token })),
+    async run(input, host) {
+      const res = await request(input, host, "mark_started", { permitToken: input.permit_token });
+      return answer(input, host, (await isRenewed(host, res.entry)) ? res : { ...res, note: NOT_RENEWED });
+    },
   }),
 
   defineTool({
