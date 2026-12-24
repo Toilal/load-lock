@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { findInstalledCopies, npxCacheRoot, opencodeCacheDir, thisCopy, type InstalledCopy } from "./copies.js";
 import { loadRuntimes, readDaemonInfo, type RuntimeCopy } from "../shared/runtimes.js";
-import { resolveStateDir, sandboxDir } from "../shared/transport.js";
+import { probeTransport, resolveStateDir, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
 import { PKG_NAME } from "../shared/pkginfo.js";
 
 /**
@@ -1052,6 +1052,12 @@ export async function applyPlan(inv: Inventory, plan: Plan, opts: ApplyOptions):
       }
       await installCommand({ harness: h.harness, project: opts.project, json: true, global: true, binDir: opts.binDir });
       done.push(`${h.harness}: ran load-lock install --harness ${h.harness}`);
+      if (h.harness === "omac" && !(await probeTransport(sandboxSocketPath(resolveStateDir(process.platform, process.env))))) {
+        done.push(
+          "omac: no daemon serves the sandbox socket yet: run `load-lock service restart` on the host, " +
+            "sandboxes cannot reach the daemon until then",
+        );
+      }
     }
   }
   return done;

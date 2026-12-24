@@ -11,6 +11,8 @@ import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:net";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const cliMain = join(HERE, "..", "cli", "main.js");
@@ -196,11 +198,29 @@ test("setup: an omac grant on the whole state dir is flagged and planned for a r
 
   const file = join(sb.home, ".config", "omac", "sandbox-profiles", "default.json");
   const p = JSON.parse(readFileSync(file, "utf8"));
+  const granted: string = p.filesystem.allow_unix_dir[0];
   p.filesystem.allow_unix_dir = p.filesystem.allow_unix_dir.map((d: string) => dirname(d));
   writeJsonFile(file, p);
   const wide = await setupOut(sb);
   assert.ok(harness(wide.inventory, "omac").findings.some((f: string) => f.includes("whole state dir")));
   assert.deepEqual(wide.plan.steps.filter((s: any) => s.harness === "omac").map((s: any) => s.action), ["install"]);
+
+  const apply = async (): Promise<string> => {
+    writeJsonFile(file, p);
+    const r = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).filesystem.allow_unix_dir, [granted]);
+    return r.stdout;
+  };
+  assert.match(await apply(), /run `load-lock service restart` on the host/, "no daemon serves the sandbox socket");
+  mkdirSync(granted, { recursive: true });
+  const server = createServer().listen(join(granted, "daemon.sock"));
+  try {
+    await once(server, "listening");
+    assert.doesNotMatch(await apply(), /service restart/, "one serves it");
+  } finally {
+    server.close();
+  }
   rmSync(sb.root, { recursive: true, force: true });
 });
 
