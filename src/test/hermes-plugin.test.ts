@@ -176,7 +176,7 @@ test("hermes plugin: job results say what became of the command and its permit",
   assert.deepEqual(outcome(await run(await acquire("inner"), `${inner}; true`)), ["finished", true, 0, true], "the command's own notes");
 
   const tracked = join(d.dir, "tracked");
-  const killing = run(await acquire("killed"), `until [ -e '${tracked}' ]; do sleep 0.05; done; kill -KILL $PPID; exec sleep 60`);
+  const killing = run(await acquire("killed"), `for i in $(seq 400); do [ -e '${tracked}' ] && break; sleep 0.05; done; kill -KILL $PPID; exec sleep 60`);
   await until("the permit is tracked", async () => (await holders())[0]?.phase === "running_tracked");
   const [orphan] = await holders();
   onCleanup(t, () => process.kill(-orphan.pgid, "SIGKILL"));
