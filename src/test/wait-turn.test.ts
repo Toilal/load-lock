@@ -383,6 +383,22 @@ test("wait_for_turn: a request cancelled just before the state is read is report
   assert.equal(r.state, "cancelled");
 });
 
+test("wait_for_turn: an abort while the state is read leaves the offer unclaimed", async (t) => {
+  const { cA, cB, permitToken, requestId } = await heldAndQueued(t);
+  await offerToB(cA, permitToken);
+  const abort = new AbortController();
+  const client = intercept(cB, (method) => {
+    if (method === "pending") abort.abort();
+  });
+  await assert.rejects(
+    waitForTurn({ client, agentId: "waitB", requestId, timeoutMs: 5_000, signal: abort.signal }),
+    WaitAbortedError,
+  );
+  const pending = await cA.request("pending", { agentId: "waitB" });
+  assert.equal(pending.offers.length, 1);
+  assert.equal(pending.held.length, 0);
+});
+
 test("wait_for_turn: caller abort leaves no orphan — the request stays healthy and FIFO", async (t) => {
   const d = await startDaemon(t);
   const clients: LLClient[] = [];
