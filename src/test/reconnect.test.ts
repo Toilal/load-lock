@@ -608,6 +608,21 @@ test("feed: stopping ends the wait before the next attempt", async (t) => {
   assert.equal(timers(), before);
 });
 
+test("client: close() ends the wait for a daemon that does not come up", async (t) => {
+  const dir = tempDir("ll-close-spawn-", t);
+  const entry = join(dir, "never-listens.mjs");
+  writeFileSync(entry, "");
+  setEnv({ LOAD_LOCK_DAEMON_BIN: entry }, t);
+  const client = new LLClient({ socket: join(dir, "daemon.sock"), stateDir: dir });
+  const refused = assert.rejects(client.connect(), /the client was closed/);
+  await until("it is starting one", () => existsSync(join(dir, "spawn.lock")), 5_000, 5);
+  const closedAt = Date.now();
+  client.close();
+  await refused;
+  assert.ok(Date.now() - closedAt < 2_000);
+  assert.ok(!existsSync(join(dir, "spawn.lock")), "the next client can start one");
+});
+
 test("client: maySpawn follows the option and LOAD_LOCK_NO_SPAWN", (t) => {
   assert.equal(new LLClient().maySpawn(), true);
   assert.equal(new LLClient({ spawnDaemon: false }).maySpawn(), false);
