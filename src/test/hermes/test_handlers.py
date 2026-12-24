@@ -82,6 +82,13 @@ class Waits(FakeCli):
             (got["next_action"], got["detail"]),
             ("The request was cancelled. acquire again when you are ready.", "request ended via cancelled event while waiting"),
         )
+        self.answers(wait={
+            "exit": 68,
+            "stdout": {"state": "still_running", "request_id": "r", "detail": "wait budget elapsed; call again"},
+            "stderr": "load-lock: wait: job still running after 5ms (checkpoint — call again)",
+        })
+        got = tools.h_wait_for_completion({"request_id": "r"}, session_id="s1")
+        self.assertEqual((got["ok"], got["next_action"]), (True, "wait budget elapsed; call again"))
 
     def test_a_failure_stays_one(self):
         self.answers(wait={"exit": 70, "stderr": "load-lock: daemon unreachable"})

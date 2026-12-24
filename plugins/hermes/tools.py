@@ -476,9 +476,9 @@ def _wait_answer(envelope: Dict[str, Any]) -> Dict[str, Any]:
     if not envelope.get("state"):
         return envelope
     envelope["ok"] = True
-    # A CLI up to 1.7.4 gives the advice at the end of its message, or as detail when it has no other.
-    said = envelope.pop("stderr", "").partition(" — ")[2]
-    advice = envelope.get("next_action") or said or envelope.get("detail")
+    # A CLI up to 1.7.4 gives the advice in its message ("job is cancelled — …"), or as detail when it has no other.
+    said = re.search(r" is [a-z_ ]+ — (.+)", envelope.pop("stderr", ""), re.DOTALL)
+    advice = envelope.get("next_action") or (said and said[1]) or envelope.get("detail")
     if advice:
         if envelope.get("detail") == advice:
             del envelope["detail"]
