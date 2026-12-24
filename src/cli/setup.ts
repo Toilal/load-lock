@@ -17,7 +17,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { findInstalledCopies, npxCacheRoot, opencodeCacheDir, thisCopy, type InstalledCopy } from "./copies.js";
-import { ConfigFileError, describeMdRemoval, dropEmptiedJson, hasMdSection, readConfigText, readJsonConfig, writeFileAtomic, writeJsonConfig } from "./md-section.js";
+import { ConfigFileError, checkMdRemoval, checkReplaceable, describeMdRemoval, dropEmptiedJson, hasMdSection, readConfigText, readJsonConfig, writeFileAtomic, writeJsonConfig } from "./md-section.js";
 import { loadRuntimes, readDaemonInfo, type RuntimeCopy } from "../shared/runtimes.js";
 import { resolveStateDir } from "../shared/transport.js";
 import { PKG_NAME } from "../shared/pkginfo.js";
@@ -1073,20 +1073,25 @@ function stripCodexBlock(file: string): boolean {
   return true;
 }
 
-/** Throws when a config that may hold the loose Claude Code entries cannot be read. */
-export function refuseUnreadableLoose(h: HarnessInventory): void {
+/** Throws when a file that holds, or may hold, the loose Claude Code entries cannot be read or replaced. */
+export function refuseUneditableLoose(h: HarnessInventory): void {
   const broken = h.unreadable.find((u) => u.mentionsLoadLock);
   if (broken) throw new ConfigFileError(broken.file, broken.reason, ". Fix it and run this again, or remove any load-lock entry from it by hand");
+  for (const i of h.integrations) {
+    if (i.owner !== "installer") continue;
+    if (i.kind === "policy") checkMdRemoval(i.file);
+    else if (i.kind === "hooks" || (i.kind === "mcp" && i.scope === "user")) checkReplaceable(i.file);
+  }
 }
 
 /**
  * Drop the loose Claude Code wiring (installer-shaped entries only); keep
  * the skill. Shared by `setup --yes` (`remove-loose`) and `install` when
- * the plugin is enabled (#62). Refuses, before removing anything, when a
- * config that names load-lock cannot be read.
+ * the plugin is enabled (#62). Refuses, before removing anything, when one
+ * of the files cannot be read or replaced.
  */
 export function removeClaudeLoose(h: HarnessInventory): string[] {
-  refuseUnreadableLoose(h);
+  refuseUneditableLoose(h);
   const done: string[] = [];
   for (const i of h.integrations) {
     if (i.owner !== "installer") continue;
@@ -1130,13 +1135,16 @@ export async function applyPlan(inv: Inventory, plan: Plan, opts: ApplyOptions):
         done.push(...removeClaudeLoose(h).map((d) => `${h.harness}: ${d}`));
       } else if (step.action === "install") {
         const install = { harness: h.harness, project: opts.project, json: true, global: true, binDir: opts.binDir };
+        const hookFiles = new Set(installerOwned(h.integrations, "hooks").map((i) => i.file));
+        const staleTomls = h.harness === "codex" ? installerOwned(h.integrations, "mcp").filter((i) => i.stale).map((i) => i.file) : [];
         // A refusal must come before the old hooks are removed.
         await installCommand({ ...install, check: true });
-        for (const file of new Set(installerOwned(h.integrations, "hooks").map((i) => i.file))) {
+        for (const file of [...hookFiles, ...staleTomls]) checkReplaceable(file);
+        for (const file of hookFiles) {
           if (stripInstallerHooks(file, h.harness)) done.push(`${h.harness}: removed load-lock hooks from ${file} before re-installing`);
         }
-        for (const i of installerOwned(h.integrations, "mcp")) {
-          if (h.harness === "codex" && i.stale && stripCodexBlock(i.file)) done.push(`${h.harness}: removed stale [mcp_servers.load-lock] from ${i.file}`);
+        for (const file of staleTomls) {
+          if (stripCodexBlock(file)) done.push(`${h.harness}: removed stale [mcp_servers.load-lock] from ${file}`);
         }
         await installCommand(install);
         done.push(`${h.harness}: ran load-lock install --harness ${h.harness}`);

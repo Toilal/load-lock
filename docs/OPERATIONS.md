@@ -75,7 +75,9 @@ A config that cannot be read, is not valid JSON (comments and trailing commas
 included), is not a JSON object, or holds something else where our entries go
 (an array as `mcpServers`, say) is never rewritten: `install` stops before
 writing anything, names the file and the error, prints the entry to add by
-hand, and exits 65. `uninstall` leaves such a file, removes the rest, reports
+hand, and exits 65. It does the same, without the entry for an instructions or
+rule file, when a file it has to change is read-only or cannot be replaced (a
+file mounted on its own, a directory it cannot write). `uninstall` leaves such a file, removes the rest, reports
 it and exits 65. An absent or empty file counts as an empty config. A file
 left with nothing but our entries is deleted by `uninstall`, unless it is a
 symlink: the link stays and our entries are removed from the file it points to.

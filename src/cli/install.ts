@@ -69,16 +69,20 @@ import { resolveStateDir } from "../shared/transport.js";
 import { npxCacheRoot, opencodeCacheDir } from "../shared/pkginfo.js";
 import {
   ConfigFileError,
+  checkMdSection,
+  checkReplaceable,
   describeMdRemoval,
   dropEmptiedConfig,
   dropEmptiedJson,
   mdSection,
+  readBytes,
   readConfigText,
   readJsonConfig,
+  removePath,
   writeFileAtomic,
   writeJsonConfig,
 } from "./md-section.js";
-import { activePlugin, inventoryHarness, isInstallerOpenCodeEntry, refuseUnreadableLoose, removeClaudeLoose, skillDirOwner, type Integration } from "./setup.js";
+import { activePlugin, inventoryHarness, isInstallerOpenCodeEntry, refuseUneditableLoose, removeClaudeLoose, skillDirOwner, type Integration } from "./setup.js";
 
 export interface InstallOptions {
   harness: string;
@@ -166,20 +170,34 @@ function readForInstall<T>(read: () => T, entry: () => string): T {
 
 /**
  * Read a JSON config and merge our entries into it; the returned function
- * writes the result. Preparing every config of a harness before writing the
- * first one keeps a refusal from leaving it half installed.
+ * writes the result, if it changed. An installer calls this, or a check of
+ * its own, on every file it writes before it writes the first one, so that a
+ * refusal never leaves the harness half installed.
  */
 function prepareJson(file: string, merge: (cfg: Record<string, any>) => void): () => void {
-  const cfg = readForInstall(
-    () => readJsonConfig(file) ?? {},
+  return readForInstall(
+    () => {
+      const cfg = readJsonConfig(file) ?? {};
+      const before = JSON.stringify(cfg);
+      merge(cfg);
+      if (JSON.stringify(cfg) === before) return () => {};
+      checkReplaceable(file);
+      return () => writeJsonConfig(file, cfg);
+    },
     () => {
       const entry = {};
       merge(entry);
       return JSON.stringify(entry, null, 2);
     },
   );
-  merge(cfg);
-  return () => writeJsonConfig(file, cfg);
+}
+
+/** Check a file that is wholly ours; the returned function writes it, if its content changes. */
+function prepareFile(file: string, data: string | Buffer): () => void {
+  const bytes = Buffer.from(data);
+  if (fs.existsSync(file) && readBytes(file).equals(bytes)) return () => {};
+  checkReplaceable(file);
+  return () => writeFileAtomic(file, bytes);
 }
 
 /** `parent[key]` as an object, created when absent; refuses to overwrite any other value. */
@@ -196,15 +214,19 @@ function arrayAt(file: string, parent: Record<string, any>, key: string): any[] 
   return v;
 }
 
-/** Read a config for uninstall; one that cannot be used is added to `left`. */
-function readForRemoval<T>(read: () => T, left: string[]): T | undefined {
+/** Run one step of an uninstall; a file it cannot read or write is added to `left`, and the next steps still run. */
+function attempt<T>(left: string[], step: () => T): T | undefined {
   try {
-    return read();
+    return step();
   } catch (e) {
     if (!(e instanceof ConfigFileError)) throw e;
     left.push(`${e.message}. Fix it and run this again, or remove any load-lock entry from it by hand`);
     return undefined;
   }
+}
+
+function removeSection(file: string, removed: string, left: string[]): string[] {
+  return attempt(left, () => describeMdRemoval(file, removed)) ?? [];
 }
 
 /**
@@ -335,17 +357,21 @@ function uninstallOpenCode(left: string[]): string[] {
   const actions: string[] = [];
   const pluginDir = path.join(HOME, ".config", "opencode", "plugins", "load-lock");
   if (fs.existsSync(pluginDir)) {
-    fs.rmSync(pluginDir, { recursive: true, force: true });
-    actions.push(`removed ${pluginDir}`);
+    attempt(left, () => {
+      removePath(pluginDir);
+      actions.push(`removed ${pluginDir}`);
+    });
   }
   const cfgFile = path.join(HOME, ".config", "opencode", "opencode.json");
-  const cfg = readForRemoval(() => readJsonConfig(cfgFile), left);
+  const cfg = attempt(left, () => readJsonConfig(cfgFile));
   if (cfg && Array.isArray(cfg.plugins)) {
     const before = cfg.plugins.length;
     cfg.plugins = cfg.plugins.filter((p: unknown) => p !== pluginDir && !isInstallerOpenCodeEntry(p));
     if (cfg.plugins.length !== before) {
-      writeJsonConfig(cfgFile, cfg);
-      actions.push(`removed plugins entry from ${cfgFile}`);
+      attempt(left, () => {
+        writeJsonConfig(cfgFile, cfg);
+        actions.push(`removed plugins entry from ${cfgFile}`);
+      });
     }
   }
   return actions;
@@ -390,16 +416,15 @@ function installClaudeCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
   const h = inventoryHarness("claude-code", { project: opts.project, home: HOME });
   const plugin = h.integrations.find((i) => activePlugin(i) && i.owner === "harness" && i.scope === "user");
   if (plugin && !opts.legacy) {
-    if (opts.check) {
-      refuseUnreadableLoose(h);
-      return [];
-    }
+    refuseUneditableLoose(h);
+    const writeSkill = prepareClaudeSkill(P);
+    if (opts.check) return [];
     const actions = [
       `plugin ${pluginKey(plugin)} is enabled in ${plugin.file}: it provides the MCP server and hooks, so the loose ones are not installed (--legacy installs them anyway)`,
     ];
     const removed = removeClaudeLoose(h);
     actions.push(...(removed.length ? removed : ["no loose MCP server, hooks or CLAUDE.md section to remove"]));
-    actions.push(installClaudeSkill(P));
+    actions.push(writeSkill());
     return actions;
   }
   const actions: string[] = [];
@@ -423,6 +448,9 @@ function installClaudeCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
     // background watcher: async + asyncRewake wakes Claude (exit 2 + stderr)
     hooks.SessionStart.push(hookEntry(P, "await-offer", { async: true, asyncRewake: true }));
   });
+  const md = path.join(HOME, ".claude", "CLAUDE.md");
+  checkMdSection(md);
+  const writeSkill = prepareClaudeSkill(P);
   if (opts.check) return actions;
 
   // 1. user-scope MCP server in ~/.claude.json
@@ -434,7 +462,6 @@ function installClaudeCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
   actions.push(`hooks (SessionStart policy, Stop offer wakeup, await-offer watcher) in ${settingsFile}`);
 
   // 3. CLAUDE.md pointer
-  const md = path.join(HOME, ".claude", "CLAUDE.md");
   const marker = "<!-- load-lock:begin -->";
   if (
     mdSection(
@@ -452,31 +479,36 @@ function installClaudeCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
     actions.push(`CLAUDE.md section in ${md}`);
 
   // 4. skill
-  actions.push(installClaudeSkill(P));
+  actions.push(writeSkill());
   return actions;
 }
 
 /** Copy the skill, never over one we didn't write, e.g. ACE's (#89). */
-function installClaudeSkill(P: ReturnType<typeof pkgPaths>): string {
+function prepareClaudeSkill(P: ReturnType<typeof pkgPaths>): () => string {
   const skillDir = claudeSkillDir();
   const owner = skillDirOwner(skillDir, skillDir);
-  if (owner !== "installer") return `kept the skill in ${skillDir}: ${skillOwnerNote(owner)}`;
-  writeFileAtomic(path.join(skillDir, "SKILL.md"), fs.readFileSync(P.skill));
-  return `skill in ${skillDir}/SKILL.md`;
+  if (owner !== "installer") return () => `kept the skill in ${skillDir}: ${skillOwnerNote(owner)}`;
+  const write = prepareFile(path.join(skillDir, "SKILL.md"), fs.readFileSync(P.skill));
+  return () => {
+    write();
+    return `skill in ${skillDir}/SKILL.md`;
+  };
 }
 
 function uninstallClaudeCode(opts: UninstallOptions, left: string[]): string[] {
   const actions: string[] = [];
   const P = pkgPaths(); // cli path for our-entry matching below
   const claudeJson = path.join(HOME, ".claude.json");
-  const cj = readForRemoval(() => readJsonConfig(claudeJson), left);
+  const cj = attempt(left, () => readJsonConfig(claudeJson));
   if (cj?.mcpServers && typeof cj.mcpServers === "object" && "load-lock" in cj.mcpServers) {
     delete cj.mcpServers["load-lock"];
-    writeJsonConfig(claudeJson, cj);
-    actions.push(`removed MCP server from ${claudeJson}`);
+    attempt(left, () => {
+      writeJsonConfig(claudeJson, cj);
+      actions.push(`removed MCP server from ${claudeJson}`);
+    });
   }
   const settingsFile = path.join(HOME, ".claude", "settings.json");
-  const s = readForRemoval(() => readJsonConfig(settingsFile), left);
+  const s = attempt(left, () => readJsonConfig(settingsFile));
   if (s?.hooks && typeof s.hooks === "object") {
     let changed = false;
     for (const ev of Object.keys(s.hooks)) {
@@ -494,24 +526,30 @@ function uninstallClaudeCode(opts: UninstallOptions, left: string[]): string[] {
     if (changed) {
       // If nothing but our bare-install shape remains, the file is ours.
       if (Object.keys(s).length === 0) {
-        const gone = dropEmptiedJson(settingsFile, s);
-        actions.push(gone ? `removed ${settingsFile} (nothing else was in it)` : `removed hooks from ${settingsFile}`);
+        attempt(left, () => {
+          const gone = dropEmptiedJson(settingsFile, s);
+          actions.push(gone ? `removed ${settingsFile} (nothing else was in it)` : `removed hooks from ${settingsFile}`);
+        });
       } else {
-        writeJsonConfig(settingsFile, s);
-        actions.push(`removed hooks from ${settingsFile}`);
+        attempt(left, () => {
+          writeJsonConfig(settingsFile, s);
+          actions.push(`removed hooks from ${settingsFile}`);
+        });
       }
     }
   }
   const md = path.join(HOME, ".claude", "CLAUDE.md");
-  actions.push(...describeMdRemoval(md, "removed CLAUDE.md section"));
+  actions.push(...removeSection(md, "removed CLAUDE.md section", left));
   const skillDir = claudeSkillDir();
   const owner = skillDirOwner(skillDir, skillDir);
   if (!fs.existsSync(skillDir)) {
     // nothing to remove
   } else if (owner === "installer") {
-    fs.rmSync(skillDir, { recursive: true, force: true });
-    pruneEmptyDirs(path.join(HOME, ".claude", "skills"), path.join(HOME, ".claude"));
-    actions.push("removed skill");
+    attempt(left, () => {
+      removePath(skillDir);
+      pruneEmptyDirs(path.join(HOME, ".claude", "skills"), path.join(HOME, ".claude"));
+      actions.push("removed skill");
+    });
   } else {
     actions.push(`kept the skill in ${skillDir}: ${skillOwnerNote(owner)}`);
   }
@@ -543,15 +581,25 @@ function installCodex(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
   });
   const tomlFile = path.join(codexHome, "config.toml");
   const block = `[mcp_servers.load-lock]\ncommand = ${JSON.stringify(P.node)}\nargs = [${JSON.stringify(P.mcp)}]\n`;
-  const toml = readForInstall(() => readConfigText(tomlFile), () => block);
+  // Match only a real table header at line start - a comment or docs text
+  // mentioning the section must not be treated as "already installed".
+  const hasBlock = (text: string) => /^\[mcp_servers\.load-lock\]\s*$/m.test(text);
+  const toml = readForInstall(
+    () => {
+      const text = readConfigText(tomlFile);
+      if (!hasBlock(text)) checkReplaceable(tomlFile);
+      return text;
+    },
+    () => block,
+  );
+  const agentsMd = path.join(codexHome, "AGENTS.md");
+  checkMdSection(agentsMd);
   if (opts.check) return actions;
   writeHooks();
   actions.push(`hooks in ${hooksFile} (SessionStart/SubagentStart/Stop)`);
 
   // 2. MCP server in config.toml (append block only if absent).
-  // Match only a real table header at line start - a comment or docs text
-  // mentioning the section must not be treated as "already installed".
-  if (!/^\[mcp_servers\.load-lock\]\s*$/m.test(toml)) {
+  if (!hasBlock(toml)) {
     writeFileAtomic(
       tomlFile,
       toml +
@@ -564,7 +612,6 @@ function installCodex(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
   }
 
   // 3. AGENTS.md pointer
-  const agentsMd = path.join(codexHome, "AGENTS.md");
   if (
     mdSection(
       agentsMd,
@@ -584,7 +631,7 @@ function uninstallCodex(left: string[]): string[] {
   const P = pkgPaths(); // cli path for our-entry matching below
   const codexHome = process.env.CODEX_HOME ?? path.join(HOME, ".codex");
   const hooksFile = path.join(codexHome, "hooks.json");
-  const h = readForRemoval(() => readJsonConfig(hooksFile), left);
+  const h = attempt(left, () => readJsonConfig(hooksFile));
   if (h?.hooks && typeof h.hooks === "object") {
     let changed = false;
     for (const ev of Object.keys(h.hooks)) {
@@ -602,25 +649,31 @@ function uninstallCodex(left: string[]): string[] {
     if (changed) {
       // If nothing but our bare-install shape remains, the file is ours.
       if (Object.keys(h).length === 0) {
-        const gone = dropEmptiedJson(hooksFile, h);
-        actions.push(gone ? `removed ${hooksFile} (nothing else was in it)` : `removed hooks from ${hooksFile}`);
+        attempt(left, () => {
+          const gone = dropEmptiedJson(hooksFile, h);
+          actions.push(gone ? `removed ${hooksFile} (nothing else was in it)` : `removed hooks from ${hooksFile}`);
+        });
       } else {
-        writeJsonConfig(hooksFile, h);
-        actions.push(`removed hooks from ${hooksFile}`);
+        attempt(left, () => {
+          writeJsonConfig(hooksFile, h);
+          actions.push(`removed hooks from ${hooksFile}`);
+        });
       }
     }
   }
   const tomlFile = path.join(codexHome, "config.toml");
-  const toml = readForRemoval(() => readConfigText(tomlFile), left);
+  const toml = attempt(left, () => readConfigText(tomlFile));
   if (toml) {
     const re = /\n?# load-lock \(added by `load-lock install`\)\n\[mcp_servers\.load-lock\]\n[^\n]*\n[^\n]*\n/;
     if (re.test(toml)) {
-      writeFileAtomic(tomlFile, toml.replace(re, ""));
-      actions.push(`removed [mcp_servers.load-lock] from ${tomlFile}`);
+      attempt(left, () => {
+        writeFileAtomic(tomlFile, toml.replace(re, ""));
+        actions.push(`removed [mcp_servers.load-lock] from ${tomlFile}`);
+      });
     }
   }
   const agentsMd = path.join(codexHome, "AGENTS.md");
-  actions.push(...describeMdRemoval(agentsMd, "removed AGENTS.md section"));
+  actions.push(...removeSection(agentsMd, "removed AGENTS.md section", left));
   return actions;
 }
 
@@ -634,12 +687,13 @@ function installGeminiCli(opts: InstallOptions, P: ReturnType<typeof pkgPaths>):
   //    presence of `command` selects the stdio transport.
   const settingsFile = path.join(HOME, ".gemini", "settings.json");
   const writeSettings = prepareMcpServer(settingsFile, { command: P.node, args: [P.mcp] });
+  const geminiMd = path.join(HOME, ".gemini", "GEMINI.md");
+  checkMdSection(geminiMd);
   if (opts.check) return actions;
   writeSettings();
   actions.push(`MCP server "load-lock" (stdio) in ${settingsFile}`);
 
   // 2. marked policy section in ~/.gemini/GEMINI.md (global instructions file)
-  const geminiMd = path.join(HOME, ".gemini", "GEMINI.md");
   const marker = "<!-- load-lock:begin -->";
   if (
     mdSection(
@@ -668,14 +722,16 @@ function installGeminiCli(opts: InstallOptions, P: ReturnType<typeof pkgPaths>):
 function uninstallGeminiCli(left: string[]): string[] {
   const actions: string[] = [];
   const settingsFile = path.join(HOME, ".gemini", "settings.json");
-  const s = readForRemoval(() => readJsonConfig(settingsFile), left);
+  const s = attempt(left, () => readJsonConfig(settingsFile));
   if (s?.mcpServers && typeof s.mcpServers === "object" && "load-lock" in s.mcpServers) {
     delete s.mcpServers["load-lock"];
-    writeJsonConfig(settingsFile, s);
-    actions.push(`removed MCP server from ${settingsFile}`);
+    attempt(left, () => {
+      writeJsonConfig(settingsFile, s);
+      actions.push(`removed MCP server from ${settingsFile}`);
+    });
   }
   const geminiMd = path.join(HOME, ".gemini", "GEMINI.md");
-  actions.push(...describeMdRemoval(geminiMd, "removed GEMINI.md section"));
+  actions.push(...removeSection(geminiMd, "removed GEMINI.md section", left));
   return actions;
 }
 
@@ -717,11 +773,13 @@ function prepareMcpServer(file: string, entry: Record<string, unknown>): () => v
 /** Remove our `mcpServers["load-lock"]` from a JSON settings file, if present. */
 function removeMcpServer(file: string, action: string, left: string[]): string[] {
   const actions: string[] = [];
-  const cfg = readForRemoval(() => readJsonConfig(file), left);
+  const cfg = attempt(left, () => readJsonConfig(file));
   if (cfg?.mcpServers && typeof cfg.mcpServers === "object" && "load-lock" in cfg.mcpServers) {
     delete cfg.mcpServers["load-lock"];
-    writeJsonConfig(file, cfg);
-    actions.push(action);
+    attempt(left, () => {
+      writeJsonConfig(file, cfg);
+      actions.push(action);
+    });
   }
   return actions;
 }
@@ -752,12 +810,13 @@ function installCopilotCli(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
   //    (the file `copilot mcp add` writes; per official Copilot CLI docs).
   const cfgFile = path.join(HOME, ".copilot", "mcp-config.json");
   const writeMcp = prepareMcpServer(cfgFile, { type: "local", command: P.node, args: [P.mcp], env: {}, tools: ["*"] });
+  const instructions = path.join(HOME, ".copilot", "copilot-instructions.md");
+  checkMdSection(instructions);
   if (opts.check) return actions;
   writeMcp();
   actions.push(`MCP server "load-lock" (type: local / stdio) in ${cfgFile}`);
 
   // 2. marked policy section in the global personal instructions file
-  const instructions = path.join(HOME, ".copilot", "copilot-instructions.md");
   const marker = "<!-- load-lock:begin -->";
   if (
     mdSection(
@@ -784,7 +843,7 @@ function uninstallCopilotCli(left: string[]): string[] {
   const actions: string[] = [];
   const cfgFile = path.join(HOME, ".copilot", "mcp-config.json");
   actions.push(...removeMcpServer(cfgFile, `removed MCP server from ${cfgFile}`, left));
-  actions.push(...describeMdRemoval(path.join(HOME, ".copilot", "copilot-instructions.md"), "removed copilot-instructions.md section"));
+  actions.push(...removeSection(path.join(HOME, ".copilot", "copilot-instructions.md"), "removed copilot-instructions.md section", left));
   return actions;
 }
 
@@ -804,13 +863,8 @@ function installCline(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
   // 1. mcpServers.load-lock (stdio) in the MCP settings file
   const cfgFile = clineMcpSettingsFile();
   const writeMcp = prepareMcpServer(cfgFile, { command: P.node, args: [P.mcp], env: {}, disabled: false, autoApprove: [] });
-  if (opts.check) return actions;
-  writeMcp();
-  actions.push(`MCP server "load-lock" (stdio) in ${cfgFile}`);
-
-  // 2. own rule file in the global rules dir (whole file is ours → trivially clean uninstall)
   const ruleFile = path.join(HOME, ".cline", "rules", "load-lock.md");
-  writeFileAtomic(
+  const writeRule = prepareFile(
     ruleFile,
     `# load-lock: machine-wide heavy-work budget\n\n` +
       `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine via the \`load-lock\` MCP tools (acquire / claim / release / cancel / rejoin / pending / status / run_with_permit / attach_pid / mark_started / inspect_machine / configure). ` +
@@ -818,6 +872,12 @@ function installCline(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
       `${NO_WAKEUP_NOTE("Cline")}\n` +
       `Full guide: \`load-lock agent-guide\`.\n`,
   );
+  if (opts.check) return actions;
+  writeMcp();
+  actions.push(`MCP server "load-lock" (stdio) in ${cfgFile}`);
+
+  // 2. own rule file in the global rules dir (whole file is ours → trivially clean uninstall)
+  writeRule();
   actions.push(`global rule file ${ruleFile}`);
 
   // 3. be honest about the tier
@@ -832,8 +892,10 @@ function uninstallCline(left: string[]): string[] {
   actions.push(...removeMcpServer(cfgFile, `removed MCP server from ${cfgFile}`, left));
   const ruleFile = path.join(HOME, ".cline", "rules", "load-lock.md");
   if (fs.existsSync(ruleFile)) {
-    fs.rmSync(ruleFile);
-    actions.push(`removed ${ruleFile}`);
+    attempt(left, () => {
+      removePath(ruleFile);
+      actions.push(`removed ${ruleFile}`);
+    });
     pruneEmptyDirs(path.dirname(ruleFile), path.join(HOME, ".cline"));
   }
   return actions;
@@ -870,13 +932,8 @@ function installRooCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): s
   const globals = rooGlobalMcpFiles();
   const entry = { command: P.node, args: [P.mcp], disabled: false };
   const [writeProject, ...writeGlobals] = [projMcp, ...globals].map((f) => prepareMcpServer(f, entry));
-  if (opts.check) return actions;
-  writeProject();
-  actions.push(`MCP server "load-lock" (stdio) in ${projMcp} (project-level; Roo/Zoo auto-loads it)`);
-
-  // 2. own rule file in the global rules dir
   const ruleFile = path.join(HOME, ".roo", "rules", "load-lock.md");
-  writeFileAtomic(
+  const writeRule = prepareFile(
     ruleFile,
     `# load-lock: machine-wide heavy-work budget\n\n` +
       `Before resource-intensive local work (full builds, big test suites), coordinate with other agents on this machine via the \`load-lock\` MCP tools (acquire / claim / release / cancel / rejoin / pending / status / run_with_permit / attach_pid / mark_started / inspect_machine / configure). ` +
@@ -884,6 +941,12 @@ function installRooCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): s
       `${NO_WAKEUP_NOTE("Roo Code")}\n` +
       `Full guide: \`load-lock agent-guide\`.\n`,
   );
+  if (opts.check) return actions;
+  writeProject();
+  actions.push(`MCP server "load-lock" (stdio) in ${projMcp} (project-level; Roo/Zoo auto-loads it)`);
+
+  // 2. own rule file in the global rules dir
+  writeRule();
   actions.push(`global rule file ${ruleFile}`);
 
   // 3. global mcp_settings.json copies that already exist
@@ -910,8 +973,10 @@ function uninstallRooCode(opts: UninstallOptions, left: string[]): string[] {
   }
   const ruleFile = path.join(HOME, ".roo", "rules", "load-lock.md");
   if (fs.existsSync(ruleFile)) {
-    fs.rmSync(ruleFile);
-    actions.push(`removed ${ruleFile}`);
+    attempt(left, () => {
+      removePath(ruleFile);
+      actions.push(`removed ${ruleFile}`);
+    });
     pruneEmptyDirs(path.dirname(ruleFile), path.join(HOME, ".roo"));
   }
   return actions;
@@ -1051,12 +1116,14 @@ function installGoose(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
   const cfgFile = gooseConfigFile();
   const prev = readForInstall(() => readConfigText(cfgFile), () => ["extensions:", ...gooseBlockLines(P)].join("\n"));
   const next = gooseUpsertExtension(prev, P);
+  if (next !== prev) checkReplaceable(cfgFile);
+  const hints = path.join(configHome(), "goose", ".goosehints");
+  checkMdSection(hints);
   if (opts.check) return actions;
-  writeFileAtomic(cfgFile, next);
+  if (next !== prev) writeFileAtomic(cfgFile, next);
   actions.push(`extensions.load-lock (type: stdio) in ${cfgFile}`);
 
   // 2. marked section in the global hints file (~/.config/goose/.goosehints)
-  const hints = path.join(configHome(), "goose", ".goosehints");
   const marker = "<!-- load-lock:begin -->";
   if (mdSection(hints, `${marker}\n` + fallbackSection(NO_WAKEUP_NOTE("Goose")) + `<!-- load-lock:end -->\n`))
     actions.push(`marked section in ${hints} (global hints)`);
@@ -1070,21 +1137,25 @@ function installGoose(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): str
 function uninstallGoose(left: string[]): string[] {
   const actions: string[] = [];
   const cfgFile = gooseConfigFile();
-  const prev = readForRemoval(() => readConfigText(cfgFile), left);
+  const prev = attempt(left, () => readConfigText(cfgFile));
   if (prev !== undefined && fs.existsSync(cfgFile)) {
     const next = gooseRemoveExtension(prev);
-    if (next.trim() === "" && dropEmptiedConfig(cfgFile, next)) {
-      actions.push(`removed ${cfgFile} (nothing else was in it)`);
-    } else if (next !== prev) {
-      writeFileAtomic(cfgFile, next);
-      actions.push(`removed extensions.load-lock from ${cfgFile}`);
-    }
+    attempt(left, () => {
+      if (next.trim() === "" && dropEmptiedConfig(cfgFile, next)) {
+        actions.push(`removed ${cfgFile} (nothing else was in it)`);
+      } else if (next !== prev) {
+        writeFileAtomic(cfgFile, next);
+        actions.push(`removed extensions.load-lock from ${cfgFile}`);
+      }
+    });
   }
   const hints = path.join(configHome(), "goose", ".goosehints");
-  actions.push(...describeMdRemoval(hints, "removed hints section"));
-  if (fs.existsSync(hints) && fs.readFileSync(hints, "utf8").trim() === "") {
-    if (dropEmptiedConfig(hints, "")) actions.push(`removed ${hints} (nothing else was in it)`);
-  }
+  actions.push(...removeSection(hints, "removed hints section", left));
+  attempt(left, () => {
+    if (fs.existsSync(hints) && readConfigText(hints).trim() === "" && dropEmptiedConfig(hints, "")) {
+      actions.push(`removed ${hints} (nothing else was in it)`);
+    }
+  });
   pruneEmptyDirs(path.dirname(cfgFile), path.dirname(cfgFile));
   return actions;
 }
@@ -1132,6 +1203,8 @@ function installCursor(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): st
       { type: "command", command: `${P.node} ${JSON.stringify(P.cli)} hook cursor stop` },
     ];
   });
+  const ruleFile = path.join(cursorDir, "rules", "load-lock.mdc");
+  const writeRule = prepareFile(ruleFile, cursorRuleText());
   if (opts.check) return actions;
   writeMcp();
   actions.push(`MCP server "load-lock" (stdio) in ${mcpFile} (project-level)`);
@@ -1139,8 +1212,7 @@ function installCursor(opts: InstallOptions, P: ReturnType<typeof pkgPaths>): st
   actions.push(`stop hook in ${hooksFile} (hooks v1, project-level)`);
 
   // 3. own Always-apply rule file (whole file is ours → trivially clean uninstall)
-  const ruleFile = path.join(cursorDir, "rules", "load-lock.mdc");
-  writeFileAtomic(ruleFile, cursorRuleText());
+  writeRule();
   actions.push(`Always-apply rule file ${ruleFile} (.cursor/rules, survives compaction)`);
 
   // 4. be honest about the tier and verification status
@@ -1170,12 +1242,14 @@ function uninstallCursor(opts: UninstallOptions, left: string[]): string[] {
     mcpAfter.mcpServers !== null &&
     Object.keys(mcpAfter.mcpServers).length === 0
   ) {
-    if (dropEmptiedJson(mcpFile, {})) actions.push(`removed ${mcpFile} (nothing else was in it)`);
+    attempt(left, () => {
+      if (dropEmptiedJson(mcpFile, {})) actions.push(`removed ${mcpFile} (nothing else was in it)`);
+    });
   }
 
   // 2. hooks: remove exactly our entries from every event
   const hooksFile = path.join(cursorDir, "hooks.json");
-  const h = readForRemoval(() => readJsonConfig(hooksFile), left);
+  const h = attempt(left, () => readJsonConfig(hooksFile));
   if (h && typeof h === "object" && h !== null) {
     let changed = false;
     if (h.hooks && typeof h.hooks === "object" && !Array.isArray(h.hooks)) {
@@ -1195,11 +1269,15 @@ function uninstallCursor(opts: UninstallOptions, left: string[]): string[] {
       // If only our bare-install shape remains ({version:1} or {}), the file
       // is ours — remove it. Anything user-owned stays untouched.
       if (Object.keys(h).length === 0 || (Object.keys(h).length === 1 && h.version === 1)) {
-        const gone = dropEmptiedJson(hooksFile, h);
-        actions.push(gone ? `removed ${hooksFile} (nothing else was in it)` : `removed hooks from ${hooksFile}`);
+        attempt(left, () => {
+          const gone = dropEmptiedJson(hooksFile, h);
+          actions.push(gone ? `removed ${hooksFile} (nothing else was in it)` : `removed hooks from ${hooksFile}`);
+        });
       } else {
-        writeJsonConfig(hooksFile, h);
-        actions.push(`removed stop hook from ${hooksFile}`);
+        attempt(left, () => {
+          writeJsonConfig(hooksFile, h);
+          actions.push(`removed stop hook from ${hooksFile}`);
+        });
       }
     }
   }
@@ -1207,8 +1285,10 @@ function uninstallCursor(opts: UninstallOptions, left: string[]): string[] {
   // 3. our rule file
   const ruleFile = path.join(cursorDir, "rules", "load-lock.mdc");
   if (fs.existsSync(ruleFile)) {
-    fs.rmSync(ruleFile);
-    actions.push(`removed ${ruleFile}`);
+    attempt(left, () => {
+      removePath(ruleFile);
+      actions.push(`removed ${ruleFile}`);
+    });
     pruneEmptyDirs(path.dirname(ruleFile), path.dirname(ruleFile)); // rules/ if now empty
   }
 
@@ -1304,7 +1384,7 @@ function omacReadGrant(P: ReturnType<typeof pkgPaths>): string | null {
 function uninstallOmac(left: string[]): string[] {
   const actions: string[] = [];
   const file = omacProfileFile();
-  const profile = readForRemoval(() => readJsonConfig(file), left);
+  const profile = attempt(left, () => readJsonConfig(file));
   if (!profile) return actions; // nothing installed; uninstall never creates anything
 
   const stateDir = resolveStateDir(process.platform, process.env);
@@ -1337,14 +1417,16 @@ function uninstallOmac(left: string[]): string[] {
     actions.push(`no load-lock grants found in ${file}`);
     return actions;
   }
-  if (Object.keys(profile).length === 0) {
-    const gone = dropEmptiedJson(file, profile);
-    actions.push(gone ? `removed ${file} (nothing else was in it)` : `removed load-lock grants from ${file}`);
-    pruneEmptyDirs(path.dirname(file), path.join(configHome(), "omac"));
-  } else {
-    writeJsonConfig(file, profile);
-    actions.push(`removed load-lock grants from ${file}`);
-  }
+  attempt(left, () => {
+    if (Object.keys(profile).length === 0) {
+      const gone = dropEmptiedJson(file, profile);
+      actions.push(gone ? `removed ${file} (nothing else was in it)` : `removed load-lock grants from ${file}`);
+      pruneEmptyDirs(path.dirname(file), path.join(configHome(), "omac"));
+    } else {
+      writeJsonConfig(file, profile);
+      actions.push(`removed load-lock grants from ${file}`);
+    }
+  });
   return actions;
 }
 

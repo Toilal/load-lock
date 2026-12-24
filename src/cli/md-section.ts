@@ -23,15 +23,19 @@ export function isSymlink(file: string): boolean {
   return fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 }
 
-/** Text of a config file, "" when it does not exist; throws a ConfigFileError when it cannot be read. */
-export function readConfigText(file: string): string {
-  let bytes: Buffer;
+/** Bytes of a file, none when it does not exist; throws a ConfigFileError when it cannot be read. */
+export function readBytes(file: string): Buffer {
   try {
-    bytes = fs.readFileSync(file);
+    return fs.readFileSync(file);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return "";
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return Buffer.alloc(0);
     throw new ConfigFileError(file, `cannot be read (${errorText(e)})`);
   }
+}
+
+/** Text of a config file, "" when it does not exist; throws a ConfigFileError when it cannot be read. */
+export function readConfigText(file: string): string {
+  const bytes = readBytes(file);
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
@@ -64,7 +68,7 @@ function writeTarget(file: string): string {
     try {
       return fs.realpathSync(target);
     } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw new ConfigFileError(file, `cannot be written (${errorText(e)})`);
     }
     let link: string;
     try {
@@ -74,24 +78,53 @@ function writeTarget(file: string): string {
     }
     target = path.resolve(fs.realpathSync(path.dirname(target)), link);
   }
-  throw new Error(`${file}: too many symbolic links`);
+  throw new ConfigFileError(file, "cannot be written (too many symbolic links)");
+}
+
+/** Is this file mounted on its own (a container's bind mount)? Only Linux can tell. */
+function isMountPoint(file: string): boolean {
+  let mounts: string;
+  try {
+    mounts = fs.readFileSync("/proc/self/mountinfo", "utf8");
+  } catch {
+    return false;
+  }
+  const unescape = (p: string) => p.replace(/\\([0-7]{3})/g, (_, o: string) => String.fromCharCode(parseInt(o, 8)));
+  return mounts.split("\n").some((l) => unescape(l.split(" ")[4] ?? "") === file);
+}
+
+/**
+ * Throws a ConfigFileError when `writeFileAtomic(file)` is bound to fail: the
+ * file is read-only, is a mount point, or its directory cannot be written or created.
+ */
+export function checkReplaceable(file: string): void {
+  const target = writeTarget(file);
+  const stat = fs.statSync(target, { throwIfNoEntry: false });
+  let dir = path.dirname(target);
+  while (!fs.existsSync(dir) && !isSymlink(dir)) dir = path.dirname(dir);
+  if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) throw new ConfigFileError(file, `cannot be written (${dir} is not a directory)`);
+  try {
+    if (stat) fs.accessSync(target, fs.constants.W_OK);
+  } catch {
+    throw new ConfigFileError(file, "is read-only");
+  }
+  try {
+    fs.accessSync(dir, fs.constants.W_OK);
+  } catch {
+    throw new ConfigFileError(file, `cannot be replaced (${dir} is not writable)`);
+  }
+  if (stat && isMountPoint(target)) throw new ConfigFileError(file, "cannot be replaced (it is a mount point)");
 }
 
 /** Write through a temp file and a rename, keeping the file's symlink, mode and, as root, owner. */
 export function writeFileAtomic(file: string, data: string | Uint8Array): void {
+  checkReplaceable(file);
   const target = writeTarget(file);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
   const stat = fs.statSync(target, { throwIfNoEntry: false });
   const mode = stat?.mode;
-  if (stat) {
-    try {
-      fs.accessSync(target, fs.constants.W_OK);
-    } catch {
-      throw new ConfigFileError(file, "is read-only");
-    }
-  }
   const tmp = `${target}.tmp-ll-${process.pid}`;
   try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.rmSync(tmp, { force: true });
     fs.writeFileSync(tmp, data, { flag: "wx", mode: mode === undefined ? 0o666 : mode & 0o777 });
     if (stat && process.getuid?.() === 0) fs.chownSync(tmp, stat.uid, stat.gid);
@@ -104,6 +137,15 @@ export function writeFileAtomic(file: string, data: string | Uint8Array): void {
       /* the write's own error matters more */
     }
     throw new ConfigFileError(file, `cannot be replaced (${errorText(e)})`);
+  }
+}
+
+/** Delete a file or directory; throws a ConfigFileError when it cannot be. */
+export function removePath(target: string): void {
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+  } catch (e) {
+    throw new ConfigFileError(target, `cannot be removed (${errorText(e)})`);
   }
 }
 
@@ -159,16 +201,27 @@ export function hasMdSection(text: string): boolean {
   return unterminated !== undefined || spans.length > 0;
 }
 
+/** Throws a ConfigFileError when `mdSection(file)` cannot read the file, or cannot write a section it lacks. */
+export function checkMdSection(file: string): void {
+  if (!hasMdSection(readBytes(file).toString("latin1"))) checkReplaceable(file);
+}
+
 /**
  * Append a marked section to a markdown file once. Exactly one newline
  * separates the user's existing bytes from it, so a removeMdSection
  * round-trip restores the original bytes exactly.
  */
 export function mdSection(file: string, section: string): boolean {
-  const existing = fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0);
+  const existing = readBytes(file);
   if (hasMdSection(existing.toString("latin1"))) return false;
   writeFileAtomic(file, existing.length === 0 ? section : Buffer.concat([existing, Buffer.from("\n" + section)]));
   return true;
+}
+
+/** Throws a ConfigFileError when `removeMdSection(file)` cannot read the file, or cannot rewrite it without its section. */
+export function checkMdRemoval(file: string): void {
+  const { spans, unterminated } = findMdSections(readBytes(file).toString("latin1"));
+  if (unterminated === undefined && spans.length > 0) checkReplaceable(file);
 }
 
 /**
@@ -177,9 +230,8 @@ export function mdSection(file: string, section: string): boolean {
  * the whole file is "left" untouched, and `line` is that of its begin marker.
  */
 export function removeMdSection(file: string): MdRemoval {
-  if (!fs.existsSync(file)) return { outcome: "absent" };
   // latin1 maps each byte to one character, so any encoding is written back as it was.
-  const text = fs.readFileSync(file, "latin1");
+  const text = readBytes(file).toString("latin1");
   const { spans, unterminated } = findMdSections(text);
   if (unterminated !== undefined) return { outcome: "left", line: unterminated };
   if (spans.length === 0) return { outcome: "absent" };
@@ -222,6 +274,6 @@ export function dropEmptiedConfig(file: string, rest: string): boolean {
     writeFileAtomic(file, rest);
     return false;
   }
-  fs.rmSync(file);
+  removePath(file);
   return true;
 }

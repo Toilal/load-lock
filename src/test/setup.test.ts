@@ -584,3 +584,24 @@ test("setup: a config.toml or config.yaml install would refuse is a finding (#2)
   }
   rmSync(sb.root, { recursive: true, force: true });
 });
+
+test("setup --yes: a read-only file it has to clean stops the harness before its hooks are removed (#2)", { skip: process.getuid?.() === 0 }, async () => {
+  const sb = sandbox();
+  await install(sb, "codex");
+  await install(sb, "claude-code");
+  const gone = join(sb.root, "gone", "dist");
+  const toStale = (text: string) => text.replaceAll(join(repoRoot, "dist"), gone);
+  const toml = join(sb.home, ".codex", "config.toml");
+  writeFileSync(toml, toStale(readFileSync(toml, "utf8")));
+  const settings = join(sb.home, ".claude", "settings.json");
+  const project = join(sb.project, ".claude", "settings.json");
+  writeJsonFile(project, { mine: 1, ...JSON.parse(toStale(readFileSync(settings, "utf8"))) });
+  for (const f of [toml, project]) chmodSync(f, 0o444);
+  const before = snapshot(sb.root);
+  const r = await runCli(sb, ["setup", "--yes", "--json", "--project", sb.project]);
+  assert.equal(r.code, 65, r.stdout + r.stderr);
+  const { failed } = JSON.parse(r.stdout);
+  for (const f of [toml, project]) assert.ok(failed.some((x: string) => x.includes(`${f} is read-only`)), failed.join("\n"));
+  assert.deepEqual(snapshot(sb.root), before);
+  rmSync(sb.root, { recursive: true, force: true });
+});

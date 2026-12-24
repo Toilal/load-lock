@@ -1793,3 +1793,174 @@ test("readJsonConfig: the error doesn't quote the config's content (#2)", () => 
   }
   rmSync(dir, { recursive: true, force: true });
 });
+
+/** Each harness, a file its install writes last or late, and what an uninstall must still remove. */
+const LATE_FILES: [harness: string, rel: string][] = [
+  ["claude-code", ".claude/settings.json"],
+  ["claude-code", ".claude/CLAUDE.md"],
+  ["claude-code", ".claude/skills/load-lock/SKILL.md"],
+  ["codex", ".codex/config.toml"],
+  ["codex", ".codex/AGENTS.md"],
+  ["gemini-cli", ".gemini/GEMINI.md"],
+  ["copilot-cli", ".copilot/copilot-instructions.md"],
+  ["cline", ".cline/rules/load-lock.md"],
+  ["roo-code", ".roo/rules/load-lock.md"],
+  ["goose", ".config/goose/config.yaml"],
+  ["goose", ".config/goose/.goosehints"],
+  ["cursor", ".cursor/hooks.json"],
+  ["cursor", ".cursor/rules/load-lock.mdc"],
+];
+const notRoot = { skip: process.getuid?.() === 0 };
+
+for (const [harness, rel] of LATE_FILES) {
+  test(`${harness}: a read-only ${rel} is refused before anything is written (#2)`, notRoot, async () => {
+    const home = tempHome();
+    const file = join(home, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    const text = rel.endsWith(".json") ? '{"mine": 1}' : "# mine\n";
+    writeFileSync(file, text);
+    chmodSync(file, 0o444);
+    const r = await runCli(home, ["install", "--harness", harness, "--project", home], configEnv(home));
+    assert.equal(r.code, 65, r.stdout + r.stderr);
+    assert.ok(r.stderr.includes(`${file} is read-only`), r.stderr);
+    assert.equal(readFileSync(file, "utf8"), text);
+    assert.deepEqual(tree(home), [rel]);
+    rmSync(home, { recursive: true, force: true });
+  });
+}
+
+test("an unreadable instructions file is refused before anything is written (#2)", notRoot, async () => {
+  const home = tempHome();
+  const file = join(home, ".codex", "AGENTS.md");
+  mkdirSync(dirname(file));
+  writeFileSync(file, "# mine\n");
+  chmodSync(file, 0o000);
+  const r = await runCli(home, ["install", "--harness", "codex"], configEnv(home));
+  assert.equal(r.code, 65, r.stdout + r.stderr);
+  assert.ok(r.stderr.includes(`${file} cannot be read`), r.stderr);
+  assert.deepEqual(tree(home), [".codex/AGENTS.md"]);
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("a file in a directory that cannot be written is refused before anything is written (#2)", notRoot, async () => {
+  const home = tempHome();
+  const dir = join(home, ".claude");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "CLAUDE.md"), "# mine\n");
+  chmodSync(dir, 0o500);
+  const r = await runCli(home, ["install", "--harness", "claude-code"], configEnv(home));
+  chmodSync(dir, 0o700);
+  assert.equal(r.code, 65, r.stdout + r.stderr);
+  assert.match(r.stderr, /cannot be replaced \(.*\.claude is not writable\)/);
+  assert.deepEqual(tree(home), [".claude/CLAUDE.md"]);
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("a read-only file that needs no change does not stop an install (#2)", notRoot, async () => {
+  const home = tempHome();
+  const env = configEnv(home);
+  for (const harness of ["codex", "claude-code", "cline", "roo-code", "cursor", "goose", "omac"]) {
+    const cmd = ["install", "--harness", harness, "--project", home];
+    assert.equal((await runCli(home, cmd, env)).code, 0);
+    for (const f of tree(home)) chmodSync(join(home, f), 0o444);
+    const r = await runCli(home, cmd, env);
+    assert.equal(r.code, 0, `${harness}: ${r.stderr}`);
+  }
+  rmSync(home, { recursive: true, force: true });
+});
+
+for (const [harness, rel, rest] of [
+  ["claude-code", ".claude/settings.json", [".claude.json", ".claude/CLAUDE.md"]],
+  ["claude-code", ".claude/CLAUDE.md", [".claude.json"]],
+  ["codex", ".codex/hooks.json", [".codex/config.toml", ".codex/AGENTS.md"]],
+  ["codex", ".codex/config.toml", [".codex/AGENTS.md"]],
+  ["gemini-cli", ".gemini/settings.json", [".gemini/GEMINI.md"]],
+  ["cline", ".cline/data/settings/cline_mcp_settings.json", [".cline/rules/load-lock.md"]],
+  ["goose", ".config/goose/config.yaml", [".config/goose/.goosehints"]],
+  ["cursor", ".cursor/mcp.json", [".cursor/hooks.json", ".cursor/rules/load-lock.mdc"]],
+  ["cursor", ".cursor/hooks.json", [".cursor/mcp.json", ".cursor/rules/load-lock.mdc"]],
+  ["omac", ".config/omac/sandbox-profiles/default.json", []],
+] as [string, string, string[]][]) {
+  test(`${harness}: uninstall leaves a read-only ${rel}, removes the rest and says so (#2)`, notRoot, async () => {
+    const home = tempHome();
+    const env = configEnv(home);
+    const file = join(home, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, rel.endsWith(".json") ? (harness === "omac" ? '{"workdir": {}}' : '{"mine": 1}') : rel.endsWith(".yaml") ? "mine: 1\n" : "# mine\n");
+    assert.equal((await runCli(home, ["install", "--harness", harness, "--project", home], env)).code, 0);
+    chmodSync(file, 0o444);
+    const before = readFileSync(file, "utf8");
+    const r = await runCli(home, ["uninstall", "--harness", harness, "--project", home], env);
+    assert.equal(r.code, 65, r.stdout + r.stderr);
+    assert.ok(r.stdout.includes("is incomplete") && r.stdout.includes(`${file} is read-only`), r.stdout + r.stderr);
+    assert.equal(readFileSync(file, "utf8"), before);
+    for (const f of rest) {
+      const p = join(home, f);
+      assert.ok(!existsSync(p) || !/load-lock|dist\/(cli|mcp)/.test(readFileSync(p, "utf8")), `${f} is cleaned`);
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+}
+
+test("claude-code: with the plugin enabled, a read-only file stops the cleanup before it starts (#2)", notRoot, async () => {
+  const home = tempHome();
+  const env = configEnv(home);
+  assert.equal((await runCli(home, ["install", "--harness", "claude-code"], env)).code, 0);
+  enablePlugin(home, true);
+  const md = join(home, ".claude", "CLAUDE.md");
+  chmodSync(md, 0o444);
+  const before = readFileSync(join(home, ".claude.json"), "utf8");
+  const r = await runCli(home, ["install", "--harness", "claude-code"], env);
+  assert.equal(r.code, 65, r.stdout + r.stderr);
+  assert.ok(r.stderr.includes(`${md} is read-only`), r.stderr);
+  assert.equal(readFileSync(join(home, ".claude.json"), "utf8"), before);
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("a file whose directory cannot be created is refused before anything is written (#2)", async () => {
+  for (const block of [(p: string) => symlinkSync("nowhere", p), (p: string) => writeFileSync(p, "")]) {
+    const home = tempHome();
+    mkdirSync(join(home, ".cursor"));
+    const rules = join(home, ".cursor", "rules");
+    block(rules);
+    const r = await runCli(home, ["install", "--harness", "cursor", "--project", home], configEnv(home));
+    assert.equal(r.code, 65, r.stdout + r.stderr);
+    assert.ok(r.stderr.includes(`${join(rules, "load-lock.mdc")} cannot be written (`), r.stderr);
+    assert.deepEqual(readdirSync(join(home, ".cursor")), ["rules"]);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("uninstall: a file it cannot delete is left, the rest is removed, both are listed (#2)", notRoot, async () => {
+  for (const [harness, dir] of [
+    ["cline", ".cline/rules"],
+    ["roo-code", ".roo/rules"],
+    ["cursor", ".cursor/rules"],
+    ["claude-code", ".claude/skills/load-lock"],
+  ]) {
+    const home = tempHome();
+    const env = configEnv(home);
+    assert.equal((await runCli(home, ["install", "--harness", harness, "--project", home], env)).code, 0);
+    chmodSync(join(home, dir), 0o500);
+    const r = await runCli(home, ["uninstall", "--harness", harness, "--project", home], env);
+    chmodSync(join(home, dir), 0o700);
+    assert.equal(r.code, 65, r.stdout + r.stderr);
+    assert.match(r.stdout, /- removed /, harness);
+    assert.ok(r.stdout.includes(join(home, dir)) && r.stdout.includes("cannot be removed ("), r.stdout);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("claude-code: with the plugin enabled, a read-only file the cleanup leaves alone does not stop it (#2)", notRoot, async () => {
+  const home = tempHome();
+  const env = configEnv(home);
+  assert.equal((await runCli(home, ["install", "--harness", "claude-code"], env)).code, 0);
+  enablePlugin(home, true);
+  const mcpJson = join(home, "proj", ".mcp.json");
+  mkdirSync(dirname(mcpJson));
+  writeFileSync(mcpJson, readFileSync(join(home, ".claude.json"), "utf8"));
+  chmodSync(mcpJson, 0o444);
+  const r = await runCli(home, ["install", "--harness", "claude-code", "--project", dirname(mcpJson)], env);
+  assert.equal(r.code, 0, r.stderr);
+  rmSync(home, { recursive: true, force: true });
+});
