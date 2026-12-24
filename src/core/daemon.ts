@@ -24,7 +24,7 @@ import { spawn } from "node:child_process";
 
 import { Machine } from "./state.js";
 import { openLog } from "./log.js";
-import { journalPath, loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
+import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
 import { inspectMachine } from "./sysinfo.js";
 import { AcquireParams, MAX_LINE_BYTES, MachineEvent, OwnerEntrySnapshot, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
@@ -136,7 +136,8 @@ export class Daemon {
     this.reportRecovery(problems);
     const { skipped } = this.machine.restore(entries, byEntry(livenessChecker()));
     if (skipped > 0) {
-      this.reportRecovery([`${journalPath(this.stateDirPath)}: ${skipped} entr${skipped === 1 ? "y" : "ies"} malformed or of an unknown kind; skipped`]);
+      const lost = `skipped ${skipped} entr${skipped === 1 ? "y" : "ies"} malformed or of an unknown kind`;
+      this.reportRecovery([`${journalPath(this.stateDirPath)}: ${lost}; ${copyJournalAside(this.stateDirPath)}`]);
     }
   }
 

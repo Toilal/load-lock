@@ -112,13 +112,17 @@ test("a bad value in config.json gives way to its default; the rest of the file 
 test("a held journal entry without a numeric weight is skipped and counted; capacity stays enforced", async (t) => {
   const dir = tempDir("ll-persist-", t);
   const journal = join(dir, "journal.json");
-  writeFileSync(journal, JSON.stringify([held("bad", { weight: undefined }), held("good")]));
+  const content = JSON.stringify([held("bad", { weight: undefined }), held("good")]);
+  writeFileSync(journal, content);
   const c = await connected(await startDaemon(t, dir));
 
   const st = await status(c);
   assert.deepEqual(st.pools[0].holders.map((h) => h.requestId), ["good"]);
   assert.equal(st.pools[0].used, 1);
-  assert.deepEqual(st.warnings, [`${journal}: 1 entry malformed or of an unknown kind; skipped`]);
+  assert.deepEqual(st.warnings, [
+    `${journal}: skipped 1 entry malformed or of an unknown kind; the file as it was is kept as ${journal}.corrupt`,
+  ]);
+  assert.equal(readFileSync(`${journal}.corrupt`, "utf8"), content);
   const res = await c.request("acquire", { agentId: "B", opKey: "op", reason: "r" });
   assert.equal(res.state, "queued", "the pool is full");
   c.close();

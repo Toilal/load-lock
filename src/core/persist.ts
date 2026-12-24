@@ -9,7 +9,7 @@
  * permit tokens so late releases stay idempotent); queued requests are
  * re-queued FIFO with the same requestIds (see docs/ARCHITECTURE.md).
  */
-import { mkdirSync, writeFileSync, renameSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync, renameSync, readFileSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { MachineConfig, ConfigHistoryEntry, JournalEntry } from "../shared/protocol.js";
 import { defaultConfig } from "./state.js";
@@ -187,6 +187,17 @@ export function loadJournal(dir: string): StoredJournal {
   } catch (err) {
     const problem = `${(err as Error).message}; ${setAside(journalPath(dir))}, started without its permits and requests`;
     return { entries: [], problems: [problem] };
+  }
+}
+
+/** Keeps journal.json as it is before entries that cannot be restored are written out of it. */
+export function copyJournalAside(dir: string): string {
+  const aside = `${journalPath(dir)}.corrupt`;
+  try {
+    copyFileSync(journalPath(dir), aside);
+    return `the file as it was is kept as ${aside}`;
+  } catch (err) {
+    return `the file could not be kept as ${aside} (${(err as NodeJS.ErrnoException).code})`;
   }
 }
 
