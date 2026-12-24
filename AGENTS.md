@@ -2,9 +2,10 @@
 
 `@aron98/load-lock` — machine-wide counting semaphore coordinating heavy work
 across parallel coding agents. Single TypeScript ESM package, no monorepo.
-Node >= 20 required. `npm ci` prints an `EBADENGINE` warning for
-`@opentui/core`, a devDependency that declares a newer Node: expected, and it
-never reaches users. `@types/node` stays on the lowest supported major.
+Node >= 20 required. `npm ci` prints `EBADENGINE` warnings for
+devDependencies that declare a newer Node (`@opentui/core`, and on older Nodes
+packages of the `@opencode/plugin` tree): expected, they never reach users.
+`@types/node` stays on the lowest supported major.
 
 ## Commands
 
