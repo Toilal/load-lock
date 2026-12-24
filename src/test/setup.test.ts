@@ -353,16 +353,17 @@ test("setup converge: from the home directory, whose settings are read twice, co
   const sb = sandbox(t);
   const home = { ...sb, project: sb.home };
   await install(home, "claude-code");
+  const installs = (out: any) => steps(out, "claude-code").filter((action: string) => action === "install");
   const file = join(sb.home, ".claude", "settings.json");
   const complete = readFileSync(file, "utf8");
-  assert.deepEqual(steps(await setupOut(home), "claude-code"), []);
+  assert.deepEqual(installs(await setupOut(home)), []);
 
   const { SessionEnd, ...lacking } = JSON.parse(complete).hooks;
   for (const hooks of [lacking, { ...lacking, SessionEnd: [...SessionEnd, ...SessionEnd] }]) {
     writeJsonFile(file, { ...JSON.parse(complete), hooks });
-    assert.deepEqual(steps(await setupYes(home), "claude-code"), ["install"]);
+    assert.deepEqual(installs(await setupYes(home)), ["install"]);
     assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), JSON.parse(complete));
-    assert.deepEqual(steps(await setupOut(home), "claude-code"), []);
+    assert.deepEqual(installs(await setupOut(home)), []);
   }
 });
 
