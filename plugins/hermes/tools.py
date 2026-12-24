@@ -477,9 +477,9 @@ def _wait_answer(envelope: Dict[str, Any]) -> Dict[str, Any]:
     if not envelope.get("state"):
         return envelope
     envelope["ok"] = True
-    envelope.pop("stderr", None)
-    # A CLI up to 1.7.4 gives the advice as detail only.
-    advice = envelope.get("next_action") or envelope.get("detail")
+    # A CLI up to 1.7.4 gives the advice at the end of its message, or as detail when it has no other.
+    said = envelope.pop("stderr", "").partition(" — ")[2]
+    advice = envelope.get("next_action") or said or envelope.get("detail")
     if advice:
         if envelope.get("detail") == advice:
             del envelope["detail"]

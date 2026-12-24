@@ -72,6 +72,16 @@ class Waits(FakeCli):
     def test_advice_of_a_cli_that_gives_it_as_detail(self):
         got = self.wait("paused", 69, detail="Call rejoin(request_id).")
         self.assertEqual((got["next_action"], got.get("detail")), ("Call load_lock_rejoin(request_id).", None))
+        self.answers(wait={
+            "exit": 69,
+            "stdout": {"state": "cancelled", "request_id": "r", "detail": "request ended via cancelled event while waiting"},
+            "stderr": "load-lock: wait: request is cancelled — The request was cancelled. acquire again when you are ready.",
+        })
+        got = tools.h_wait_for_turn({"request_id": "r"}, session_id="s1")
+        self.assertEqual(
+            (got["next_action"], got["detail"]),
+            ("The request was cancelled. acquire again when you are ready.", "request ended via cancelled event while waiting"),
+        )
 
     def test_a_failure_stays_one(self):
         self.answers(wait={"exit": 70, "stderr": "load-lock: daemon unreachable"})
