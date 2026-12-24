@@ -291,7 +291,7 @@ test("configure: CAS versioning, capacity up admits, down never revokes", () => 
   assert.equal(hist[1].reason, "less");
 });
 
-test("events: durable identities, owner filtering, token stripping", () => {
+test("events: increasing ids, owner filtering, token stripping", () => {
   const { m } = mk();
   const a = grant(m, A, "op1");
   m.acquire({ agentId: B, opKey: "op1", reason: "b" });
@@ -305,7 +305,7 @@ test("events: durable identities, owner filtering, token stripping", () => {
   const all = m.eventsSince(before, "*");
   const offeredAll = all.filter((e) => e.type === "offered");
   assert.ok(offeredAll.every((e) => (e.entry as any).offerToken === undefined), "public event snapshots strip tokens");
-  assert.ok(all.every((e) => e.id > before && e.ts > 0), "durable event identities");
+  assert.ok(all.every((e) => e.id > before && e.ts > 0), "increasing ids");
   // claim tokens are attached by the daemon layer (owner-filtered pulls and
   // watch pushes) — covered by the daemon integration tests.
 });

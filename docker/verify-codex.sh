@@ -216,7 +216,7 @@ load-lock events | tee /workspace/events.json
 note "final machine state"
 load-lock status
 
-# ---- assertions on the durable daemon event log ----
+# ---- assertions on the daemon event log ----
 node --input-type=module - <<'EOF'
 import { readFileSync } from "node:fs";
 const txt = readFileSync("/workspace/events.json", "utf8");

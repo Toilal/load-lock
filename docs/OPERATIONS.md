@@ -848,7 +848,7 @@ container limits — `cpu: 2 logical / 1 effective (v2)`, `memory: 7.6 GiB
 total / 2.0 GiB effective limit` — and the full flow played out: A
 granted, B and C queued, strict FIFO hand-off, C's offer expired →
 `paused` (not recycled), explicit `rejoin` → claim → run → release; 21
-durable events.
+events.
 
 Limitations observed (all inherent to containers, not load-lock bugs):
 
@@ -1159,7 +1159,7 @@ call below ran inside the sandbox and reached the **host** daemon.
    and `recover list` reported `[running_untracked] bwrap:issue-29 build`
    with `heartbeat lease 895s remaining — reclaimed when the owning agent
    stops heartbeating (overlap with an unobserved survivor is possible;
-   see docs)`. Five durable events on the host journal: `daemon_started`,
+   see docs)`. Five events on the host journal: `daemon_started`,
    `daemon_recovered`, `granted bwrap:issue-29 build`, `started`,
    `released`.
 
