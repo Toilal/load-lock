@@ -13,8 +13,8 @@
 //     under the same ids, so the wait carries on within its budget.
 //
 // No-missed-wakeup registration: we capture the events cursor BEFORE the
-// first `pending` snapshot. Every machine transition emits exactly one
-// event, so any state change visible in the snapshot is either already in
+// first `pending` snapshot. Every machine transition emits at least one
+// event (a request paused by an expired offer emits two), so any state change visible in the snapshot is either already in
 // the cursor's past or will be delivered by a subsequent events pull — the
 // poll loop can never sleep through its own turn.
 

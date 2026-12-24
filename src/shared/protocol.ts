@@ -37,7 +37,7 @@ export type ErrorCode =
   | "invalid" // malformed params
   | "not_found" // unknown request/token id
   | "stale_token" // token not recognized (e.g. reclaimed, or daemon restarted without a journal entry)
-  | "offer_expired" // offer window elapsed; capacity was passed on
+  | "offer_expired" // offer window elapsed, or offer declined; capacity was passed on
   | "wrong_state" // e.g. cancel on a held permit, claim on a non-offer
   | "version_conflict" // configure() expected_version mismatch
   | "denied" // another daemon already serves this state dir or socket, or the request belongs to another agent
@@ -100,8 +100,18 @@ export interface MachineConfig {
   };
 }
 
+/** A change of one pool: its capacity, or its removal. */
+export interface PoolChange {
+  /** Required unless `remove`. */
+  capacity?: number;
+  /** Makes the pool when it does not exist; without it, an unknown pool is refused. Daemons up to 1.7.4 ignore it. */
+  create?: boolean;
+  /** Refused for a pool with live requests and for the last one. */
+  remove?: boolean;
+}
+
 export interface ConfigChange {
-  pools?: Record<string, PoolConfig>;
+  pools?: Record<string, PoolChange>;
   offerTimeoutMs?: number;
   maxWaitMs?: number;
   maxTurnWaitMs?: number;
@@ -110,7 +120,8 @@ export interface ConfigChange {
   guidance?: {
     heavyWorkHeuristic?: string;
     notes?: string;
-    agent?: { id: string; parallelism?: string; note?: string };
+    /** One agent's entry; the 50 most recently updated are kept. */
+    agent?: { id: string; parallelism?: string; note?: string; remove?: boolean };
   };
 }
 
@@ -167,16 +178,20 @@ export interface EntrySnapshot {
   reason: string;
   weight: number;
   state: EntryState;
-  /** Present when state === "held". */
+  /** Present when state === "held", as heldFor and lastSeen. */
   phase?: PermitPhase;
   since: number; // when the request entered its current state (epoch ms)
   /** 1-based FIFO position, only for queued entries. */
   position?: number;
+  /** pid, pgid and pidStartTime: only in phase running_tracked. */
   pid?: number;
   pgid?: number;
   pidStartTime?: string;
+  /** Only while offered. */
   offerExpiresAt?: number;
+  /** Only in phase claimed. */
   startDeadline?: number;
+  /** Only in phase running_untracked. */
   leaseDeadline?: number;
   lastSeen?: number;
   heldFor?: number;
@@ -218,6 +233,8 @@ export interface JournalEntry {
   pidStartTime?: string;
   /** When the permit was claimed (held) / the request entered its state (queued, paused). */
   claimedAt: number;
+  /** Claimed permits only. Absent from journals of daemons up to 1.7.4: claimedAt plus the configured timeout. */
+  startDeadline?: number;
   startedAt?: number;
   leaseDeadline?: number;
   /**
@@ -229,7 +246,7 @@ export interface JournalEntry {
    * written before the update story => "held" (the original format).
    */
   state?: "held" | "queued" | "paused";
-  /** Queue insertion time (queued and paused only) — restores FIFO order. */
+  /** When the request last entered the queue (queued and paused only) — restores FIFO order. */
   enqueuedAt?: number;
 }
 
@@ -386,7 +403,7 @@ export interface AcquireParams {
   cwd?: string;
   opKey: string; // idempotency key: identifies the pending operation
   reason: string;
-  weight?: number; // default 1
+  weight?: number; // default 1; at most the pool's capacity, or 1 in a pool of capacity 0
   subscribeIfBusy?: boolean; // default true
   waitMs?: number; // bounded blocking wait, clamped to config.maxWaitMs
   pid?: number; // deprecated shorthand: associate immediately (running_tracked)
@@ -402,7 +419,7 @@ export type AcquireResult =
   | { state: "offered"; entry: OwnerEntrySnapshot } // queued earlier; an offer is waiting for claim()
   | { state: "queued"; entry: OwnerEntrySnapshot; created?: true }
   | { state: "paused"; entry: OwnerEntrySnapshot }
-  | { state: "denied"; entry: null }; // subscribeIfBusy: false and no capacity; nothing was queued
+  | { state: "denied"; entry: null }; // subscribeIfBusy: false and no capacity, or others wait for it; nothing was queued
 
 export interface ClaimParams {
   offerToken: string;

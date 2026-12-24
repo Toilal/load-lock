@@ -12,8 +12,8 @@ from __future__ import annotations
 from typing import Any, Dict
 
 ACQUIRE_DESC = """Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
-Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.
-exit_code 68 means not granted: read state. On "denied" (subscribe_if_busy: false and no capacity) you are not queued and no offer will come. On "queued" keep working on light tasks; offers arrive in the "pending" section of the results that act on a request or a permit, and in load_lock_pending: call it between light tasks and claim promptly, they expire."""
+Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key and pool return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.
+exit_code 68 means not granted: read state. On "denied" (subscribe_if_busy: false, and no capacity or others waiting for it) you are not queued and no offer will come. On "queued" keep working on light tasks; offers arrive in the "pending" section of the results that act on a request or a permit, and in load_lock_pending: call it between light tasks and claim promptly, they expire."""
 
 CLAIM_DESC = """Claim an offered permit within its claim window (offers expire, default 30s, then capacity passes to the next waiter and your request pauses until you rejoin). Only a successful claim authorizes heavy work. After claiming you MUST begin execution within the start deadline (default 120s) — via load_lock_run_with_permit (best: full process tracking incl. background jobs), load_lock_attach_pid, or load_lock_mark_started — or the permit is reclaimed automatically."""
 
@@ -202,11 +202,14 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                     "properties": {
                         "pools": {
                             "type": "object",
-                            "description": "At most one entry: {\"<pool>\": {\"capacity\": <int>}}",
+                            "description": "At most one entry: {\"<pool>\": {\"capacity\": <int>}}, with \"create\": true for a pool that does not exist yet, or {\"<pool>\": {\"remove\": true}}",
                             "additionalProperties": {
                                 "type": "object",
-                                "properties": {"capacity": _int_param("New capacity (maximum concurrent weight)")},
-                                "required": ["capacity"],
+                                "properties": {
+                                    "capacity": _int_param("New capacity (maximum concurrent weight)"),
+                                    "create": {"type": "boolean", "description": "Create the pool if it does not exist"},
+                                    "remove": {"type": "boolean", "description": "Remove the pool, once it has no live request"},
+                                },
                             },
                         },
                         "offer_timeout_ms": _int_param("Claim window for offers"),
