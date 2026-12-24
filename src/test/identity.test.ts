@@ -35,6 +35,11 @@ const tree = plantProc([
   // npx launcher between the harness and the CLI: node running npx-cli.js, then sh.
   [120, 110, "node", 5300, ["node", "/usr/lib/node_modules/npm/bin/npx-cli.js", "-y", "@aron98/load-lock"]],
   [121, 120, "sh", 5301, ["sh", "-c", "load-lock acquire"]],
+  // npm once it has set its title: one string, padded with NULs.
+  [130, 110, "npm exec @aron9", 5400, ["npm exec @aron98/load-lock@1.7.4 cancel --id x", "", ""]],
+  [131, 130, "sh", 5401, ["sh", "-c", "load-lock cancel --id x"]],
+  [140, 110, "npm run build", 5500, ["npm run build", ""]],
+  [150, 1, "npmish", 5600, ["npmish tool"]],
   [200, 1, "codex", 6000, ["codex"]],
   [210, 200, "zsh", 6100, ["zsh", "-c", "load-lock acquire"]],
   // comm with spaces and parens must parse.
@@ -56,6 +61,9 @@ test("identity: two calls from the same harness session resolve to the same id",
   assert.equal(a.label, "claude:100");
   // npx/sh wrappers are walked past too.
   assert.equal(resolve(121).id, a.id);
+  assert.equal(resolve(131).id, a.id, "npx under its own title");
+  assert.equal(resolve(140).id, a.id, "npm run");
+  assert.equal(resolve(150).id, "proc:150:5600", "another program whose name starts alike");
 });
 
 test("identity: different harness sessions resolve to different ids", () => {

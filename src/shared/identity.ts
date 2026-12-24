@@ -60,6 +60,9 @@ const WRAPPER_SCRIPTS = new Set([
   "npm", "npx", "npm-cli.js", "npx-cli.js", "pnpm", "pnpx", "yarn", "bunx", "load-lock", "load-lock.mjs",
 ]);
 
+/** npm and npx overwrite their command line with one string, such as `npm exec @aron98/load-lock mcp`. */
+const NPM_TITLE = /^(npm|npx) /;
+
 export interface ResolveOptions {
   /** Explicit id (e.g. `--agent` / `agent_id`); wins over everything. */
   override?: string;
@@ -223,7 +226,8 @@ export function readProc(pid: number, procRoot = "/proc"): ProcInfo | null {
 
 function isWrapper(p: ProcInfo, reader: ProcReader): boolean {
   if (SHELLS.has(p.comm)) return true;
-  return reader.argv(p.pid).slice(0, 2).some((a) => a && WRAPPER_SCRIPTS.has(basename(a)));
+  const argv = reader.argv(p.pid).slice(0, 2);
+  return NPM_TITLE.test(argv[0] ?? "") || argv.some((a) => a && WRAPPER_SCRIPTS.has(basename(a)));
 }
 
 /**
