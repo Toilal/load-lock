@@ -4,7 +4,7 @@ Ported from the MCP server (src/mcp/server.ts) so every adapter presents the
 same surface; parameter names, semantics and result conventions match the
 load-lock playbook. Descriptions mention the envelope: results are JSON
 strings with ``ok``/``exit_code`` plus the command's fields (exit_code 68 =
-queued / still running — JSON still returned; 69 = offer/wait resolution).
+not granted / still running — JSON still returned; 69 = offer/wait resolution).
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Any, Dict
 
 ACQUIRE_DESC = """Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
 Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key return the existing request — do not invent a new key while one is live). Set wait_ms (default a few seconds) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.
-On queued results (exit_code 68) keep working on light tasks; offers arrive in the "pending" section of the results that act on a request or a permit, and in load_lock_pending: call it between light tasks and claim promptly, they expire."""
+exit_code 68 means not granted: read state. On "denied" (subscribe_if_busy: false and no capacity) you are not queued and no offer will come. On "queued" keep working on light tasks; offers arrive in the "pending" section of the results that act on a request or a permit, and in load_lock_pending: call it between light tasks and claim promptly, they expire."""
 
 CLAIM_DESC = """Claim an offered permit within its claim window (offers expire, default 30s, then capacity passes to the next waiter and your request pauses until you rejoin). Only a successful claim authorizes heavy work. After claiming you MUST begin execution within the start deadline (default 120s) — via load_lock_run_with_permit (best: full process tracking incl. background jobs), load_lock_attach_pid, or load_lock_mark_started — or the permit is reclaimed automatically."""
 
