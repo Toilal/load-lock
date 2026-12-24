@@ -202,7 +202,7 @@ test("start_job is atomic against reclamation (race: tick first)", () => {
   m.tick(m.now()); // reclaims the never-started permit
   assert.throws(
     () => m.startJob(a.permitToken!, 12345, 12345),
-    (e: unknown) => e instanceof ProtocolError && (e.code === "stale_token" || e.code === "wrong_state"),
+    { code: "stale_token" },
   );
 });
 
@@ -264,7 +264,7 @@ test("release is idempotent; cancel paths behave", () => {
   const c = m.cancel({ requestId: b.entry!.requestId });
   assert.equal(c.entry.state, "cancelled");
   // cancelling a held permit without admin fails
-  assert.throws(() => m.cancel({ requestId: a.requestId }), (e: unknown) => e instanceof ProtocolError);
+  assert.throws(() => m.cancel({ requestId: a.requestId }), { code: "wrong_state" });
   // release: idempotent
   const r1 = m.release(a.permitToken!);
   assert.equal(r1.releasedNow, true);
@@ -552,6 +552,161 @@ test("configure creates a pool only when asked to, and removes one without live 
   assert.equal(m.release(permitToken!).entry.requestId, requestId, "a late release is still answered");
 });
 
+test("after a capacity decrease nothing is admitted until usage is below the new capacity", () => {
+  const { m } = withPools({ heavy: 3 });
+  const held = [A, B, C].map((agent) => grant(m, agent));
+  ask(m, "first");
+  configure(m, { pools: { heavy: { capacity: 1 } } });
+  assert.equal(ask(m, "second").state, "queued");
+  assert.equal(ask(m, "D", { subscribeIfBusy: false }).state, "denied");
+  for (const used of [2, 1]) {
+    m.release(held.pop()!.permitToken!);
+    assert.deepEqual([m.used("heavy"), m.allOffers(), queueOf(m)], [used, [], ["first", "second"]]);
+  }
+  m.release(held.pop()!.permitToken!);
+  assert.deepEqual([m.used("heavy"), m.allOffers().map((e) => e.agentId), queueOf(m)], [1, ["first"], ["second"]]);
+});
+
+test("each pool has its own capacity and queue", () => {
+  const { m } = withPools({ heavy: 1, gpu: 1 });
+  const heavy = grant(m, A);
+  const gpu = grant(m, A, "gpu", { pool: "gpu" });
+  ask(m, B);
+  ask(m, C, { pool: "gpu" });
+  m.release(gpu.permitToken!);
+  assert.deepEqual(m.allOffers().map((e) => [e.agentId, e.pool]), [[C, "gpu"]]);
+  m.release(heavy.permitToken!);
+  assert.deepEqual(m.status().pools.map(({ pool, used, offers }) => [pool, used, offers.map((e) => e.agentId)]), [["heavy", 1, [B]], ["gpu", 1, [C]]]);
+  assert.deepEqual(m.status("gpu").pools.map((p) => p.pool), ["gpu"]);
+});
+
+test("claiming an offer past its window pauses the request and serves the next one, before any tick", () => {
+  const { m, advance } = mk();
+  const held = grant(m, A);
+  const { requestId } = ask(m, B).entry!;
+  ask(m, C);
+  m.release(held.permitToken!);
+  const offer = offerOf(m, B);
+  advance(defaultConfig().offerTimeoutMs);
+  assert.throws(() => m.claim(offer), { code: "offer_expired" });
+  assert.equal(stateOf(m, requestId), "paused");
+  assert.ok(offerOf(m, C));
+});
+
+test("cancelling an offered request serves the next one", () => {
+  const { m } = mk();
+  const held = grant(m, A);
+  const { requestId } = ask(m, B).entry!;
+  ask(m, C);
+  m.release(held.permitToken!);
+  assert.equal(stateOf(m, requestId), "offered");
+  m.cancel({ requestId, agentId: B });
+  assert.ok(offerOf(m, C));
+});
+
+test("acquire: a missing field or an unsound weight is refused", () => {
+  const { m } = withPools({ heavy: 3 });
+  for (const [params, message] of [
+    [{ agentId: "" }, /agentId is required/],
+    [{ opKey: "" }, /opKey is required/],
+    [{ reason: "" }, /reason is required/],
+    [{ weight: 0 }, /weight must be a positive integer/],
+    [{ weight: -1 }, /weight must be a positive integer/],
+    [{ weight: 1.5 }, /weight must be a positive integer/],
+  ] as const) {
+    assert.throws(() => ask(m, A, params), { code: "invalid", message }, JSON.stringify(params));
+  }
+  assert.equal(m.used("heavy"), 0);
+});
+
+for (const [name, min, max] of [
+  ["offerTimeoutMs", 1_000, 600_000],
+  ["maxWaitMs", 0, 600_000],
+  ["maxTurnWaitMs", 1_000, 3_600_000],
+  ["startTimeoutMs", 1_000, 3_600_000],
+  ["untrackedLeaseMs", 10_000, 86_400_000],
+] as const) {
+  test(`configure: ${name} goes from ${min} to ${max}`, () => {
+    const { m } = mk();
+    for (const value of [min, max]) assert.equal(configure(m, { [name]: value }).config[name], value);
+    for (const value of [min - 1, max + 1]) assert.throws(() => configure(m, { [name]: value }), { code: "invalid" }, String(value));
+    assert.equal(m.config[name], max);
+  });
+}
+
+/** Numbers from 0 to 1, the same ones for a seed (mulberry32). */
+function seeded(seed: number): () => number {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+for (const seed of [1, 2, 3]) {
+  test(`whatever the operations, capacity is respected and each queue is served in order (seed ${seed})`, () => {
+    const random = seeded(seed);
+    const below = (n: number) => Math.floor(random() * n);
+    const pick = <T>(list: T[]): T | undefined => list[below(list.length)];
+    const { m, advance, now } = withPools({ heavy: 3, gpu: 1 });
+    const poolsNow = () => m.status().pools;
+    const idsOf = (list: { requestId: string }[]) => list.map((e) => e.requestId);
+    const all = (list: "holders" | "offers" | "queue" | "paused") => idsOf(poolsNow().flatMap((p) => p[list]));
+    const counts = { offered: 0, over: 0 };
+
+    const steps: Record<string, () => string | undefined> = {
+      acquire: () => {
+        const pool = pick(["heavy", "gpu"])!;
+        const weight = 1 + below(Math.max(1, m.config.pools[pool].capacity));
+        const { state, entry } = m.acquire({ agentId: `agent${below(6)}`, opKey: `${pool}${below(4)}`, reason: "r", pool, weight });
+        return state === "queued" ? entry.requestId : undefined;
+      },
+      release: () => void m.cancel({ requestId: pick(all("holders"))!, admin: true }),
+      claim: () => void m.claimByRequestId(pick(all("offers"))!),
+      decline: () => void m.decline(pick(m.allOffers())!.offerToken!),
+      cancel: () => void m.cancel({ requestId: pick([...all("queue"), ...all("offers"), ...all("paused")])! }),
+      rejoin: () => m.rejoin({ requestId: pick(all("paused"))! }).requestId,
+      configure: () => void configure(m, { pools: { [pick(["heavy", "gpu"])!]: { capacity: below(5) } } }),
+      tick: () => {
+        advance(below(40_000));
+        m.tick(now());
+        return undefined;
+      },
+    };
+    const needs: Record<string, () => boolean> = {
+      release: () => all("holders").length > 0,
+      claim: () => all("offers").length > 0,
+      decline: () => all("offers").length > 0,
+      cancel: () => all("queue").length + all("offers").length + all("paused").length > 0,
+      rejoin: () => all("paused").length > 0,
+    };
+
+    for (let i = 0; i < 3_000; i++) {
+      const possible = Object.keys(steps).filter((name) => needs[name]?.() ?? true);
+      const name = pick(possible)!;
+      const before = poolsNow();
+      const joined = steps[name]();
+      for (const [j, { pool, capacity, used, holders, offers, queue }] of poolsNow().entries()) {
+        const at = `step ${i}, ${name}, pool ${pool}`;
+        const past = before[j];
+        const weight = [...holders, ...offers].reduce((sum, e) => sum + e.weight, 0);
+        assert.equal(used, weight, `${at}: used is what is held and offered`);
+        assert.ok(used <= Math.max(capacity, past.used), `${at}: nothing is admitted above the capacity`);
+        if (queue.length > 0) assert.ok(used + queue[0].weight > capacity, `${at}: a head that fits is offered`);
+        const wasQueued = idsOf(past.queue);
+        const waited = wasQueued.concat(joined && m.entryById(joined).pool === pool && !wasQueued.includes(joined) ? [joined] : []);
+        const still = waited.filter((id) => stateOf(m, id) !== "cancelled");
+        const served = still.filter((id) => stateOf(m, id) === "offered");
+        assert.deepEqual([...served, ...idsOf(queue)], still, `${at}: the head of the queue is served first`);
+        counts.offered += served.length;
+        counts.over += used > capacity ? 1 : 0;
+      }
+    }
+    assert.ok(counts.offered > 100 && counts.over > 100, `the run reached offers and lowered capacities: ${JSON.stringify(counts)}`);
+  });
+}
+
 test("guidance per agent: an entry can be removed, and the 50 last updated are kept", () => {
   const { m, advance } = mk();
   const ids = () => Object.keys(m.config.guidance.agents!);
@@ -729,6 +884,22 @@ test("diagnose reports holder info and flags long holds without revoking", () =>
   assert.equal(diags[0].diagnostics.longHold, true);
   assert.equal(stateOf(m, a.requestId), "held", "long hold alone never revokes a running job");
   assert.ok(diags[0].diagnostics.note.includes("pid 333"));
+});
+
+test("diagnose says which automatic cleanup applies to each kind of holder", () => {
+  const { m, advance } = withPools({ heavy: 4 });
+  const [dead, unknown, untracked] = [A, B, C].map((agent) => grant(m, agent));
+  m.startJob(dead.permitToken!, 1);
+  m.startJob(unknown.permitToken!, 2);
+  m.markStarted(untracked.permitToken!);
+  advance(60_000);
+  const diags = m.diagnose((e) => (e.pid === 1 ? false : null));
+  assert.deepEqual(
+    diags.map(({ diagnostics: { tracked, processAlive, longHold, phaseAgeMs } }) => [tracked, processAlive, longHold, phaseAgeMs]),
+    [[true, false, false, 60_000], [true, null, false, 60_000], [false, null, false, 60_000]],
+  );
+  const notes = [/appears dead; daemon will release on next sweep/, /liveness unknown on this platform/, /heartbeat lease 840s remaining/];
+  for (const [i, note] of notes.entries()) assert.match(diags[i].diagnostics.note, note);
 });
 
 // ------------------------------------------------------- labelPrefix (issue #29)
