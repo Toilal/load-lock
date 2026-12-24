@@ -438,7 +438,7 @@ test("forgotten untracked permit: lease reclaims it (heartbeat would renew)", as
   }
 });
 
-test("an envelope's agentId adds that agent's pending to any result, after the agent the method concerns (#18)", async (t) => {
+test("an envelope's agentId gives any result that agent's pending (#18)", async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
   t.after(() => c.close());
@@ -451,9 +451,9 @@ test("an envelope's agentId adds that agent's pending to any result, after the a
     assert.deepEqual(pending.queue.map((e: any) => [e.agentId, e.opKey]), [["B", "op1"]], method);
   }
 
-  const released = await c.request("release", { permitToken: entry.permitToken }, undefined, "B");
-  assert.deepEqual(released.pending.offers, [], "the owner of the permit, A, has no offer");
-  assert.equal((await c.request("status", {}, undefined, "B")).pending.offers.length, 1);
+  const release = async (agentId?: string) => (await c.request("release", { permitToken: entry.permitToken }, undefined, agentId)).pending;
+  assert.deepEqual((await release("B")).offers.map((e: any) => e.agentId), ["B"], "the agent asking, not the owner of the permit");
+  assert.deepEqual((await release()).offers, [], "the owner, for a client that names no agent");
 });
 
 test("offers_for_cwd returns cwd-matched offers with tokens (hook support)", async (t) => {

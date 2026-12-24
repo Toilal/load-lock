@@ -282,7 +282,7 @@ export class LLClient {
 
   /**
    * Issue one RPC. Reconnects once if the connection was lost. With `agentId`,
-   * the answer has a `pending` even when the method itself names no agent.
+   * the agent asking, the answer has that agent's `pending`.
    */
   async request<T = any>(
     method: string,

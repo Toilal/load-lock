@@ -78,6 +78,8 @@ export function buildServer(opts: McpServerOptions): McpServer {
 
   const answer = async (agentId: string, result: Record<string, unknown>, pending?: PendingResult) =>
     json(await withOffers(client, agentId, result, pending));
+  /** The answer has the `pending` of this server's agent, whoever the permit or the request is of. */
+  const request = (method: string, params: Record<string, unknown>) => client.request(method, params, undefined, defaultAgent);
   const relay = async (method: string, params: Record<string, unknown>) =>
     json(await requestWithOffers(client, defaultAgent, method, params));
 
@@ -142,7 +144,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
       inputSchema: { offer_token: z.string().describe("Token from your offer") },
     },
     async (input) => {
-      const res = await client.request("claim", { offerToken: input.offer_token });
+      const res = await request("claim", { offerToken: input.offer_token });
       const e = res.entry ?? {};
       return answer(
         defaultAgent,
@@ -172,7 +174,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
       },
     },
     async (input) => {
-      const res = await client.request("release", { permitToken: input.permit_token });
+      const res = await request("release", { permitToken: input.permit_token });
       return answer(
         defaultAgent,
         {
@@ -192,7 +194,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
       description: "Cancel a queued/offered/paused request you no longer need. Held permits must be released instead.",
       inputSchema: { request_id: z.string() },
     },
-    async (input) => answer(defaultAgent, await client.request("cancel", { requestId: input.request_id })),
+    async (input) => answer(defaultAgent, await request("cancel", { requestId: input.request_id })),
   );
 
   server.registerTool(
@@ -213,7 +215,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
       inputSchema: { request_id: z.string() },
     },
     async (input) => {
-      const res = await client.request("rejoin", { requestId: input.request_id });
+      const res = await request("rejoin", { requestId: input.request_id });
       return answer(
         defaultAgent,
         {
@@ -391,7 +393,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         "Associate a process you already started (e.g. a harness background task's shell) with your claimed permit. Atomic: fails if the permit was reclaimed. The permit is then released automatically when the process (and its process group) exits — including for background jobs. On Linux this is pid-reuse-safe via /proc start times. Prefer run_with_permit for full lifecycle ownership.",
       inputSchema: { permit_token: z.string(), pid: z.number().int().positive() },
     },
-    async (input) => answer(defaultAgent, await client.request("attach_pid", { permitToken: input.permit_token, pid: input.pid })),
+    async (input) => answer(defaultAgent, await request("attach_pid", { permitToken: input.permit_token, pid: input.pid })),
   );
 
   server.registerTool(
@@ -402,7 +404,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         "Tell load-lock you started the heavy work when you cannot associate a process (no run_with_permit, no attach_pid). The permit then runs on a heartbeat lease: this MCP server heartbeats automatically while your session lives; if your agent dies, the lease reclaims the permit. WEAKER GUARANTEE: if your process survives your dead session, another heavy job may overlap it. Prefer run_with_permit whenever possible.",
       inputSchema: { permit_token: z.string() },
     },
-    async (input) => answer(defaultAgent, await client.request("mark_started", { permitToken: input.permit_token })),
+    async (input) => answer(defaultAgent, await request("mark_started", { permitToken: input.permit_token })),
   );
 
   // ---- execution helper: owns the process lifecycle end-to-end ----------

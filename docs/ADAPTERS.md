@@ -158,10 +158,10 @@ normally touches:
 | `offers_for_cwd {cwd}` | for hook scripts without session identity |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
 
-A result that concerns one agent has that agent's `pending`. To get it on the
-others too (`status`, `configure`...), name the agent asking beside `params`:
-`{id, method, params, agentId}`, the last argument of `LLClient.request`.
-Daemons that do not know the field ignore it. `withOffers` and
+To get the `pending` of the agent asking in any result, name that agent beside
+`params`: `{id, method, params, agentId}`, the last argument of
+`LLClient.request`. Without it, only a result that concerns an agent has a
+`pending`, that agent's; daemons that do not know the field do the same. `withOffers` and
 `requestWithOffers` (`src/shared/offers.ts`) turn it into the `offers` list of
 a tool result.
 

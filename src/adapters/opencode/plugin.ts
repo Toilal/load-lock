@@ -49,6 +49,8 @@ const j = (v: unknown) => JSON.stringify(v, null, 2);
 
 /** A tool result for the session calling, with its offers. */
 const answer = (context: any, result: Record<string, unknown>, pending?: PendingResult) => withOffers(client, context.sessionID, result, pending);
+/** The answer has the session's `pending`, whoever the permit or the request is of. */
+const request = (context: any, method: string, params: Record<string, unknown>) => client.request(method, params, undefined, context.sessionID);
 const relay = (context: any, method: string, params: Record<string, unknown>) => requestWithOffers(client, context.sessionID, method, params);
 
 function toolContent(v: unknown) {
@@ -142,7 +144,7 @@ export default Plugin.define({
         "Claim an offered permit within its claim window (offers expire, default 30s). Only a successful claim authorizes heavy work. Then start execution (run_with_permit / attach_pid / mark_started) before the start deadline.",
         { offer_token: { type: "string" } },
         async (input, context) => {
-          const res = await client.request("claim", { offerToken: input.offer_token });
+          const res = await request(context, "claim", { offerToken: input.offer_token });
           return answer(
             context,
             {
@@ -164,7 +166,7 @@ export default Plugin.define({
         "Release a held permit when the heavy work finishes (idempotent). Auto-release also happens when a tracked job exits — but release promptly yourself.",
         { permit_token: { type: "string" } },
         async (input, context) => {
-          const res = await client.request("release", { permitToken: input.permit_token });
+          const res = await request(context, "release", { permitToken: input.permit_token });
           return answer(
             context,
             {
@@ -181,14 +183,14 @@ export default Plugin.define({
         "cancel",
         "Cancel a queued/offered/paused request you no longer need.",
         { request_id: { type: "string" } },
-        async (input, context) => answer(context, await client.request("cancel", { requestId: input.request_id })),
+        async (input, context) => answer(context, await request(context, "cancel", { requestId: input.request_id })),
       );
 
       add(
         "rejoin",
         "Rejoin the FIFO queue after your offer expired or you declined (paused requests never auto-recycle).",
         { request_id: { type: "string" } },
-        async (input, context) => answer(context, await client.request("rejoin", { requestId: input.request_id })),
+        async (input, context) => answer(context, await request(context, "rejoin", { requestId: input.request_id })),
       );
 
       add(
@@ -371,14 +373,14 @@ export default Plugin.define({
         "attach_pid",
         "Associate a process you already started (e.g. a background shell task) with your claimed permit. Atomic; auto-releases when the process group exits.",
         { permit_token: { type: "string" }, pid: { type: "number" } },
-        async (input, context) => answer(context, await client.request("attach_pid", { permitToken: input.permit_token, pid: input.pid })),
+        async (input, context) => answer(context, await request(context, "attach_pid", { permitToken: input.permit_token, pid: input.pid })),
       );
 
       add(
         "mark_started",
         "Tell load-lock you started the work when no process can be associated. Weaker guarantee: heartbeat lease applies (see docs). Prefer run_with_permit.",
         { permit_token: { type: "string" } },
-        async (input, context) => answer(context, await client.request("mark_started", { permitToken: input.permit_token })),
+        async (input, context) => answer(context, await request(context, "mark_started", { permitToken: input.permit_token })),
       );
     });
 

@@ -553,7 +553,7 @@ export class Daemon {
     try {
       const [res, agent] = await this.dispatch(sock, msg.method, msg.params ?? {}, trusted);
       result = res;
-      agentId = agent ?? (typeof msg.agentId === "string" ? msg.agentId : undefined);
+      agentId = typeof msg.agentId === "string" && msg.agentId ? msg.agentId : agent;
       this.afterOp();
     } catch (err) {
       this.afterOp();
