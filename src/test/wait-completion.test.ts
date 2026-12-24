@@ -256,12 +256,18 @@ test("wait_for_completion: daemon restart mid-wait is transparent — the wait c
   }
 });
 
-test("wait_for_completion: a check-only wait returns while the daemon is unreachable", async (t) => {
+test("wait_for_completion: a check-only wait returns when the daemon goes away under it", async (t) => {
   const d = await startDaemon(t);
-  await d.stop();
+  const real = d.client();
+  t.after(() => real.close());
+  const client = Object.create(real) as LLClient;
+  client.request = async (method, params, timeoutMs) => {
+    if (method === "wait_for_completion") await d.stop();
+    return real.request(method, params, timeoutMs);
+  };
   const abort = new AbortController();
-  const wait = waitForTrackedJob({ client: d.client(), requestId: "r_any", timeoutMs: 0, signal: abort.signal });
-  const outcome = await Promise.race([wait.then((r) => r.state), expectPending(3_000)]);
+  const wait = waitForTrackedJob({ client, requestId: "r_any", timeoutMs: 0, signal: abort.signal });
+  const outcome = await Promise.race([wait.then((r) => r.state), expectPending(5_000)]);
   abort.abort();
   assert.equal(outcome, "job_unknown");
 });

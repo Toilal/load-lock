@@ -161,7 +161,8 @@ function abortedResult(job: { id?: string; requestId?: string; startedAt?: numbe
  * server-side wait_for_completion hold when available; falls back to a light
  * client-side poll against the SAME wire events on old daemons; retries
  * through transient daemon unavailability (tracked permits survive
- * restarts via the journal). Returns a structured result on every path.
+ * restarts via the journal). Returns a structured result on every path,
+ * except that it rejects when the daemon is unreachable as the wait starts.
  */
 export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<WaitForCompletionResult> {
   const { client, requestId, signal } = opts;
@@ -178,7 +179,8 @@ export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<Wa
       budget = cap;
       clamped = true;
     }
-  } catch {
+  } catch (err) {
+    if (err instanceof ProtocolError && err.code === "unavailable") throw err;
     /* config unreadable right now — proceed with the caller's budget */
   }
   const deadline = budget > 0 ? start + budget : 0; // budget 0 = check-only
