@@ -94,7 +94,8 @@ request paused for 1 hour is cancelled, with a `cancelled` event saying why.
 **Permit lifecycle (automatic cleanup).** A permit moves through phases:
 
 1. **Claimed, awaiting execution** — has a configurable start deadline
-   (default 120s). If execution never starts, the permit is reclaimed.
+   (default 120s). A permit not started by then, through one of the two
+   phases below, is reclaimed.
 2. **Running, tracked** — associated with a real OS process via
    `attach_pid`/`run_with_permit` (pid + process-group id + start
    time). The permit lives as long as the associated job: parent shells may
@@ -118,8 +119,10 @@ request paused for 1 hour is cancelled, with a `cancelled` event saying why.
    residual risk instead of claiming a guarantee we can't make.
 
 Explicit `release` always remains available and is idempotent (a duplicate or
-late release is a no-op, not an error). `admin release` / `recover
-force-release` exists for humans with holder/job diagnostics.
+late release is a no-op, not an error). A permit keeps how it ended
+(`endCause`), so releasing one that was reclaimed says so, for an hour and
+until the daemon restarts; later its token is unknown. `admin release` /
+`recover force-release` exists for humans with holder/job diagnostics.
 
 **Association is atomic.** `run_with_permit` and `load-lock run` share one
 helper (`src/shared/run-job.ts`). It asks the daemon whether the permit can
@@ -307,7 +310,7 @@ mechanisms, and labels exactly which apply per harness:
    caller's current offers in `offers` (with claim tokens) — an agent performing light
    work discovers its offer at its next tool call, without polling.
 2. **Bounded blocking wait.** `acquire(wait_ms)` blocks briefly (default
-   5s) inside the tool call and auto-claims if capacity frees during the
+   0, capped at `maxWaitMs`) inside the tool call and auto-claims if capacity frees during the
    wait. A client that disconnects meanwhile ends its wait, not its
    request, which stays queued. For longer sleeps there is one shared client-side
    implementation, `waitForTurn` (`src/shared/wait-turn.ts`), surfaced as
@@ -381,7 +384,7 @@ and restored after context compaction:
 - **OpenCode**: plugin `context` hook injects the brief on every model call
   (compaction-proof, live-verified), plus a registered skill with the full
   guide.
-- **Claude Code**: `SessionStart` hook (re-fires after `compact`), from
+- **Claude Code**: `SessionStart` hook (no matcher, so it also fires after `compact`), from
   either the `load-lock-plugin` plugin or the loose install; the loose
   install adds a `~/.claude/CLAUDE.md` section + skill, the plugin ships
   neither (full guide via the `agent_guide` MCP tool).
@@ -390,6 +393,11 @@ and restored after context compaction:
   hook-trust review once; live-verified in Docker).
 - Other harnesses: MCP server `instructions` + a global instructions file
   snippet where the harness supports one (see COMPATIBILITY.md).
+
+The brief and the sections the installers write are assembled from the same
+rules in `src/policy/text.ts`. The files that ship as they are (both skills, the
+agent guide, the Hermes brief) hold their own copy, which
+`src/test/policy.test.ts` compares with those rules.
 
 Policy is short (one brief, no repeated reminders), reinforced by tool
 names/descriptions, and never interrupts ordinary work with approval

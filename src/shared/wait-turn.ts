@@ -30,6 +30,7 @@ import {
   WaitForTurnState,
 } from "./protocol.js";
 import { LLClient } from "./client.js";
+import { heldNextAction, START_WORK } from "./next-action.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { requestAtWaitStart } from "./wait-start.js";
 
@@ -112,7 +113,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       return {
         state: "not_found",
         waitedMs: 0,
-        nextAction: "No queued, offered or paused request found for this agent — acquire one first (load_lock acquire).",
+        nextAction: "No queued, offered or paused request found for this agent — acquire one first.",
       };
     }
     requestId = target.requestId;
@@ -200,13 +201,13 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       }
       owner = entry.agentId;
       if (entry.state === "held") {
-        return outcome("granted", "You already hold the permit — start the heavy work now (mark_started / attach_pid, release when done).", {
+        return outcome("granted", heldNextAction(entry), {
           autoClaimed: false,
           entry,
         });
       }
       if (entry.state === "paused") {
-        return outcome("paused", "The offer expired or was declined and the request is paused. rejoin (load_lock rejoin) when you are ready to wait again.", {
+        return outcome("paused", "The offer expired or was declined and the request is paused. Call rejoin(request_id) when you are ready to wait again.", {
           entry,
         });
       }
@@ -217,7 +218,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       if (signal?.aborted) throw new WaitAbortedError();
       try {
         const claimed = (await client.request("claim", { offerToken: entry.offerToken, ...caller })) as { entry: OwnerEntrySnapshot };
-        return outcome("granted", "Permit claimed for you — start the heavy work now (mark_started / attach_pid, release when done).", {
+        return outcome("granted", `Permit claimed for you. ${START_WORK}`, {
           autoClaimed: true,
           entry: claimed.entry,
         });

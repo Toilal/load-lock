@@ -498,7 +498,7 @@ test("mcp: acquire with subscribe_if_busy: false on a busy pool is denied, witho
   await callJson(c, "acquire", { reason: "build", op_key: "hold", agent_id: "holder" });
   const denied = await callJson(c, "acquire", { reason: "tests", op_key: "K", subscribe_if_busy: false });
   assert.equal(denied.state, "denied");
-  assert.equal(denied.next_action, acquireNextAction("denied"));
+  assert.equal(denied.next_action, acquireNextAction({ state: "denied", entry: null }));
   assert.doesNotMatch(JSON.stringify(denied), /rejoin/);
   assert.deepEqual((await callJson(c, "status", {})).pools[0].queue, []);
 });

@@ -6,8 +6,8 @@
  * never fail the harness on daemon unavailability.
  *
  * Verified semantics (docs/COMPATIBILITY.md):
- *  - Claude Code SessionStart: plain-text stdout becomes context; matcher
- *    startup|resume|clear|compact|fork => policy survives compaction.
+ *  - Claude Code SessionStart: plain-text stdout becomes context; installed
+ *    without a matcher, it fires after compaction too.
  *  - Claude Code Stop: {"decision":"block","reason":...} continues Claude
  *    with the reason as a new user prompt (idle wakeup); stop_hook_active
  *    guards against loops.

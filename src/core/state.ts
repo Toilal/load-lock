@@ -46,6 +46,7 @@ import {
   ConfigHistoryEntry,
   ConfigureParams,
   ConfigureResult,
+  EndCause,
   EntrySnapshot,
   EntryState,
   EventType,
@@ -75,6 +76,7 @@ const MAX_EVENTS = 2000;
 const MAX_PULLED_EVENTS = 500;
 const MAX_HISTORY = 50;
 export const LONG_HOLD_MS = 30 * 60_000; // diagnostics threshold, never a revocation
+const UNKNOWN_PERMIT = "unknown permit token: the permit was released, or taken back, and then other heavy work may have overlapped yours";
 const PRUNE_AFTER_MS = 60 * 60_000; // terminal entries kept this long for idempotent retries
 const PAUSED_FOR_MS = 60 * 60_000; // a request paused this long is cancelled
 
@@ -116,6 +118,7 @@ interface Entry {
   leaseDeadline?: number;
   lastSeen?: number;
   enqueuedAt?: number;
+  endCause?: EndCause;
   /** Journal fields this version doesn't know (written by a newer daemon); written back as-is (issue #51). */
   journalExtra?: Record<string, unknown>;
 }
@@ -258,6 +261,7 @@ export class Machine {
     if (e.leaseDeadline) s.leaseDeadline = e.leaseDeadline;
     if (e.lastSeen) s.lastSeen = e.lastSeen;
     if (e.startedAt !== undefined) s.startedAt = e.startedAt;
+    if (e.endCause) s.endCause = e.endCause;
     return s;
   }
 
@@ -500,7 +504,7 @@ export class Machine {
    */
   startJob(permitToken: string, pid: number, pgid?: number, pidStartTime?: string): OwnerEntrySnapshot {
     const e = this.heldByPermit(permitToken);
-    if (!e) throw new ProtocolError("stale_token", "unknown permit token (already released or the daemon restarted without a journal entry)");
+    if (!e) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     if (e.phase !== "claimed") {
       throw new ProtocolError("wrong_state", `permit is ${e.phase ?? e.state}; cannot start`);
     }
@@ -522,7 +526,7 @@ export class Machine {
    */
   markStarted(permitToken: string): OwnerEntrySnapshot {
     const e = this.heldByPermit(permitToken);
-    if (!e) throw new ProtocolError("stale_token", "unknown permit token (already released or the daemon restarted without a journal entry)");
+    if (!e) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     if (e.phase !== "claimed") throw new ProtocolError("wrong_state", `permit is ${e.phase ?? e.state}; cannot start`);
     e.phase = "running_untracked";
     e.startDeadline = undefined;
@@ -550,13 +554,13 @@ export class Machine {
   /** Idempotent release: a second release returns the terminal state. */
   release(permitToken: string): ReleaseResult {
     const id = this.permitTokens.get(permitToken);
-    if (!id) throw new ProtocolError("stale_token", "unknown permit token (already released or the daemon restarted without a journal entry)");
+    if (!id) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     const e = this.entries.get(id)!;
     if (e.state === "released") {
       return { entry: this.snapshot(e), releasedNow: false }; // idempotent
     }
     if (e.state !== "held") throw new ProtocolError("wrong_state", `request is ${e.state}, not held`);
-    this.finish(e, "released");
+    this.finish(e, "released", "released");
     return { entry: this.snapshot(e), releasedNow: true };
   }
 
@@ -568,20 +572,13 @@ export class Machine {
   autoRelease(entryId: string, cause: string): void {
     const e = this.entries.get(entryId);
     if (!e || e.state !== "held") return;
-    this.finish(e, "auto_released", cause);
+    this.finish(e, "auto_released", "job_ended", cause);
   }
 
-  /**
-   * Reclaim: start deadline exceeded, untracked lease expired, or admin
-   * force-release. Frees capacity for the queue.
-   */
-  private reclaim(e: Entry, cause: string): void {
-    this.finish(e, "reclaimed", cause);
-  }
-
-  private finish(e: Entry, eventType: EventType, detail?: string): void {
+  private finish(e: Entry, eventType: EventType, cause: EndCause, detail?: string): void {
     const pool = e.pool;
     e.state = "released";
+    e.endCause = cause;
     e.since = this.now();
     this.retire(e);
     this.emit(eventType, e, detail ? { detail } : undefined);
@@ -627,14 +624,14 @@ export class Machine {
       if (e.state === "offered" && e.offerExpiresAt !== undefined && now >= e.offerExpiresAt) {
         this.expireOffer(e);
       } else if (e.state === "held" && e.phase === "claimed" && e.startDeadline !== undefined && now >= e.startDeadline) {
-        this.reclaim(e, "start deadline exceeded: permit was claimed but execution never started");
+        this.finish(e, "reclaimed", "start_deadline", "start deadline exceeded: permit was claimed but execution never started");
       } else if (
         e.state === "held" &&
         e.phase === "running_untracked" &&
         e.leaseDeadline !== undefined &&
         now >= e.leaseDeadline
       ) {
-        this.reclaim(e, "untracked lease expired: no heartbeat from the owning agent");
+        this.finish(e, "reclaimed", "lease_expired", "untracked lease expired: no heartbeat from the owning agent");
       } else if (e.state === "paused" && now - e.since >= PAUSED_FOR_MS) {
         this.giveUp(e, `paused for ${PAUSED_FOR_MS / 60_000} min without rejoining`);
       }
@@ -841,7 +838,7 @@ export class Machine {
     const e = this.entries.get(requestId);
     if (!e) throw new ProtocolError("not_found", "unknown request id");
     if (e.state !== "held") throw new ProtocolError("wrong_state", `request is ${e.state}; only held permits can be force-released`);
-    this.finish(e, "reclaimed", "admin force-release");
+    this.finish(e, "reclaimed", "admin", "admin force-release");
   }
 
   // ------------------------------------------------------------- diagnostics
@@ -1095,6 +1092,7 @@ export class Machine {
           // Confirmed dead while we were down: release, but keep a terminal
           // entry + token mapping so a late/duplicate release is idempotent.
           e.state = "released";
+          e.endCause = "job_ended";
           e.since = this.now();
           this.entries.set(e.id, e);
           if (e.permitToken) this.permitTokens.set(e.permitToken, e.id);

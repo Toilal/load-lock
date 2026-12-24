@@ -19,9 +19,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LLClient } from "../../shared/client.js";
-import { acquireNextAction } from "../../shared/next-action.js";
+import { acquireNextAction, releaseNote, START_WORK } from "../../shared/next-action.js";
 import { requestWithOffers, standingOffer, withOffers } from "../../shared/offers.js";
-import type { MachineEvent, PendingResult } from "../../shared/protocol.js";
+import type { AcquireResult, MachineEvent, PendingResult } from "../../shared/protocol.js";
 import { POLICY_BRIEF } from "../../policy/text.js";
 import { waitForTurn, WaitAbortedError } from "../../shared/wait-turn.js";
 import { waitForLocalJob, waitForTrackedJob } from "../../shared/wait-completion.js";
@@ -115,7 +115,7 @@ export default Plugin.define({
         {
           reason: { type: "string", description: "Why you need the machine (shown to other agents)" },
           op_key: { type: "string", description: "Stable key for the pending operation (idempotency)" },
-          wait_ms: { type: "number", description: "Bounded blocking wait for capacity (optional)" },
+          wait_ms: { type: "number", description: "Bounded blocking wait for capacity (default 0, capped at the machine's maxWaitMs)" },
           subscribe_if_busy: { type: "boolean", description: "false = fail fast instead of queueing (default true)" },
           pool: { type: "string", description: "Resource pool (default 'heavy')" },
         },
@@ -138,7 +138,7 @@ export default Plugin.define({
             offer_expires_at: res.entry?.offerExpiresAt,
             permit_token: res.entry?.permitToken,
             start_deadline: res.entry?.startDeadline,
-            next_action: acquireNextAction(res.state),
+            next_action: acquireNextAction(res as AcquireResult),
             entry: res.entry,
             pending: res.pending,
           });
@@ -160,7 +160,7 @@ export default Plugin.define({
               permit_token: res.entry?.permitToken,
               phase: res.entry?.phase,
               start_deadline: res.entry?.startDeadline,
-              next_action: "Permit claimed. Start the heavy work before the start deadline (run_with_permit / attach_pid / mark_started).",
+              next_action: `Permit claimed. ${START_WORK}`,
               entry: res.entry,
             },
             res.pending,
@@ -179,7 +179,8 @@ export default Plugin.define({
             {
               released_now: res.releasedNow,
               request_id: res.entry?.requestId,
-              note: res.releasedNow ? "Permit released; queued agents will be offered capacity." : "Already released (idempotent).",
+              end_cause: res.entry?.endCause,
+              note: releaseNote(res),
             },
             res.pending,
           );
@@ -313,7 +314,7 @@ export default Plugin.define({
         },
       );
 
-      add("job_status", "Poll a run_with_permit job: running/exited, exit code (128 + the signal's number when a signal killed it), output tail.", { job_id: { type: "string" } }, async (input, context) => {
+      add("job_status", "Quick check of a run_with_permit job (to wait for its end, use wait_for_completion): running/exited, exit code (128 + the signal's number when a signal killed it), output tail.", { job_id: { type: "string" } }, async (input, context) => {
         const job = jobs.get(input.job_id);
         return answer(context, job ? await jobStatusResult(job) : unknownJobResult(input.job_id));
       });
@@ -386,7 +387,7 @@ export default Plugin.define({
 
       add(
         "mark_started",
-        "Tell load-lock you started the work when no process can be associated. Weaker guarantee: heartbeat lease applies (see docs). Prefer run_with_permit.",
+        "Tell load-lock that the work starts when no process can be associated: right before a command that blocks you, since the start deadline may have passed once it ends. Weaker guarantee: heartbeat lease applies (see docs). Prefer run_with_permit.",
         { permit_token: { type: "string" } },
         async (input, context) => answer(context, await request(context, "mark_started", { permitToken: input.permit_token })),
       );

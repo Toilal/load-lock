@@ -149,6 +149,14 @@ export type EntryState =
  */
 export type PermitPhase = "claimed" | "running_tracked" | "running_untracked";
 
+/** How a permit ended. */
+export type EndCause =
+  | "released" // by its owner
+  | "job_ended" // its tracked processes have exited
+  | "start_deadline" // claimed, never started
+  | "lease_expired" // untracked, no heartbeat
+  | "admin"; // force-released
+
 export interface EntrySnapshot {
   requestId: string;
   pool: string;
@@ -174,6 +182,8 @@ export interface EntrySnapshot {
   heldFor?: number;
   /** When execution started (start_job / mark_started), epoch ms. Absent before that. */
   startedAt?: number;
+  /** Set once the permit has ended. Daemons up to 1.7.4 never send it. */
+  endCause?: EndCause;
 }
 
 /** Snapshot with tokens: for the owner, and for hooks that match offers by cwd. */
