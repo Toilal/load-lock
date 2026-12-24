@@ -16,7 +16,7 @@ Routes (all read-only — the dashboard never mutates pool state):
 * ``GET /snapshot``   — pools, holders, offers, queue, paused, daemon + config
                         (``load-lock status --json``)
 * ``GET /machine``    — cores, memory, pressure summary (``load-lock inspect --json``)
-* ``GET /events``     — incremental activity feed (``load-lock events --since N --epoch E``)
+* ``GET /events``     — incremental activity feed (``load-lock events --since N``)
 
 Every handler returns HTTP 200 with ``{"ok": false, "error": ...}`` on
 failure so the frontend can render a clean error banner instead of a
@@ -259,14 +259,13 @@ def machine() -> Dict[str, Any]:
 
 
 @router.get("/events")
-def events(since: int = 0, limit: int = 60, epoch: Optional[int] = None) -> Dict[str, Any]:
+def events(since: int = 0, limit: int = 60) -> Dict[str, Any]:
     """Incremental activity feed (``load-lock events --since <id> --json``).
 
-    ``since`` is the last event id the client has seen (0 = everything) and
-    ``epoch`` the one answered with it: ids start again in each daemon, and the
-    epoch says which one numbered them. The response carries only newer events,
-    or all of them once the daemon is another one, capped to the newest
-    ``limit``. A CLI or daemon up to 1.7.4 gives no epoch.
+    ``since`` is the last event id the client has seen (0 = everything);
+    the response carries only newer events, capped to the newest ``limit``.
+    Ids start again in each daemon: ``epoch`` says which one numbered them,
+    None with a CLI or a daemon up to 1.7.4.
     """
     try:
         _ensure_push()
@@ -278,10 +277,7 @@ def events(since: int = 0, limit: int = 60, epoch: Optional[int] = None) -> Dict
             limit = min(max(1, int(limit)), 200)
         except (TypeError, ValueError):
             limit = 60
-        args = ["events", "--since", str(since)]
-        if epoch is not None:
-            args += ["--epoch", str(epoch)]
-        payload = _cli_json(args, timeout_s=10.0)
+        payload = _cli_json(["events", "--since", str(since)], timeout_s=10.0)
         if not payload.get("ok"):
             return payload
         evts = payload.get("events")

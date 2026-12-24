@@ -8,7 +8,7 @@
  *
  * Data flow: polls this plugin's own backend routes
  *   GET /api/plugins/load-lock/snapshot   every 2s   (pool state)
- *   GET /api/plugins/load-lock/events     every 2s   (incremental, ?since=<id>&epoch=<epoch>)
+ *   GET /api/plugins/load-lock/events     every 2s   (incremental, ?since=<id>)
  *   GET /api/plugins/load-lock/machine    every 15s  (cores / memory / pressure)
  * Polling pauses while the tab is hidden (document.hidden) and resumes on
  * visibility. 0.19.0 has no push channel for plugins, so polling is the
@@ -311,6 +311,22 @@
     var now = nowState[0], setNow = nowState[1];
     useI18n(); // keep locale reactive for future copy
 
+    var refreshEvents = useCallback(function () {
+      var cursor = cursorRef.current;
+      SDK.fetchJSON(API + "/events?since=" + cursor.id + "&limit=" + MAX_EVENTS).then(function (r) {
+        if (!r || !r.ok || !Array.isArray(r.events) || cursor !== cursorRef.current) return;
+        if (daemonRestarted(cursor, r)) {
+          // The ids of the new daemon start again: ask for its events from the first.
+          cursorRef.current = { id: 0, epoch: null };
+          setEvents([]);
+          refreshEvents();
+          return;
+        }
+        cursorRef.current = { id: r.latest_event_id, epoch: r.epoch };
+        if (r.events.length) setEvents(function (prev) { return mergeEvents(prev, r.events); });
+      }).catch(function () { /* transient — the snapshot poll reports errors */ });
+    }, []);
+
     var refresh = useCallback(function () {
       setNow(Date.now());
       SDK.fetchJSON(API + "/snapshot").then(function (s) {
@@ -322,24 +338,7 @@
           setError((s && s.error) || "snapshot request failed");
         }
       }).catch(function (e) { setError("the Hermes dashboard did not answer: " + parseApiError(e)); });
-      var cursor = cursorRef.current;
-      SDK.fetchJSON(API + "/events?since=" + cursor.id + "&limit=" + MAX_EVENTS + (cursor.epoch != null ? "&epoch=" + cursor.epoch : ""))
-        .then(function (r) {
-          if (!r || !r.ok || !Array.isArray(r.events)) return;
-          var restarted = daemonRestarted(cursor, r);
-          if (restarted && (cursor.epoch == null || r.epoch == null)) {
-            // The first events of the new daemon were not sent: ask again from the start.
-            cursorRef.current = { id: 0, epoch: null };
-            setEvents([]);
-            return;
-          }
-          if (restarted || r.events.length) {
-            setEvents(function (prev) { return mergeEvents(restarted ? [] : prev, r.events); });
-          }
-          if (restarted || r.latest_event_id >= cursorRef.current.id) {
-            cursorRef.current = { id: r.latest_event_id, epoch: r.epoch };
-          }
-        }).catch(function () { /* transient — the snapshot poll reports errors */ });
+      refreshEvents();
     }, []);
 
     // main poll: pause while hidden, resume (with an immediate refresh) on visibility

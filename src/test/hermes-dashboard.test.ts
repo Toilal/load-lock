@@ -220,8 +220,7 @@ for (const [daemon, epochs] of [["daemons with an epoch", [7, 8]], ["daemons wit
     const page = webPage((url) => {
       if (!url.startsWith("/events")) return { ok: false };
       asked.push(url);
-      const query = new URLSearchParams(url.split("?")[1]);
-      const since = query.has("epoch") && Number(query.get("epoch")) !== epoch ? 0 : Number(query.get("since"));
+      const since = Number(new URLSearchParams(url.split("?")[1]).get("since"));
       const events = Array.from({ length: last }, (_, i) => ({ id: i + 1, ts: 1, type: "queued", detail: `${last} of ${i + 1}` }));
       return { ok: true, events: events.filter((ev) => ev.id > since).slice(-60), latest_event_id: last, epoch };
     });
@@ -229,10 +228,9 @@ for (const [daemon, epochs] of [["daemons with an epoch", [7, 8]], ["daemons wit
 
     assert.equal(shown(await page.open())[0], "300 of 300");
     [epoch, last] = [epochs[1], 2];
-    await page.poll();
     assert.deepEqual(shown(await page.poll()), ["2 of 2", "2 of 1"]);
     last = 3;
     assert.equal(shown(await page.poll()).length, 3);
-    assert.equal(asked[1], `/events?since=300&limit=60${epochs[0] ? "&epoch=7" : ""}`);
+    assert.deepEqual(asked.map((url) => url.match(/since=(\d+)/)![1]), ["0", "300", "0", "2"]);
   });
 }

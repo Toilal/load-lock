@@ -312,11 +312,10 @@ class DashboardApi(FakeCli):
         self.api._RUNTIME = runtime
         self.api._PUSH_STARTED = True
 
-    def test_events_pass_the_epoch_on(self):
+    def test_events_say_which_daemon_numbered_them(self):
         self.answers(events={"stdout": {"events": [{"id": 2}], "latestEventId": 2, "epoch": 7}})
-        self.assertEqual(self.api.events(since=5, epoch=3), {"ok": True, "events": [{"id": 2}], "latest_event_id": 2, "epoch": 7})
-        self.api.events()
-        self.assertEqual(self.calls(), [["events", "--since", "5", "--epoch", "3", "--json"], ["events", "--since", "0", "--json"]])
+        self.assertEqual(self.api.events(since=5), {"ok": True, "events": [{"id": 2}], "latest_event_id": 2, "epoch": 7})
+        self.assertEqual(self.calls(), [["events", "--since", "5", "--json"]])
 
     def test_an_error_is_that_of_the_cli(self):
         self.answers(status={"exit": 70, "stderr": "load-lock: daemon unreachable"})
