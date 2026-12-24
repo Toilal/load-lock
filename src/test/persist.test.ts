@@ -191,11 +191,11 @@ test("an unreadable journal.json is kept aside and reported; no token leaks", as
   writeFileSync(journal, '[{"permitToken": prm_secret');
   const c = await connected(await startDaemon(t, dir));
 
-  assert.equal(readFileSync(`${journal}.corrupt`, "utf8"), '[{"permitToken": prm_secret');
   const expected = `${journal} is not valid JSON; kept as ${journal}.corrupt, started without its permits and requests`;
   assert.deepEqual(await recoveries(c), [expected]);
   assert.deepEqual((await status(c)).warnings, [expected]);
   assert.ok(logOf(dir).includes(expected));
+  assert.equal(readFileSync(`${journal}.corrupt`, "utf8"), '[{"permitToken": prm_secret');
   assert.equal((await c.request("acquire", { agentId: "A", opKey: "op", reason: "r" })).state, "granted");
   c.close();
 });
