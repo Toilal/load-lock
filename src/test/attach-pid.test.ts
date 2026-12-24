@@ -2,12 +2,14 @@
  * What a permit attached to a running process waits for, on the MCP server,
  * the OpenCode plugin and the CLI, against a real daemon and real processes.
  */
-import { type CleanupScope, type DaemonHandle, deadPids, delay, isRunning, mcpMainPath, onCleanup, runCli, spawnSleep, startDaemon, trackChild, until } from "./testutil.js";
+import { type CleanupScope, type DaemonHandle, deadPids, delay, isRunning, mcpMainPath, onCleanup, runCli, spawnSleep, startDaemon, tempDir, trackChild, until } from "./testutil.js";
 import { connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { attachPid } from "../shared/attach-pid.js";
 import type { LLClient } from "../shared/client.js";
 import { harnessGroup, processGroup } from "../shared/identity.js";
@@ -105,7 +107,7 @@ test("attach_pid: a caller that names no group to ignore gets the pid alone", po
   const d = await startDaemon(t);
   const { c, permit, held } = await heldPermit(t, d);
   const { shell } = await shellWithChild(t);
-  const res = await attachPid(c, permit, shell.pid!, [undefined]);
+  const res = await attachPid(c, permit, shell.pid!, [1, undefined]);
   assert.equal(res.tracks, "pid");
   assert.match(res.note!, /did not say/);
   await endShell(shell);
@@ -145,6 +147,19 @@ for (const [name, script, tracks] of launchers) {
     if (script.endsWith("read line")) assert.equal(shell.exitCode, null, "the shell still runs");
   });
 }
+
+test("attach_pid (mcp): the pid alone when the walk to the harness gives up", posix, async (t) => {
+  const d = await startDaemon(t);
+  const script = join(tempDir("ll-deep-", t), "deep.sh");
+  writeFileSync(script, 'n=$1; shift\nif [ "$n" -gt 0 ]; then sh "$0" $((n - 1)) "$@"; else "$@"; fi\n:\n');
+  const deep = "require('node:child_process').spawn('sh', [process.argv[1], '33', process.execPath, process.argv[2]], { stdio: 'inherit' })";
+  const attach = await overMcp(t, d, ["-e", deep, script, mcpMainPath]);
+  const { permit } = await heldPermit(t, d);
+  const { shell } = await shellWithChild(t);
+  const res = await attach(permit, shell.pid!);
+  assert.equal(res.tracks, "pid");
+  assert.match(res.note, /did not say/);
+});
 
 test("attach_pid: a missing process, and a malformed list of groups", posix, async (t) => {
   const d = await startDaemon(t);

@@ -31,12 +31,6 @@ import { attachPid } from "../shared/attach-pid.js";
 import { harnessGroup, processGroup, sessionIdentity } from "../shared/identity.js";
 import { agentGuideText } from "../shared/agent-guide.js";
 
-/** This server's group, and the harness's, which may have started it in a group of its own. */
-function outlivingGroups(): (number | undefined)[] {
-  const harness = harnessGroup();
-  return [processGroup(process.pid), ...(harness === undefined ? [] : [harness])];
-}
-
 const ACQUIRE_DESC = `Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
 
 Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key return the existing request — do not invent a new key while one is live). Set wait_ms (default a few seconds) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.`;
@@ -381,7 +375,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         "Associate a process you already started (e.g. a harness background task's shell) with your claimed permit. Atomic: fails if the permit was reclaimed. The permit is then released automatically once every process of its process group has exited, background children included. The result's `tracks` says what is watched: `pid` when only that process is, because its group also holds the harness or the shell that started it (no job control), no group is found, or on Windows; the permit is then released when it exits, even if its children still run. A reused pid is told apart by its start time on Linux and macOS. Prefer run_with_permit for full lifecycle ownership.",
       inputSchema: { permit_token: z.string(), pid: z.number().int().positive() },
     },
-    async (input) => json(await attachPid(client, input.permit_token, input.pid, outlivingGroups())),
+    async (input) => json(await attachPid(client, input.permit_token, input.pid, [processGroup(process.pid), harnessGroup()])),
   );
 
   server.registerTool(
