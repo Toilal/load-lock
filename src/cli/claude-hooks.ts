@@ -10,11 +10,15 @@ export const AWAIT_OFFER_MS = 4 * 60 * 60_000;
 /** Claude Code stops an `asyncRewake` hook at its timeout, 600 s when it has none. */
 const WATCHER = { async: true, asyncRewake: true, timeout: AWAIT_OFFER_MS / 1000 + 60 };
 
-const HOOKS: Record<string, [sub: string, options: Record<string, unknown>][]> = {
+/** The tools that queue, of the loose MCP server and of the plugin's. */
+const QUEUEING_TOOLS = "^mcp__(plugin_load-lock-plugin_)?load-lock__(acquire|rejoin)$";
+
+const HOOKS: Record<string, [sub: string, options: Record<string, unknown>, matcher?: string][]> = {
   SessionStart: [
     ["session-start", { timeout: 30 }],
     ["await-offer", WATCHER],
   ],
+  PostToolUse: [["await-offer", WATCHER, QUEUEING_TOOLS]],
   Stop: [
     ["stop", { timeout: 30 }],
     ["await-offer", WATCHER],
@@ -25,11 +29,11 @@ const HOOKS: Record<string, [sub: string, options: Record<string, unknown>][]> =
 export const CLAUDE_HOOKS = Object.entries(HOOKS).flatMap(([event, hooks]) => hooks.map(([sub]) => `${event}:${sub}`));
 
 /** The `hooks` section, `command` giving the command that runs `load-lock hook claude-code <sub>`. */
-export function claudeHooks(command: (sub: string) => string): Record<string, { hooks: Record<string, unknown>[] }[]> {
+export function claudeHooks(command: (sub: string) => string): Record<string, { matcher?: string; hooks: Record<string, unknown>[] }[]> {
   return Object.fromEntries(
     Object.entries(HOOKS).map(([event, hooks]) => [
       event,
-      hooks.map(([sub, options]) => ({ hooks: [{ type: "command", command: command(sub), ...options }] })),
+      hooks.map(([sub, options, matcher]) => ({ ...(matcher && { matcher }), hooks: [{ type: "command", command: command(sub), ...options }] })),
     ]),
   );
 }

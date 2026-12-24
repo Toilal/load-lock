@@ -66,6 +66,7 @@ test("hooks.json: SessionStart policy, Stop wakeup, async await-offer watcher on
   assert.deepEqual(got, [
     ["SessionStart", "session-start", false, false],
     ["SessionStart", "await-offer", true, true],
+    ["PostToolUse", "await-offer", true, true],
     ["Stop", "stop", false, false],
     ["Stop", "await-offer", true, true],
   ]);
@@ -79,6 +80,11 @@ test("hooks.json: SessionStart policy, Stop wakeup, async await-offer watcher on
     assert.ok(Number.isInteger(h.timeout) && h.timeout > 0);
   }
   // Claude Code stops an asyncRewake hook at its timeout: the watcher ends before.
+  const queueing = new RegExp(hooksFile.hooks.PostToolUse[0].matcher);
+  for (const prefix of ["mcp__load-lock__", `mcp__plugin_${manifest.name}_load-lock__`]) {
+    assert.ok(["acquire", "rejoin"].every((tool) => queueing.test(prefix + tool)), prefix);
+    assert.ok(!queueing.test(prefix + "release"), prefix);
+  }
   for (const [, h] of handlers()) if (h.asyncRewake) assert.equal(h.timeout * 1000, AWAIT_OFFER_MS + 60_000);
 });
 

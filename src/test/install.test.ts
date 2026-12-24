@@ -614,7 +614,9 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   assert.ok(s.hooks.Stop[1].hooks[0].command.endsWith("hook claude-code stop"));
   assert.ok(s.hooks.Stop[2].hooks[0].command.endsWith("hook claude-code await-offer"));
   const plugin = JSON.parse(readFileSync(join(REPO_ROOT, "plugins", "claude-code", "hooks", "hooks.json"), "utf8")).hooks;
-  const shape = (groups: any[]) => groups.map((g) => g.hooks.map(({ command, ...rest }: any) => ({ sub: command.split(" ").pop(), ...rest })));
+  assert.deepEqual(Object.keys(s.hooks).sort(), ["PostToolUse", "PreToolUse", "SessionStart", "Stop"]);
+  const shape = (groups: any[]) => groups.map((g) => [g.matcher, ...g.hooks.map(({ command, ...rest }: any) => ({ sub: command.split(" ").pop(), ...rest }))]);
+  assert.deepEqual(shape(s.hooks.PostToolUse), shape(plugin.PostToolUse));
   assert.deepEqual(shape(s.hooks.SessionStart), shape(plugin.SessionStart), "the plugin's hooks, timeouts included");
   assert.deepEqual(shape(s.hooks.Stop.slice(1)), shape(plugin.Stop));
 
@@ -641,7 +643,7 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
 
   const s3 = JSON.parse(readFileSync(settingsFile, "utf8"));
-  assert.ok(!("SessionStart" in s3.hooks), "our SessionStart entries removed");
+  assert.ok(!("SessionStart" in s3.hooks) && !("PostToolUse" in s3.hooks), "our entries removed");
   assert.equal(s3.hooks.Stop.length, 1, "only the user's Stop hook remains");
   assert.equal(s3.hooks.Stop[0].hooks[0].command, "/usr/local/bin/user-stop");
   assert.equal(s3.hooks.PreToolUse.length, 1, "user PreToolUse hook preserved");

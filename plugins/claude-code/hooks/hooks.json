@@ -23,6 +23,20 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "^mcp__(plugin_load-lock-plugin_)?load-lock__(acquire|rejoin)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/load-lock.mjs\" hook claude-code await-offer",
+            "async": true,
+            "asyncRewake": true,
+            "timeout": 14460
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
