@@ -279,3 +279,19 @@ test("opencode: a read-only config at ~/.config stops the install before it writ
     chmodSync(join(home, old), 0o644);
   }
 });
+
+test("an entry of the same layout that runs another package is not load-lock's", async (t) => {
+  const { home, ok, write, read } = sandbox(t);
+  const settings = ".claude/settings.json";
+  for (const [name, ours] of [["other-tool", false], ["@aron98/load-lock", true], [undefined, true]] as const) {
+    write("tool/package.json", { name });
+    const command = `/usr/bin/node ${JSON.stringify(join(home, "tool", "dist", "cli", "main.js"))} hook claude-code stop`;
+    write(settings, { hooks: { Stop: [{ hooks: [{ type: "command", command }] }] } });
+    write(".claude.json", { mcpServers: { "load-lock": { command: "/usr/bin/node", args: [join(home, "tool", "dist", "mcp", "main.js")] } } });
+    await ok(["uninstall", "--harness", "claude-code"]);
+    for (const file of [settings, ".claude.json"]) assert.equal(existsSync(join(home, file)), !ours, `${name}: ${file}`);
+    if (ours) continue;
+    await ok(["install", "--harness", "claude-code"]);
+    assert.ok(read(settings).includes(JSON.stringify(command)), "install keeps the hook");
+  }
+});

@@ -54,6 +54,12 @@ export function copyOfEntry(p: string, sub: "mcp" | "cli"): string | null {
   return path.resolve(p, "..", "..", "..");
 }
 
+/** Does another package live in this directory? One that is gone, or has no name, may have been load-lock. */
+function isOtherPackage(root: string): boolean {
+  const name = readJson(path.join(root, "package.json"))?.name;
+  return typeof name === "string" && name !== PKG_NAME;
+}
+
 export interface EntryOwner {
   owner: Owner;
   copy?: string;
@@ -63,7 +69,7 @@ export interface EntryOwner {
 /**
  * Classify an MCP server entry. Returns null when it is not load-lock.
  * The installer's shape is `{ command: <node>, args: ["<root>/dist/mcp/main.js"] }`,
- * both absolute, under the key `load-lock`.
+ * both absolute, under the key `load-lock`; `<root>` is not another package.
  */
 export function mcpEntry(name: string, entry: unknown): EntryOwner | null {
   const strs = strings(isObject(entry) ? { command: entry.command, cmd: entry.cmd, args: entry.args } : entry);
@@ -78,7 +84,8 @@ export function mcpEntry(name: string, entry: unknown): EntryOwner | null {
         Array.isArray(entry.args) &&
         entry.args.length === 1 &&
         entry.args[0] === s &&
-        path.isAbsolute(s);
+        path.isAbsolute(s) &&
+        !isOtherPackage(copy);
       return { owner: installed ? "installer" : "other", copy, stale: !fs.existsSync(s) };
     }
   }
@@ -116,7 +123,8 @@ function unquote(word: string): string {
 
 /**
  * Classify a hook command. The installer writes
- * `<node> <root>/dist/cli/main.js hook <harness> <sub>`, its paths quoted;
+ * `<node> <root>/dist/cli/main.js hook <harness> <sub>`, its paths quoted,
+ * `<root>` not being another package;
  * anything else running `load-lock hook <harness> ...` is `other`.
  */
 export function hookCommand(cmd: string, harness: string): (EntryOwner & { sub: string }) | null {
@@ -124,7 +132,7 @@ export function hookCommand(cmd: string, harness: string): (EntryOwner & { sub: 
   if (m && m[2] === harness) {
     const cli = unquote(m[1]);
     const copy = copyOfEntry(cli, "cli");
-    if (copy) return { owner: "installer", sub: m[3], copy, stale: !fs.existsSync(cli) };
+    if (copy && !isOtherPackage(copy)) return { owner: "installer", sub: m[3], copy, stale: !fs.existsSync(cli) };
   }
   const loose = new RegExp(`load-lock\\S*\\s+hook\\s+${harness}\\s+(\\S+)`).exec(cmd);
   return loose && { owner: "other", sub: loose[1] };
