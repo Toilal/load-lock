@@ -128,8 +128,8 @@ plugin also contributes:
 - a **Load Lock pane** on the workspace's right edge — live pools, holders,
   offers and recent activity. Drag it anywhere; it's a first-class tiling
   pane.
-- a status-bar chip — `LL 2/3`, a colored pressure dot, and queue counts in
-  the tooltip. Click it to reveal the pane.
+- a status-bar chip — `LL 2/3`, red when a pool is over its capacity, with queue counts
+  in the tooltip. Click it to reveal the pane.
 - an **Open Load Lock** row in the command palette.
 
 Desktop halves load **disabled** by default: flip the switch once under
