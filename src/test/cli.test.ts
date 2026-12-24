@@ -134,4 +134,9 @@ test("events: prints the epoch, and --epoch tells which daemon --since comes fro
   assert.deepEqual((await events(...since)).events, []);
   assert.deepEqual((await events(...since, "--epoch", String(all.epoch))).events, []);
   assert.deepEqual((await events(...since, "--epoch", String(all.epoch - 1))).events, all.events);
+  for (const bad of [["--epoch"], ["--epoch="], ["--epoch", "x"]]) {
+    const r = await runCli(d, ["events", ...since, ...bad]);
+    assert.equal(r.code, 65, bad.join(" "));
+    assert.match(r.stderr, /epoch must be a finite number/);
+  }
 });

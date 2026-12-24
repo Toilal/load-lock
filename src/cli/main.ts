@@ -292,7 +292,7 @@ async function main(): Promise<void> {
 
     case "events": {
       const since = Number(S("since", "0"));
-      const epoch = f["epoch"] === undefined ? undefined : N("epoch", 0);
+      const epoch = f["epoch"] === undefined ? undefined : Number(S("epoch") || NaN);
       const r = await withClient((c) => c.request("events", { sinceEventId: since, epoch, agentId: S("agent") || undefined }));
       if (B("follow")) {
         const c = new LLClient();
