@@ -105,6 +105,18 @@ test("client: a request made during a background reconnection starts the daemon"
   await background;
 });
 
+test("watch: a second subscription replaces the first", async (t) => {
+  const d = await startDaemon(t);
+  const c = clientOf(d, t);
+  const events: any[] = [];
+  await c.watch("*", () => assert.fail("replaced"));
+  await c.watch("mine", (ev) => events.push(ev));
+  await c.request("acquire", ACQ("other"));
+  await c.request("acquire", ACQ("mine"));
+  await until("own event received", () => events.some((e) => e.targetAgent === "mine" && e.type === "queued"));
+  assert.ok(!events.some((e) => e.targetAgent === "other"));
+});
+
 test("watch: a refusal is reported, and close() ends a subscription still being made", async (t) => {
   const d = await startDaemon(t);
   await assert.rejects(clientOf(d, t).watch(7 as never, () => {}), { code: "invalid" });

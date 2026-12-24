@@ -327,7 +327,8 @@ export class LLClient {
   /**
    * Subscribe to daemon events targeted at agentId (or "*" for all), in place
    * of any earlier subscription. It lasts until close(): when the connection
-   * drops, the client reconnects by itself and delivers the events it missed.
+   * drops, the client reconnects by itself and delivers the events it missed,
+   * the newest 500 at most.
    * Those come from an `events` pull, so `offered` ones carry no token for "*"
    * (see shared/offers.ts). A `watch_started` push opens each connection.
    * Only the first attempt may start a daemon: one that was stopped stays so
@@ -404,6 +405,9 @@ export class LLClient {
 
   private emit(sub: Subscription, ev: Record<string, unknown>): void {
     if (this.subscription !== sub) return;
+    // The daemon still pushes for the earlier subscriptions of the connection.
+    const wanted = [undefined, "*", sub.agentId].includes(ev.targetAgent as string | undefined);
+    if (sub.agentId !== "*" && !wanted) return;
     try {
       sub.onEvent(ev);
     } catch {
