@@ -64,6 +64,8 @@ interface Subscription {
   cursor?: EventCursor;
   /** Events pushed while those missed are not delivered yet. Null once caught up. */
   held: Record<string, unknown>[] | null;
+  /** Aborted once closed or replaced. */
+  ended: AbortController;
 }
 
 /**
@@ -229,7 +231,7 @@ export class LLClient {
     if (sub && !sub.reconnect) this.subscription = null;
     else if (sub && sub.held === null) {
       sub.held = [];
-      void delay(RECONNECT_BASE_MS)
+      void delay(RECONNECT_BASE_MS, undefined, { signal: sub.ended.signal })
         .then(() => this.subscribe(sub, false))
         .catch(() => {});
     }
@@ -338,9 +340,15 @@ export class LLClient {
    * rejects when the daemon refuses, or on close().
    */
   async watch(agentId: string, onEvent: EventCallback, opts: WatchOptions = {}): Promise<void> {
-    const sub: Subscription = { agentId, onEvent, reconnect: opts.reconnect ?? true, cursor: opts.after, held: [] };
+    const sub: Subscription = { agentId, onEvent, reconnect: opts.reconnect ?? true, cursor: opts.after, held: [], ended: new AbortController() };
+    this.endSubscription();
     this.subscription = sub;
     await this.subscribe(sub, true);
+  }
+
+  private endSubscription(): void {
+    this.subscription?.ended.abort();
+    this.subscription = null;
   }
 
   private async subscribe(sub: Subscription, first: boolean): Promise<void> {
@@ -354,7 +362,7 @@ export class LLClient {
           throw err;
         }
       }
-      if (this.subscription === sub) await delay(wait);
+      await delay(wait, undefined, { signal: sub.ended.signal }).catch(() => {});
     }
     throw new ProtocolError("unavailable", "the subscription was closed");
   }
@@ -430,7 +438,7 @@ export class LLClient {
 
   close(): void {
     this.closes++;
-    this.subscription = null;
+    this.endSubscription();
     this.sock?.destroy();
   }
 }

@@ -123,9 +123,11 @@ test("watch: a refusal is reported, and close() ends a subscription still being 
   const dir = tempDir("ll-no-daemon-", t);
   const c = new LLClient({ socket: join(dir, "daemon.sock"), stateDir: dir, spawnDaemon: false });
   const watching = assert.rejects(c.watch("*", () => {}), { code: "unavailable" });
-  await assert.rejects(c.connect());
+  await delay(800);
+  const closedAt = Date.now();
   c.close();
   await watching;
+  assert.ok(Date.now() - closedAt < 200, "without waiting for the next attempt");
 });
 
 test("events --follow: prints the backlog since the cursor, then follows across a restart", async (t) => {
