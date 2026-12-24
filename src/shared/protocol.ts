@@ -17,6 +17,10 @@
  *           runtime copy (runtimes.json) and never executes it. Also
  *           ignored by older daemons.
  *           Both fields are ignored on the sandbox socket.
+ *           An envelope may name the agent asking, {..., "agentId": "..."}:
+ *           the result then has its `pending` (PendingResult), unless the
+ *           method concerns an agent, whose `pending` it has. Older daemons
+ *           ignore the field.
  * Response: {"id": <number>, "ok": true, "result": {...}}
  *           {"id": <number>, "ok": false, "error": {"code": "...", "message": "..."}}
  * Watch push: {"event": true, ...event fields...}

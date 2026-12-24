@@ -438,6 +438,24 @@ test("forgotten untracked permit: lease reclaims it (heartbeat would renew)", as
   }
 });
 
+test("an envelope's agentId adds that agent's pending to any result, after the agent the method concerns (#18)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  t.after(() => c.close());
+  const { entry } = await c.request("acquire", ACQ("A", "op1"));
+  await c.request("acquire", ACQ("B", "op1"));
+
+  for (const method of ["hello", "status", "get_config", "inspect"]) {
+    assert.equal((await c.request(method, {})).pending, undefined, `${method} without an agent`);
+    const { pending } = await c.request(method, {}, undefined, "B");
+    assert.deepEqual(pending.queue.map((e: any) => [e.agentId, e.opKey]), [["B", "op1"]], method);
+  }
+
+  const released = await c.request("release", { permitToken: entry.permitToken }, undefined, "B");
+  assert.deepEqual(released.pending.offers, [], "the owner of the permit, A, has no offer");
+  assert.equal((await c.request("status", {}, undefined, "B")).pending.offers.length, 1);
+});
+
 test("offers_for_cwd returns cwd-matched offers with tokens (hook support)", async (t) => {
   const d = await startDaemon(t);
   try {

@@ -9,8 +9,8 @@
  * Notification honesty (see docs/COMPATIBILITY.md): MCP transports can
  * surface server-initiated *messages*, but most harnesses do not inject them
  * into the model's context. load-lock therefore relies on:
- *   (a) tool-boundary delivery — every acquire/claim/release/... response
- *       carries the agent's pending offers and queue positions;
+ *   (a) tool-boundary delivery — every tool result carries the agent's
+ *       outstanding offers (`offers`), except the text of agent_guide;
  *   (b) bounded blocking wait in acquire (waitMs) and wait_for_turn
  *       (the "sleep until it is my turn" tool);
  *   (c) harness-specific idle wakeup (hooks/plugins) where verified.
@@ -20,6 +20,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 
 import { LLClient } from "../shared/client.js";
+import { requestWithOffers, withOffers } from "../shared/offers.js";
+import type { PendingResult } from "../shared/protocol.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 import { waitForTurn, WaitAbortedError } from "../shared/wait-turn.js";
 import { waitForLocalJob, waitForTrackedJob } from "../shared/wait-completion.js";
@@ -74,6 +76,11 @@ export function buildServer(opts: McpServerOptions): McpServer {
     content: [{ type: "text" as const, text: JSON.stringify(v, null, 2) }],
   });
 
+  const answer = async (agentId: string, result: Record<string, unknown>, pending?: PendingResult) =>
+    json(await withOffers(client, agentId, result, pending));
+  const relay = async (method: string, params: Record<string, unknown>) =>
+    json(await requestWithOffers(client, defaultAgent, method, params));
+
   const agentIdOf = (input: { agent_id?: string }) => input.agent_id?.trim() || defaultAgent;
 
   server.registerTool(
@@ -103,7 +110,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
         subscribeIfBusy: input.subscribe_if_busy,
       });
       const e = res.entry ?? {};
-      return json({
+      return answer(agentIdOf(input), {
         state: res.state,
         request_id: e.requestId,
         pool: e.pool ?? input.pool ?? "heavy",
@@ -137,16 +144,20 @@ export function buildServer(opts: McpServerOptions): McpServer {
     async (input) => {
       const res = await client.request("claim", { offerToken: input.offer_token });
       const e = res.entry ?? {};
-      return json({
-        state: "held",
-        request_id: e.requestId,
-        permit_token: e.permitToken,
-        phase: e.phase,
-        start_deadline: e.startDeadline,
-        next_action:
-          "Permit claimed. Begin the heavy work before the start deadline: run_with_permit (best), attach_pid, or mark_started. Release when finished.",
-        entry: res.entry,
-      });
+      return answer(
+        defaultAgent,
+        {
+          state: "held",
+          request_id: e.requestId,
+          permit_token: e.permitToken,
+          phase: e.phase,
+          start_deadline: e.startDeadline,
+          next_action:
+            "Permit claimed. Begin the heavy work before the start deadline: run_with_permit (best), attach_pid, or mark_started. Release when finished.",
+          entry: res.entry,
+        },
+        res.pending,
+      );
     },
   );
 
@@ -162,11 +173,15 @@ export function buildServer(opts: McpServerOptions): McpServer {
     },
     async (input) => {
       const res = await client.request("release", { permitToken: input.permit_token });
-      return json({
-        released_now: res.releasedNow,
-        request_id: res.entry?.requestId,
-        note: res.releasedNow ? "Permit released; queued agents will be offered capacity." : "Already released (idempotent).",
-      });
+      return answer(
+        defaultAgent,
+        {
+          released_now: res.releasedNow,
+          request_id: res.entry?.requestId,
+          note: res.releasedNow ? "Permit released; queued agents will be offered capacity." : "Already released (idempotent).",
+        },
+        res.pending,
+      );
     },
   );
 
@@ -177,7 +192,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
       description: "Cancel a queued/offered/paused request you no longer need. Held permits must be released instead.",
       inputSchema: { request_id: z.string() },
     },
-    async (input) => json(await client.request("cancel", { requestId: input.request_id })),
+    async (input) => answer(defaultAgent, await client.request("cancel", { requestId: input.request_id })),
   );
 
   server.registerTool(
@@ -187,7 +202,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
       description: "Explicitly decline an offered permit (e.g. you are mid light-work and will rejoin later). Capacity passes to the next waiter immediately.",
       inputSchema: { offer_token: z.string() },
     },
-    async (input) => json(await client.request("decline", { offerToken: input.offer_token })),
+    (input) => relay("decline", { offerToken: input.offer_token }),
   );
 
   server.registerTool(
@@ -199,17 +214,21 @@ export function buildServer(opts: McpServerOptions): McpServer {
     },
     async (input) => {
       const res = await client.request("rejoin", { requestId: input.request_id });
-      return json({
-        state: res.state,
-        request_id: res.entry?.requestId,
-        queue_position: res.entry?.position,
-        offer_token: res.entry?.offerToken,
-        next_action:
-          res.state === "offered"
-            ? "Capacity was free: you have a new offer — claim(offer_token) now."
-            : `Queued at position ${res.entry?.position ?? "?"}; continue light work.`,
-        entry: res.entry,
-      });
+      return answer(
+        defaultAgent,
+        {
+          state: res.state,
+          request_id: res.entry?.requestId,
+          queue_position: res.entry?.position,
+          offer_token: res.entry?.offerToken,
+          next_action:
+            res.state === "offered"
+              ? "Capacity was free: you have a new offer — claim(offer_token) now."
+              : `Queued at position ${res.entry?.position ?? "?"}; continue light work.`,
+          entry: res.entry,
+        },
+        res.pending,
+      );
     },
   );
 
@@ -240,7 +259,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
           timeoutMs: input.timeout_ms,
           signal: extra?.signal,
         });
-        return json({
+        return answer(agentIdOf(input), {
           state: r.state,
           request_id: r.requestId,
           auto_claimed: r.autoClaimed,
@@ -256,7 +275,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         });
       } catch (err) {
         if (err instanceof WaitAbortedError) {
-          return json({ state: "aborted", detail: "wait cancelled by the harness/caller; the request keeps its queue position" });
+          return answer(agentIdOf(input), { state: "aborted", detail: "wait cancelled by the harness/caller; the request keeps its queue position" });
         }
         throw err;
       }
@@ -280,7 +299,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
       description: "Machine-wide pool snapshot: capacity, holders, outstanding offers, FIFO queue, paused requests. Check this when deciding whether work is heavy vs light, or to see who is building.",
       inputSchema: { pool: z.string().optional() },
     },
-    async (input) => json(await client.request("status", input.pool ? { pool: input.pool } : {})),
+    (input) => relay("status", input.pool ? { pool: input.pool } : {}),
   );
 
   server.registerTool(
@@ -290,7 +309,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
       description: "Honest machine resources: effective CPU cores and memory INCLUDING cgroup/container limits, plus current pressure. Do not assume N logical cores = N parallel heavy jobs — quota-limited containers report fewer effective cores.",
       inputSchema: {},
     },
-    async () => json(await client.request("inspect", {})),
+    () => relay("inspect", {}),
   );
 
   server.registerTool(
@@ -300,7 +319,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
       description: "Current config: pools/capacity, offer timeout, heavy-work guidance, and change history with rationale.",
       inputSchema: {},
     },
-    async () => json(await client.request("get_config", {})),
+    () => relay("get_config", {}),
   );
 
   // Issue #61: a plugin-only install may have neither the skill nor the CLI
@@ -355,15 +374,13 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         author: z.string().describe("Who you are, e.g. 'opencode session abc123'"),
       },
     },
-    async (input) =>
-      json(
-        await client.request("configure", {
-          expectedVersion: input.expected_version,
-          changes: toConfigChanges(input.changes),
-          reason: input.reason,
-          author: input.author,
-        }),
-      ),
+    (input) =>
+      relay("configure", {
+        expectedVersion: input.expected_version,
+        changes: toConfigChanges(input.changes),
+        reason: input.reason,
+        author: input.author,
+      }),
   );
 
   server.registerTool(
@@ -374,7 +391,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         "Associate a process you already started (e.g. a harness background task's shell) with your claimed permit. Atomic: fails if the permit was reclaimed. The permit is then released automatically when the process (and its process group) exits — including for background jobs. On Linux this is pid-reuse-safe via /proc start times. Prefer run_with_permit for full lifecycle ownership.",
       inputSchema: { permit_token: z.string(), pid: z.number().int().positive() },
     },
-    async (input) => json(await client.request("attach_pid", { permitToken: input.permit_token, pid: input.pid })),
+    async (input) => answer(defaultAgent, await client.request("attach_pid", { permitToken: input.permit_token, pid: input.pid })),
   );
 
   server.registerTool(
@@ -385,7 +402,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         "Tell load-lock you started the heavy work when you cannot associate a process (no run_with_permit, no attach_pid). The permit then runs on a heartbeat lease: this MCP server heartbeats automatically while your session lives; if your agent dies, the lease reclaims the permit. WEAKER GUARANTEE: if your process survives your dead session, another heavy job may overlap it. Prefer run_with_permit whenever possible.",
       inputSchema: { permit_token: z.string() },
     },
-    async (input) => json(await client.request("mark_started", { permitToken: input.permit_token })),
+    async (input) => answer(defaultAgent, await client.request("mark_started", { permitToken: input.permit_token })),
   );
 
   // ---- execution helper: owns the process lifecycle end-to-end ----------
@@ -411,13 +428,13 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
       try {
         job = await startJobUnderPermit(client, input.permit_token, input.command, { cwd: input.cwd || process.cwd() });
       } catch (err) {
-        if (err instanceof JobStartError) return { ...json({ error: err.message }), isError: true };
+        if (err instanceof JobStartError) return { ...(await answer(defaultAgent, { error: err.message })), isError: true };
         throw err;
       }
       jobs.set(job.id, job);
       const note = `Background job started under permit. Do NOT release the permit manually — it auto-releases when the job exits. Sleep through the execution with wait_for_completion(job_id); job_status(job_id) for a quick check; job_stop(job_id) to terminate.`;
       if (!input.wait) {
-        return json({
+        return answer(defaultAgent, {
           job_id: job.id,
           pid: job.pid,
           pgid: job.pid,
@@ -427,7 +444,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
       }
       // Fire-and-wait: sleep honestly through execution in this one call.
       const r = await waitForLocalJob(job, { timeoutMs: input.wait_timeout_ms, signal: extra?.signal });
-      return json({
+      return answer(defaultAgent, {
         job_id: job.id,
         pid: job.pid,
         pgid: job.pid,
@@ -454,7 +471,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     },
     async (input) => {
       const job = jobs.get(input.job_id);
-      return json(job ? await jobStatusResult(job) : unknownJobResult(input.job_id));
+      return answer(defaultAgent, job ? await jobStatusResult(job) : unknownJobResult(input.job_id));
     },
   );
 
@@ -467,7 +484,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     },
     async (input) => {
       const job = jobs.get(input.job_id);
-      return json(job ? await stopJobResult(job) : unknownJobResult(input.job_id));
+      return answer(defaultAgent, job ? await stopJobResult(job) : unknownJobResult(input.job_id));
     },
   );
 
@@ -494,7 +511,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
     },
     async (input, extra) => {
       if (!input.job_id && !input.request_id) {
-        return json({
+        return answer(agentIdOf(input), {
           state: "job_unknown",
           waited_ms: 0,
           next_action: "Pass job_id (a run_with_permit job) or request_id (a daemon-tracked permit).",
@@ -504,7 +521,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
       if (input.job_id && jobs.has(input.job_id)) {
         const job = jobs.get(input.job_id)!;
         const r = await waitForLocalJob(job, { timeoutMs: input.timeout_ms, signal: extra?.signal });
-        return json({
+        return answer(agentIdOf(input), {
           state: r.state,
           job_id: job.id,
           request_id: job.requestId,
@@ -528,7 +545,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
         timeoutMs: input.timeout_ms,
         signal: extra?.signal,
       });
-      return json({
+      return answer(agentIdOf(input), {
         state: r.state,
         request_id: r.requestId ?? requestId,
         exit_code: r.exitCode,

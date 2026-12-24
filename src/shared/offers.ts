@@ -1,8 +1,45 @@
-/** What a watcher needs to claim the offer an event announces. */
+/** The offers an agent can claim: in the results of its tools, and behind the events a watcher gets. */
+import { setTimeout as delay } from "node:timers/promises";
 import type { MachineEvent, OwnerEntrySnapshot, PendingResult } from "./protocol.js";
 
 interface OfferSource {
-  request(method: string, params: Record<string, unknown>): Promise<any>;
+  request(method: string, params: Record<string, unknown>, timeoutMs?: number, agentId?: string): Promise<any>;
+}
+
+/** Longest a tool result waits for the offers: starting or reaching a daemon can take much longer. */
+const ASK_OFFERS_MS = 2_000;
+
+/** A tool result with the agent's outstanding offers, if any. Without `pending`, the daemon is asked for them. */
+export async function withOffers(
+  client: OfferSource,
+  agentId: string,
+  result: Record<string, unknown>,
+  pending = result.pending as PendingResult | undefined,
+): Promise<Record<string, unknown>> {
+  const offers = pending ? pending.offers : await askOffers(client, agentId);
+  return offers?.length ? { ...result, offers } : result;
+}
+
+/** What the daemon answers the agent, as a tool result with its offers. */
+export async function requestWithOffers(
+  client: OfferSource,
+  agentId: string,
+  method: string,
+  params: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const { pending, ...result } = await client.request(method, params, undefined, agentId);
+  return withOffers(client, agentId, result, pending);
+}
+
+/** Undefined when the daemon does not answer in time. */
+async function askOffers(client: OfferSource, agentId: string): Promise<OwnerEntrySnapshot[] | undefined> {
+  const asked = client.request("pending", { agentId }).then(
+    (res: PendingResult) => res.offers,
+    () => undefined,
+  );
+  const answered = new AbortController();
+  const late = delay(ASK_OFFERS_MS, undefined, { signal: answered.signal }).catch(() => undefined);
+  return Promise.race([asked, late]).finally(() => answered.abort());
 }
 
 /**

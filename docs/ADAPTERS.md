@@ -129,8 +129,9 @@ newest state-dir copy → optional pinned `npx` fallback (`auto_install`,
 off by default).
 
 Known gap, documented honestly: Hermes has no idle-wakeup/synthetic
-message hook, so offers are surfaced tool-boundary only (every result
-embeds `pending`) and agents are steered to `wait_for_turn` — the same
+message hook, so offers are surfaced tool-boundary only (`pending`, in the
+results of the tools that act on a request or a permit, `decline` excepted)
+and agents are steered to `wait_for_turn` — the same
 baseline as tier 3. `docs/COMPATIBILITY.md` labels it live-verified
 against Hermes 0.23.0 (agent tools also verified on 0.19.0).
 
@@ -156,6 +157,13 @@ normally touches:
 | `watch {agentId\|*}` / `events {sinceEventId, epoch?, agentId?, limit?}` | push/pull event streams (see below) |
 | `offers_for_cwd {cwd}` | for hook scripts without session identity |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
+
+A result that concerns one agent has that agent's `pending`. To get it on the
+others too (`status`, `configure`...), name the agent asking beside `params`:
+`{id, method, params, agentId}`, the last argument of `LLClient.request`.
+Daemons that do not know the field ignore it. `withOffers` and
+`requestWithOffers` (`src/shared/offers.ts`) turn it into the `offers` list of
+a tool result.
 
 Event ids increase from 1 in each daemon. `hello`, `events` and the
 `watch_started` push return the daemon's `epoch`: keep it with the last event
