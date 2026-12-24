@@ -11,6 +11,7 @@
 import { type DaemonHandle, runCli, startDaemon } from "./testutil.js";
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
+import { COMMAND_GROUPS, parseArgs } from "../cli/args.js";
 
 let d: DaemonHandle;
 
@@ -136,7 +137,112 @@ test("events: prints the epoch, and --epoch tells which daemon --since comes fro
   assert.deepEqual((await events(...since, "--epoch", String(all.epoch - 1))).events, all.events);
   for (const bad of [["--epoch"], ["--epoch="], ["--epoch", "x"]]) {
     const r = await runCli(d, ["events", ...since, ...bad]);
-    assert.equal(r.code, 65, bad.join(" "));
-    assert.match(r.stderr, /epoch must be a finite number/);
+    assert.equal(r.code, 64, bad.join(" "));
+    assert.match(r.stderr, /--epoch (must be a number|needs a value)/);
   }
+});
+
+// ------------------------------------------------------------- arguments
+
+/** Prints the arguments it receives, as JSON. */
+const PRINT_ARGS = [process.execPath, "-p", "JSON.stringify(process.argv.slice(1))"];
+
+test("run executes the command as typed, with or without --", async () => {
+  const hello = await runCli(d, ["run", "echo", "hello"]);
+  assert.equal(hello.code, 0, hello.stderr);
+  assert.equal(hello.stdout.trim(), "hello");
+
+  const cases: [string[], string[]][] = [
+    [["run", ...PRINT_ARGS, "test", "--watch", "-h", "--reason", "x"], ["test", "--watch", "-h", "--reason", "x"]],
+    [["run", "--reason", "tests", ...PRINT_ARGS, "test", "--", "--watch"], ["test", "--", "--watch"]],
+    [["run", "--reason", "tests", "--", ...PRINT_ARGS, "test", "--help"], ["test", "--help"]],
+  ];
+  for (const [args, received] of cases) {
+    const r = await runCli(d, args);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout), received);
+  }
+
+  const none = await runCli(d, ["run", "--reason", "tests"]);
+  assert.equal(none.code, 64);
+  assert.match(none.stderr, /run: missing command/);
+});
+
+test("-h and --help after any command print its help and do not run it", async () => {
+  for (const { names } of COMMAND_GROUPS.flatMap((g) => g.items)) {
+    const help = (await runCli(d, ["help", names[0]])).stdout;
+    assert.ok(help.startsWith(`load-lock ${names[0]} — `), help);
+    for (const name of names) {
+      const r = await runCli(d, [name, "-h"]);
+      assert.equal(r.code, 0, `${name}: ${r.stderr}`);
+      assert.equal(r.stdout, help, name);
+    }
+  }
+  for (const args of [
+    ["service", "stop", "-h"],
+    ["service", "stop", "--timeout", "-h"],
+    ["service", "stop", "--timeot", "5", "--help"],
+    ["recover", "force-release", "--id", "x", "-h"],
+    ["run", "--reason", "x", "-h", "--", "echo", "hello"],
+    ["-h", "update"],
+  ]) {
+    const r = await runCli(d, args);
+    assert.equal(r.code, 0, `${args.join(" ")}: ${r.stderr}`);
+    assert.match(r.stdout, /^load-lock (service|recover|run|update) — .*\n$/, args.join(" "));
+  }
+  const { pid } = JSON.parse((await runCli(d, ["service", "status", "--json"])).stdout);
+  assert.equal(pid, d.child.pid, "the daemon still runs");
+});
+
+test("an unknown or malformed flag exits 64 naming it, and nothing is done", async () => {
+  const config = async () => JSON.parse((await runCli(d, ["config"])).stdout);
+  const before = await config();
+  const cases: [string[], RegExp][] = [
+    [["acquire", "--op-key", "k", "--reason", "r", "--wait", "5000"], /acquire: unknown flag --wait — did you mean --wait-ms\?/],
+    [["acquire", "--opkey", "k", "--reason", "r"], /unknown flag --opkey — did you mean --op-key\?/],
+    [["acquire", "--op-key=k", "--reason=r", "--wait-ms", "soon"], /--wait-ms must be a number, got "soon"/],
+    [["acquire", "--op-key", "k", "--reason", "--json"], /--reason needs a value/],
+    [["update", "--chek"], /update: unknown flag --chek — did you mean --check\?/],
+    [["update", "--wait-ms", "5"], /update: unknown flag --wait-ms \(it takes .*--check\)/],
+    [["update", "-x"], /unknown flag -x/],
+    [["run", "--raison", "x", "--", "echo", "hello"], /run: unknown flag --raison — did you mean --reason\?/],
+    [["run", "--permit", "--", "echo", "hello"], /--permit needs a value/],
+    [["wait", "--id", "x", "--timeout", "10s"], /wait: --timeout must be a number, got "10s"/],
+    [["wait", "--id", "x", "--timeout", "Infinity"], /--timeout must be a number/],
+    [["configure", "--reason", "r", "--capacity"], /configure: --capacity needs a value/],
+    [["configure", "--reason", "r", "--capacity", ""], /--capacity must be a number, got ""/],
+    [["configure", "--reason", "r", "--capacity", "3", "--constructor", "1"], /unknown flag --constructor/],
+    [["events", "--since", "x"], /--since must be a number/],
+    [["dashboard", "--once=no"], /--once takes no value/],
+    [["--chek", "5", "update"], /unknown command "5".*--chek/],
+  ];
+  for (const [args, message] of cases) {
+    const r = await runCli(d, args);
+    assert.equal(r.code, 64, `${args.join(" ")}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, message);
+    assert.equal(r.stdout, "");
+  }
+  assert.deepEqual(await config(), before);
+  const { pools } = JSON.parse((await runCli(d, ["status", "--json"])).stdout);
+  assert.deepEqual(pools.map((p: any) => [p.used, p.queue.length]), [[0, 0]]);
+});
+
+test("a boolean flag does not take the next word as its value", async () => {
+  for (const [command, flag] of [["dashboard", "once"], ["install", "legacy"], ["acquire", "no-queue"]] as const) {
+    const parsed = parseArgs([command, `--${flag}`, "foo"]);
+    assert.deepEqual([parsed.values[flag], parsed.rest, parsed.error], [true, ["foo"], undefined]);
+  }
+  const r = await runCli(d, ["dashboard", "--once", "foo"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.ok(r.stdout.includes("POOL heavy"));
+});
+
+test("flags may come before the command", () => {
+  const parsed = parseArgs(["--json", "--reason", "r", "run", "npm", "test"]);
+  assert.deepEqual(parsed, { name: "run", rest: ["npm", "test"], values: { json: true, reason: "r" }, help: false });
+});
+
+test("a hook is never refused for its flags", async () => {
+  const r = await runCli(d, ["hook", "--later-flag", "no-harness", "no-event", "--timeout"], "{}");
+  assert.equal(r.code, 0, r.stderr);
 });

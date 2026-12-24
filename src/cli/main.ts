@@ -20,6 +20,7 @@ import { stateDir, stateFileProblems } from "../core/persist.js";
 import { loadRuntimes, readDaemonInfo } from "../shared/runtimes.js";
 import { isWindows, probeTransport, killProcessGroup } from "../shared/transport.js";
 import { packageVersion, compareVersions, skewHint } from "../shared/version.js";
+import { type BooleanFlag, COMMAND_GROUPS, type Command, type NumberFlag, type StringFlag, describe, findCommand, parseArgs } from "./args.js";
 import { findInstalledCopies } from "./copies.js";
 import { installCommand, uninstallCommand } from "./install.js";
 import { ConfigFileError } from "./md-section.js";
@@ -32,30 +33,12 @@ import { sessionIdentity, type SessionIdentity } from "../shared/identity.js";
 
 // ---------------------------------------------------------------- arg parsing
 
-const argv = process.argv.slice(2);
-let flags: Record<string, string | boolean> = {};
-const positional: string[] = [];
-for (let i = 0; i < argv.length; i++) {
-  const a = argv[i];
-  if (a === "--") {
-    positional.push(...argv.slice(i + 1));
-    break;
-  } else if (a.startsWith("--")) {
-    const eq = a.indexOf("=");
-    if (eq !== -1) flags[a.slice(2, eq)] = a.slice(eq + 1);
-    else if (["json", "follow", "force", "admin", "quiet", "check", "version", "yes"].includes(a.slice(2))) flags[a.slice(2)] = true;
-    else if (i + 1 < argv.length && !argv[i + 1].startsWith("--")) flags[a.slice(2)] = argv[++i];
-    else flags[a.slice(2)] = true;
-  } else {
-    positional.push(a);
-  }
-}
-const cmd = positional[0] ?? "status";
-const rest = positional.slice(1);
-const f = flags as Record<string, string | boolean>;
-const S = (k: string, d = "") => (typeof f[k] === "string" ? (f[k] as string) : d);
-const N = (k: string, d: number) => (f[k] !== undefined ? Number(f[k]) : d);
-const B = (k: string) => f[k] === true;
+const args = parseArgs(process.argv.slice(2));
+const cmd = args.name ?? "status";
+const rest = args.rest;
+const S = (k: StringFlag, d = "") => (args.values[k] as string | undefined) ?? d;
+const N = (k: NumberFlag) => args.values[k] as number | undefined;
+const B = (k: BooleanFlag) => args.values[k] === true;
 
 function fail(msg: string, code = 64): never {
   process.stderr.write(`load-lock: ${msg}\n`);
@@ -90,91 +73,18 @@ function defaultLabel(): string | undefined {
 
 // ---------------------------------------------------------------- help text
 
-/**
- * One-line description per command, grouped for `load-lock help`. The first
- * name is the primary command; any further names are aliases. Keep in sync
- * with the dispatch below and the actual flag requirements.
- */
-interface HelpItem {
-  names: string[];
-  desc: string;
-}
-const HELP_GROUPS: { title: string; items: HelpItem[] }[] = [
-  {
-    title: "permit operations",
-    items: [
-      { names: ["acquire"], desc: "request a permit: --pool --op-key --reason [--label] [--label-prefix] [--wait-ms] [--no-queue]" },
-      { names: ["claim"], desc: "claim an offered permit before its window expires: --offer <token>" },
-      { names: ["release"], desc: "release a held permit: --permit <token> [--outcome success|failure]" },
-      { names: ["cancel"], desc: "cancel a queued/offered/paused request: --id <request-id> [--admin]" },
-      { names: ["decline"], desc: "decline an offered permit (capacity passes to the next waiter): --offer <token>" },
-      { names: ["rejoin"], desc: "rejoin the queue after your offer expired or you declined: --id <request-id>" },
-      { names: ["mark-started"], desc: "mark a permit as started when no pid can be attached: --permit <token>" },
-      { names: ["attach-pid"], desc: "tie a running process to a permit (auto-release on exit): --permit <token> --pid <pid>" },
-      { names: ["heartbeat"], desc: "renew the untracked-permit lease of an agent (adapters call this periodically): --agent <id>" },
-    ],
-  },
-  {
-    title: "waiting & running",
-    items: [
-      { names: ["wait"], desc: "sleep until a queued request's turn (--id <request-id>), auto-claiming the offer — or until a heavy job finishes (--job <request-id>): [--timeout <ms>]" },
-      { names: ["run"], desc: "acquire (or reuse) a permit and run a command under it: run [--permit <token> | acquire flags] -- <cmd>" },
-    ],
-  },
-  {
-    title: "read-only",
-    items: [
-      { names: ["status"], desc: "pools, holders, offers, queue — the machine-wide view" },
-      { names: ["pending"], desc: "your outstanding offers, queue entries and paused requests" },
-      { names: ["events"], desc: "event log of the running daemon: [--since <id> [--epoch <epoch>]] [--follow]" },
-      { names: ["inspect", "machine"], desc: "machine resources (incl. cgroup limits) and current pressure" },
-      { names: ["config", "get-config"], desc: "current configuration" },
-      { names: ["configure"], desc: "change configuration (compare-and-swap): --reason required" },
-      { names: ["dashboard", "top"], desc: "full-screen live dashboard, read-only (never acquires): [--once]" },
-      { names: ["version"], desc: "print this CLI copy's version" },
-    ],
-  },
-  {
-    title: "service & diagnostics",
-    items: [
-      { names: ["service"], desc: "daemon lifecycle: start | stop | restart | status (stop/start/restart take --timeout <ms> for the stop phase)" },
-      { names: ["update"], desc: "check npm for a newer version, install it via the detected package manager, then `service restart` (--check dry-run; refuses repo checkouts / opencode-managed copies)" },
-      { names: ["doctor"], desc: "health report: state dir, socket, daemon, versions + copies, machine" },
-      { names: ["recover"], desc: "list held permits with diagnostics; recover force-release --id <request-id>" },
-    ],
-  },
-  {
-    title: "setup & docs",
-    items: [
-      { names: ["install"], desc: "install the load-lock adapter for a harness: --harness <name> (claude-code: with the plugin enabled, moves the loose wiring out; --legacy keeps it; opencode: --pin path|version|none, default path = this copy's directory)" },
-      { names: ["uninstall"], desc: "remove what install added: --harness <name>" },
-      { names: ["setup"], desc: "inventory every load-lock integration across all harnesses and plan the recommended layout (dry run); --yes applies it: [--project <dir>] [--json]" },
-      { names: ["hook"], desc: "harness hook handlers (called by integrations, not humans)" },
-      { names: ["mcp"], desc: "run the MCP stdio server (same as the load-lock-mcp binary; started by harnesses, not humans)" },
-      { names: ["agent-guide"], desc: "print the full agent guide" },
-      { names: ["help"], desc: "this usage; also bare load-lock, --help, -h; help <command> for one line" },
-    ],
-  },
-];
-
-function displayName(item: HelpItem): string {
-  return item.names[0] + (item.names.length > 1 ? ` (${item.names.slice(1).join(", ")})` : "");
-}
-const HELP_PAD = Math.max(...HELP_GROUPS.flatMap((g) => g.items.map((i) => displayName(i).length)));
-
-function helpLine(item: HelpItem): string {
-  return `  ${displayName(item).padEnd(HELP_PAD)} ${item.desc}`;
-}
+const displayName = ({ names: [name, ...aliases] }: Command) => name + (aliases.length ? ` (${aliases.join(", ")})` : "");
 
 /** Grouped one-screen usage, printed by `help`, bare `load-lock`, `--help`/`-h`. */
 function usage(): void {
   const lines: string[] = [
     "load-lock — machine-wide heavy-work budget shared by all coding agents",
-    "usage: load-lock <command> [flags]        (--json works on read commands)",
+    "usage: load-lock <command> [flags]        (--json works on read commands; <command> -h describes one)",
   ];
-  for (const g of HELP_GROUPS) {
+  const pad = Math.max(...COMMAND_GROUPS.flatMap((g) => g.items.map((c) => displayName(c).length)));
+  for (const g of COMMAND_GROUPS) {
     lines.push("", `${g.title}:`);
-    for (const item of g.items) lines.push(helpLine(item));
+    for (const c of g.items) lines.push(`  ${displayName(c).padEnd(pad)} ${describe(c)}`);
   }
   lines.push(
     "",
@@ -183,15 +93,23 @@ function usage(): void {
   process.stdout.write(lines.join("\n") + "\n");
 }
 
+/** One line for one command, printed by `help <command>` and `<command> -h`. */
+function commandUsage(command: Command): void {
+  process.stdout.write(`load-lock ${command.names[0]} — ${describe(command)}\n`);
+}
+
 async function main(): Promise<void> {
-  // `--version` prints this copy's version (same as the `version` command).
-  if (f["version"] === true) {
-    process.stdout.write(packageVersion() + "\n");
+  const command = findCommand(cmd);
+  if (args.help || process.argv.length === 2) {
+    if (args.name !== undefined && command) commandUsage(command);
+    else usage();
     return;
   }
-  // `--help`, `-h` and a bare `load-lock` all print the same usage as `help`.
-  if (f["help"] !== undefined || cmd === "-h" || (positional.length === 0 && argv.length === 0)) {
-    usage();
+  if (!command) fail(`unknown command "${cmd}" — run "load-lock help" for the list of commands` + (args.error ? ` (${args.error})` : ""));
+  if (args.error) fail(args.error);
+  // `--version` prints this copy's version (same as the `version` command).
+  if (B("version")) {
+    process.stdout.write(packageVersion() + "\n");
     return;
   }
   switch (cmd) {
@@ -246,9 +164,9 @@ async function main(): Promise<void> {
         usage();
         return;
       }
-      const item = HELP_GROUPS.flatMap((g) => g.items).find((i) => i.names.includes(topic));
+      const item = findCommand(topic);
       if (!item) fail(`help: unknown command "${topic}" — run "load-lock help" for the full list`);
-      process.stdout.write(`load-lock ${item.names[0]} — ${item.desc}\n`);
+      commandUsage(item);
       return;
     }
 
@@ -270,15 +188,19 @@ async function main(): Promise<void> {
       const reason = S("reason") || fail("configure: --reason is required (changes are persisted with rationale)");
       const author = S("author", defaultAgent());
       await withClient(async (c) => {
-        let expected = N("expected-version", -1);
+        let expected = N("expected-version") ?? -1;
         if (expected < 0) expected = ((await c.request("get_config", {})) as any).config.version;
         const changes: Record<string, unknown> = {};
-        if (S("capacity")) changes.pools = { [S("pool", "heavy")]: { capacity: N("capacity", 1) } };
-        if (S("offer-timeout-ms")) changes.offerTimeoutMs = N("offer-timeout-ms", 0);
-        if (S("max-wait-ms")) changes.maxWaitMs = N("max-wait-ms", 0);
-        if (S("max-turn-wait-ms")) changes.maxTurnWaitMs = N("max-turn-wait-ms", 0);
-        if (S("start-timeout-ms")) changes.startTimeoutMs = N("start-timeout-ms", 0);
-        if (S("untracked-lease-ms")) changes.untrackedLeaseMs = N("untracked-lease-ms", 0);
+        const capacity = N("capacity");
+        if (capacity !== undefined) changes.pools = { [S("pool", "heavy")]: { capacity } };
+        const settings = {
+          offerTimeoutMs: N("offer-timeout-ms"),
+          maxWaitMs: N("max-wait-ms"),
+          maxTurnWaitMs: N("max-turn-wait-ms"),
+          startTimeoutMs: N("start-timeout-ms"),
+          untrackedLeaseMs: N("untracked-lease-ms"),
+        };
+        for (const [key, value] of Object.entries(settings)) if (value !== undefined) changes[key] = value;
         if (S("heavy-work-heuristic")) changes.guidance = { heavyWorkHeuristic: S("heavy-work-heuristic") };
         if (!Object.keys(changes).length) fail("configure: no changes given (--capacity, --offer-timeout-ms, --max-wait-ms, --max-turn-wait-ms, --start-timeout-ms, --untracked-lease-ms, --heavy-work-heuristic)");
         out(await c.request("configure", { expectedVersion: expected, changes, reason, author }));
@@ -293,9 +215,7 @@ async function main(): Promise<void> {
     }
 
     case "events": {
-      const since = Number(S("since", "0"));
-      const epoch = f["epoch"] === undefined ? undefined : Number(S("epoch") || NaN);
-      const r = await withClient((c) => c.request("events", { sinceEventId: since, epoch, agentId: S("agent") || undefined }));
+      const r = await withClient((c) => c.request("events", { sinceEventId: N("since") ?? 0, epoch: N("epoch"), agentId: S("agent") || undefined }));
       if (B("follow")) {
         const c = new LLClient();
         await c.connect();
@@ -321,7 +241,7 @@ async function main(): Promise<void> {
           cwd: S("cwd", process.cwd()),
           opKey: S("op-key") || fail("acquire: --op-key is required"),
           reason: S("reason") || fail("acquire: --reason is required"),
-          waitMs: N("wait-ms", 0),
+          waitMs: N("wait-ms") ?? 0,
           subscribeIfBusy: !B("no-queue"),
         }),
       );
@@ -374,7 +294,7 @@ async function main(): Promise<void> {
 
     case "attach-pid": {
       const token = S("permit") || fail("attach-pid: --permit <token> required");
-      const pid = N("pid", 0) || fail("attach-pid: --pid required");
+      const pid = N("pid") || fail("attach-pid: --pid required");
       out(await withClient((c) => c.request("attach_pid", { permitToken: token, pid })));
       return;
     }
@@ -400,7 +320,7 @@ async function main(): Promise<void> {
       //           every path; still_running = checkpoint, call again.
       // Both share the exact implementations with the MCP tools and the
       // OpenCode plugin (src/shared/wait-turn.ts / wait-completion.ts).
-      const timeoutMs = N("timeout", 600_000);
+      const timeoutMs = N("timeout") ?? 600_000;
       const c = new LLClient();
       await c.connect();
       try {
@@ -439,10 +359,8 @@ async function main(): Promise<void> {
 
     // ----------------------------------------------------------- run helper
     case "run": {
-      const dash = process.argv.indexOf("--");
-      const jobArgv = dash !== -1 ? process.argv.slice(dash + 1) : rest.slice(1);
-      if (jobArgv.length === 0) fail("run: missing command after --");
-      await runWithPermit(jobArgv);
+      if (rest.length === 0) fail("run: missing command: load-lock run [flags] -- <cmd>");
+      await runWithPermit(rest);
       return;
     }
 
@@ -456,19 +374,19 @@ async function main(): Promise<void> {
       if (sub === "stop") {
         // Hardened stop: SIGTERM → bounded wait → SIGKILL → verified-free
         // endpoint; crash leftovers cleaned either way.
-        process.stdout.write(`load-lock: ${await serviceStop(N("timeout", 5000)).catch(phase)}\n`);
+        process.stdout.write(`load-lock: ${await serviceStop(N("timeout") ?? 5000).catch(phase)}\n`);
         return;
       }
       if (sub === "start") {
         // Connecting auto-spawns a detached daemon (see shared/client.ts);
         // hello confirms it is up. Refusals name the conflicting pid.
-        process.stdout.write(`load-lock: ${await serviceStart(N("timeout", 10_000)).catch(phase)}\n`);
+        process.stdout.write(`load-lock: ${await serviceStart(N("timeout") ?? 10_000).catch(phase)}\n`);
         return;
       }
       if (sub === "restart") {
         // Hardened stop, then honest start — both phases reported; a
         // failure names the phase and reason (issue #38).
-        const r = await serviceRestart(N("timeout", 5000), 10_000).catch(phase);
+        const r = await serviceRestart(N("timeout") ?? 5000, 10_000).catch(phase);
         process.stdout.write(`load-lock: ${r.stop}\nload-lock: ${r.start}\n`);
         return;
       }
@@ -707,7 +625,7 @@ function describeCommand(command: string): string {
 }
 
 /**
- * `load-lock run [--permit TOKEN | acquire flags] -- cmd...`
+ * `load-lock run [--permit TOKEN | acquire flags] [--] cmd...`
  *
  * Owns the process lifecycle: acquires (or uses a claimed permit), spawns the
  * job in its own process group, atomically associates it with the permit,
@@ -732,7 +650,7 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
         cwd: process.cwd(),
         opKey: S("op-key") || `run/${described}/${Date.now()}`,
         reason: S("reason") || described,
-        waitMs: N("wait-ms", 5_000),
+        waitMs: N("wait-ms") ?? 5_000,
       })) as any;
       if (acq.state === "queued") {
         process.stdout.write(`load-lock: queued at position ${acq.entry.position} (request ${acq.entry.requestId}); increase --wait-ms or use load-lock wait\n`);

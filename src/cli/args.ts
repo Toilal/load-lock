@@ -1,0 +1,256 @@
+/**
+ * The commands of the CLI with their flags: one table behind the parsing, the
+ * refusals and the help texts.
+ */
+
+/** Every flag, with its type; `value` is how the help shows what it takes. */
+const FLAGS = {
+  help: { type: "boolean" },
+  version: { type: "boolean" },
+  json: { type: "boolean" },
+  admin: { type: "boolean" },
+  agent: { type: "string", value: "<id>" },
+  author: { type: "string", value: "<name>" },
+  capacity: { type: "number", value: "<n>" },
+  check: { type: "boolean" },
+  cwd: { type: "string", value: "<dir>" },
+  epoch: { type: "number", value: "<epoch>" },
+  "expected-version": { type: "number", value: "<n>" },
+  follow: { type: "boolean" },
+  harness: { type: "string", value: "<name>" },
+  "heavy-work-heuristic": { type: "string", value: "<text>" },
+  id: { type: "string", value: "<request-id>" },
+  job: { type: "string", value: "<request-id>" },
+  label: { type: "string", value: "<text>" },
+  "label-prefix": { type: "string", value: "<text>" },
+  legacy: { type: "boolean" },
+  "max-turn-wait-ms": { type: "number", value: "<ms>" },
+  "max-wait-ms": { type: "number", value: "<ms>" },
+  "no-queue": { type: "boolean" },
+  offer: { type: "string", value: "<token>" },
+  "offer-timeout-ms": { type: "number", value: "<ms>" },
+  once: { type: "boolean" },
+  "op-key": { type: "string", value: "<key>" },
+  outcome: { type: "string", value: "success|failure" },
+  permit: { type: "string", value: "<token>" },
+  pid: { type: "number", value: "<pid>" },
+  pin: { type: "string", value: "path|version|none" },
+  pool: { type: "string", value: "<name>" },
+  project: { type: "string", value: "<dir>" },
+  reason: { type: "string", value: "<text>" },
+  since: { type: "number", value: "<id>" },
+  "start-timeout-ms": { type: "number", value: "<ms>" },
+  timeout: { type: "number", value: "<ms>" },
+  "untracked-lease-ms": { type: "number", value: "<ms>" },
+  "wait-ms": { type: "number", value: "<ms>" },
+  yes: { type: "boolean" },
+} as const satisfies Record<string, { type: "boolean" } | { type: "string" | "number"; value: string }>;
+
+type FlagName = keyof typeof FLAGS;
+type FlagOf<T> = { [K in FlagName]: (typeof FLAGS)[K]["type"] extends T ? K : never }[FlagName];
+export type BooleanFlag = FlagOf<"boolean">;
+export type NumberFlag = FlagOf<"number">;
+export type StringFlag = FlagOf<"string">;
+
+/** Accepted by every command. */
+const COMMON_FLAGS: FlagName[] = ["help", "version", "json"];
+
+export interface Command {
+  /** The primary name, then its aliases. */
+  names: string[];
+  desc: string;
+  required?: FlagName[];
+  optional?: FlagName[];
+  /** What follows the flags is a command line of its own, taken as typed. */
+  runs?: true;
+  /** A mistake in the flags is ignored instead of refused. */
+  lenient?: true;
+}
+
+export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
+  {
+    title: "permit operations",
+    items: [
+      { names: ["acquire"], desc: "request a permit", required: ["op-key", "reason"], optional: ["pool", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue"] },
+      { names: ["claim"], desc: "claim an offered permit before its window expires", required: ["offer"] },
+      { names: ["release"], desc: "release a held permit", required: ["permit"], optional: ["outcome"] },
+      { names: ["cancel"], desc: "cancel a queued/offered/paused request", required: ["id"], optional: ["admin"] },
+      { names: ["decline"], desc: "decline an offered permit (capacity passes to the next waiter)", required: ["offer"] },
+      { names: ["rejoin"], desc: "rejoin the queue after your offer expired or you declined", required: ["id"] },
+      { names: ["mark-started"], desc: "mark a permit as started when no pid can be attached", required: ["permit"] },
+      { names: ["attach-pid"], desc: "tie a running process to a permit (auto-release on exit)", required: ["permit", "pid"] },
+      { names: ["heartbeat"], desc: "renew the untracked-permit lease of an agent (adapters call this periodically)", optional: ["agent"] },
+    ],
+  },
+  {
+    title: "waiting & running",
+    items: [
+      { names: ["wait"], desc: "sleep until a queued request's turn (--id), auto-claiming the offer — or until a heavy job finishes (--job)", optional: ["id", "job", "agent", "timeout"] },
+      { names: ["run"], desc: "acquire (or reuse, with --permit) a permit and run a command under it", optional: ["permit", "op-key", "reason", "pool", "agent", "label", "label-prefix", "cwd", "wait-ms"], runs: true },
+    ],
+  },
+  {
+    title: "read-only",
+    items: [
+      { names: ["status"], desc: "pools, holders, offers, queue — the machine-wide view", optional: ["pool"] },
+      { names: ["pending"], desc: "your outstanding offers, queue entries and paused requests", optional: ["agent"] },
+      { names: ["events"], desc: "event log of the running daemon", optional: ["since", "epoch", "agent", "follow"] },
+      { names: ["inspect", "machine"], desc: "machine resources (incl. cgroup limits) and current pressure" },
+      { names: ["config", "get-config"], desc: "current configuration" },
+      {
+        names: ["configure"],
+        desc: "change configuration (compare-and-swap)",
+        required: ["reason"],
+        optional: ["author", "expected-version", "pool", "capacity", "offer-timeout-ms", "max-wait-ms", "max-turn-wait-ms", "start-timeout-ms", "untracked-lease-ms", "heavy-work-heuristic"],
+      },
+      { names: ["dashboard", "top"], desc: "full-screen live dashboard, read-only (never acquires)", optional: ["once"] },
+      { names: ["version"], desc: "print this CLI copy's version" },
+    ],
+  },
+  {
+    title: "service & diagnostics",
+    items: [
+      { names: ["service"], desc: "daemon lifecycle: start | stop | restart | status (--timeout is for the stop phase)", optional: ["timeout"] },
+      { names: ["update"], desc: "check npm for a newer version, install it via the detected package manager, then `service restart` (--check is a dry run; refuses repo checkouts / opencode-managed copies)", optional: ["check"] },
+      { names: ["doctor"], desc: "health report: state dir, socket, daemon, versions + copies, machine" },
+      { names: ["recover"], desc: "list held permits with diagnostics; recover force-release releases the one of --id", optional: ["id"] },
+    ],
+  },
+  {
+    title: "setup & docs",
+    items: [
+      { names: ["install"], desc: "install the load-lock adapter for a harness (claude-code: with the plugin enabled, moves the loose wiring out; --legacy keeps it; opencode: --pin defaults to path = this copy's directory)", required: ["harness"], optional: ["project", "legacy", "pin"] },
+      { names: ["uninstall"], desc: "remove what install added", required: ["harness"], optional: ["project"] },
+      { names: ["setup"], desc: "inventory every load-lock integration across all harnesses and plan the recommended layout (dry run); --yes applies it", optional: ["project", "yes"] },
+      { names: ["hook"], desc: "harness hook handlers (called by integrations, not humans)", lenient: true },
+      { names: ["mcp"], desc: "run the MCP stdio server (same as the load-lock-mcp binary; started by harnesses, not humans)" },
+      { names: ["agent-guide"], desc: "print the full agent guide" },
+      { names: ["help"], desc: "this usage; also bare load-lock, --help, -h; help <command> or <command> -h for one line" },
+    ],
+  },
+];
+
+export function findCommand(name: string): Command | undefined {
+  return COMMAND_GROUPS.flatMap((g) => g.items).find((c) => c.names.includes(name));
+}
+
+/** The description of a command followed by the flags it takes. */
+export function describe(command: Command): string {
+  const show = (name: FlagName) => {
+    const flag = FLAGS[name];
+    return flag.type === "boolean" ? `--${name}` : `--${name} ${flag.value}`;
+  };
+  const synopsis = [
+    ...(command.required ?? []).map(show),
+    ...(command.optional ?? []).map((name) => `[${show(name)}]`),
+    ...(command.runs ? ["-- <cmd>"] : []),
+  ].join(" ");
+  return synopsis ? `${command.desc}: ${synopsis}` : command.desc;
+}
+
+export interface ParsedArgs {
+  /** The command as typed; none when only flags were given. */
+  name?: string;
+  /** The words after the command; for `run`, the command line to execute. */
+  rest: string[];
+  values: Partial<Record<FlagName, string | number | boolean>>;
+  help: boolean;
+  /** What is wrong with the flags. */
+  error?: string;
+}
+
+const isHelp = (word: string) => word === "-h" || word === "--help";
+const isFlag = (word: string) => word.startsWith("-") && word !== "-";
+
+export function parseArgs(argv: string[]): ParsedArgs {
+  const parsed: ParsedArgs = { rest: [], values: {}, help: false };
+  const given: { name: string; typed: string }[] = [];
+  let error: string | undefined;
+
+  for (let i = 0; i < argv.length; i++) {
+    const word = argv[i];
+    if (isHelp(word)) {
+      parsed.help = true;
+      continue;
+    }
+    if (word === "--") {
+      const words = argv.slice(i + 1);
+      parsed.name ??= words.shift();
+      parsed.rest.push(...words);
+      break;
+    }
+    if (!isFlag(word)) {
+      if (parsed.name === undefined) {
+        parsed.name = word;
+      } else if (findCommand(parsed.name)?.runs) {
+        parsed.rest = argv.slice(i);
+        break;
+      } else {
+        parsed.rest.push(word);
+      }
+      continue;
+    }
+
+    const eq = word.indexOf("=");
+    const typed = eq === -1 ? word : word.slice(0, eq);
+    const inline = eq === -1 ? undefined : word.slice(eq + 1);
+    const name = typed.startsWith("--") ? typed.slice(2) : typed;
+    given.push({ name, typed });
+    if (!isKnown(name)) continue;
+
+    const { type } = FLAGS[name];
+    if (type === "boolean") {
+      if (inline !== undefined) error ??= `${typed} takes no value`;
+      parsed.values[name] = true;
+      continue;
+    }
+    const next = argv[i + 1];
+    const value = inline ?? (next === undefined || next.startsWith("--") || isHelp(next) ? undefined : argv[++i]);
+    if (value === undefined) {
+      error ??= `${typed} needs a value` + (type === "string" ? ` (${typed}=<value> for one that starts with --)` : "");
+    } else if (type === "string") {
+      parsed.values[name] = value;
+    } else if (value.trim() === "" || !Number.isFinite(Number(value))) {
+      error ??= `${typed} must be a number, got "${value}"`;
+    } else {
+      parsed.values[name] = Number(value);
+    }
+  }
+
+  const command = findCommand(parsed.name ?? "status");
+  if (command?.lenient) return parsed;
+  const accepted = command && [...COMMON_FLAGS, ...(command.required ?? []), ...(command.optional ?? [])];
+  const unknown = given.find(({ name }) => (accepted ? !(accepted as string[]).includes(name) : !isKnown(name)));
+  if (unknown) {
+    const near = accepted && closest(unknown.name, accepted);
+    error = `unknown flag ${unknown.typed}`;
+    if (near) error += ` — did you mean --${near}?`;
+    else if (accepted) error += ` (it takes ${accepted.map((name) => `--${name}`).join(", ")})`;
+  }
+  if (error) parsed.error = command ? `${command.names[0]}: ${error}` : error;
+  return parsed;
+}
+
+function isKnown(name: string): name is FlagName {
+  return Object.hasOwn(FLAGS, name);
+}
+
+/** The flag that `name` is likely a mistyping of. */
+function closest(name: string, candidates: FlagName[]): FlagName | undefined {
+  const [best] = candidates
+    .map((candidate) => ({ candidate, distance: candidate.startsWith(name) ? 1 : editDistance(name, candidate) }))
+    .sort((a, b) => a.distance - b.distance);
+  return best.distance <= Math.max(1, Math.floor(name.length / 3)) ? best.candidate : undefined;
+}
+
+function editDistance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      next[j] = Math.min(row[j] + 1, next[j - 1] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    row = next;
+  }
+  return row[b.length];
+}
