@@ -3,7 +3,7 @@
  * load-lock CLI: inspection, recovery, scriptable flows, execution helper.
  *
  * Exit codes: 0 ok; 1 update available (`update --check`); 64 usage; 65
- * protocol/data error; 68 not granted yet (queued/registered); 69
+ * protocol/data error, config file left as it is; 68 not granted yet (queued/registered); 69
  * offer/claim failed; 70 internal.
  */
 import { spawn, ChildProcess } from "node:child_process";
@@ -176,7 +176,7 @@ function usage(): void {
   }
   lines.push(
     "",
-    "exit codes: 0 ok, 1 update available (update --check), 64 usage, 65 protocol, 68 not granted yet, 69 offer/claim failed, 70 internal",
+    "exit codes: 0 ok, 1 update available (update --check), 64 usage, 65 protocol error or a config file left as it is, 68 not granted yet, 69 offer/claim failed, 70 internal",
   );
   process.stdout.write(lines.join("\n") + "\n");
 }
