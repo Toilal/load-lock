@@ -103,10 +103,12 @@ line; removal cuts that span only. If the end marker is missing, `install` and
 
 Hook-bearing installers (claude-code, codex, cursor) recognize the hooks of any
 copy by their command, `<node> <…/dist/cli/main.js> hook <harness> <event>`,
-its two paths quoted for the shell (single quotes; on Windows double quotes, and none around a node path without spaces, for PowerShell) or
-as load-lock 1.7.4 and before wrote them. So re-running an installer never
-duplicates a hook, and uninstall removes ours only, leaving a hook you added
-beside them. This is contract-tested via temp-HOME round-trips in
+its two paths quoted for the shell (single quotes; on Windows double quotes,
+and none around a node path without spaces, for PowerShell) or as load-lock
+1.7.4 and before wrote them. So re-running an installer never duplicates a
+hook, and uninstall removes ours only, leaving a hook you added beside them. One
+of ours whose command you edited is yours: it is kept and reported, and
+`install` adds its own beside it. This is contract-tested via temp-HOME round-trips in
 `src/test/install.test.ts` and `src/test/ownership.test.ts`; not live-verified
 inside the real CLIs.
 
@@ -180,7 +182,8 @@ to a node that path no longer exists for, re-run `load-lock install`.
   for the plugin (#62).
 - **codex** — writes `~/.codex/hooks.json` (`SessionStart`, `SubagentStart`,
   `Stop`), adds `[mcp_servers.load-lock]` under a comment naming load-lock to
-  `~/.codex/config.toml` (a table of that name you wrote is kept as it is),
+  `~/.codex/config.toml` (a server of that name you wrote is kept as it is, in
+  any TOML spelling; `uninstall` removes our table with what was added under it),
   adds a marked section to `~/.codex/AGENTS.md`. **Then run `/hooks`
   inside Codex once to trust the hooks.**
 - **gemini-cli** — writes `mcpServers.load-lock` (stdio: `node` + absolute
