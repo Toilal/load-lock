@@ -7,7 +7,7 @@
  * mid-wait cancellation, waits that carry on across a daemon restart, and
  * clean AbortSignal cancellation with no orphaned waiter.
  */
-import { delay, startDaemon, until, type DaemonHandle } from "./testutil.js";
+import { delay, restartDuringNextRequest, startDaemon, until, type DaemonHandle } from "./testutil.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { LLClient } from "../shared/client.js";
@@ -294,6 +294,23 @@ test("wait_for_turn: a cancellation after a daemon restart still ends the wait a
 
   assert.equal((await wait).state, "cancelled");
 });
+
+for (const target of ["given", "default"]) {
+  test(`wait_for_turn: a restart during the first request of a wait is ridden out (${target} request id)`, async (t) => {
+    const { d, cB, requestId } = await heldAndQueued(t);
+    await restartDuringNextRequest(d);
+
+    const r = await waitForTurn({
+      client: cB,
+      agentId: "waitB",
+      requestId: target === "given" ? requestId : undefined,
+      timeoutMs: 0,
+    });
+    assert.equal(r.state, "still_queued");
+    assert.equal(r.requestId, requestId);
+    assert.equal(r.queuePosition, 1);
+  });
+}
 
 test("wait_for_turn: a request paused when the daemon restarts is not_found", async (t) => {
   const { d, cA, cB, permitToken, requestId } = await heldAndQueued(t);

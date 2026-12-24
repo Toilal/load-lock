@@ -30,6 +30,7 @@ import {
   WaitForTurnState,
 } from "./protocol.js";
 import { LLClient } from "./client.js";
+import { requestAtWaitStart } from "./wait-start.js";
 
 /** Thrown when the caller aborts the wait (AbortSignal). Benign — never an error surface. */
 export class WaitAbortedError extends Error {
@@ -95,7 +96,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   // ---- resolve the target request (before anything time-consuming) ----
   let requestId = opts.requestId;
   if (!requestId) {
-    const pending = (await client.request("pending", { agentId })) as PendingResult;
+    const pending = await requestAtWaitStart<PendingResult>(client, "pending", { agentId }, signal);
     // Priority: an outstanding offer (claim window is ticking!), then the
     // head-most queued entry, then the oldest paused entry.
     const offered = pending.offers[0];
@@ -116,7 +117,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   let budget = opts.timeoutMs ?? opts.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
   let clamped = false;
   try {
-    const cfg = (await client.request("get_config", {})) as GetConfigResult;
+    const cfg = await requestAtWaitStart<GetConfigResult>(client, "get_config", {}, signal);
     const cap = cfg.config?.maxTurnWaitMs;
     if (typeof cap === "number" && budget > cap) {
       budget = cap;

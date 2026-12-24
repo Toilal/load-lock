@@ -12,7 +12,7 @@
  *   stopped_by_request,
  * - the CLI `wait --job` surface.
  */
-import { type CleanupScope, delay, runCli, spawnSleep, startDaemon } from "./testutil.js";
+import { type CleanupScope, delay, runCli, spawnSleep, restartDuringNextRequest, startDaemon } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess } from "node:child_process";
@@ -254,6 +254,17 @@ test("wait_for_completion: daemon restart mid-wait is transparent — the wait c
     for (const cl of clients) cl.close();
     await d.stop();
   }
+});
+
+test("wait_for_completion: a restart during the first request of a wait is ridden out", async (t) => {
+  const d = await startDaemon(t);
+  const client = d.client();
+  t.after(() => client.close());
+  const job = await startTrackedJob(t, client, "holderA", "opA");
+  await restartDuringNextRequest(d);
+
+  const r = await waitForTrackedJob({ client, requestId: job.requestId, timeoutMs: 0 });
+  assert.equal(r.state, "still_running");
 });
 
 test("wait_for_completion: a check-only wait returns when the daemon goes away under it", async (t) => {

@@ -31,6 +31,7 @@ import {
   WaitForCompletionResult,
 } from "./protocol.js";
 import { LLClient } from "./client.js";
+import { requestAtWaitStart } from "./wait-start.js";
 
 /**
  * What adapters expose for a run_with_permit job so it can be waited on.
@@ -173,7 +174,7 @@ export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<Wa
   let budget = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   let clamped = false;
   try {
-    const cfg = (await client.request("get_config", {})) as GetConfigResult;
+    const cfg = await requestAtWaitStart<GetConfigResult>(client, "get_config", {}, signal);
     const cap = cfg.config?.maxTurnWaitMs;
     if (typeof cap === "number" && budget > cap) {
       budget = cap;
