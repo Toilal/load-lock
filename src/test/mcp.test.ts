@@ -3,7 +3,7 @@
  * server (the way harnesses launch it) and exercise the tool round trips,
  * including the run_with_permit lifecycle.
  */
-import { cliMainPath, daemonEnv, type DaemonHandle, delay, spawnSleep, startDaemon, tempDir } from "./testutil.js";
+import { cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, mcpMainPath, spawnSleep, startDaemon, tempDir } from "./testutil.js";
 import { connectMcp } from "./surfaces.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -399,7 +399,7 @@ test("mcp: two server processes from one harness session share an identity (issu
   // ancestor, like a plugin-bundled + a standalone registration.
   const c1 = await connectMcp(t, d);
   const c2 = await connectMcp(t, d);
-  const other = await connectMcp(t, d, { CLAUDE_CODE_SESSION_ID: "other-session" });
+  const other = await connectMcp(t, d, { CLAUDE_CODE_SESSION_ID: "other-session" }, inOtherHarness([mcpMainPath]));
   try {
     const filler = await callJson(other, "acquire", { reason: "other build", op_key: "fill" });
     assert.equal(filler.state, "granted");

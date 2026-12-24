@@ -23,9 +23,8 @@
  *    against the official docs only (contract-tested, not live-verified).
  */
 import { LLClient } from "../shared/client.js";
-import { HARNESS_SESSION_ENV, sessionIdentity } from "../shared/identity.js";
-import { standingOffer } from "../shared/offers.js";
-import type { PendingResult } from "../shared/protocol.js";
+import { HARNESS_SESSION_ENV, harnessProcess, sessionIdentity } from "../shared/identity.js";
+import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 
 interface HookInput {
@@ -111,17 +110,20 @@ function claimInstruction(offer: any, seconds: number): string {
 }
 
 /**
- * The agent id the session acquires under, or undefined when the hook cannot
- * tell. A session id names the agent only where the harness exports it to its
- * other processes too (HARNESS_SESSION_ENV); the CLI and MCP server of the
- * other harnesses go by the harness process, which is also an ancestor of the
- * hook.
+ * The offers of the session. Its requests carry the agent id its CLI or MCP
+ * server derived, which may not be the one a hook derives: an MCP server keeps
+ * the session id it was started with, and may be given fewer environment
+ * variables. They also carry the harness process, an ancestor of the hook too.
+ * Without a session id, or anything to go by, offers are matched by cwd.
  */
-function hookAgent(harness: string, sessionId: string | undefined): string | undefined {
-  if (!sessionId) return undefined;
+async function sessionOffers(c: LLClient, harness: string, sessionId: string | undefined, cwd: string): Promise<OwnerEntrySnapshot[]> {
   const exported = HARNESS_SESSION_ENV.find((h) => h.harness === harness);
-  const env = exported ? { ...process.env, [exported.env]: sessionId } : process.env;
-  return sessionIdentity({ env, fallback: "" }).id || undefined;
+  const env = exported && sessionId ? { ...process.env, [exported.env]: sessionId } : process.env;
+  const agentId = sessionId && sessionIdentity({ env, fallback: "" }).id;
+  const { offers } = (await (agentId
+    ? c.request("pending", { agentId, harness: harnessProcess()?.id })
+    : c.request("offers_for_cwd", { cwd }))) as Pick<PendingResult, "offers">;
+  return offers;
 }
 
 /** Continues a stopping session with its oldest offer, if it has one. */
@@ -135,9 +137,7 @@ async function deliverOffer(
   const c = new LLClient({ spawnDaemon: false });
   try {
     await c.connect();
-    const agentId = hookAgent(harness, sessionId);
-    const { offers } = (await (agentId ? c.request("pending", { agentId }) : c.request("offers_for_cwd", { cwd }))) as PendingResult;
-    const o = offers[0];
+    const [o] = await sessionOffers(c, harness, sessionId, cwd);
     // Occurrence = the offer: each offer is delivered once per session.
     if (!o || !(await firstHook(c, harness, event, sessionId, { occurrence: o.offerToken }))) return;
     const seconds = Math.max(0, Math.round(((o.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
@@ -218,7 +218,6 @@ export async function hookCommand(rest: string[]): Promise<void> {
         c.close();
         process.exit(0);
       }
-      const agentId = hookAgent(harness, input.session_id);
       let woken = false;
       await new Promise<void>((resolve) => {
         const finish = () => {
@@ -232,20 +231,21 @@ export async function hookCommand(rest: string[]): Promise<void> {
             if (!keyLost) return;
             keyLost = false;
             if (!(await firstHook(c, harness, event, input.session_id, { hold: true }))) finish();
-          } else if (ev.type === "offered" && (agentId || ev.entry?.cwd === cwd)) {
-            const offer = await standingOffer(c, ev);
+          } else if (ev.type === "offered") {
+            const offers = await sessionOffers(c, harness, input.session_id, cwd);
+            const offer = offers.find((o) => o.requestId === ev.entry?.requestId);
             if (!offer || woken) return;
             woken = true;
             const seconds = Math.max(0, Math.round(((offer.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
             process.stderr.write(
-              `load-lock: capacity for "${ev.entry.pool}" was just reserved for ${agentId ? "your request" : "a request from this directory"} ` +
+              `load-lock: capacity for "${ev.entry.pool}" was just reserved for ${input.session_id ? "your request" : "a request from this directory"} ` +
                 `(op "${ev.entry.opKey}"). It expires in ~${seconds}s. Call the load-lock pending tool now and ` +
                 `claim the offer with the load-lock claim tool (offer_token), then start your heavy work immediately.`,
             );
             finish();
           }
         };
-        c.watch(agentId ?? "*", (ev) => void onEvent(ev).catch(() => {})).catch(finish);
+        c.watch("*", (ev) => void onEvent(ev).catch(() => {})).catch(finish);
       });
       process.exit(woken ? 2 : 0); // asyncRewake: exit 2 + stderr wakes Claude
     }

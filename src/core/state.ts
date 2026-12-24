@@ -27,7 +27,8 @@
  *    their owner; offer tokens also to whoever watches "*" or matches offers
  *    by cwd.
  *  - claim, cancel and rejoin are refused to a caller that names itself and
- *    is not the owner; one that sends no agentId is not checked.
+ *    is not the owner, by agent id or by harness process; one that sends no
+ *    agentId is not checked.
  *  - acquire() is idempotent per (agentId, opKey) while a request is live.
  *  - A forgotten release cannot permanently block the queue: every held
  *    permit has an automatic exit (start deadline, tracked process death, or
@@ -91,6 +92,8 @@ interface Entry {
   id: string;
   pool: string;
   agentId: string;
+  /** See AcquireParams.harness. */
+  harness?: string;
   agentLabel?: string;
   cwd?: string;
   opKey: string;
@@ -114,9 +117,15 @@ interface Entry {
   journalExtra?: Record<string, unknown>;
 }
 
+/** Who asks: see ClaimParams. */
+interface Caller {
+  agentId: string;
+  harness?: string;
+}
+
 /** Journal entry fields this version understands; everything else is carried through (issue #51). */
 const KNOWN_JOURNAL_KEYS = new Set([
-  "formatVersion", "requestId", "pool", "agentId", "agentLabel", "cwd", "opKey", "reason", "weight",
+  "formatVersion", "requestId", "pool", "agentId", "harness", "agentLabel", "cwd", "opKey", "reason", "weight",
   "permitToken", "phase", "pid", "pgid", "pidStartTime", "claimedAt", "startedAt", "leaseDeadline", "state", "enqueuedAt",
 ]);
 const KNOWN_PHASES = new Set<string>(["claimed", "running_tracked", "running_untracked"]);
@@ -380,6 +389,7 @@ export class Machine {
         id: rid(),
         pool,
         agentId: p.agentId,
+        harness: p.harness,
         agentLabel,
         cwd: p.cwd,
         opKey: p.opKey,
@@ -404,6 +414,7 @@ export class Machine {
       id: rid(),
       pool,
       agentId: p.agentId,
+      harness: p.harness,
       agentLabel,
       cwd: p.cwd,
       opKey: p.opKey,
@@ -423,7 +434,7 @@ export class Machine {
 
   // ------------------------------------------------------------------- claim
 
-  claim(offerToken: string, agentId?: string): ClaimResult {
+  claim(offerToken: string, caller: Partial<Caller> = {}): ClaimResult {
     const id = this.offerTokens.get(offerToken);
     if (!id) {
       // A recently expired/declined offer gives the precise error instead of
@@ -434,7 +445,7 @@ export class Machine {
       throw new ProtocolError("stale_token", "unknown offer token (it may have expired, been claimed, or the daemon restarted)");
     }
     const e = this.entries.get(id)!;
-    this.checkOwner(e, agentId);
+    this.checkOwner(e, caller);
     if (e.state !== "offered") throw new ProtocolError("wrong_state", `request is ${e.state}, not offered`);
     if (this.now() >= e.offerExpiresAt!) {
       // Deterministic even if the expiry timer has not fired yet.
@@ -450,8 +461,12 @@ export class Machine {
     return { entry: this.ownerSnapshot(e) };
   }
 
-  private checkOwner(e: Entry, agentId: string | undefined): void {
-    if (agentId === undefined || agentId === e.agentId) return;
+  private owns({ agentId, harness }: Caller, e: Entry): boolean {
+    return e.agentId === agentId || (harness !== undefined && (e.harness === harness || e.agentId === harness));
+  }
+
+  private checkOwner(e: Entry, { agentId, harness }: Partial<Caller>): void {
+    if (agentId === undefined || this.owns({ agentId, harness }, e)) return;
     throw new ProtocolError("denied", `request ${e.id} belongs to another agent, not to "${agentId}"; if it is yours, give the agent id it was acquired with`);
   }
 
@@ -664,7 +679,7 @@ export class Machine {
   rejoin(p: RejoinParams): OwnerEntrySnapshot {
     const e = this.entries.get(p.requestId);
     if (!e) throw new ProtocolError("not_found", "unknown request id");
-    this.checkOwner(e, p.agentId);
+    this.checkOwner(e, p);
     if (e.state !== "paused") throw new ProtocolError("wrong_state", `request is ${e.state}; only paused requests can rejoin`);
     e.state = "queued";
     e.since = this.now();
@@ -681,7 +696,7 @@ export class Machine {
   cancel(p: CancelParams): CancelResult {
     const e = this.entries.get(p.requestId);
     if (!e) throw new ProtocolError("not_found", "unknown request id");
-    if (!p.admin) this.checkOwner(e, p.agentId);
+    if (!p.admin) this.checkOwner(e, p);
     if (e.state === "held") {
       if (p.admin) {
         this.adminRelease(e.id);
@@ -709,7 +724,7 @@ export class Machine {
 
   // ------------------------------------------------------------------ pending
 
-  pending(agentId: string): {
+  pending(agentId: string, harness?: string): {
     offers: OwnerEntrySnapshot[];
     queue: OwnerEntrySnapshot[];
     paused: OwnerEntrySnapshot[];
@@ -720,7 +735,7 @@ export class Machine {
     const paused: OwnerEntrySnapshot[] = [];
     const held: OwnerEntrySnapshot[] = [];
     for (const e of this.entries.values()) {
-      if (e.agentId !== agentId) continue;
+      if (!this.owns({ agentId, harness }, e)) continue;
       if (e.state === "offered") offers.push(this.ownerSnapshot(e));
       else if (e.state === "queued") queue.push(this.ownerSnapshot(e));
       else if (e.state === "paused") paused.push(this.ownerSnapshot(e));
@@ -958,6 +973,7 @@ export class Machine {
         requestId: e.id,
         pool: e.pool,
         agentId: e.agentId,
+        harness: e.harness,
         agentLabel: e.agentLabel,
         cwd: e.cwd,
         opKey: e.opKey,
@@ -981,6 +997,7 @@ export class Machine {
         requestId: e.id,
         pool: e.pool,
         agentId: e.agentId,
+        harness: e.harness,
         agentLabel: e.agentLabel,
         cwd: e.cwd,
         opKey: e.opKey,
@@ -1038,6 +1055,7 @@ export class Machine {
         id: j.requestId,
         pool: j.pool,
         agentId: j.agentId,
+        harness: j.harness,
         agentLabel: j.agentLabel,
         cwd: j.cwd,
         opKey: j.opKey,
@@ -1091,6 +1109,7 @@ export class Machine {
         id: j.requestId,
         pool: j.pool,
         agentId: j.agentId,
+        harness: j.harness,
         agentLabel: j.agentLabel,
         cwd: j.cwd,
         opKey: j.opKey,

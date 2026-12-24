@@ -205,9 +205,9 @@ test("claim, cancel and rejoin are refused to an agent that names itself and is 
 
   m.release(a.permitToken!);
   const offer = offerOf(m, B);
-  assert.throws(() => m.claim(offer, A), denied);
+  assert.throws(() => m.claim(offer, { agentId: A }), denied);
   assert.equal(offerOf(m, B), offer, "the offer stays its owner's");
-  const held = m.claim(offer, B).entry;
+  const held = m.claim(offer, { agentId: B }).entry;
   assert.equal(held.state, "held");
   m.release(held.permitToken!);
 
@@ -218,6 +218,29 @@ test("claim, cancel and rejoin are refused to an agent that names itself and is 
   assert.throws(() => m.rejoin({ requestId: c.requestId, agentId: A }), denied);
   assert.equal(stateOf(m, c.requestId), "paused");
   assert.equal(m.rejoin({ requestId: c.requestId, agentId: C }).state, "offered");
+});
+
+test("requests acquired from one harness process belong to the session it runs, whatever their agent id", () => {
+  const { m } = mk();
+  const harness = "proc:10:5000";
+  const denied = (e: unknown) => e instanceof ProtocolError && e.code === "denied";
+  const a = grant(m, A);
+  const b = m.acquire({ agentId: B, harness, opKey: "op1", reason: "b" }).entry!;
+  const c = m.acquire({ agentId: harness, opKey: "op1", reason: "from a copy that sends no harness" }).entry!;
+  assert.deepEqual(m.pending(C, harness).queue.map((e) => e.requestId), [b.requestId, c.requestId]);
+  assert.deepEqual(m.pending(C).queue, []);
+  assert.deepEqual(m.pending(C, "proc:10:6000").queue, [], "the pid was reused");
+
+  const restarted = mk().m;
+  restarted.restore(m.journalEntries(), () => null);
+  assert.deepEqual(restarted.pending(C, harness).queue.map((e) => e.requestId), [b.requestId, c.requestId], "kept across a restart");
+
+  m.release(a.permitToken!);
+  assert.throws(() => m.claim(offerOf(m, B), { agentId: C, harness: "proc:11:5000" }), denied);
+  m.decline(offerOf(m, B));
+  assert.equal(m.rejoin({ requestId: b.requestId, agentId: C, harness }).state, "queued");
+  assert.equal(m.cancel({ requestId: b.requestId, agentId: C, harness }).entry.state, "cancelled");
+  assert.equal(m.claim(offerOf(m, harness), { agentId: C, harness }).entry.state, "held");
 });
 
 test("claim, cancel and rejoin without an agent id are not checked: copies up to 1.7.4 send none", () => {

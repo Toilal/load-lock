@@ -138,11 +138,20 @@ a duplicate `acquire` from the same agent for the same pending op key returns
 the existing request rather than a second one; multiple distinct ops per
 agent are supported.
 
-**Ownership.** A request belongs to the agent id that acquired it. `claim`,
-`cancel` and `rejoin` take the caller's `agentId`: the daemon refuses one that
-is not the owner's with `denied`, and the request, or the offer, stays as it
-was. The CLI, the MCP server, the OpenCode plugin and the Hermes plugin always
-send it. A caller that sends none is not checked, since copies up to 1.7.4 do
+**Ownership.** A request belongs to the agent id that acquired it, and to the
+session of the harness process it was acquired from. `claim`, `cancel` and
+`rejoin` take the caller's `agentId`, and its `harness` process
+(`proc:<pid>:<start time>`): when neither is the request's, the daemon refuses
+with `denied`, and the request, or the offer, stays as it was. The harness
+process is needed because one Claude Code session can have two ids: after
+`/clear` its shells and hooks get another session id, while its MCP server
+keeps the one it was started with. The CLI and the MCP server send it unless
+the agent id was given (`--agent`, `agent_id`, `LOAD_LOCK_AGENT`), and never
+for OpenCode, whose one process serves several sessions. `pending` takes it
+too, and it is journaled with the request.
+
+The CLI, the MCP server, the OpenCode plugin and the Hermes plugin always send
+an agent id. A caller that sends none is not checked, since copies up to 1.7.4 do
 not. `release`, `decline` and the calls that start a job take the token alone.
 
 Tokens (permits, offers) are opaque. A permit token is given to its owner

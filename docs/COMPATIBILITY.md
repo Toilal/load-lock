@@ -238,7 +238,7 @@ install of the tarball contains no devDependencies.
 - **SessionStart** → policy brief + machine summary as developer context
   (matchers include `compact` so it re-fires after auto-compaction).
 - **SubagentStart** (Codex) → same for spawned subagents.
-- **Stop** → if the daemon has an offer for the agent id of the session (see
+- **Stop** → if the daemon has an offer for the session (see
   [Session identity](#session-identity-per-harness)), the hook continues the
   session with a claim instruction (decision block). A hook that gets no
   session id matches the cwd of the request instead. Honors `stop_hook_active` to avoid loops; silent otherwise.
@@ -657,11 +657,13 @@ of the MCP server (issue #50) comes from the shared resolver in
    without a session env var) the legacy default: `cli:$USER@$HOSTNAME` for the CLI, a
    random per-process `agt_…` id for the MCP server.
 
-Hooks look for offers under the same id. Claude Code gives them the
-`session_id` it exports to its other processes; the hooks of Codex and Cursor,
-whose session id appears in no other process, go by the harness ancestor
-process like the CLI and MCP server there. Sessions served by one harness
-process, and those that share one `LOAD_LOCK_AGENT`, are one agent. Offers are
+Hooks look for the offers of the same id, and for those of requests acquired
+from the same harness process. The second covers a Claude Code session after
+`/clear`, whose MCP server keeps the session id it was started with, and an MCP
+server that is not given every variable the hooks get. The session ids of Codex
+and Cursor appear in none of their other processes, so only `LOAD_LOCK_AGENT`
+and the harness process count there. Sessions that share one `LOAD_LOCK_AGENT`
+are one agent. Offers are
 matched by cwd only when the hook gets no session id, or when the platform
 gives no harness ancestor. Not verified in a live Cursor: that its hooks and
 its MCP servers have the same ancestor process; when they do not, the Stop hook

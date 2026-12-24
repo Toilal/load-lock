@@ -249,12 +249,14 @@ for (const lost of ["before", "after"]) {
       const methods: string[] = [];
       asked.push(methods);
       const send = (o: unknown): void => void s.write(JSON.stringify(o) + "\n");
-      const offer = { event: true, id: 10, type: "offered", offerToken: "off", entry: { cwd, pool: "heavy", opKey: "op" } };
+      const entry = { requestId: "req", cwd, pool: "heavy", opKey: "op" };
+      const offer = { event: true, id: 10, type: "offered", offerToken: "off", entry };
       createInterface({ input: s }).on("line", (line) => {
         const { id, method } = JSON.parse(line);
         const before = methods.filter((m) => m === method).length;
         methods.push(method);
         if (method === "hook_once") send({ id, ok: true, result: { first: before === 0 } });
+        else if (method === "pending") send({ id, ok: true, result: { offers: [{ ...entry, offerToken: "off" }] } });
         else if (method === "events" && before === 0) send({ id, ok: false, error: { code: "internal", message: "busy" } });
         else if (method === "events") send({ id, ok: true, result: { events: [], latestEventId: 9, epoch: 1 } });
         else if (nth === 1 && lost === "before") s.destroy();

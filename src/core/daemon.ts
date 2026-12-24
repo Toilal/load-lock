@@ -668,7 +668,7 @@ export class Daemon {
       }
 
       case "claim": {
-        const res = m.claim(String(p.offerToken), (p as unknown as ClaimParams).agentId);
+        const res = m.claim(String(p.offerToken), p as unknown as ClaimParams);
         return [res, res.entry.agentId];
       }
 
@@ -720,7 +720,7 @@ export class Daemon {
       }
 
       case "pending": {
-        const res = m.pending(String(p.agentId));
+        const res = m.pending(String(p.agentId), p.harness as string | undefined);
         return [res, String(p.agentId)];
       }
 

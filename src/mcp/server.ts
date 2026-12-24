@@ -56,9 +56,11 @@ export function buildServer(opts: McpServerOptions): McpServer {
   // Session-derived (issue #50): two registrations in one harness session
   // (plugin-bundled + standalone) resolve to the same id; the per-process
   // random id remains the fallback when no session can be found.
-  const defaultAgent =
-    opts.agentId ??
-    sessionIdentity({ fallback: "agt_" + process.pid.toString(36) + Math.random().toString(36).slice(2, 8) }).id;
+  const session = sessionIdentity({
+    override: opts.agentId,
+    fallback: "agt_" + process.pid.toString(36) + Math.random().toString(36).slice(2, 8),
+  });
+  const defaultAgent = session.id;
   // Drift notice (issue #38): one clear notice naming the exact command when
   // this adapter copy is newer than the PATH-installed CLI. Notify only —
   // never auto-install. Printed to stderr at init and embedded in the
@@ -74,6 +76,8 @@ export function buildServer(opts: McpServerOptions): McpServer {
     content: [{ type: "text" as const, text: JSON.stringify(v, null, 2) }],
   });
 
+  const callerOf = (input: { agent_id?: string }) =>
+    input.agent_id?.trim() ? { agentId: input.agent_id.trim() } : { agentId: defaultAgent, harness: session.harness };
   const agentIdOf = (input: { agent_id?: string }) => input.agent_id?.trim() || defaultAgent;
 
   server.registerTool(
@@ -94,7 +98,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
     async (input) => {
       const res = await client.request("acquire", {
         pool: input.pool,
-        agentId: agentIdOf(input),
+        ...callerOf(input),
         labelPrefix: input.label_prefix,
         cwd: process.cwd(),
         opKey: input.op_key,
@@ -138,7 +142,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
       },
     },
     async (input) => {
-      const res = await client.request("claim", { offerToken: input.offer_token, agentId: agentIdOf(input) });
+      const res = await client.request("claim", { offerToken: input.offer_token, ...callerOf(input) });
       const e = res.entry ?? {};
       return json({
         state: "held",
@@ -180,7 +184,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
       description: "Cancel a queued/offered/paused request you no longer need. Held permits must be released instead.",
       inputSchema: { request_id: z.string(), agent_id: z.string().optional().describe("The agent_id given to acquire, if any") },
     },
-    async (input) => json(await client.request("cancel", { requestId: input.request_id, agentId: agentIdOf(input) })),
+    async (input) => json(await client.request("cancel", { requestId: input.request_id, ...callerOf(input) })),
   );
 
   server.registerTool(
@@ -201,7 +205,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
       inputSchema: { request_id: z.string(), agent_id: z.string().optional().describe("The agent_id given to acquire, if any") },
     },
     async (input) => {
-      const res = await client.request("rejoin", { requestId: input.request_id, agentId: agentIdOf(input) });
+      const res = await client.request("rejoin", { requestId: input.request_id, ...callerOf(input) });
       return json({
         state: res.state,
         request_id: res.entry?.requestId,
@@ -273,7 +277,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
       description: "List your outstanding offers (claim these NOW — they expire), queue positions, paused and held requests.",
       inputSchema: { agent_id: z.string().optional() },
     },
-    async (input) => json(await client.request("pending", { agentId: agentIdOf(input) })),
+    async (input) => json(await client.request("pending", callerOf(input))),
   );
 
   server.registerTool(

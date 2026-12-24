@@ -187,6 +187,7 @@ export interface JournalEntry {
   requestId: string;
   pool: string;
   agentId: string;
+  harness?: string;
   agentLabel?: string;
   cwd?: string;
   opKey: string;
@@ -354,6 +355,8 @@ export interface MachineEvent {
 export interface AcquireParams {
   pool?: string; // default "heavy"
   agentId: string;
+  /** SessionIdentity.harness of the caller, sent when it did not name itself. Daemons up to 1.7.4 ignore it. */
+  harness?: string;
   agentLabel?: string;
   /**
    * Optional prefix prepended to the holder label (composed daemon-side) so
@@ -383,8 +386,12 @@ export type AcquireResult =
 
 export interface ClaimParams {
   offerToken: string;
-  /** The caller, refused unless it owns the request. Copies up to 1.7.4 send none and are not checked. */
+  /**
+   * The caller, refused unless the request has its agent id or its harness
+   * process. Copies up to 1.7.4 send none and are not checked.
+   */
   agentId?: string;
+  harness?: string;
 }
 export interface ClaimResult {
   entry: OwnerEntrySnapshot;
@@ -404,6 +411,7 @@ export interface CancelParams {
   requestId: string;
   /** See ClaimParams.agentId. */
   agentId?: string;
+  harness?: string;
   /** Skips the owner check and force-releases a held permit. Declared by the caller, not a protection. */
   admin?: boolean;
 }
@@ -419,6 +427,7 @@ export interface RejoinParams {
   requestId: string;
   /** See ClaimParams.agentId. */
   agentId?: string;
+  harness?: string;
 }
 
 /** Start job: associate a claimed permit with a real process. Atomic wrt reclamation. */
@@ -452,6 +461,8 @@ export interface HeartbeatParams {
 
 export interface PendingParams {
   agentId: string;
+  /** Also lists what was acquired from this harness process, whatever its agent id. */
+  harness?: string;
 }
 export interface PendingResult {
   offers: OwnerEntrySnapshot[]; // offers addressed to this agent

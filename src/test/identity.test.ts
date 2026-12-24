@@ -5,7 +5,7 @@
  * same session → one id (op-key dedupe, `pending`), different sessions →
  * distinct ids.
  */
-import { type DaemonHandle, runCli, startDaemon, tempDir } from "./testutil.js";
+import { cliMainPath, type DaemonHandle, inOtherHarness, runCli, runNode, startDaemon, tempDir } from "./testutil.js";
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
@@ -119,7 +119,7 @@ const macResolve = (startPid: number, env: NodeJS.ProcessEnv = {}) =>
 test("identity (macOS, #108): the ancestor walk uses ps — same session → same id, others distinct", () => {
   const harnessStart = String(Date.parse("Fri Nov 27 10:00:00 2026") / 1000);
   const a = macResolve(110);
-  assert.deepEqual(a, { id: `proc:100:${harnessStart}`, label: "codex:100", source: "ancestor" });
+  assert.deepEqual(a, { id: `proc:100:${harnessStart}`, label: "codex:100", source: "ancestor", harness: `proc:100:${harnessStart}` });
   assert.equal(macResolve(111).id, a.id, "login shell (-zsh) is skipped too");
   assert.equal(macResolve(120).id, a.id, "npx launcher is skipped");
   const cursor = macResolve(210);
@@ -142,7 +142,11 @@ test("identity: harness session env vars beat the ancestor walk", () => {
     id: "claude-code:ee690007-78c4-48d0-8f80-77b74e95a7fd",
     label: "claude-code:ee690007",
     source: "harness-env",
+    harness: "proc:100:5000",
   });
+  const inOpenCode = resolve(110, { OPENCODE_SESSION_ID: "ses_abc123" });
+  assert.equal(inOpenCode.harness, undefined, "one OpenCode process serves several sessions");
+  assert.equal(resolve(110, { LOAD_LOCK_AGENT: "pinned" }).harness, undefined, "an id given is the only one");
   // OpenCode: the bare sessionID, i.e. the native plugin's agentId.
   assert.equal(resolve(110, { OPENCODE_SESSION_ID: "ses_abc123" }).id, "ses_abc123");
 });
@@ -194,9 +198,11 @@ test("cli: same session shares one identity; different sessions get distinct ids
   const qa = await acquireJson({ CLAUDE_CODE_SESSION_ID: "aaaaaaaa-1" }, "op/queued");
   assert.equal(qa.state, "queued");
   const pa = JSON.parse((await cliIn({ CLAUDE_CODE_SESSION_ID: "aaaaaaaa-1" }, ["pending", "--json"])).stdout);
-  const pb = JSON.parse((await cliIn({ CLAUDE_CODE_SESSION_ID: "bbbbbbbb-2" }, ["pending", "--json"])).stdout);
+  const pb = JSON.parse((await runNode(inOtherHarness([cliMainPath, "pending", "--json"]), { env: { ...d.env, CLAUDE_CODE_SESSION_ID: "bbbbbbbb-2" } })).stdout);
+  const cleared = JSON.parse((await cliIn({ CLAUDE_CODE_SESSION_ID: "cccccccc-3" }, ["pending", "--json"])).stdout);
   assert.ok(JSON.stringify(pa).includes(qa.entry.requestId), "own queue entry visible");
   assert.ok(!JSON.stringify(pb).includes(qa.entry.requestId), "other session does not see it");
+  if (process.platform !== "win32") assert.ok(JSON.stringify(cleared).includes(qa.entry.requestId), "the same process under a new session id does");
 });
 
 test("cli: without session env, calls from one parent process share an ancestor identity", async () => {

@@ -66,6 +66,12 @@ function defaultAgent(): string {
   return sessionId().id;
 }
 
+/** Who acts: the agent of `--agent`, else the session. */
+function caller(): { agentId: string; harness?: string } {
+  const named = args.values.agent as string | undefined;
+  return named === undefined ? { agentId: defaultAgent(), harness: sessionId().harness } : { agentId: named };
+}
+
 /** Readable holder label for a session-derived id (explicit ids label themselves). */
 function defaultLabel(): string | undefined {
   if (S("agent")) return undefined;
@@ -77,7 +83,7 @@ function defaultLabel(): string | undefined {
 function acquireParams(own: { agentLabel?: string; opKey: string; reason: string; waitMs: number }) {
   return {
     pool: S("pool", "heavy"),
-    agentId: S("agent", defaultAgent()),
+    ...caller(),
     labelPrefix: S("label-prefix") || undefined,
     cwd: resolve(S("cwd")),
     subscribeIfBusy: !B("no-queue"),
@@ -226,7 +232,7 @@ async function main(): Promise<void> {
     }
 
     case "pending": {
-      const r = await withClient((c) => c.request("pending", { agentId: S("agent", defaultAgent()) }));
+      const r = await withClient((c) => c.request("pending", caller()));
       out(r);
       return;
     }
@@ -269,7 +275,7 @@ async function main(): Promise<void> {
 
     case "claim": {
       const token = S("offer") || fail("claim: --offer <token> required");
-      const r = await withClient((c) => c.request("claim", { offerToken: token, agentId: S("agent", defaultAgent()) }));
+      const r = await withClient((c) => c.request("claim", { offerToken: token, ...caller() }));
       out(r);
       return;
     }
@@ -283,7 +289,7 @@ async function main(): Promise<void> {
 
     case "cancel": {
       const id = S("id") || fail("cancel: --id <request-id> required");
-      const r = await withClient((c) => c.request("cancel", { requestId: id, agentId: S("agent", defaultAgent()), admin: B("admin") }));
+      const r = await withClient((c) => c.request("cancel", { requestId: id, ...caller(), admin: B("admin") }));
       out(r);
       return;
     }
@@ -299,7 +305,7 @@ async function main(): Promise<void> {
 
     case "rejoin": {
       const id = S("id") || fail("rejoin: --id <request-id> required");
-      out(await withClient((c) => c.request("rejoin", { requestId: id, agentId: S("agent", defaultAgent()) })));
+      out(await withClient((c) => c.request("rejoin", { requestId: id, ...caller() })));
       return;
     }
 

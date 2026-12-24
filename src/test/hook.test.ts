@@ -3,11 +3,12 @@
  * way Claude Code / Codex invoke hooks (harness JSON on stdin), against a real
  * daemon with real offers outstanding.
  */
-import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, onCleanup, runNode, startDaemon, tempDir, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, onCleanup, runNode, startDaemon, tempDir, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
+import { connectMcp } from "./surfaces.js";
 import { sessionIdentity } from "../shared/identity.js";
 
 const POLICY_MARK = "# load-lock: machine-wide heavy-work budget";
@@ -220,6 +221,39 @@ test("hooks: of two sessions sharing a cwd, only the one offered capacity is wok
   assert.equal(mine.code, 2);
   assert.match(mine.stderr, /reserved for your request/);
   assert.deepEqual([other.code, other.stderr], [0, ""]);
+});
+
+test("hooks: a session whose MCP server has another agent id is told of its offers", { skip: processAgent === "no-harness-process" && "no process to go by" }, async (t) => {
+  const cwd = tempDir("ll-hook-wt-", t);
+  for (const [harness, mcpEnv, hookEnv] of [
+    ["claude-code", { CLAUDE_CODE_SESSION_ID: "before-clear" }, {}],
+    ["claude-code", {}, {}],
+    ["codex", {}, { LOAD_LOCK_AGENT: "me" }],
+    ["codex", {}, { CLAUDE_CODE_SESSION_ID: "outer" }],
+  ] as [string, Record<string, string>, Record<string, string>][]) {
+    const what = `${harness}, MCP server ${JSON.stringify(mcpEnv)}, hook ${JSON.stringify(hookEnv)}`;
+    const d = await startDaemon(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    const holder = await c.request("acquire", { agentId: "holder", opKey: "h", reason: "holding" });
+    const mcp = await connectMcp(t, d, mcpEnv);
+    await mcp.callTool({ name: "acquire", arguments: { reason: "build", op_key: "w" } });
+    const { pools } = await c.request("status");
+    const input = JSON.stringify(stopInput(harness, "now", process.cwd()));
+    const env = { ...d.env, ...hookEnv };
+    const watching = harness === "claude-code" && runHook(d, [harness, "await-offer"], { session_id: "now", cwd }, { LOAD_LOCK_AWAIT_MS: "8000" });
+    await delay(1_000);
+    await c.request("release", { permitToken: holder.entry.permitToken });
+    if (watching) assert.equal((await watching).code, 2, what);
+
+    const [offer] = (await c.request("pending", { agentId: pools[0].queue[0].agentId })).offers;
+    const other = await runNode(inOtherHarness([cliMainPath, "hook", harness, "stop"]), { env, input });
+    assert.deepEqual([other.code, other.stdout], [0, ""], `${what}: silent in another harness process`);
+    const own = await runNode([cliMainPath, "hook", harness, "stop"], { env, input });
+    assert.ok(own.stdout.includes(offer.offerToken), what);
+    const claimed = await mcp.callTool({ name: "claim", arguments: { offer_token: offer.offerToken } });
+    assert.equal(claimed.isError, undefined, what);
+  }
 });
 
 test("hooks: without a session id, offers are matched by cwd", async (t) => {

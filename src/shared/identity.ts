@@ -32,6 +32,11 @@ export interface SessionIdentity {
   /** Short human-readable label for holder lists (defaults to the id). */
   label: string;
   source: IdentitySource;
+  /**
+   * The harness process, `proc:<pid>:<start time>`, when it runs this session
+   * alone: requests acquired from it are the session's whatever their agent id.
+   */
+  harness?: string;
 }
 
 /**
@@ -39,14 +44,16 @@ export interface SessionIdentity {
  * harness that is not listed falls through to the ancestor walk).
  *
  * - Claude Code (2.1.x): `CLAUDE_CODE_SESSION_ID` in tool/hook/MCP children;
- *   the same value hooks receive on stdin as `session_id`.
+ *   the same value hooks receive on stdin as `session_id`. After `/clear` the
+ *   tools and hooks get another id, while an MCP server keeps the one it was
+ *   started with; the process stays the same.
  * - OpenCode (2.x): the bash tool exports `OPENCODE_SESSION_ID` = the
  *   session's `sessionID`, which is exactly the agentId the native plugin
  *   uses — so CLI calls from an OpenCode shell share the plugin's identity
  *   (hence no prefix).
  */
-export const HARNESS_SESSION_ENV: { env: string; harness: string; id: (sid: string) => string }[] = [
-  { env: "CLAUDE_CODE_SESSION_ID", harness: "claude-code", id: (sid) => "claude-code:" + sid },
+export const HARNESS_SESSION_ENV: { env: string; harness: string; id: (sid: string) => string; oneSessionPerProcess?: true }[] = [
+  { env: "CLAUDE_CODE_SESSION_ID", harness: "claude-code", id: (sid) => "claude-code:" + sid, oneSessionPerProcess: true },
   { env: "OPENCODE_SESSION_ID", harness: "opencode", id: (sid) => sid },
 ];
 
@@ -87,21 +94,25 @@ export function sessionIdentity(opts: ResolveOptions): SessionIdentity {
 
   for (const h of HARNESS_SESSION_ENV) {
     const sid = env[h.env]?.trim();
-    if (sid) return { id: h.id(sid), label: `${h.harness}:${sid.slice(0, 8)}`, source: "harness-env" };
+    if (!sid) continue;
+    const harness = h.oneSessionPerProcess && harnessProcess(opts)?.id;
+    return { id: h.id(sid), label: `${h.harness}:${sid.slice(0, 8)}`, source: "harness-env", ...(harness ? { harness } : {}) };
   }
 
+  const anc = harnessProcess(opts);
+  if (anc) return { ...anc, source: "ancestor", harness: anc.id };
+  return { id: opts.fallback, label: opts.fallback, source: "fallback" };
+}
+
+/** The harness the caller runs in, as an agent id; undefined when none is found. */
+export function harnessProcess(opts: Omit<ResolveOptions, "fallback"> = {}): { id: string; label: string } | undefined {
   const platform = opts.platform ?? process.platform;
   const reader =
     platform === "linux" ? procfsReader(opts.procRoot ?? "/proc")
     : platform === "darwin" ? psReader(opts.ps ?? runPs)
     : null;
-  if (reader) {
-    const anc = harnessAncestor(opts.startPid ?? process.ppid, reader);
-    if (anc) {
-      return { id: `proc:${anc.pid}:${anc.startTime}`, label: `${anc.comm}:${anc.pid}`, source: "ancestor" };
-    }
-  }
-  return { id: opts.fallback, label: opts.fallback, source: "fallback" };
+  const anc = reader && harnessAncestor(opts.startPid ?? process.ppid, reader);
+  return anc ? { id: `proc:${anc.pid}:${anc.startTime}`, label: `${anc.comm}:${anc.pid}` } : undefined;
 }
 
 export interface ProcInfo {
