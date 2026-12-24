@@ -16,6 +16,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { CLAUDE_HOOKS } from "./claude-hooks.js";
 import { findInstalledCopies, npxCacheRoot, opencodeCacheDir, thisCopy, type InstalledCopy } from "./copies.js";
 import { ConfigFileError, checkMdRemoval, checkReplaceable, describeMdRemoval, dropEmptiedJson, hasMdSection, readConfigText, readJsonConfig, writeFileAtomic, writeJsonConfig } from "./md-section.js";
 import { loadRuntimes, readDaemonInfo, type RuntimeCopy } from "../shared/runtimes.js";
@@ -901,6 +902,7 @@ function needsRefresh(h: HarnessInventory): boolean {
   if (EXPECTED[h.harness].some((k) => installerOwned(L, k).length === 0)) return true;
   if (L.some((i) => i.owner === "installer" && (i.stale || i.wide))) return true;
   const hooks = installerOwned(L, "hooks");
+  if (h.harness === "claude-code" && !hooks.some((i) => CLAUDE_HOOKS.every((hook) => i.detail.split(", ").includes(hook)))) return true;
   if (new Set(hooks.map((i) => i.copy)).size > 1) return true;
   return hooks.some((i) => new Set(i.detail.split(", ")).size !== i.detail.split(", ").length);
 }

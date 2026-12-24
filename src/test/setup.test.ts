@@ -132,7 +132,7 @@ test("setup: each installer's wiring is inventoried with its rung, owner and cop
   const cc = harness(inv, "claude-code");
   assert.deepEqual(
     cc.integrations.find((i: any) => i.kind === "hooks").detail.split(", ").sort(),
-    ["SessionStart:await-offer", "SessionStart:session-start", "Stop:stop"],
+    ["SessionStart:await-offer", "SessionStart:session-start", "Stop:await-offer", "Stop:stop"],
   );
   assert.deepEqual(snapshot(sb.root), before, "setup must not write anything");
 });
@@ -348,6 +348,18 @@ test("setup converge: remove-loose keeps text around the CLAUDE.md section, and 
   out = await setupYes(sb);
   assert.ok(out.applied.some((a: string) => a.includes("removed the load-lock section")), out.applied.join("\n"));
   assert.equal(readFileSync(claudeMd, "utf8"), "# My rules\n\n# Added later\n");
+});
+
+test("setup converge: Claude Code hooks without the Stop watcher are completed (#10)", async (t) => {
+  const sb = sandbox(t);
+  await install(sb, "claude-code");
+  const settingsFile = join(sb.home, ".claude", "settings.json");
+  const s = JSON.parse(readFileSync(settingsFile, "utf8"));
+  assert.deepEqual(steps(await setupOut(sb), "claude-code"), []);
+  writeJsonFile(settingsFile, { ...s, hooks: { ...s.hooks, Stop: s.hooks.Stop.slice(0, 1) } });
+  assert.deepEqual(steps(await setupOut(sb), "claude-code"), ["install"]);
+  assert.equal((await runCli(sb, ["setup", "--yes", "--project", sb.project])).code, 0);
+  assert.deepEqual(JSON.parse(readFileSync(settingsFile, "utf8")).hooks, s.hooks);
 });
 
 test("setup converge: codex with a second copy's hooks and a stale MCP block -> one current set; uninstall restores", async (t) => {

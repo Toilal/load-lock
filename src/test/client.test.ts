@@ -211,7 +211,7 @@ async function fakeDaemon(t: CleanupScope, onConnection: (sock: Socket, nth: num
 }
 
 const answer = (s: Socket, data: Buffer, result = {}): void =>
-  void s.write(JSON.stringify({ id: JSON.parse(data.toString()).id, ok: true, result }) + "\n");
+  void (s.writable && s.write(JSON.stringify({ id: JSON.parse(data.toString()).id, ok: true, result }) + "\n"));
 
 test("await-offer: an offer made after a daemon restart wakes the session", async (t) => {
   const { dir, server } = await fakeDaemon(t, (s) =>
@@ -248,15 +248,16 @@ for (const lost of ["before", "after"]) {
     const { dir } = await fakeDaemon(t, (s, nth) => {
       const methods: string[] = [];
       asked.push(methods);
-      const send = (o: unknown): void => void s.write(JSON.stringify(o) + "\n");
+      const send = (o: unknown): void => void (s.writable && s.write(JSON.stringify(o) + "\n"));
       const entry = { requestId: "req", cwd, pool: "heavy", opKey: "op" };
+      let offers: object[] = [];
       const offer = { event: true, id: 10, type: "offered", offerToken: "off", entry };
       createInterface({ input: s }).on("line", (line) => {
         const { id, method } = JSON.parse(line);
         const before = methods.filter((m) => m === method).length;
         methods.push(method);
         if (method === "hook_once") send({ id, ok: true, result: { first: before === 0 } });
-        else if (method === "pending") send({ id, ok: true, result: { offers: [{ ...entry, offerToken: "off" }] } });
+        else if (method === "pending") send({ id, ok: true, result: { offers, queue: offers.length ? [] : [entry] } });
         else if (method === "events" && before === 0) send({ id, ok: false, error: { code: "internal", message: "busy" } });
         else if (method === "events") send({ id, ok: true, result: { events: [], latestEventId: 9, epoch: 1 } });
         else if (nth === 1 && lost === "before") s.destroy();
@@ -264,7 +265,11 @@ for (const lost of ["before", "after"]) {
           send({ event: true, type: "watch_started", latestEventId: 9, epoch: 1 });
           send({ id, ok: true, result: {} });
           if (nth === 1) s.end();
-          else if (lost === "before" || before === 1) setTimeout(() => send(offer), 300);
+          else if (lost === "before" || before === 1) 
+            setTimeout(() => {
+              offers = [{ ...entry, offerToken: "off" }];
+              send(offer);
+            }, 300);
         }
       });
     });

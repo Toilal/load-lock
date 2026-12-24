@@ -23,11 +23,13 @@
  *    against the official docs only (contract-tested, not live-verified).
  */
 import { isAbsolute, relative, sep } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { LLClient } from "../shared/client.js";
 import { HARNESS_SESSION_ENV, harnessProcess, sessionIdentity } from "../shared/identity.js";
 import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { MAX_CWD, boundedText } from "../shared/text.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
+import { AWAIT_OFFER_MS } from "./claude-hooks.js";
 
 interface HookInput {
   session_id?: string;
@@ -83,8 +85,8 @@ async function machineBrief(): Promise<string> {
 /**
  * Daemon-side dedupe (issue #54): duplicate hook wiring (loose hooks +
  * plugin, two plugins, ...) fires each hook several times. Only the first
- * caller per (harness, session, event, occurrence) acts. Fails open: no
- * session id, an old daemon without hook_once, or any error => act as before.
+ * caller per (harness, session, event, occurrence) acts. No session id, an old
+ * daemon without hook_once, or any error => `undecided`: by default, act.
  */
 async function firstHook(
   c: LLClient,
@@ -92,13 +94,14 @@ async function firstHook(
   event: string,
   sessionId: string | undefined,
   opts: { occurrence?: string; hold?: boolean } = {},
+  undecided = true,
 ): Promise<boolean> {
-  if (!sessionId) return true;
+  if (!sessionId) return undecided;
   try {
     const r = (await c.request("hook_once", { harness, sessionId, event, ...opts })) as { first?: unknown };
     return r.first !== false;
   } catch {
-    return true;
+    return undecided;
   }
 }
 
@@ -113,6 +116,12 @@ function claimInstruction(offer: OwnerEntrySnapshot, seconds: number, matchedByC
   );
 }
 
+/** What the session waits for. `waiting`: an offer may still come, or is there. */
+interface SessionWait {
+  offers: OwnerEntrySnapshot[];
+  waiting: boolean;
+}
+
 /**
  * The offers of the session. Its requests carry the agent id its CLI or MCP
  * server derived, which may not be the one a hook derives: an MCP server keeps
@@ -120,16 +129,22 @@ function claimInstruction(offer: OwnerEntrySnapshot, seconds: number, matchedByC
  * variables. They also carry the harness process, an ancestor of the hook too.
  * That process may serve conversations in several projects, but for Claude
  * Code: only the offers of the workspace of the hook are kept then. Without a
- * session id, or anything to go by, offers are matched by cwd.
+ * session id, or anything to go by, offers are matched by cwd, and what is
+ * queued is not known.
  */
-async function sessionOffers(c: LLClient, harness: string, sessionId: string | undefined, cwd: string): Promise<OwnerEntrySnapshot[]> {
+async function sessionWait(c: LLClient, harness: string, sessionId: string | undefined, cwd: string): Promise<SessionWait> {
   const exported = HARNESS_SESSION_ENV.find((h) => h.harness === harness);
   const env = exported && sessionId ? { ...process.env, [exported.env]: sessionId } : process.env;
   const agentId = sessionId && sessionIdentity({ env, fallback: "" }).id;
-  const { offers } = (await (agentId
-    ? c.request("pending", { agentId, harness: harnessProcess()?.id })
-    : c.request("offers_for_cwd", { cwd }))) as Pick<PendingResult, "offers">;
-  return !agentId || exported?.oneSessionPerProcess ? offers : offers.filter((o) => !o.cwd || sameWorkspace(o.cwd, cwd));
+  if (!agentId) {
+    const { offers } = (await c.request("offers_for_cwd", { cwd })) as Pick<PendingResult, "offers">;
+    return { offers, waiting: true };
+  }
+  const { offers, queue } = (await c.request("pending", { agentId, harness: harnessProcess()?.id })) as PendingResult;
+  return {
+    offers: exported?.oneSessionPerProcess ? offers : offers.filter((o) => !o.cwd || sameWorkspace(o.cwd, cwd)),
+    waiting: offers.length + queue.length > 0,
+  };
 }
 
 /** One is the other, or a folder of it. */
@@ -150,7 +165,7 @@ async function deliverOffer(
   const c = new LLClient({ spawnDaemon: false });
   try {
     await c.connect();
-    for (const o of await sessionOffers(c, harness, sessionId, cwd)) {
+    for (const o of (await sessionWait(c, harness, sessionId, cwd)).offers) {
       // Occurrence = the offer: each offer is delivered once per session.
       if (!(await firstHook(c, harness, event, sessionId, { occurrence: o.offerToken }))) continue;
       const seconds = Math.max(0, Math.round(((o.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
@@ -162,6 +177,91 @@ async function deliverOffer(
   } finally {
     c.close();
   }
+}
+
+/** After these, a request no longer waits for an offer. */
+const WAIT_ENDED = ["claimed", "cancelled", "paused"];
+
+/** Longer than the Stop hook takes to deliver an offer. */
+const STOP_HOOK_GRACE_MS = 2_000;
+
+function awaitOfferMs(): number {
+  const ms = Number(process.env.LOAD_LOCK_AWAIT_MS);
+  return ms > 0 ? Math.min(ms, 2 ** 31 - 1) : AWAIT_OFFER_MS;
+}
+
+/**
+ * Waits for an offer to the session: true once it is written on stderr, false
+ * when the session waits for nothing, has another watcher, or time is up.
+ * Exiting is the only way to wake the session, so each turn's end arms a
+ * watcher again.
+ */
+async function awaitOffer(harness: string, event: string, input: HookInput, cwd: string): Promise<boolean> {
+  const sessionId = input.session_id;
+  const atStop = input.hook_event_name === "Stop";
+  const c = new LLClient({ spawnDaemon: false });
+  try {
+    await c.connect();
+  } catch {
+    return false;
+  }
+  // The daemon frees the key with this connection.
+  let keyLost = false;
+  c.onDisconnect(() => (keyLost = true));
+  // Undecided, the watchers of successive stops would pile up.
+  if (!(await firstHook(c, harness, event, sessionId, { hold: true }, !atStop))) {
+    c.close();
+    return false;
+  }
+
+  let woken = false;
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(done);
+      c.close();
+      resolve();
+    };
+    const done = setTimeout(finish, awaitOfferMs());
+    const wake = (offer: OwnerEntrySnapshot) => {
+      if (woken) return;
+      woken = true;
+      const seconds = Math.max(0, Math.round(((offer.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
+      process.stderr.write(
+        `load-lock: capacity was just reserved for ${sessionId ? "your request" : "a request from this directory"} ` +
+          `(${offer.requestId}). It expires in ~${seconds}s. Call the load-lock pending tool now and ` +
+          `claim the offer with the load-lock claim tool (offer_token), then start your heavy work immediately.`,
+      );
+      finish();
+    };
+    const wakeForStanding = async () => {
+      // The Stop hook of the same stop delivers first: a headless session ends before this watcher could wake it.
+      if (atStop && !input.stop_hook_active) await delay(STOP_HOOK_GRACE_MS);
+      for (const o of (await sessionWait(c, harness, sessionId, cwd)).offers) {
+        if (await firstHook(c, harness, "stop", sessionId, { occurrence: o.offerToken })) return wake(o);
+      }
+    };
+    let connections = 0;
+    const onEvent = async (ev: any) => {
+      if (ev.type === "watch_started") {
+        const reconnected = connections++ > 0;
+        if (keyLost) {
+          keyLost = false;
+          if (!(await firstHook(c, harness, event, sessionId, { hold: true }))) return finish();
+        }
+        const { offers, waiting } = await sessionWait(c, harness, sessionId, cwd);
+        if (!waiting && !reconnected) finish();
+        else if (offers.length) await wakeForStanding();
+      } else if (ev.type === "offered") {
+        const { offers } = await sessionWait(c, harness, sessionId, cwd);
+        const offer = offers.find((o) => o.requestId === ev.entry?.requestId);
+        if (offer) wake(offer);
+      } else if (WAIT_ENDED.includes(ev.type)) {
+        if (!(await sessionWait(c, harness, sessionId, cwd)).waiting) finish();
+      }
+    };
+    c.watch("*", (ev) => void onEvent(ev).catch(() => {})).catch(finish);
+  });
+  return woken;
 }
 
 export async function hookCommand(rest: string[]): Promise<void> {
@@ -217,53 +317,8 @@ export async function hookCommand(rest: string[]): Promise<void> {
 
     // async + asyncRewake watcher (Claude Code only; Codex async hooks cannot
     // wake an idle session — documented).
-    case "claude-code/await-offer": {
-      const maxWaitMs = Number(process.env.LOAD_LOCK_AWAIT_MS ?? 10 * 60_000);
-      const c = new LLClient({ spawnDaemon: false });
-      try {
-        await c.connect();
-      } catch {
-        process.exit(0); // daemon down; policy hooks will cover it
-      }
-      // One live watcher per session: the key is held on this connection
-      // and released by the daemon when the watcher exits.
-      let keyLost = false;
-      c.onDisconnect(() => (keyLost = true));
-      if (!(await firstHook(c, harness, event, input.session_id, { hold: true }))) {
-        c.close();
-        process.exit(0);
-      }
-      let woken = false;
-      await new Promise<void>((resolve) => {
-        const finish = () => {
-          clearTimeout(done);
-          c.close();
-          resolve();
-        };
-        const done = setTimeout(finish, maxWaitMs);
-        const onEvent = async (ev: any) => {
-          if (ev.type === "watch_started") {
-            if (!keyLost) return;
-            keyLost = false;
-            if (!(await firstHook(c, harness, event, input.session_id, { hold: true }))) finish();
-          } else if (ev.type === "offered") {
-            const offers = await sessionOffers(c, harness, input.session_id, cwd);
-            const offer = offers.find((o) => o.requestId === ev.entry?.requestId);
-            if (!offer || woken) return;
-            woken = true;
-            const seconds = Math.max(0, Math.round(((offer.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
-            process.stderr.write(
-              `load-lock: capacity was just reserved for ${input.session_id ? "your request" : "a request from this directory"} ` +
-                `(${offer.requestId}). It expires in ~${seconds}s. Call the load-lock pending tool now and ` +
-                `claim the offer with the load-lock claim tool (offer_token), then start your heavy work immediately.`,
-            );
-            finish();
-          }
-        };
-        c.watch("*", (ev) => void onEvent(ev).catch(() => {})).catch(finish);
-      });
-      process.exit(woken ? 2 : 0); // asyncRewake: exit 2 + stderr wakes Claude
-    }
+    case "claude-code/await-offer":
+      process.exit((await awaitOffer(harness, event, input, cwd)) ? 2 : 0);
 
     default:
       process.exit(0);

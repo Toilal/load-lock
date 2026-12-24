@@ -609,9 +609,14 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   assert.ok(s.hooks.SessionStart[0].hooks[0].command.endsWith("hook claude-code session-start"));
   assert.equal(s.hooks.SessionStart[1].hooks[0].async, true, "await-offer watcher is async");
   assert.ok(s.hooks.SessionStart[1].hooks[0].command.endsWith("hook claude-code await-offer"));
-  assert.equal(s.hooks.Stop.length, 2, "user Stop hook preserved, ours appended");
+  assert.equal(s.hooks.Stop.length, 3, "user Stop hook preserved, ours appended");
   assert.equal(s.hooks.Stop[0].hooks[0].command, "/usr/local/bin/user-stop", "user's stop hook untouched");
   assert.ok(s.hooks.Stop[1].hooks[0].command.endsWith("hook claude-code stop"));
+  assert.ok(s.hooks.Stop[2].hooks[0].command.endsWith("hook claude-code await-offer"));
+  const plugin = JSON.parse(readFileSync(join(REPO_ROOT, "plugins", "claude-code", "hooks", "hooks.json"), "utf8")).hooks;
+  const shape = (groups: any[]) => groups.map((g) => g.hooks.map(({ command, ...rest }: any) => ({ sub: command.split(" ").pop(), ...rest })));
+  assert.deepEqual(shape(s.hooks.SessionStart), shape(plugin.SessionStart), "the plugin's hooks, timeouts included");
+  assert.deepEqual(shape(s.hooks.Stop.slice(1)), shape(plugin.Stop));
 
   const cj = JSON.parse(readFileSync(claudeJson, "utf8"));
   assert.deepEqual(cj.mcpServers.fetch, { type: "stdio", command: "uvx", args: ["mcp-server-fetch"] }, "user MCP server preserved");
@@ -628,7 +633,7 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   assert.equal(r.code, 0, `re-install failed: ${r.stderr}`);
   const s2 = JSON.parse(readFileSync(settingsFile, "utf8"));
   assert.equal(s2.hooks.SessionStart.length, 2, "re-install must not duplicate SessionStart entries");
-  assert.equal(s2.hooks.Stop.length, 2, "re-install must not duplicate Stop entries");
+  assert.equal(s2.hooks.Stop.length, 3, "re-install must not duplicate Stop entries");
   assert.equal(count(readFileSync(claudeMd, "utf8"), MARKER_BEGIN), 1, "re-install must not duplicate the section");
 
   // -- uninstall removes exactly our entries

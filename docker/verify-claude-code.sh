@@ -9,7 +9,7 @@
 #     - run_with_permit background job that outlives the tool call AND the
 #       claude process; daemon auto-releases on process-group death
 #   Phase 1b (headless -p, async watcher disabled):
-#     - the async await-offer SessionStart watcher usually wins the wake
+#     - the async await-offer watcher usually wins the wake
 #       race, so it is stripped from settings.json for this phase; the Stop
 #       hook is then the only wakeup path and its decision-block/claim
 #       instruction is live-verified in isolation
@@ -202,7 +202,7 @@ done
 fi
 
 # ------------------------------------------------------------------ phase 1b
-# The async await-offer SessionStart watcher (async + asyncRewake) always
+# The async await-offer watcher (async + asyncRewake) always
 # wins the wake race - in phase 1 the wakeup arrived while the model was
 # still mid-turn (bash sleep), so the Stop hook's decision-block branch
 # never fired. Issue #3 task 3 requires BOTH paths live-verified, so here
@@ -223,8 +223,8 @@ python3 - "${HOOK_FILES[@]}" <<'PY'
 import json, sys
 for p in sys.argv[1:]:
     s = json.load(open(p))
-    ss = s.get("hooks", {}).get("SessionStart", [])
-    s["hooks"]["SessionStart"] = [e for e in ss if "await-offer" not in json.dumps(e)]
+    for ev, entries in s.get("hooks", {}).items():
+        s["hooks"][ev] = [e for e in entries if "await-offer" not in json.dumps(e)]
     json.dump(s, open(p, "w"), indent=2)
 PY
 restore_settings() { for f in "${HOOK_FILES[@]}"; do cp "$f.verify-backup" "$f"; done; }
@@ -376,7 +376,7 @@ H3B=$(permit_of /tmp/holder3b.json)
 # Event-driven release: wait for the model's verify/async-wake request to be
 # QUEUED, give the model time to end its turn and go idle (its Stop hook sees
 # no offer while the holder still holds), THEN release -> offer -> the async
-# SessionStart watcher (asyncRewake) exits 2 and wakes the idle session.
+# watcher armed by Stop (asyncRewake) exits 2 and wakes the idle session.
 (
   for _ in $(seq 1 450); do
     load-lock status --json 2>/dev/null | grep -q 'verify/async-wake' && break

@@ -344,7 +344,8 @@ mechanisms, and labels exactly which apply per harness:
    - Claude Code (live-verified in Docker with the loose install, and for
      the plugin in a host session, #63): a `Stop` hook checks for the
      session's offers and continues the session with a claim instruction; an async
-     `await-offer` watcher with `asyncRewake: true` wakes idle sessions.
+     `await-offer` watcher with `asyncRewake: true`, armed at session start and
+     at every `Stop`, wakes idle sessions.
    - Codex CLI (live-verified in Docker): `Stop` hook with `decision: "block"`
      continuation. Note: Codex async background hooks do **not** start a new
      turn — documented as a limitation.

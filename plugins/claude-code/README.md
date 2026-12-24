@@ -15,8 +15,9 @@ It provides:
   `claim`, `agent_guide`);
 - a `SessionStart` hook that injects the policy brief at startup and again
   after compaction;
-- a `Stop` hook and an async `await-offer` watcher (`asyncRewake`) that wake
-  the session when capacity is offered to it.
+- a `Stop` hook and an async `await-offer` watcher (`asyncRewake`, up to 4
+  hours after the end of a turn) that wake the session when capacity is offered
+  to it.
 
 The plugin has no skill. Install the `load-lock` skill separately if you
 want it; the full guide is also available through the `agent_guide` tool.

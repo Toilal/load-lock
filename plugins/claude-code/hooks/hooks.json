@@ -18,7 +18,7 @@
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/load-lock.mjs\" hook claude-code await-offer",
             "async": true,
             "asyncRewake": true,
-            "timeout": 660
+            "timeout": 14460
           }
         ]
       }
@@ -30,6 +30,17 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/load-lock.mjs\" hook claude-code stop",
             "timeout": 30
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/load-lock.mjs\" hook claude-code await-offer",
+            "async": true,
+            "asyncRewake": true,
+            "timeout": 14460
           }
         ]
       }

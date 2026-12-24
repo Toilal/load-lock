@@ -245,7 +245,25 @@ install of the tarball contains no devDependencies.
 - **await-offer** (Claude Code, `async: true, asyncRewake: true`) → watches
   daemon events; on such an offer exits 2 with a message that wakes an
   idle Claude. The token is deliberately NOT in that message (stderr may be
-  shown); the agent claims via `pending`/`claim`.
+  shown); the agent claims via `pending`/`claim`. Exiting is what wakes
+  Claude, so a watcher tells of one offer; every turn's end (`Stop`) arms the
+  next, as `SessionStart` does, one at a time per session.
+  - **Lifetime**: it ends at once when the session has nothing queued or
+    offered, and as soon as that becomes so; else after 4 hours
+    (`LOAD_LOCK_AWAIT_MS`, see [OPERATIONS](OPERATIONS.md#claude-code-idle-wakeup)),
+    or with the Claude Code session. A daemon restart does not end it.
+  - **Not covered**: a turn that you interrupt or that ends on an API error
+    fires no `Stop`, so a request queued in it has a watcher only once a later
+    turn ends.
+  - **`claude -p`** waits for the watcher before it exits (observed on Claude
+    Code 2.1.358, whatever `CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`): a run that
+    ends its turn with a request still queued stays until the offer, or for the
+    watcher's lifetime. With nothing queued it exits at once.
+  - Claude Code's documentation does not say that `asyncRewake` works on
+    `Stop`. Observed on 2.1.358 with a stub model, headless and interactive:
+    the hook wakes the idle session, `Stop` fires again after the woken turn
+    (with `stop_hook_active: true`), and an interactive session that exits
+    stops its watcher.
 
 **Tool names depend on the wiring.** A loose install (`load-lock install`)
 registers the MCP server as `load-lock`, so Claude Code exposes
