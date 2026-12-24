@@ -429,7 +429,7 @@ test("acquire for an op key that has a live request in another pool is refused, 
   assert.equal(ask(m, A, { pool: "gpu" }).entry!.requestId, requestId);
 });
 
-for (const elapsed of [0, 1_000]) {
+for (const elapsed of [0, 1_000, -1_000]) {
   test(`journal: a request that rejoined stays behind those queued before it, ${elapsed} ms apart`, () => {
     const machine = mk();
     const { m, advance } = machine;
@@ -447,6 +447,9 @@ for (const elapsed of [0, 1_000]) {
     assert.deepEqual(queueOf(m), [C, A]);
     const next = restarted(machine);
     assert.deepEqual([next.m.pending(B).offers.length, queueOf(next.m)], [1, [C, A]]);
+    next.advance(elapsed);
+    ask(next.m, "last");
+    assert.deepEqual(queueOf(restarted(next).m), [C, A, "last"]);
   });
 }
 

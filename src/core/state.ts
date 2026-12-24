@@ -170,6 +170,7 @@ export class Machine {
   private offerTokens = new Map<string, string>(); // offerToken -> entryId
   private permitTokens = new Map<string, string>(); // permitToken -> entryId (survives release for idempotency until prune)
   private queues = new Map<string, string[]>(); // pool -> FIFO of entryIds
+  private lastEnqueuedAt = 0; // never goes back, unlike the system clock: restore() sorts by enqueue time
   private pastOffers = new Map<string, PastOffer>(); // by offer token, for precise errors
   private events: MachineEvent[] = [];
   private nextEventId = 1;
@@ -349,7 +350,8 @@ export class Machine {
   }
 
   private enqueue(e: Entry): void {
-    e.enqueuedAt = this.now();
+    this.lastEnqueuedAt = Math.max(this.now(), this.lastEnqueuedAt);
+    e.enqueuedAt = this.lastEnqueuedAt;
     if (!this.queues.has(e.pool)) this.queues.set(e.pool, []);
     this.queues.get(e.pool)!.push(e.id);
   }
@@ -1167,7 +1169,8 @@ export class Machine {
     let queued = 0;
     let paused = 0;
     let dropped = 0;
-    for (const { j } of waitingEntries) {
+    for (const { j, at } of waitingEntries) {
+      this.lastEnqueuedAt = Math.max(at, this.lastEnqueuedAt);
       if (!Object.hasOwn(this.config.pools, j.pool)) {
         dropped++;
         continue;
