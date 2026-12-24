@@ -321,6 +321,7 @@ for (const [method, params, timeoutMs] of [
   ["acquire", ACQ("a"), 20_000],
   ["acquire", { ...ACQ("a"), waitMs: 5_000 }, 20_000],
   ["acquire", { ...ACQ("a"), waitMs: 60_000 }, 70_000],
+  ["acquire", { ...ACQ("a"), waitMs: 2 ** 31 }, 610_000],
 ] as const) {
   test(`client: ${method} with waitMs ${"waitMs" in params ? params.waitMs : "unset"} is given ${timeoutMs} ms to answer`, async (t) => {
     const { client } = await fakeDaemon(t, () => {});
@@ -400,4 +401,54 @@ test("acquire: a late answer gives back no permit the agent already had", async 
   await timeOutAcquire(d, c);
   await c.request("hello");
   assert.deepEqual(await eventsOf(c, "late"), ["granted", "started"]);
+});
+
+test("acquire: a request that two calls timed out on is given back", async (t) => {
+  const d = await startDaemon(t);
+  const c = clientOf(d, t);
+  await c.connect();
+  d.child.kill("SIGSTOP");
+  try {
+    await assert.rejects(c.request("acquire", ACQ("late"), 100), /timeout/);
+    await assert.rejects(c.request("acquire", ACQ("late"), 100), /timeout/);
+  } finally {
+    d.child.kill("SIGCONT");
+  }
+  await until("released", async () => (await eventsOf(c, "late")).includes("released"));
+  assert.deepEqual(await eventsOf(c, "late"), ["granted", "released"]);
+});
+
+test("acquire: a grant is received after a wait of more than 20 s", async (t) => {
+  const d = await startDaemon(t);
+  const c = clientOf(d, t);
+  await c.request("configure", { expectedVersion: 1, changes: { maxWaitMs: 60_000 }, reason: "long waits", author: "test" });
+  const { entry } = await c.request("acquire", ACQ("holder"));
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const waiting = c.request("acquire", { ...ACQ("waiter"), waitMs: 60_000 });
+  await c.request("hello");
+  t.mock.timers.tick(59_000);
+  await c.request("release", { permitToken: entry.permitToken });
+  assert.equal((await waiting).state, "granted");
+});
+
+// --------------------------------------------- clients gone before the answer
+
+test("acquire: a permit granted once every client that asked is gone is released", async (t) => {
+  const d = await startDaemon(t);
+  const c = clientOf(d, t);
+  const gone = [clientOf(d, t), clientOf(d, t)];
+  for (const client of [c, ...gone]) await client.connect();
+  d.child.kill("SIGSTOP");
+  try {
+    for (const client of gone) {
+      await assert.rejects(client.request("acquire", ACQ("late"), 100), /timeout/);
+      client.close();
+    }
+  } finally {
+    d.child.kill("SIGCONT");
+  }
+  await until("released", async () => {
+    return (await eventsOf(c, "late")).at(-1) === "released";
+  });
+  assert.equal((await c.request("status")).pools[0].used, 0);
 });

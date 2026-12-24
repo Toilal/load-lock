@@ -130,8 +130,9 @@ newest state-dir copy → optional pinned `npx` fallback (`auto_install`,
 off by default).
 
 Known gap, documented honestly: Hermes has no idle-wakeup/synthetic
-message hook, so offers are surfaced tool-boundary only (every result
-embeds `pending`) and agents are steered to `wait_for_turn` — the same
+message hook, so offers are surfaced tool-boundary only (`pending`, in the
+results of the tools that act on a request or a permit, `decline` excepted)
+and agents are steered to `wait_for_turn` — the same
 baseline as tier 3. `docs/COMPATIBILITY.md` labels it live-verified
 against Hermes 0.23.0 (agent tools also verified on 0.19.0).
 
@@ -144,7 +145,7 @@ normally touches:
 
 | Method | Purpose |
 | --- | --- |
-| `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue (idempotent per agent+opKey; `created: true` when this call made the request); labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client) |
+| `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue (idempotent per agent+opKey; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client) |
 | `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work); send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
 | `release {permitToken, outcome?}` | idempotent |
 | `cancel {requestId, agentId?, harness?, admin?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
@@ -157,6 +158,13 @@ normally touches:
 | `watch {agentId\|*}` / `events {sinceEventId, epoch?, agentId?, limit?}` | push/pull event streams (see below) |
 | `offers_for_cwd {cwd}` | the offers of any agent whose request has this cwd, for hook scripts without session identity |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
+
+To get the `pending` of the agent asking in any result, name that agent beside
+`params`: `{id, method, params, agentId}`, the last argument of
+`LLClient.request`. Without it, only a result that concerns an agent has a
+`pending`, that agent's; daemons that do not know the field do the same. `withOffers` and
+`requestWithOffers` (`src/shared/offers.ts`) turn it into the `offers` list of
+a tool result.
 
 Event ids increase from 1 in each daemon. `hello`, `events` and the
 `watch_started` push return the daemon's `epoch`: keep it with the last event

@@ -27,14 +27,15 @@ import { DaemonLock } from "./daemon-lock.js";
 import { openLog } from "./log.js";
 import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
 import { inspectMachine } from "./sysinfo.js";
-import { AcquireParams, CancelParams, ClaimParams, EventsParams, MAX_LINE_BYTES, MachineEvent, OwnerEntrySnapshot, ProtocolError, RejoinParams, WaitForCompletionResult } from "../shared/protocol.js";
+import { AcquireParams, AcquireResult, CancelParams, ClaimParams, EventsParams, MAX_LINE_BYTES, MachineEvent, ProtocolError, RejoinParams, WaitForCompletionResult } from "../shared/protocol.js";
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
 import { checkRpcParams, isJsonObject } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
+import { createStateDir, restrictStateDir, setMode, socketDirMode, sandboxSocketMode, PRIVATE_FILE_MODE } from "../shared/permissions.js";
 import { hostInstalls } from "../shared/installs.js";
 import { psProcessTable, psReader, runPs, type ProcRow, type PsRunner } from "../shared/identity.js";
 import { packageVersion, packageRoot, compareVersions } from "../shared/version.js";
-import { DaemonInfo, RuntimeCopy, inspectPackageRoot, loadRuntimes, mergeRuntime, saveDaemonInfo, saveRuntimes } from "../shared/runtimes.js";
+import { DaemonInfo, RuntimeCopy, daemonElsewhere, inspectPackageRoot, loadRuntimes, mergeRuntime, saveDaemonInfo, saveRuntimes } from "../shared/runtimes.js";
 
 /** Package version of the copy of load-lock this daemon process runs from. */
 const DAEMON_VERSION = packageVersion();
@@ -54,9 +55,11 @@ interface Watcher {
   agentId: string; // or "*"
 }
 
+/** An `acquire` blocked on its queued request. */
 interface Waiter {
   requestId: string;
-  resolve: (r: { state: "granted"; entry: OwnerEntrySnapshot } | null) => void;
+  socket: Socket;
+  resolve: () => void;
   timer: NodeJS.Timeout;
 }
 
@@ -90,7 +93,9 @@ export class Daemon {
    *  shutdown cuts waiting clients loose (they reconnect + detect the
    *  restart via the event cursor) and the process can exit promptly. */
   private conns = new Set<Socket>();
-  private waiters = new Map<string, Waiter>();
+  private waiters = new Set<Waiter>();
+  /** Requests made by an `acquire` and not known to have reached any client: how many answers are still to be sent. */
+  private unanswered = new Map<string, number>();
   /** wait_for_completion calls blocked on tracked jobs; multiple waiters per job are fine. */
   private completionWaiters = new Map<string, CompletionWaiter[]>();
   /** hook_once keys (issue #54): in-memory only, never persisted. A key is
@@ -163,6 +168,15 @@ export class Daemon {
     }
   }
 
+  /** Permissions that are not the ones wanted: shown in `status` as long as this daemon runs. */
+  private reportAccess(...problems: (string | undefined)[]): void {
+    for (const problem of problems) {
+      if (problem === undefined || this.recoveryWarnings.includes(problem)) continue;
+      this.recoveryWarnings.push(problem);
+      this.log(problem);
+    }
+  }
+
   /** Runs `write` for the state file `name`; a failure stays in `status` until a write succeeds. */
   private persist(name: string, write: () => void): void {
     if (!this.mayWrite()) return;
@@ -190,7 +204,7 @@ export class Daemon {
   // -------------------------------------------------------------------- start
 
   async start(): Promise<void> {
-    mkdirSync(this.stateDirPath, { recursive: true });
+    createStateDir(this.stateDirPath);
     await this.takeOver();
     // Clients are served as soon as this method yields, so what they need comes first.
     if (!this.machine) this.restoreState();
@@ -239,6 +253,13 @@ export class Daemon {
     }
     try {
       await this.claimSocket(this.socketPath);
+      const other = await daemonElsewhere(this.stateDirPath, this.socketPath);
+      if (other) {
+        const reason = `daemon pid ${other.pid} already serves ${this.stateDirPath} on ${other.socket}`;
+        this.log(`not started on ${this.socketPath}: ${reason}`);
+        throw new ProtocolError("denied", reason, { socket: other.socket });
+      }
+      this.reportAccess(sandboxSocketMode().problem, ...restrictStateDir(this.stateDirPath));
       await this.openMainSocket();
     } catch (err) {
       this.lock.release();
@@ -334,7 +355,14 @@ export class Daemon {
     return new Promise((resolve, reject) => {
       const server = createServer((sock) => this.onConnection(sock, trusted));
       server.on("error", reject);
-      server.listen(path, () => resolve(server));
+      // listen() binds before it returns. The umask gives the socket its mode: a
+      // chmod would follow whatever a sandbox puts in place of the socket.
+      const umask = process.umask(0o777 & ~(trusted ? PRIVATE_FILE_MODE : sandboxSocketMode().mode));
+      try {
+        server.listen(path, () => resolve(server));
+      } finally {
+        process.umask(umask);
+      }
     });
   }
 
@@ -349,7 +377,9 @@ export class Daemon {
       // Node 20 and 22 truncate a longer path and bind elsewhere.
       const max = maxSocketPathBytes();
       if (Buffer.byteLength(path) > max) throw new Error(`path is longer than the ${max} bytes a Unix socket allows`);
-      mkdirSync(sandboxDir(this.stateDirPath), { recursive: true });
+      const dir = sandboxDir(this.stateDirPath);
+      mkdirSync(dir, { recursive: true, mode: socketDirMode() });
+      this.reportAccess(setMode(dir, socketDirMode()));
       // The path belongs to the daemon alone, so anything else there is a leftover.
       if (lstatSync(path, { throwIfNoEntry: false })?.isSocket() === false) rmSync(path, { recursive: true });
       await this.claimSocket(path);
@@ -410,11 +440,7 @@ export class Daemon {
     this.persistJournal();
     this.stopped = true;
     this.log("stopped");
-    for (const w of this.waiters.values()) {
-      clearTimeout(w.timer);
-      w.resolve(null);
-    }
-    this.waiters.clear();
+    for (const w of [...this.waiters]) this.endWait(w);
     // Resolve blocked wait_for_completion calls first so no promise dangles.
     // Responses may not make it out (conns are destroyed below) — that is
     // fine: clients see the disconnect, reconnect, and re-issue the wait.
@@ -487,6 +513,7 @@ export class Daemon {
     sock.on("close", () => {
       this.conns.delete(sock);
       for (const w of [...this.watchers]) if (w.socket === sock) this.watchers.delete(w);
+      for (const w of [...this.waiters]) if (w.socket === sock) this.endWait(w);
       for (const [k, v] of this.hookKeys) if (v.sock === sock) this.hookKeys.delete(k);
     });
   }
@@ -500,12 +527,14 @@ export class Daemon {
     setTimeout(() => sock.destroy(), REFUSED_CLOSE_MS).unref();
   }
 
-  private send(sock: Socket, obj: unknown): void {
-    if (sock.writable) sock.write(JSON.stringify(obj) + "\n");
+  /** `sent` is told whether the client was still there to receive it. */
+  private send(sock: Socket, obj: unknown, sent: (delivered: boolean) => void = () => {}): void {
+    if (sock.writable) sock.write(JSON.stringify(obj) + "\n", (err) => sent(!err));
+    else sent(false);
   }
 
   private async handleLine(sock: Socket, lineText: string, trusted: boolean): Promise<void> {
-    let msg: { id: number; method: string; params?: Record<string, unknown>; clientVersion?: unknown; clientRoot?: unknown };
+    let msg: { id: number; method: string; params?: Record<string, unknown>; clientVersion?: unknown; clientRoot?: unknown; agentId?: unknown };
     try {
       msg = JSON.parse(lineText);
     } catch {
@@ -524,7 +553,7 @@ export class Daemon {
     try {
       const [res, agent] = await this.dispatch(sock, msg.method, msg.params ?? {}, trusted);
       result = res;
-      agentId = agent;
+      agentId = typeof msg.agentId === "string" && msg.agentId ? msg.agentId : agent;
       this.afterOp();
     } catch (err) {
       this.afterOp();
@@ -540,10 +569,11 @@ export class Daemon {
     }
     // Tool-boundary delivery: surface this agent's outstanding offers/queue
     // on every response so the next tool result always carries them.
-    if (agentId) {
-      (result as Record<string, unknown>).pending = this.machine.pending(agentId);
-    }
-    this.send(sock, { id: msg.id, ok: true, result });
+    if (agentId) result = { ...(result as object), pending: this.machine.pending(agentId) };
+    const acquired = msg.method === "acquire" ? (result as AcquireResult).entry?.requestId : undefined;
+    this.send(sock, { id: msg.id, ok: true, result }, (delivered) => {
+      if (acquired) this.acquireAnswered(acquired, delivered);
+    });
     this.maybeScheduleSelfRestart(clientVersion);
   }
 
@@ -653,15 +683,27 @@ export class Daemon {
       case "acquire": {
         const params = p as unknown as AcquireParams;
         let res = m.acquire(params);
+        if (res.state === "denied") return [res, params.agentId];
+        const { requestId } = res.entry;
+        const created = "created" in res;
+        if (created || this.unanswered.has(requestId)) {
+          this.unanswered.set(requestId, (this.unanswered.get(requestId) ?? 0) + 1);
+        }
         if (res.state === "offered") {
           // An offer was already waiting for this op (idempotent re-acquire):
           // auto-claim to honor "wait" semantics without a second round trip.
-          res = { state: "granted", entry: m.claimByRequestId(res.entry.requestId).entry };
+          res = { state: "granted", entry: m.claimByRequestId(requestId).entry };
         } else if (res.state === "queued") {
           const waitMs = Math.min(Math.max(0, params.waitMs ?? 0), m.config.maxWaitMs);
           if (waitMs > 0) {
-            const waited = await this.waitForAdmission(res.entry.requestId, waitMs);
-            if (waited) res = res.created ? { ...waited, created: true } : waited;
+            await this.waitForAdmission(requestId, waitMs, sock);
+            try {
+              res = m.acquireResult(requestId);
+            } catch (err) {
+              this.unanswered.delete(requestId);
+              throw err;
+            }
+            if (created) res = { ...res, created } as AcquireResult;
           }
         }
         return [res, params.agentId];
@@ -827,19 +869,38 @@ export class Daemon {
   }
 
   /**
-   * Bounded blocking wait for a queued request. Resolves with a granted
-   * result if capacity is admitted within waitMs, else null (caller returns
-   * the queued state). This is the honest fallback for harnesses without
-   * push notifications — no model-authored busy-polling required.
+   * Bounded blocking wait for a queued request: ends once it is granted or no
+   * longer queued, after waitMs, or when the client disconnects, which leaves
+   * the request in the queue. This is the honest fallback for harnesses
+   * without push notifications — no model-authored busy-polling required.
    */
-  private waitForAdmission(requestId: string, waitMs: number): Promise<{ state: "granted"; entry: OwnerEntrySnapshot } | null> {
+  private waitForAdmission(requestId: string, waitMs: number, socket: Socket): Promise<void> {
     return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.waiters.delete(requestId);
-        resolve(null);
-      }, waitMs);
-      this.waiters.set(requestId, { requestId, resolve, timer });
+      const waiter: Waiter = { requestId, socket, resolve, timer: setTimeout(() => this.endWait(waiter), waitMs) };
+      this.waiters.add(waiter);
     });
+  }
+
+  private endWait(waiter: Waiter): void {
+    clearTimeout(waiter.timer);
+    this.waiters.delete(waiter);
+    waiter.resolve();
+  }
+
+  /** Release the permit of a request made by `acquire` calls whose clients were all gone when answered. */
+  private acquireAnswered(requestId: string, delivered: boolean): void {
+    const left = this.unanswered.get(requestId);
+    if (left === undefined || this.stopped) return;
+    if (!delivered && left > 1) {
+      this.unanswered.set(requestId, left - 1);
+      return;
+    }
+    this.unanswered.delete(requestId);
+    if (delivered) return;
+    const entry = this.machine.ownerSnapshotById(requestId);
+    if (entry?.state !== "held" || entry.phase !== "claimed") return;
+    this.machine.release(entry.permitToken!);
+    this.afterOp();
   }
 
   // ---------------------------------------------- wait_for_completion (issue #36)
@@ -1018,29 +1079,16 @@ export class Daemon {
 
   // ------------------------------------------------------------- post-op pass
 
-  /** Runs after every dispatch: sweep deadlines, auto-claim for waiters, flush events, journal. */
+  /** Runs after every dispatch, sweep and expiry: sweep deadlines, auto-claim for waiters, flush events, journal. */
   private afterOp(): void {
     if (this.stopped) return;
     const m = this.machine;
     m.tick(m.now());
     // Auto-claim on behalf of blocking waiters when their request is offered.
-    for (const [requestId, waiter] of [...this.waiters]) {
-      const entry = m.entryById(requestId);
-      if (!entry) continue;
-      if (entry.state === "offered") {
-        const granted = m.claimByRequestId(requestId);
-        clearTimeout(waiter.timer);
-        this.waiters.delete(requestId);
-        waiter.resolve({ state: "granted", entry: granted.entry });
-      } else if (entry.state === "held") {
-        clearTimeout(waiter.timer);
-        this.waiters.delete(requestId);
-        waiter.resolve({ state: "granted", entry: m.ownerSnapshotById(requestId)! });
-      } else if (entry.state === "paused" || entry.state === "cancelled" || entry.state === "released") {
-        clearTimeout(waiter.timer);
-        this.waiters.delete(requestId);
-        waiter.resolve(null);
-      }
+    for (const waiter of [...this.waiters]) {
+      const { state } = m.entryById(waiter.requestId);
+      if (state === "offered") m.claimByRequestId(waiter.requestId);
+      if (state !== "queued") this.endWait(waiter);
     }
     // Flush events produced by this op to watchers.
     const fresh = m.eventsSince(this.sentEventId);
@@ -1064,18 +1112,7 @@ export class Daemon {
     }
     if (next === null) return;
     const ms = Math.max(5, next - Date.now());
-    this.expiryTimer = setTimeout(() => {
-      this.machine.tick(this.machine.now());
-      const fresh = this.machine.eventsSince(this.sentEventId);
-      if (fresh.length > 0) {
-        this.sentEventId = this.machine.latestEventId();
-        for (const ev of fresh) this.broadcast(ev);
-      }
-      // Reclaims performed by the tick above must also wake waiters.
-      this.resolveCompletionWaiters();
-      this.persistJournal();
-      this.armExpiryTimer();
-    }, ms);
+    this.expiryTimer = setTimeout(() => this.afterOp(), ms);
     this.expiryTimer.unref?.();
   }
 
@@ -1120,18 +1157,8 @@ export class Daemon {
         }
       }
     }
-    m.tick(m.now());
-    this.persistJournal();
+    this.afterOp();
     if (this.writeFailures.has("daemon.json")) this.persistInfo();
-    const fresh = m.eventsSince(this.sentEventId);
-    if (fresh.length > 0) {
-      this.sentEventId = m.latestEventId();
-      for (const ev of fresh) this.broadcast(ev);
-    }
-    // Wake completion waiters woken by this sweep (tracked job confirmed
-    // dead => auto-released above) — after capacity was freed and events
-    // flushed, per the wake ordering guarantee.
-    this.resolveCompletionWaiters();
   }
 }
 

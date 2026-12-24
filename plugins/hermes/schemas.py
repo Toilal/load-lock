@@ -13,7 +13,7 @@ from typing import Any, Dict
 
 ACQUIRE_DESC = """Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
 Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key return the existing request — do not invent a new key while one is live). Set wait_ms (default a few seconds) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.
-On queued results (exit_code 68) keep working on light tasks; offers arrive in any load-lock tool result's "pending" section — claim promptly, they expire."""
+On queued results (exit_code 68) keep working on light tasks; offers arrive in the "pending" section of the results that act on a request or a permit, and in load_lock_pending: call it between light tasks and claim promptly, they expire."""
 
 CLAIM_DESC = """Claim an offered permit within its claim window (offers expire, default 30s, then capacity passes to the next waiter and your request pauses until you rejoin). Only a successful claim authorizes heavy work. After claiming you MUST begin execution within the start deadline (default 120s) — via load_lock_run_with_permit (best: full process tracking incl. background jobs), load_lock_attach_pid, or load_lock_mark_started — or the permit is reclaimed automatically."""
 

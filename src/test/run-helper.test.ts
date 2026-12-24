@@ -3,12 +3,12 @@
  * (independent OS processes, as a real agent would spawn them) against a real
  * daemon; exit codes and automatic release semantics.
  */
-import { type CleanupScope, cliMainPath, type DaemonHandle, delay, onCleanup, runCli, startDaemon, trackChild, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, onCleanup, runCli, startDaemon, tempDir, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join, relative } from "node:path";
 import type { LLClient } from "../shared/client.js";
@@ -228,6 +228,37 @@ test("run: a command of any length runs, and the daemon stores a bounded descrip
     assert.ok(long.startsWith("true ffff") && long.length < 1_100, `${long.length} characters`);
   }
   assert.notEqual(reasons[1], reasons[2], "commands that start alike are told apart");
+});
+
+test("run: the permit comes from LOAD_LOCK_PERMIT when --permit is absent, and the job does not see it", async (t) => {
+  const d = await startDaemon(t);
+  const acquire = async (key: string): Promise<string> =>
+    JSON.parse((await runCli(d, ["acquire", "--op-key", key, "--reason", "r"])).stdout).entry.permitToken;
+  const print = ["--", "sh", "-c", 'echo "[${LOAD_LOCK_PERMIT-unset}]"'];
+  const run = (permit: string, flags: string[] = []) => runCli({ env: { ...d.env, LOAD_LOCK_PERMIT: permit } }, ["run", ...flags, ...print]);
+
+  // The pool has one slot: a run that took another permit would be queued.
+  const fromEnv = await run(await acquire("env"), ["--wait-ms", "0"]);
+  assert.deepEqual([fromEnv.code, fromEnv.stdout], [0, "[unset]\n"], fromEnv.stderr);
+  const { pools } = JSON.parse((await runCli(d, ["status", "--json"])).stdout);
+  assert.equal(pools[0].holders.length, 0, "the permit is released");
+
+  const fromFlag = await run("prm_other", ["--permit", await acquire("flag")]);
+  assert.deepEqual([fromFlag.code, fromFlag.stdout], [0, "[unset]\n"], fromFlag.stderr);
+
+  const empty = await run("");
+  assert.deepEqual([empty.code, empty.stdout], [64, ""]);
+  assert.match(empty.stderr, /LOAD_LOCK_PERMIT is empty/);
+});
+
+test("run: a daemon it starts does not see LOAD_LOCK_PERMIT", { skip: process.platform !== "linux" && "reads /proc" }, async (t) => {
+  const dir = tempDir("ll-run-env-", t);
+  const env = daemonEnv(dir);
+  await runCli({ env: { ...env, LOAD_LOCK_PERMIT: "prm_unknown" } }, ["run", "--", "true"]);
+  const { pid } = JSON.parse(readFileSync(join(dir, "daemon.json"), "utf8"));
+  const environ = readFileSync(`/proc/${pid}/environ`, "utf8");
+  assert.ok(environ.includes(dir));
+  assert.ok(!environ.includes("LOAD_LOCK_PERMIT"));
 });
 
 test("run: a request paused by a missed offer is not run, and the output names rejoin", async (t) => {

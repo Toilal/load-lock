@@ -1,11 +1,12 @@
-import { type CleanupScope, cliMainPath, type DaemonHandle, onCleanup, startDaemon, trackChild } from "./testutil.js";
+import { type CleanupScope, cliMainPath, type DaemonHandle, onCleanup, startDaemon, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { once } from "node:events";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 /**
  * Checks of the Hermes plugin (plugins/hermes).
@@ -181,10 +182,13 @@ test("hermes plugin: job results say what became of the command and its permit",
   const inner = "echo 'load-lock: permit already in use (permit is running_tracked; cannot start)' >&2";
   assert.deepEqual(outcome(await run(await acquire("inner"), `${inner}; true`)), ["finished", true, 0, true], "the command's own notes");
 
-  const killed = await run(await acquire("killed"), "kill -KILL $PPID; exec sleep 60");
+  const tracked = join(d.dir, "tracked");
+  const killing = run(await acquire("killed"), `for i in $(seq 400); do [ -e '${tracked}' ] && break; sleep 0.05; done; kill -KILL $PPID; exec sleep 60`);
+  await until("the permit is tracked", async () => (await holders())[0]?.phase === "running_tracked");
   const [orphan] = await holders();
   onCleanup(t, () => process.kill(-orphan.pgid, "SIGKILL"));
-  assert.deepEqual(outcome(killed), ["finished", true, -9, false], "load-lock run killed, its command alive");
+  writeFileSync(tracked, "");
+  assert.deepEqual(outcome(await killing), ["finished", true, -9, false], "load-lock run killed, its command alive");
   await c.request("release", { permitToken: (await c.request("pending", { agentId: "hermes" })).held[0].permitToken });
 
   const lost = await acquire("lost");
@@ -215,6 +219,41 @@ test("hermes plugin: claim, cancel and rejoin act as the agent that acquired", {
   const left = await call("h_acquire", { reason: "test", op_key: "left" });
   assert.deepEqual((await call("end_session", {})).cancelled, [left.request_id]);
   assert.deepEqual((await c.request("status")).pools[0].queue, []);
+});
+
+test("hermes plugin: the permit token stays out of the arguments of load-lock run", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  // A CLI that notes its arguments; with OLD_CLI set, its help is that of a version without LOAD_LOCK_PERMIT.
+  const log = join(d.dir, "argv");
+  const cli = join(d.dir, "cli.mjs");
+  writeFileSync(
+    cli,
+    `import { appendFileSync } from "node:fs";
+     const args = process.argv.slice(2);
+     appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+     if (process.env.LOAD_LOCK_TEST_OLD_CLI && args[0] === "help") console.log("load-lock run");
+     else await import(${JSON.stringify(pathToFileURL(cliMainPath).href)});`,
+  );
+  const runWith = async (extra: Record<string, string>) => {
+    writeFileSync(log, "");
+    const permit = (await c.request("acquire", { agentId: "hermes", opKey: "op", reason: "test" })).entry.permitToken;
+    const env = { ...d.env, LOAD_LOCK_NO_SPAWN: "1", ...extra };
+    const python = trackChild(spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cli], { env, stdio: ["pipe", "pipe", "inherit"] }), t);
+    python.stdin!.end(JSON.stringify(["h_run_with_permit", { permit_token: permit, command: "exit 3", wait: true, wait_timeout_ms: 20_000 }]) + "\n");
+    const [line] = await once(createInterface({ input: python.stdout! }), "line");
+    const { exit_code, permit_released } = JSON.parse(line);
+    assert.deepEqual([exit_code, permit_released], [3, true]);
+    return { permit, args: readFileSync(log, "utf8") };
+  };
+
+  const current = await runWith({});
+  assert.match(current.args, /^\["run","--","exit 3"\]$/m);
+  assert.ok(!current.args.includes(current.permit), current.args);
+
+  const old = await runWith({ LOAD_LOCK_TEST_OLD_CLI: "1" });
+  assert.ok(old.args.includes(JSON.stringify(["run", "--permit", old.permit, "--", "exit 3"])), old.args);
 });
 
 const PUSH_DRIVER = `

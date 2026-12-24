@@ -371,11 +371,20 @@ counting it as an active plugin.
 
 - State dir: `~/.local/state/load-lock` (Windows: `%LOCALAPPDATA%\load-lock`;
   override `LOAD_LOCK_STATE_DIR`).
-- Socket: `<state dir>/daemon.sock` (Windows: named pipe `\\.\pipe\load-lock`;
-  override `LOAD_LOCK_SOCKET`).
+- Socket: `<state dir>/daemon.sock` (Windows: named pipe
+  `\\.\pipe\load-lock-<user>`; override `LOAD_LOCK_SOCKET`).
 - Sandbox socket: `<state dir>/sandbox/daemon.sock`, alone in its directory:
   what [sandboxed clients](#sandboxes) are given (not on Windows). When it
   cannot be opened, `doctor` says why and the main socket still serves.
+- Permissions (not on Windows): the state dir and `sandbox/` are `0700`, the
+  sockets and every file `0600`, whatever the umask. Each daemon start applies
+  them to what is already there. A state dir named by `LOAD_LOCK_STATE_DIR`
+  that already exists keeps its own mode; its files and sockets are still
+  `0600`. What cannot be set is listed in the warnings of `status`.
+- `LOAD_LOCK_SOCKET_MODE`: `0600` (default) or `0660`, to
+  [share the daemon with a group](#sharing-the-daemon-with-a-group). Any other
+  value counts as `0600`, with a warning in `status`. It applies to the
+  sandbox socket only.
 - **Auto-spawns** on first client connection; no service unit needed. Set
   `LOAD_LOCK_NO_SPAWN` to any non-empty value except `0` to forbid
   spawning (client-only mode for sandboxes — see
@@ -412,10 +421,12 @@ load-lock service restart  # stop then start; both phases reported; failures nam
 ```
 
 `service stop` is honest, not fire-and-forget: it signals the pid the
-answering daemon gives (never the one written in `daemon.json`; a daemon that
+answering daemon gives (never one that only `daemon.json` gives; a daemon that
 does not answer is reported with nothing signalled), or, when nothing listens
 because the socket file was deleted, the live process that `daemon.lock` names
-(`--timeout <ms>` bounds the wait, default 5s), escalates to SIGKILL if the
+(`--timeout <ms>` bounds the wait, default 5s). Without `LOAD_LOCK_SOCKET`, when
+nothing answers on the default socket, it stops the daemon that answers on the
+socket `daemon.json` names, if both give the same pid. It escalates to SIGKILL if the
 socket still answers, and only reports success once the endpoint is
 verifiably free (stale `daemon.json`/socket files are cleaned up either way).
 `service start` refuses loudly when something else owns the endpoint —
@@ -425,6 +436,28 @@ reports both lines; a failure names the phase and reason
 (`restart failed in the STOP phase: ...` / `... in the START phase ...`).
 Stopping when nothing runs is not an error: the start phase simply spawns a
 fresh daemon.
+
+### Sharing the daemon with a group
+
+By default only the user who runs the daemon reaches it. To let the members of
+a group share its budget, set `LOAD_LOCK_SOCKET_MODE=0660` where every client
+that may start the daemon sees it, then `load-lock service restart`. The
+sandbox socket becomes `0660` and the directories that lead to it `0710`; the
+main socket and the state files stay `0600`. A group member then points `LOAD_LOCK_SOCKET` at
+`<state dir>/sandbox/daemon.sock`, with `LOAD_LOCK_NO_SPAWN=1`, and can do all
+that the CLI does, `configure` included.
+
+The socket takes the primary group of the user, or the group of its directory
+when that has the setgid bit, which the daemon keeps:
+
+```sh
+STATE=~/.local/state/load-lock
+chgrp devs "$STATE" "$STATE/sandbox" && chmod g+s "$STATE" "$STATE/sandbox"
+LOAD_LOCK_SOCKET_MODE=0660 load-lock service restart
+```
+
+The group also needs to go through the directories above the state dir. One
+named by `LOAD_LOCK_STATE_DIR` keeps its own mode: give it `g+x` yourself.
 
 ## Plugin launcher
 
@@ -1455,11 +1488,12 @@ Notes and caveats:
   as bubblewrap above), and not the state dir around it.
 - Start the daemon before the container: when the source directory is
   missing, Docker creates it owned by root and the daemon cannot use it.
-- Connecting to the socket needs *write* on the socket inode (mode `775`,
-  user/group). Container root gets this via `CAP_DAC_OVERRIDE` when no user
-  namespace remapping is in play; for non-root containers run with
-  `--user "$(id -u):$(id -g)"` and rely on the group permission, or relax
-  the socket mode/group to match your setup.
+- Connecting to the socket needs *write* on the socket inode, which is `0600`
+  in a `0700` directory. Container root gets this via `CAP_DAC_OVERRIDE` when
+  no user namespace remapping is in play; run non-root containers with
+  `--user "$(id -u):$(id -g)"`. For a container that must run as another user,
+  [share the daemon with a group](#sharing-the-daemon-with-a-group) and give
+  the container that group (`--group-add`).
 - Container pids are not host pids, so — exactly as in the bubblewrap
   case — use `mark_started` + heartbeat lease mode for long holds, never
   `attach_pid`/`start_job` from inside, unless the container runs with
@@ -1507,7 +1541,7 @@ See "macOS seatbelt — live-verified with omac 0.14.0" above.
 There is no verified cross-boundary story for WSL2, and we won't pretend
 otherwise:
 
-- The Windows transport is a named pipe (`\\.\pipe\load-lock`); named
+- The Windows transport is a named pipe (`\\.\pipe\load-lock-<user>`); named
   pipes are not reachable from inside a WSL2 distro. A WSL-side Unix
   socket is likewise not reachable from Windows-native processes.
 - There is deliberately no TCP transport (a non-goal), so there is no
@@ -1565,7 +1599,7 @@ verified and recorded by someone with a Windows setup.
 What the adapter does:
 
 - Transport: clients and the daemon talk over the named pipe
-  `\\.\pipe\load-lock` (Node's `net` module accepts pipe paths in
+  `\\.\pipe\load-lock-<user>` (Node's `net` module accepts pipe paths in
   `connect`/`createServer` natively). No Unix-domain socket is involved.
 - State dir: `%LOCALAPPDATA%\load-lock` (falls back to
   `%USERPROFILE%\AppData\Local\load-lock`); `LOAD_LOCK_STATE_DIR` and
@@ -1609,10 +1643,13 @@ Caveats to watch for (unverified expectations):
   `ps` on macOS) does not exist on Windows. Tracked permits release when the main PID dies even if
   child processes survive; job stop/kill uses `taskkill /PID <pid> /T`
   (`/F` for SIGKILL) to take down the tree.
-- **Pipe name is machine-wide.** Unlike POSIX, where each user gets their
-  own state dir and socket, a named pipe named `\\.\pipe\load-lock` is
-  machine-global — two Windows users on one host share one daemon. Point
-  `LOAD_LOCK_SOCKET` at a different pipe name if that is a problem.
+- **One pipe per user.** Pipe names are machine-wide, so the name ends with
+  `USERNAME` in lowercase, characters other than `a-z 0-9 . _ -` written as
+  their code (`=20=` for a space). Versions up to 1.7.4 use `\\.\pipe\load-lock`:
+  a copy of one of them does not see a newer daemon, so upgrade every copy, or
+  set `LOAD_LOCK_SOCKET` to the same pipe for all. A daemon of one of them that
+  still runs keeps the state dir: a newer one does not start (`daemon.log` says
+  why) until `load-lock service restart` from the newer copy stops it.
 - `inspect_machine` cgroup detection reads `/sys/fs/cgroup` and will
   degrade gracefully (`cgroupVersion: "none"`), reporting raw host numbers.
 

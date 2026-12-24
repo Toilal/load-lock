@@ -234,7 +234,7 @@ def _ask(args: List[str]) -> Dict[str, Any]:
 
 
 class JobManager:
-    """Jobs are Popen of ``load-lock run --permit <tok> -- <command>``.
+    """Jobs are Popen of ``load-lock run -- <command>``, the permit in LOAD_LOCK_PERMIT.
 
     The CLI run helper blocks until the job exits and owns the whole permit
     lifecycle (detached child, own process group, atomic start_job
@@ -254,7 +254,12 @@ class JobManager:
         self, permit_token: str, command: str, cwd: Optional[str] = None, agent: str = ""
     ) -> Job:
         prefix, _source = runtime.resolve_runtime()
-        argv = ["run", "--permit", permit_token]
+        argv = ["run"]
+        env = runtime.child_env(job=True)
+        if runtime.run_reads_permit_env():
+            env["LOAD_LOCK_PERMIT"] = permit_token
+        else:
+            argv += ["--permit", permit_token]
         if cwd:
             argv += ["--cwd", cwd]
         argv += ["--", command]
@@ -264,7 +269,7 @@ class JobManager:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
-            env=runtime.child_env(job=True),
+            env=env,
         )
         job = Job(proc, command, permit_token, agent)
         with self._lock:

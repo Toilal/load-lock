@@ -42,7 +42,7 @@ and inherit unrelated constraints.
 
 **One daemon, one budget.** A single `load-lock` daemon process per machine
 owns all state. Every client — any harness, any repo, any worktree — talks to
-the same Unix-domain socket (named pipe `\\.\pipe\load-lock` on Windows),
+the same Unix-domain socket (named pipe `\\.\pipe\load-lock-<user>` on Windows),
 so all sessions share one capacity budget
 regardless of working directory. The default configuration is one pool
 `heavy` with capacity 1; pools, capacity, and timings are changed at runtime
@@ -282,13 +282,14 @@ having a notification mechanism says nothing about whether the harness wakes
 an idle agent or injects into context. load-lock therefore uses four
 mechanisms, and labels exactly which apply per harness:
 
-1. **Tool-boundary delivery (always available).** Every load-lock tool
-   result and every `status`/`pending` call carries the caller's current
-   offers (with claim tokens) — an agent performing light work discovers its
-   offer at its next tool call, without polling.
+1. **Tool-boundary delivery (always available).** Every result of the MCP
+   and OpenCode tools, errors and `agent_guide`'s text excepted, carries the
+   caller's current offers in `offers` (with claim tokens) — an agent performing light
+   work discovers its offer at its next tool call, without polling.
 2. **Bounded blocking wait.** `acquire(wait_ms)` blocks briefly (default
    5s) inside the tool call and auto-claims if capacity frees during the
-   wait. For longer sleeps there is one shared client-side
+   wait. A client that disconnects meanwhile ends its wait, not its
+   request, which stays queued. For longer sleeps there is one shared client-side
    implementation, `waitForTurn` (`src/shared/wait-turn.ts`), surfaced as
    the CLI `wait` command, the MCP `wait_for_turn` tool and the OpenCode
    plugin's `load_lock_wait_for_turn` tool: it polls light
@@ -393,6 +394,7 @@ any error means the hook acts exactly as before.
 | Failure | Behavior |
 | --- | --- |
 | Agent disconnects mid-heavy-work | Permit retained; tracked job keeps capacity until the real process finishes; untracked job's lease survives until heartbeats stop |
+| Client gone when its `acquire` is answered | The permit of a request that the call made is released at once; a queued request keeps its place, and a request made earlier is left as it is |
 | Agent process crashes | Tracked permit auto-releases on confirmed process death; untracked reclaims after lease expiry |
 | Background job outlives the tool call | pgid tracking retains the permit until the whole group exits |
 | Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens |
@@ -452,11 +454,20 @@ grant is made on the directory rather than on the socket
 file because the socket's inode changes at each daemon start; the daemon never
 removes the directory, so mounts on it stay valid.
 
+Both sockets and all the files are the user's alone (`0600`, directories
+`0700`; `src/shared/permissions.ts`). A socket takes its mode from the umask
+set while it is bound: it is never open to others, and no `chmod` goes through
+a path that a sandbox can replace.
+`LOAD_LOCK_SOCKET_MODE=0660` lets the group reach the sandbox socket, and
+neither the main one, whose clients are trusted, nor the files.
+
 The rule these follow: nothing sent through the sandbox socket, and nothing a
 sandbox can write, decides which file the host executes or which process it
 signals. `service stop` accordingly signals only the pid the answering daemon
 gives in `hello` or, when the socket is gone, the process `daemon.lock` names if
-its start time matches; `daemon.json` is informative.
+its start time matches. `daemon.json` tells where to ask a daemon that takes no
+lock (1.7.4 and earlier): the pid it gives counts only if that daemon answers
+with the same one.
 
 A sandbox socket that cannot be opened (a path over the Unix-socket length
 limit, for instance) is recorded in `daemon.json`, shown by `doctor`, and

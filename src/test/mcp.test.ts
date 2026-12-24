@@ -3,8 +3,8 @@
  * server (the way harnesses launch it) and exercise the tool round trips,
  * including the run_with_permit lifecycle.
  */
-import { cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, mcpMainPath, spawnSleep, startDaemon, tempDir } from "./testutil.js";
-import { connectMcp } from "./surfaces.js";
+import { cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, mcpMainPath, onCleanup, spawnSleep, startDaemon, tempDir } from "./testutil.js";
+import { connectMcp, openCodeTools } from "./surfaces.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -489,4 +489,29 @@ test("mcp: configure takes the changes the OpenCode tool declares", async (t) =>
     values: typeof s.additionalProperties === "object" && s.additionalProperties.type ? shape(s.additionalProperties) : null,
   });
   assert.deepEqual(shape((tool.inputSchema.properties as any).changes), shape(CONFIGURE_CHANGES_SCHEMA));
+});
+
+test("mcp and opencode: cancel, claim and rejoin for a named agent answer with the offers of that agent", async (t) => {
+  for (const surface of ["mcp", "opencode"]) {
+    const d = await startDaemon(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    const mcp = surface === "mcp" ? await connectMcp(t, d) : undefined;
+    const call = mcp ? (name: string, args: Record<string, unknown>) => callJson(mcp, name, args) : await openCodeTools(t, d);
+    const { config } = await c.request("get_config");
+    const holder = await c.request("acquire", { agentId: "holder", opKey: "h", reason: "test" });
+    const [first, second, third] = await Promise.all(
+      ["1", "2", "3"].map(async (opKey) => (await c.request("acquire", { agentId: "worker", opKey, reason: "test" })).entry.requestId),
+    );
+    await c.request("release", { permitToken: holder.entry.permitToken });
+    const told = async (name: string, args: Record<string, unknown>) =>
+      (await call(name, { ...args, agent_id: "worker" })).offers?.map((o: any) => o.requestId);
+    assert.deepEqual(await told("cancel", { request_id: third }), [first], surface);
+
+    await c.request("configure", { expectedVersion: config.version, changes: { pools: { heavy: { capacity: 2 } } }, reason: "test", author: "test" });
+    const { offers } = await c.request("pending", { agentId: "worker" });
+    assert.deepEqual(await told("claim", { offer_token: offers[0].offerToken }), [second], surface);
+    await c.request("decline", { offerToken: offers[1].offerToken });
+    assert.deepEqual(await told("rejoin", { request_id: second }), [second], surface);
+  }
 });

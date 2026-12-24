@@ -7,7 +7,7 @@
  * A second socket for sandboxed clients is alone in `<state dir>/sandbox/`,
  * so a sandbox can be granted that directory and nothing else.
  *
- * Windows: named pipe `\\.\pipe\load-lock` (Node's `net` module accepts
+ * Windows: named pipe `\\.\pipe\load-lock-<user>` (Node's `net` module accepts
  * `\\.\pipe\...` paths in connect/listen transparently, so client and
  * daemon need no other changes). Named pipes are kernel objects, not
  * filesystem entries: there is no stale file to clean (a lost pipe simply
@@ -35,6 +35,15 @@ function pathJoin(platform: NodeJS.Platform, ...segments: string[]): string {
 /** Windows named-pipe endpoint for the given pipe name. */
 export function namedPipePath(name: string = DEFAULT_PIPE_NAME): string {
   return `\\\\.\\pipe\\${name}`;
+}
+
+/**
+ * One pipe name per user, since pipe names are machine-wide. Windows user
+ * names ignore case and never hold `=`, so different users get different names.
+ */
+function userPipeName(env: NodeJS.ProcessEnv): string {
+  const user = (env.USERNAME || userInfo().username).toLowerCase();
+  return `${DEFAULT_PIPE_NAME}-${user.replace(/[^a-z0-9._-]/gu, (c) => `=${c.codePointAt(0)!.toString(16)}=`)}`;
 }
 
 /** homedir() repeats an empty HOME, which would make the state dir relative to the current directory. */
@@ -123,7 +132,7 @@ export function resolveSocketPath(
 ): string {
   if (override) return override;
   if (env.LOAD_LOCK_SOCKET) return env.LOAD_LOCK_SOCKET;
-  if (isWindows(platform)) return namedPipePath();
+  if (isWindows(platform)) return namedPipePath(userPipeName(env));
   const dir = resolveStateDir(platform, env);
   return omacSandboxMarker(env) ? sandboxSocketPath(dir) : mainSocketPath(dir);
 }

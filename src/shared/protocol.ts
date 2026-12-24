@@ -17,6 +17,10 @@
  *           runtime copy (runtimes.json) and never executes it. Also
  *           ignored by older daemons.
  *           Both fields are ignored on the sandbox socket.
+ *           An envelope may name the agent asking, {..., "agentId": "..."}:
+ *           the result then has its `pending` (PendingResult). Without it,
+ *           only a result that concerns an agent has one, that agent's.
+ *           Older daemons ignore the field.
  * Response: {"id": <number>, "ok": true, "result": {...}}
  *           {"id": <number>, "ok": false, "error": {"code": "...", "message": "..."}}
  * Watch push: {"event": true, ...event fields...}
@@ -375,6 +379,9 @@ export interface AcquireParams {
   pid?: number; // deprecated shorthand: associate immediately (running_tracked)
   pidStartTime?: string;
 }
+
+/** The highest `maxWaitMs` a daemon accepts. */
+export const MAX_WAIT_MS = 600_000;
 
 /** `created`: the request is this call's, not a live one it found. Older daemons never say. */
 export type AcquireResult =

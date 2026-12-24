@@ -383,7 +383,11 @@ async function main(): Promise<void> {
     case "run": {
       if (rest.length === 0) fail("run: missing command: load-lock run [flags] -- <cmd>");
       if (args.values.permit === "") fail("run: --permit is empty");
-      await runWithPermit(rest);
+      // Taken out before anything is started: neither the job nor an auto-spawned daemon inherits it.
+      const envPermit = process.env.LOAD_LOCK_PERMIT;
+      delete process.env.LOAD_LOCK_PERMIT;
+      if (envPermit === "" && args.values.permit === undefined) fail("run: LOAD_LOCK_PERMIT is empty");
+      await runWithPermit(rest, S("permit") || envPermit);
       return;
     }
 
@@ -651,7 +655,8 @@ function describeCommand(command: string): string {
 const GIVE_BACK_MS = 3_000;
 
 /**
- * `load-lock run [--permit TOKEN | acquire flags] [--] cmd...`
+ * `load-lock run [--permit TOKEN | acquire flags] [--] cmd...`, the token also
+ * taken from LOAD_LOCK_PERMIT, which keeps it out of the process arguments.
  *
  * Owns the process lifecycle: acquires (or uses a claimed permit), spawns the
  * job in its own process group, atomically associates it with the permit,
@@ -665,7 +670,7 @@ const GIVE_BACK_MS = 3_000;
  * cancels its request, except one that `--op-key` names: that one may be older
  * than the run, keeps its place, and the output tells how to follow it.
  */
-async function runWithPermit(jobArgv: string[]): Promise<void> {
+async function runWithPermit(jobArgv: string[], givenPermit: string | undefined): Promise<void> {
   const described = describeCommand(jobArgv.join(" "));
   const client = new LLClient();
   let asked: AskedRequest | undefined;
@@ -698,7 +703,7 @@ async function runWithPermit(jobArgv: string[]): Promise<void> {
 
   try {
     await step(client.connect());
-    let permitToken = S("permit");
+    let permitToken = givenPermit;
     if (!permitToken) {
       const request = acquireParams({
         agentLabel: S("label") || "load-lock run",
