@@ -86,12 +86,9 @@ async function isHeldBy(holder: Holder, ageMs: number, isAlive: LockOptions["isA
 /** Removes the lock `stale` unless another one took its place. */
 function removeStale(path: string, stale: string, aside: string): void {
   renameSync(path, aside);
-  try {
-    const moved = readFileSync(aside, "utf8");
-    if (moved !== stale) createLock(path, moved);
-  } finally {
-    rmSync(aside, { force: true });
-  }
+  // Put back over a lock created meanwhile: the one moved may be of a daemon already serving.
+  if (readFileSync(aside, "utf8") !== stale) renameSync(aside, path);
+  else rmSync(aside, { force: true });
 }
 
 export class DaemonLock {
