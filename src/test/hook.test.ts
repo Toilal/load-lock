@@ -388,7 +388,7 @@ test("hooks: with no daemon to reach, and whatever is on stdin, each exits 0 and
   const env = daemonEnv(dir);
   for (const hook of HOOKS) {
     const starts = /-start$/.test(hook);
-    for (const input of [JSON.stringify({ session_id: "s1", conversation_id: "s1", cwd: dir, workspace_roots: [dir] }), "{ not JSON", ""]) {
+    for (const input of [JSON.stringify({ session_id: "s1", conversation_id: "s1", cwd: dir, workspace_roots: [dir] }), "{ not JSON", "null", ""]) {
       const r = await runNode([cliMainPath, "hook", ...hook.split(" ")], { env: starts ? { ...env, LOAD_LOCK_NO_SPAWN: "1" } : env, input });
       assert.deepEqual([r.code, r.stderr], [0, ""], `${hook}, stdin: ${input}`);
       if (starts) {
