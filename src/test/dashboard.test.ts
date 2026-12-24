@@ -330,10 +330,12 @@ test("a feed that never had a status shows the connection, not an empty configur
 });
 
 test("a down frame gives the whole reason, on lines that fit", () => {
-  const problem = `the daemon is not reachable ${"and so on ".repeat(20)}until the end`;
+  const path = `/${"long/".repeat(50)}daemon.sock`;
+  const problem = `the daemon is not reachable at ${path} ${"and so on ".repeat(20)}until the end`;
   const text = frameText({ status: null, inspect: null, state: "down", problem });
   assert.match(text, /until the end/);
   assert.doesNotMatch(text, /…/);
+  assert.ok(text.replace(/\n {2}/g, "").includes(path), "the path is whole");
   assert.doesNotMatch(frameText({ state: "reconnecting", problem }), /until the end/);
 });
 

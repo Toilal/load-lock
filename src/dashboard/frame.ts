@@ -57,10 +57,12 @@ function fit(line: Line, width: number): Line {
   return out;
 }
 
+/** Rows of at most `width`, broken at spaces, and inside a word that is longer. */
 function wrap(text: string, width: number): string[] {
   const rows: string[] = [];
   let row = "";
-  for (const word of text.split(" ")) {
+  const words = text.split(" ").flatMap((w) => (w.length > width ? w.match(new RegExp(`.{1,${width}}`, "g"))! : [w]));
+  for (const word of words) {
     if (row && row.length + 1 + word.length > width) {
       rows.push(row);
       row = word;
