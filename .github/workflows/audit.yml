@@ -1,7 +1,8 @@
 name: Audit
 
-# Advisories on what users install, whose tree is frozen by the shrinkwrap:
-# a failure means that a release is due (docs/OPERATIONS.md, "Releasing").
+# `published` audits the frozen tree that users install: its failure means that
+# a release is due. `lockfile` audits the one that the next release would ship.
+# See "Releasing" in docs/OPERATIONS.md.
 
 on:
   schedule:
@@ -12,7 +13,7 @@ permissions:
   contents: read
 
 jobs:
-  audit:
+  lockfile:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -22,3 +23,19 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - run: npm audit --omit=dev --audit-level=info
+
+  published:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Unpack the latest published version, shrinkwrap included
+        run: |
+          npm pack @aron98/load-lock@latest
+          tar -xzf ./*.tgz
+          test -f package/npm-shrinkwrap.json
+      - run: npm audit --omit=dev --audit-level=info
+        working-directory: package

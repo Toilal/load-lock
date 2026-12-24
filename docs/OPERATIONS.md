@@ -1757,8 +1757,10 @@ tested with (with npm 10/11; see
 for where it is not honoured). A fix in a transitive dependency no longer
 reaches users by itself: update `package-lock.json` (`npm update <dep>` /
 `npm audit fix`) and cut a load-lock release. The `Audit` workflow tells when one
-is due: every week, on the default branch, it runs `npm audit --omit=dev` and fails
-on an advisory of any severity. Advisories on devDependencies, `@opencode/plugin`
+is due: every week it runs `npm audit --omit=dev` on the tree of the latest
+published version (`published` job) and on the default branch's lockfile
+(`lockfile` job), and fails on an advisory of any severity. `published` alone
+failing means that the fix is merged and waits for a release. Advisories on devDependencies, `@opencode/plugin`
 and its tree included, never reach users. An update may also raise a package's
 Node floor above ours, which `src/test/runtime-deps.test.ts` refuses:
 `@hono/node-server` is held at 2.1.x because 2.2.0 needs Node 22.12.

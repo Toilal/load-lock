@@ -49,8 +49,11 @@ test("the publish job publishes the tarball that the verify job tested and check
   assert.deepEqual(publish.match(/run: .*/g), ["run: npm publish ./*.tgz --access public"]);
 });
 
-test("the production dependencies are audited every week", () => {
+test("the production dependencies of the lockfile and of the published version are audited every week", () => {
   const text = workflows.get("audit.yml")!;
   assert.match(text, /^ {2}schedule:\n {4}- cron: "\d+ \d+ \* \* [0-6]"$/m);
-  assert.match(jobs("audit.yml").audit, /run: npm audit --omit=dev --audit-level=info$/m);
+  const { lockfile, published } = jobs("audit.yml");
+  for (const job of [lockfile, published]) assert.match(job, /run: npm audit --omit=dev --audit-level=info$/m);
+  assert.match(lockfile, /actions\/checkout@/);
+  assert.match(published, /npm pack @aron98\/load-lock@latest\n[^]*--audit-level=info\n {8}working-directory: package$/m);
 });
