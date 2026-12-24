@@ -81,7 +81,9 @@ to the CLI:
   exists, prints the harness's "continue the session" JSON with the claim
   token. Honors any stop-loop flags the harness provides.
 - See `src/cli/hook.ts` for the implementation pattern and
-  `src/cli/install.ts` for the config-writing/installer pattern.
+  `src/cli/harnesses/` for the config-writing/installer pattern: one
+  descriptor per harness, made of parts (MCP server, hooks, marked section,
+  rule file) that `install`, `uninstall`, `setup` and `doctor` share.
 
 ## Tier 3 — MCP only
 
