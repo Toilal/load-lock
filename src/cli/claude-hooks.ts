@@ -23,6 +23,7 @@ const HOOKS: Record<string, [sub: string, options: Record<string, unknown>, matc
     ["stop", { timeout: 30 }],
     ["await-offer", WATCHER],
   ],
+  SessionEnd: [["session-end", { timeout: 5 }]],
 };
 
 /** `<event>:<sub>` of each hook, as the inventory of `setup` lists them. */

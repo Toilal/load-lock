@@ -14,7 +14,7 @@
  *                   (npx / opencode); `--pin version|none` overrides.
  *                   Legacy local-stub installs are migrated away.
  *  - claude-code  : user-scope MCP server in ~/.claude.json, SessionStart /
- *                   Stop hooks + background await-offer watcher in
+ *                   Stop / SessionEnd hooks + background await-offer watcher in
  *                   ~/.claude/settings.json, CLAUDE.md section, skill.
  *                   With the load-lock-plugin enabled at user scope it
  *                   moves those loose entries out instead (--legacy keeps
@@ -439,7 +439,7 @@ function installClaudeCode(opts: InstallOptions, P: ReturnType<typeof pkgPaths>)
 
   // 2. hooks in ~/.claude/settings.json (merge; replace only our own entries)
   writeSettings();
-  actions.push(`hooks (SessionStart policy, Stop offer wakeup, await-offer watcher) in ${settingsFile}`);
+  actions.push(`hooks (SessionStart policy, Stop offer wakeup, await-offer watcher, SessionEnd cleanup) in ${settingsFile}`);
 
   // 3. CLAUDE.md pointer
   if (mdSection(md, markedPolicy("A load-lock hook wakes you when an offer arrives while you are idle.")))

@@ -246,7 +246,7 @@ function eventSentence(ev: P.MachineEvent): string {
     case "rejoined":
       return `rejoined queue${w}${reason}`;
     case "cancelled":
-      return `cancelled${w}${reason}`;
+      return `cancelled${w}${detail}${reason}`;
     case "config_changed":
       return `config changed: ${ev.detail ?? ""}`.trim();
     default:

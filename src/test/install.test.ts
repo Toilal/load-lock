@@ -614,11 +614,12 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   assert.ok(s.hooks.Stop[1].hooks[0].command.endsWith("hook claude-code stop"));
   assert.ok(s.hooks.Stop[2].hooks[0].command.endsWith("hook claude-code await-offer"));
   const plugin = JSON.parse(readFileSync(join(REPO_ROOT, "plugins", "claude-code", "hooks", "hooks.json"), "utf8")).hooks;
-  assert.deepEqual(Object.keys(s.hooks).sort(), ["PostToolUse", "PreToolUse", "SessionStart", "Stop"]);
+  assert.deepEqual(Object.keys(s.hooks).sort(), ["PostToolUse", "PreToolUse", "SessionEnd", "SessionStart", "Stop"]);
   const shape = (groups: any[]) => groups.map((g) => [g.matcher, ...g.hooks.map(({ command, ...rest }: any) => ({ sub: command.split(" ").pop(), ...rest }))]);
   assert.deepEqual(shape(s.hooks.PostToolUse), shape(plugin.PostToolUse));
   assert.deepEqual(shape(s.hooks.SessionStart), shape(plugin.SessionStart), "the plugin's hooks, timeouts included");
   assert.deepEqual(shape(s.hooks.Stop.slice(1)), shape(plugin.Stop));
+  assert.deepEqual(shape(s.hooks.SessionEnd), shape(plugin.SessionEnd));
 
   const cj = JSON.parse(readFileSync(claudeJson, "utf8"));
   assert.deepEqual(cj.mcpServers.fetch, { type: "stdio", command: "uvx", args: ["mcp-server-fetch"] }, "user MCP server preserved");
@@ -636,6 +637,7 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   const s2 = JSON.parse(readFileSync(settingsFile, "utf8"));
   assert.equal(s2.hooks.SessionStart.length, 2, "re-install must not duplicate SessionStart entries");
   assert.equal(s2.hooks.Stop.length, 3, "re-install must not duplicate Stop entries");
+  assert.equal(s2.hooks.SessionEnd.length, 1, "nor the SessionEnd one");
   assert.equal(count(readFileSync(claudeMd, "utf8"), MARKER_BEGIN), 1, "re-install must not duplicate the section");
 
   // -- uninstall removes exactly our entries
@@ -643,7 +645,7 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
 
   const s3 = JSON.parse(readFileSync(settingsFile, "utf8"));
-  assert.ok(!("SessionStart" in s3.hooks) && !("PostToolUse" in s3.hooks), "our entries removed");
+  assert.deepEqual(Object.keys(s3.hooks).sort(), ["PreToolUse", "Stop"], "our entries removed");
   assert.equal(s3.hooks.Stop.length, 1, "only the user's Stop hook remains");
   assert.equal(s3.hooks.Stop[0].hooks[0].command, "/usr/local/bin/user-stop");
   assert.equal(s3.hooks.PreToolUse.length, 1, "user PreToolUse hook preserved");
@@ -784,6 +786,7 @@ test("claude-code: loose → plugin migration, --legacy, uninstall; doctor repor
   assert.ok(cj.mcpServers.fetch, "user MCP server untouched");
   let s = JSON.parse(readFileSync(settingsFile, "utf8"));
   assert.ok(!("SessionStart" in s.hooks), "loose SessionStart hooks removed");
+  assert.ok(!("SessionEnd" in s.hooks), "loose SessionEnd hook removed");
   assert.deepEqual(s.hooks.Stop, [{ hooks: [{ type: "command", command: "/usr/local/bin/user-stop" }] }], "user hook untouched");
   assert.equal(s.enabledPlugins[PLUGIN_KEY], true, "plugin state untouched");
   assert.equal(s.theme, "dark");

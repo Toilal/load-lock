@@ -142,9 +142,7 @@
   };
 
   function eventText(ev) {
-    if (ev.entry && ev.entry.reason) return ev.entry.reason;
-    if (ev.detail) return ev.detail;
-    return "";
+    return [ev.entry && ev.entry.reason, ev.detail].filter(Boolean).join(" — ");
   }
 
   function EventRow(props) {

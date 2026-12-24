@@ -848,6 +848,13 @@ const EXPECTED: Record<Harness, IntegrationKind[]> = {
   omac: ["grants"],
 };
 
+/** Every hook `install` writes, as `<event>:<sub>`. */
+export const INSTALLED_HOOKS: Partial<Record<Harness, string[]>> = {
+  "claude-code": CLAUDE_HOOKS,
+  codex: ["SessionStart:session-start", "SubagentStart:subagent-start", "Stop:stop"],
+  cursor: ["stop:stop"],
+};
+
 /** The MCP slot `install` writes (an `other` entry there would be overwritten). */
 const INSTALLER_MCP_SLOT: Partial<Record<Harness, string>> = {
   "claude-code": "mcpServers.load-lock",
@@ -902,9 +909,10 @@ function needsRefresh(h: HarnessInventory): boolean {
   if (EXPECTED[h.harness].some((k) => installerOwned(L, k).length === 0)) return true;
   if (L.some((i) => i.owner === "installer" && (i.stale || i.wide))) return true;
   const hooks = installerOwned(L, "hooks");
-  if (h.harness === "claude-code" && !hooks.some((i) => CLAUDE_HOOKS.every((hook) => i.detail.split(", ").includes(hook)))) return true;
   if (new Set(hooks.map((i) => i.copy)).size > 1) return true;
-  return hooks.some((i) => new Set(i.detail.split(", ")).size !== i.detail.split(", ").length);
+  const wired = hooks.map((i) => i.detail.split(", "));
+  if (wired.some((names) => new Set(names).size !== names.length)) return true;
+  return (INSTALLED_HOOKS[h.harness] ?? []).some((name) => !wired.flat().includes(name));
 }
 
 /** Manual steps for entries we will not touch. */

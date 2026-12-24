@@ -147,8 +147,8 @@ to a node that path no longer exists for, re-run `load-lock install`.
   `load-lock 1.7.2 @aron98/load-lock@1.7.2`. OpenCode 1.x used the
   `plugin` key and was not checked.
 - **claude-code** — adds `mcpServers.load-lock` to `~/.claude.json`; hooks
-  (`SessionStart`, `Stop`, and the async `await-offer` on both and on
-  `PostToolUse`) to `~/.claude/settings.json`;
+  (`SessionStart`, `Stop`, `SessionEnd`, and the async `await-offer` on the first
+  two and on `PostToolUse`) to `~/.claude/settings.json`;
   a marked section to `~/.claude/CLAUDE.md`; copies the skill to
   `~/.claude/skills/load-lock/`. A skill dir it didn't write (an ACE
   install with an `.ace.json` stamp, or a symlink) is left alone by both
@@ -293,8 +293,10 @@ in `plugins/claude-code/`:
   `mcp__plugin_load-lock-plugin_load-lock__<tool>`.
 - **Hooks** in `hooks/hooks.json`, the same as the loose install, timeouts
   included: `SessionStart` (policy + machine summary), `Stop` (offer
-  continuation) and, on both events and after `acquire` and `rejoin`
-  (`PostToolUse`), the `async` + `asyncRewake` `await-offer` watcher ([its lifetime](#claude-code-idle-wakeup)). Each runs in shell
+  continuation), `SessionEnd` (cancels what the session still waits for) and, on
+  the first two and after `acquire` and `rejoin` (`PostToolUse`), the `async` +
+  `asyncRewake` `await-offer` watcher ([its lifetime](#claude-code-idle-wakeup)).
+  Each runs in shell
   form, one command string `node "${CLAUDE_PLUGIN_ROOT}/scripts/load-lock.mjs"
   hook claude-code <event>` with the root quoted (#63). Shell form is the
   long-documented hook shape; exec form (`command` + `args`) has no
@@ -563,7 +565,7 @@ code. The **version handshake** closes that gap (v1.3.0+):
   re-queued FIFO with the same request ids (idempotent re-acquire keeps
   working). Offered entries restart as queued and are re-offered with fresh
   tokens — pre-restart offer tokens are invalid, exactly as for any restart.
-  Paused requests are not journaled: acquire again.
+  Paused requests stay paused, and can still rejoin.
 - Skew is visible before it heals: `load-lock status`, `service status`,
   `doctor`, and the dashboards show "daemon vX, installed vY" and how to move
   the daemon; `doctor` actively waits a few seconds to see whether the
@@ -855,8 +857,12 @@ Recovery policy summary:
   whenever possible for real guarantees.
 - After a daemon restart, `journal.json` reconciles held permits against
   actual process liveness (dead ⇒ released, alive ⇒ kept with same tokens).
-  Queued and offered requests are re-queued with the same request ids;
-  paused requests and offer tokens do not survive.
+  Queued and offered requests are re-queued with the same request ids, and
+  paused ones stay paused; offer tokens do not survive.
+- A request paused for 1 hour is cancelled, and its op key is free again. The
+  requests that a session waits for are cancelled earlier when it ends, where
+  the harness tells: Claude Code (`SessionEnd` hook), OpenCode (session
+  deleted). Hermes does it at the end of each turn (`on_session_end`). Held permits are left to the rules above.
 
 ## Troubleshooting
 
