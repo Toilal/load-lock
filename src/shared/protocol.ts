@@ -474,7 +474,8 @@ export type WaitForTurnState =
   | "still_queued" // timed out; request still queued — position + holders included
   | "paused" // offer expired / declined meanwhile; rejoin when ready
   | "cancelled" // request cancelled meanwhile
-  | "not_found"; // request unknown (never existed / ended / pruned / daemon restarted)
+  | "reclaimed" // permit claimed elsewhere, then reclaimed meanwhile
+  | "not_found"; // request unknown (never existed / ended / pruned / paused when the daemon restarted)
 
 export interface WaitForTurnResult {
   state: WaitForTurnState;

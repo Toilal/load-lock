@@ -499,6 +499,7 @@ code. The **version handshake** closes that gap (v1.3.0+):
   re-queued FIFO with the same request ids (idempotent re-acquire keeps
   working). Offered entries restart as queued and are re-offered with fresh
   tokens — pre-restart offer tokens are invalid, exactly as for any restart.
+  Paused requests are not journaled: acquire again.
 - Skew is visible before it heals: `load-lock status`, `service status`,
   `doctor`, and the dashboards show "daemon vX, installed vY" and how to move
   the daemon; `doctor` actively waits a few seconds to see whether the
@@ -777,8 +778,8 @@ Recovery policy summary:
   whenever possible for real guarantees.
 - After a daemon restart, `journal.json` reconciles held permits against
   actual process liveness (dead ⇒ released, alive ⇒ kept with same tokens).
-  Queued/offered requests are not journaled — agents re-acquire; this is
-  intentional and safe.
+  Queued and offered requests are re-queued with the same request ids;
+  paused requests and offer tokens do not survive.
 
 ## Troubleshooting
 

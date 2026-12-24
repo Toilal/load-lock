@@ -25,7 +25,7 @@ Status labels mean exactly this:
 | Machine-wide pool, atomic acquire, FIFO offers, claim tokens, expiry → paused → rejoin | Implemented + tested (`core.test` 14, `daemon.test` 8) |
 | Idempotent acquire/release, duplicate suppression, weighted head-block | Implemented + tested |
 | Automatic cleanup: start deadline, tracked pgid process death, untracked lease, heartbeats, PID-reuse defense | Implemented + tested with real processes |
-| Daemon restart: journal reconciliation, idempotent late release, ephemeral queues | Implemented + tested |
+| Daemon restart: journal reconciliation, idempotent late release, queued/offered requests re-queued with the same ids | Implemented + tested |
 | Config via tools, CAS versions, persisted history with author+reason | Implemented + tested |
 | Resource inspection incl. cgroup v2/v1 CPU+memory limits and pressure | Implemented + tested |
 | CLI: acquire/claim/release/run/wait/status/configure/doctor/recover/install | Implemented + tested + demoed |
@@ -512,8 +512,8 @@ the load-lock `wait_for_turn` tool (optionally with `timeout_ms`, default
 600000, capped by the machine's `maxTurnWaitMs` config) and get a
 structured result on every path: `granted` (the offer was auto-claimed —
 `permit_token` included), `still_queued` (timeout, with queue position
-and holders), `paused`/`cancelled`, or `not_found` (e.g. the daemon
-restarted). The wait itself holds no permit and consumes no capacity;
+and holders), `paused`/`cancelled`/`reclaimed`, or `not_found` (the
+request ended, or was paused when the daemon restarted). The wait itself holds no permit and consumes no capacity;
 harness tool cancellation aborts it cleanly. (Codex CLI note: async
 background hooks never wake an idle session there either — the Stop hook
 covers turn boundaries only — so the same `wait_for_turn` sleep is the
