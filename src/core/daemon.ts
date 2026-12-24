@@ -471,8 +471,8 @@ export class Daemon {
   }
 
   /**
-   * Drain + respawn onto the updated on-disk code. Persists state and the
-   * journal FIRST, then stops (destroying all client connections — they
+   * Drain + respawn onto the updated on-disk code. Persists the journal
+   * FIRST (config.json is saved by each `configure`), then stops (destroying all client connections — they
    * reconnect to the fresh daemon), then spawns the replacement and exits.
    */
   private selfRestart(target: RestartTarget): void {
