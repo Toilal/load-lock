@@ -22,7 +22,7 @@ import { detectInstallDrift, type InstallDrift } from "../shared/installs.js";
 export interface FeedClient {
   connect(): Promise<void>;
   request<T = any>(method: string, params?: Record<string, unknown>): Promise<T>;
-  watch(agentId: string, onEvent: (ev: Record<string, unknown>) => void): Promise<void>;
+  watch(agentId: string, onEvent: (ev: Record<string, unknown>) => void, opts: { reconnect: false }): Promise<void>;
   onDisconnect(cb: () => void): unknown;
   close(): void;
 }
@@ -180,7 +180,7 @@ export class DashboardFeed {
     this.setState("connecting");
     await this.client.connect();
     this.pushed = [];
-    await this.client.watch("*", (ev) => this.handleEvent(ev));
+    await this.client.watch("*", (ev) => this.handleEvent(ev), { reconnect: false });
     await this.resync();
     this.setState("live");
   }

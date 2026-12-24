@@ -31,7 +31,8 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { MAX_LINE_BYTES, ProtocolError } from "./protocol.js";
+import { MAX_LINE_BYTES, ProtocolError, type AcquireResult, type EventsResult, type MachineEvent } from "./protocol.js";
+import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { socketPath as defaultSocket, stateDir as defaultStateDir } from "../core/persist.js";
 import { isWindows, mainSocketPath, omacSandboxMarker, probeTransport, sandboxSocketPath } from "./transport.js";
 import { packageVersion, packageRoot } from "./version.js";
@@ -41,6 +42,28 @@ export interface ClientOptions {
   socket?: string;
   stateDir?: string;
   spawnDaemon?: boolean; // default true
+}
+
+const RECONNECT_BASE_MS = 250;
+const RECONNECT_MAX_MS = 10_000;
+
+type EventCallback = (ev: Record<string, unknown>) => void;
+
+export interface WatchOptions {
+  /** Deliver first the events after this cursor. */
+  after?: EventCursor;
+  /** Default true. False for a consumer that reconnects and catches up by itself: the subscription ends with the connection. */
+  reconnect?: boolean;
+}
+
+interface Subscription {
+  agentId: string;
+  onEvent: EventCallback;
+  reconnect: boolean;
+  /** The last event delivered. Absent until the daemon has answered. */
+  cursor?: EventCursor;
+  /** Events pushed while those missed are not delivered yet. Null once caught up. */
+  held: Record<string, unknown>[] | null;
 }
 
 /**
@@ -66,11 +89,14 @@ export class LLClient {
   private sock: Socket | null = null;
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
-  private eventCb: ((ev: Record<string, unknown>) => void) | null = null;
+  private subscription: Subscription | null = null;
+  /** The id of the last `acquire` sent for each agent and op-key, until it is answered. */
+  private acquires = new Map<string, number>();
   /** Optional disconnect notifications (dashboard feeds and other watchers). */
   private disconnectCbs: Array<() => void> = [];
-  private buf = "";
   private connecting: Promise<void> | null = null;
+  /** How many times close() was called. */
+  private closes = 0;
   private opts: Required<Omit<ClientOptions, "stateDir">> & { stateDir?: string };
 
   constructor(opts: ClientOptions = {}) {
@@ -87,6 +113,7 @@ export class LLClient {
 
   /** Connect, spawning the daemon if allowed. Concurrent callers share one attempt. */
   connect(): Promise<void> {
+    if (this.sock && !this.sock.destroyed) return Promise.resolve();
     this.connecting ??= this.establish().finally(() => {
       this.connecting = null;
     });
@@ -94,13 +121,15 @@ export class LLClient {
   }
 
   private async establish(): Promise<void> {
+    const closes = this.closes;
     for (const path of this.opts.socket ? [this.opts.socket] : defaultSockets()) {
       try {
-        await this.tryConnect(path);
+        await this.tryConnect(path, closes);
         return;
       } catch {
         /* fall through to spawn */
       }
+      this.assertNotClosed(closes);
     }
     if (noSpawnRequested()) {
       throw new ProtocolError("unavailable", noSpawnError(this.socketPath()));
@@ -109,13 +138,24 @@ export class LLClient {
       throw new ProtocolError("unavailable", `load-lock daemon is not running on ${this.socketPath()}`);
     }
     await ensureDaemon(this.stateDirPath(), this.socketPath());
-    await this.tryConnect(this.socketPath());
+    await this.tryConnect(this.socketPath(), closes);
   }
 
-  private tryConnect(path: string): Promise<void> {
+  private assertNotClosed(closes: number): void {
+    if (this.closes !== closes) throw new ProtocolError("unavailable", "the client was closed");
+  }
+
+  private tryConnect(path: string, closes: number): Promise<void> {
     return new Promise((resolve, reject) => {
       const sock = connect(path);
       sock.once("connect", () => {
+        try {
+          this.assertNotClosed(closes);
+        } catch (err) {
+          sock.destroy();
+          reject(err);
+          return;
+        }
         this.attach(sock);
         resolve();
       });
@@ -127,13 +167,16 @@ export class LLClient {
   }
 
   private attach(sock: Socket): void {
+    if (this.sock) this.dropped(this.sock);
     this.sock = sock;
-    sock.on("data", (chunk) => {
-      this.buf += chunk.toString("utf8");
+    let buf = "";
+    sock.setEncoding("utf8");
+    sock.on("data", (chunk: string) => {
+      buf += chunk;
       let idx: number;
-      while ((idx = this.buf.indexOf("\n")) !== -1) {
-        const line = this.buf.slice(0, idx);
-        this.buf = this.buf.slice(idx + 1);
+      while ((idx = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
         if (!line.trim()) continue;
         let msg: any;
         try {
@@ -142,7 +185,7 @@ export class LLClient {
           continue;
         }
         if (msg.event === true) {
-          this.eventCb?.(msg);
+          this.handlePush(msg);
           continue;
         }
         const p = this.pending.get(msg.id);
@@ -153,16 +196,24 @@ export class LLClient {
         }
       }
     });
-    sock.on("error", () => {
-      this.failAll(new ProtocolError("unavailable", "daemon connection lost"));
-      this.sock = null;
-      this.fireDisconnect();
-    });
-    sock.on("close", () => {
-      this.failAll(new ProtocolError("unavailable", "daemon connection closed"));
-      this.sock = null;
-      this.fireDisconnect();
-    });
+    // "close" always follows, and does the work.
+    sock.on("error", () => {});
+    sock.on("close", () => this.dropped(sock));
+  }
+
+  private dropped(sock: Socket): void {
+    if (this.sock !== sock) return;
+    this.sock = null;
+    this.failAll(new ProtocolError("unavailable", "daemon connection closed"));
+    const sub = this.subscription;
+    if (sub && !sub.reconnect) this.subscription = null;
+    else if (sub && sub.held === null) {
+      sub.held = [];
+      void delay(RECONNECT_BASE_MS)
+        .then(() => this.subscribe(sub, false))
+        .catch(() => {});
+    }
+    this.fireDisconnect();
   }
 
   private fireDisconnect(): void {
@@ -206,30 +257,136 @@ export class LLClient {
       throw new ProtocolError("invalid", `${method}: the request is longer than ${MAX_LINE_BYTES} bytes`);
     }
     if (!this.sock || this.sock.destroyed) await this.connect();
+    const sock = this.ensureSock();
+    const acquireKey = method === "acquire" ? JSON.stringify([params.agentId, params.opKey]) : undefined;
+    const sentAt = Date.now();
+    if (acquireKey) this.acquires.set(acquireKey, id);
+    /** Whether this was the last `acquire` sent for its key. */
+    const settleAcquire = (): boolean => acquireKey !== undefined && this.acquires.get(acquireKey) === id && this.acquires.delete(acquireKey);
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id);
+        if (acquireKey) {
+          this.pending.set(id, {
+            resolve: (late: AcquireResult) => {
+              if (settleAcquire()) this.giveBack(late, sentAt);
+            },
+            reject: settleAcquire,
+          });
+        } else this.pending.delete(id);
         reject(new ProtocolError("unavailable", `timeout waiting for daemon response to ${method}`));
       }, timeoutMs);
       this.pending.set(id, {
         resolve: (v) => {
           clearTimeout(timer);
+          settleAcquire();
           resolve(v);
         },
         reject: (e) => {
           clearTimeout(timer);
+          settleAcquire();
           reject(e);
         },
       });
-      const sock = this.ensureSock();
       sock.write(line + "\n");
     });
   }
 
-  /** Subscribe to daemon events targeted at agentId (or "*" for all). */
-  async watch(agentId: string, onEvent: (ev: Record<string, unknown>) => void): Promise<void> {
-    this.eventCb = onEvent;
-    await this.request("watch", { agentId });
+  /**
+   * Undo an `acquire` whose caller has given up waiting. An entry older than
+   * the request is one the agent already knew of, and maybe runs under.
+   */
+  private giveBack({ state, entry }: AcquireResult, sentAt: number): void {
+    if (!entry || entry.since < sentAt) return;
+    const undo =
+      state === "granted"
+        ? this.request("release", { permitToken: entry.permitToken })
+        : this.request("cancel", { requestId: entry.requestId });
+    undo.catch(() => {});
+  }
+
+  /**
+   * Subscribe to daemon events targeted at agentId (or "*" for all), in place
+   * of any earlier subscription. It lasts until close(): when the connection
+   * drops, the client reconnects by itself and delivers the events it missed.
+   * Those come from an `events` pull, so `offered` ones carry no token for "*"
+   * (see shared/offers.ts). A `watch_started` push opens each connection.
+   *
+   * Resolves once subscribed, however long the daemon takes to be reachable;
+   * rejects when the daemon refuses, or on close().
+   */
+  async watch(agentId: string, onEvent: EventCallback, opts: WatchOptions = {}): Promise<void> {
+    const sub: Subscription = { agentId, onEvent, reconnect: opts.reconnect ?? true, cursor: opts.after, held: [] };
+    this.subscription = sub;
+    await this.subscribe(sub, true);
+  }
+
+  private async subscribe(sub: Subscription, first: boolean): Promise<void> {
+    for (let wait = RECONNECT_BASE_MS; this.subscription === sub; wait = Math.min(wait * 2, RECONNECT_MAX_MS)) {
+      try {
+        return await this.trySubscribe(sub);
+      } catch (err) {
+        const unreachable = err instanceof ProtocolError ? err.code === "unavailable" : true;
+        if (first && !(unreachable && sub.reconnect)) {
+          if (this.subscription === sub) this.subscription = null;
+          throw err;
+        }
+      }
+      if (this.subscription === sub) await delay(wait);
+    }
+    throw new ProtocolError("unavailable", "the subscription was closed");
+  }
+
+  private async trySubscribe(sub: Subscription): Promise<void> {
+    await this.connect();
+    const sock = this.sock;
+    const assertCurrent = (): void => {
+      if (this.subscription !== sub || !sock || this.sock !== sock || sock.destroyed) {
+        throw new ProtocolError("unavailable", "daemon connection closed");
+      }
+    };
+    assertCurrent();
+    sub.held = [];
+    const from = sub.cursor;
+    await this.request("watch", { agentId: sub.agentId });
+    assertCurrent();
+    let missed: MachineEvent[] = [];
+    if (from) {
+      const pulled = await pullNewEvents(this, from, sub.agentId === "*" ? {} : { agentId: sub.agentId });
+      assertCurrent();
+      sub.cursor = pulled.cursor;
+      missed = pulled.events;
+    }
+    const held = sub.held;
+    sub.held = null;
+    for (const ev of missed) this.emit(sub, { ...ev, event: true });
+    for (const ev of held) this.deliver(sub, ev);
+  }
+
+  private handlePush(msg: Record<string, unknown>): void {
+    const sub = this.subscription;
+    if (!sub) return;
+    if (msg.type === "watch_started") {
+      sub.cursor ??= cursorAt(msg as unknown as EventsResult);
+      this.emit(sub, msg);
+    } else if (sub.held) sub.held.push(msg);
+    else this.deliver(sub, msg);
+  }
+
+  private deliver(sub: Subscription, ev: Record<string, unknown>): void {
+    if (typeof ev.id === "number") {
+      if (sub.cursor && ev.id <= sub.cursor.id) return;
+      sub.cursor = { ...sub.cursor, id: ev.id };
+    }
+    this.emit(sub, ev);
+  }
+
+  private emit(sub: Subscription, ev: Record<string, unknown>): void {
+    if (this.subscription !== sub) return;
+    try {
+      sub.onEvent(ev);
+    } catch {
+      /* consumer errors must not break the subscription */
+    }
   }
 
   /**
@@ -246,8 +403,9 @@ export class LLClient {
   }
 
   close(): void {
+    this.closes++;
+    this.subscription = null;
     this.sock?.destroy();
-    this.sock = null;
   }
 }
 

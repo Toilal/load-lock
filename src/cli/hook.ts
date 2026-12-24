@@ -23,6 +23,7 @@
  *    against the official docs only (contract-tested, not live-verified).
  */
 import { LLClient } from "../shared/client.js";
+import { standingOffer } from "../shared/offers.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 
 interface HookInput {
@@ -215,25 +216,33 @@ export async function hookCommand(rest: string[]): Promise<void> {
         process.exit(0);
       }
       let woken = false;
+      let subscribed = false;
       await new Promise<void>((resolve) => {
-        const done = setTimeout(() => {
+        const finish = () => {
+          clearTimeout(done);
           c.close();
           resolve();
-        }, maxWaitMs);
-        void c.watch("*", (ev: any) => {
-          if (ev.type === "offered" && ev.entry?.cwd === cwd) {
+        };
+        const done = setTimeout(finish, maxWaitMs);
+        const onEvent = async (ev: any) => {
+          if (ev.type === "watch_started") {
+            // The key went with the previous connection.
+            if (subscribed && !(await firstHook(c, harness, event, input.session_id, { hold: true }))) finish();
+            subscribed = true;
+          } else if (ev.type === "offered" && ev.entry?.cwd === cwd) {
+            const offer = await standingOffer(c, ev);
+            if (!offer || woken) return;
             woken = true;
-            clearTimeout(done);
-            const seconds = Math.max(0, Math.round(((ev.entry.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
+            const seconds = Math.max(0, Math.round(((offer.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
             process.stderr.write(
               `load-lock: capacity for "${ev.entry.pool}" was just reserved for a request from this directory ` +
                 `(op "${ev.entry.opKey}"). It expires in ~${seconds}s. Call the load-lock pending tool now and ` +
                 `claim the offer with the load-lock claim tool (offer_token), then start your heavy work immediately.`,
             );
-            c.close();
-            resolve();
+            finish();
           }
-        });
+        };
+        c.watch("*", (ev) => void onEvent(ev).catch(() => {})).catch(finish);
       });
       process.exit(woken ? 2 : 0); // asyncRewake: exit 2 + stderr wakes Claude
     }

@@ -763,7 +763,7 @@ load-lock help             # one-screen usage of every command
 load-lock doctor            # state dir, socket, daemon reachability, effective cores, pressure
 load-lock status            # human view: usage, holders w/ phase+pid, offers, queue, paused
 load-lock pending           # your own offers/queue entries (JSON)
-load-lock events --follow   # events as they happen (grants, offers, releases, reclaims...)
+load-lock events --follow   # the events so far, then new ones as they happen (grants, offers, releases, reclaims...), one JSON per line, across daemon restarts; with --since, only those after it
 load-lock events --since <id> --epoch <epoch>   # events after that one; all of them if the daemon restarted since
 load-lock recover list      # holder diagnostics: tracked? alive? age, long-hold flags
 load-lock recover force-release --id <request-id>   # admin release (prints holder/job info)

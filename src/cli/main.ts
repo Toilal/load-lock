@@ -12,7 +12,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { LLClient, answeringSocket, withClient } from "../shared/client.js";
-import { ProtocolError, type StatusResult } from "../shared/protocol.js";
+import { cursorAt } from "../shared/event-cursor.js";
+import { ProtocolError, type EventsResult, type StatusResult } from "../shared/protocol.js";
 import { waitForTurn } from "../shared/wait-turn.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
 import { stateDir, stateFileProblems } from "../core/persist.js";
@@ -125,7 +126,7 @@ const HELP_GROUPS: { title: string; items: HelpItem[] }[] = [
     items: [
       { names: ["status"], desc: "pools, holders, offers, queue — the machine-wide view" },
       { names: ["pending"], desc: "your outstanding offers, queue entries and paused requests" },
-      { names: ["events"], desc: "event log of the running daemon: [--since <id> [--epoch <epoch>]] [--follow]" },
+      { names: ["events"], desc: "event log of the running daemon: [--since <id> [--epoch <epoch>]] [--agent <id>] [--follow: then new ones, across daemon restarts]" },
       { names: ["inspect", "machine"], desc: "machine resources (incl. cgroup limits) and current pressure" },
       { names: ["config", "get-config"], desc: "current configuration" },
       { names: ["configure"], desc: "change configuration (compare-and-swap): --reason required" },
@@ -294,18 +295,19 @@ async function main(): Promise<void> {
     case "events": {
       const since = Number(S("since", "0"));
       const epoch = f["epoch"] === undefined ? undefined : Number(S("epoch") || NaN);
-      const r = await withClient((c) => c.request("events", { sinceEventId: since, epoch, agentId: S("agent") || undefined }));
+      const agentId = S("agent") || undefined;
+      const pull = (c: LLClient): Promise<EventsResult> => c.request("events", { sinceEventId: since, epoch, agentId });
       if (B("follow")) {
         const c = new LLClient();
-        await c.connect();
-        await new Promise<void>(() => {
-          void c.watch("*", (ev) => {
-            process.stdout.write(JSON.stringify(ev) + "\n");
-          });
-        });
-        return;
+        const print = (ev: object): void => void process.stdout.write(JSON.stringify({ ...ev, event: true }) + "\n");
+        c.onDisconnect(() => process.stderr.write("load-lock: daemon connection lost, reconnecting\n"));
+        const backlog = await pull(c);
+        if (backlog.truncated) process.stderr.write("load-lock: older events were left out\n");
+        backlog.events.forEach(print);
+        await c.watch(agentId ?? "*", print, { after: cursorAt(backlog) });
+        await new Promise<void>(() => {});
       }
-      out(r);
+      out(await withClient(pull));
       return;
     }
 

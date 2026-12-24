@@ -20,6 +20,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LLClient } from "../../shared/client.js";
+import { standingOffer } from "../../shared/offers.js";
+import type { MachineEvent } from "../../shared/protocol.js";
 import { POLICY_BRIEF } from "../../policy/text.js";
 import { waitForTurn, WaitAbortedError } from "../../shared/wait-turn.js";
 import { waitForLocalJob, waitForTrackedJob, type WaitableAdapterJob } from "../../shared/wait-completion.js";
@@ -450,30 +452,27 @@ export default Plugin.define({
     });
 
     // -------------------------------------------------- idle wakeup via watch
-    void (async () => {
-      try {
-        await client.connect();
-      } catch {
-        return; // next tool call will retry
-      }
-      await client.watch("*", async (ev: any) => {
+    void client
+      .watch("*", async (raw) => {
+        const ev = raw as unknown as MachineEvent;
         if (ev.type !== "offered" || !ev.targetAgent) return;
         if (!knownSessions.has(ev.targetAgent)) return; // not an OpenCode session we serve
-        const token = ev.offerToken;
-        const seconds = Math.max(0, Math.round(((ev.entry?.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
         try {
+          const offer = await standingOffer(client, ev);
+          if (!offer) return;
+          const seconds = Math.max(0, Math.round(((offer.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
           await ctx.session.synthetic({
             sessionID: ev.targetAgent,
             text:
               `load-lock: capacity for "${ev.entry?.pool}" was reserved for your request (op "${ev.entry?.opKey}"). ` +
-              `It expires in ~${seconds}s. Call load_lock_claim with offer_token "${token}" now, then start your heavy work.`,
+              `It expires in ~${seconds}s. Call load_lock_claim with offer_token "${offer.offerToken}" now, then start your heavy work.`,
             description: "load-lock permit offer",
           });
         } catch {
-          /* session may be gone */
+          /* the session or the daemon may be gone */
         }
-      });
-    })();
+      })
+      .catch(() => {});
 
     // -------------------------------------------- automatic heartbeats
     const hb = setInterval(() => {

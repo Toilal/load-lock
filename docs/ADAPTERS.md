@@ -43,7 +43,13 @@ adapter does — see `src/adapters/opencode/plugin.ts` as the worked example):
   `client.request(...)`. Give the agent a stable identity (harness session
   id) and pass the session's cwd at acquire time.
 - Subscribe `client.watch("*")` and route `offered` events to the owning
-  session via the harness's wake/synthetic-message API.
+  session via the harness's wake/synthetic-message API. One call is enough:
+  until `close()`, `LLClient` reconnects by itself after a daemon restart,
+  subscribes again and delivers the events it missed. Those carry no
+  `offerToken` with `"*"`: `standingOffer` (`src/shared/offers.ts`) looks the
+  offer up, and tells one that no longer stands.
+  A client of your own must do the same: `watch` ends with its connection, so
+  send it again on each new one, then pull `events` from your cursor and epoch.
 - Inject `POLICY_BRIEF` on session start and after every compaction.
 - For heavy work, implement a `run_with_permit` helper following the
   lifecycle contract below — or teach agents to use the CLI
