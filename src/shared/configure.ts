@@ -48,9 +48,25 @@ export const CONFIGURE_CHANGES_SCHEMA = {
  * the daemon checks it and refuses the keys it does not know.
  */
 export function toConfigChanges(changes: unknown): unknown {
+  return mapKeys(changes, renameKeys);
+}
+
+/**
+ * `changes` without the snake_case copies that MCP servers up to 1.7.4 send
+ * beside the daemon's own keys: they share the daemon with newer copies.
+ */
+export function withoutAdapterCopies(changes: unknown): unknown {
+  return mapKeys(changes, (value, names) =>
+    Object.fromEntries(Object.entries(value).filter(([key, v]) => !names.has(key) || value[names.get(key)!] !== v)),
+  );
+}
+
+type KeyMapper = (value: Record<string, unknown>, names: Map<string, string>) => Record<string, unknown>;
+
+function mapKeys(changes: unknown, map: KeyMapper): unknown {
   if (!isJsonObject(changes)) return changes;
-  const renamed = renameKeys(changes, CHANGE_NAMES);
-  return isJsonObject(renamed.guidance) ? { ...renamed, guidance: renameKeys(renamed.guidance, GUIDANCE_NAMES) } : renamed;
+  const mapped = map(changes, CHANGE_NAMES);
+  return isJsonObject(mapped.guidance) ? { ...mapped, guidance: map(mapped.guidance, GUIDANCE_NAMES) } : mapped;
 }
 
 function renameKeys(value: Record<string, unknown>, names: Map<string, string>): Record<string, unknown> {

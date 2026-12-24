@@ -56,6 +56,7 @@ import {
   ReleaseResult,
   StatusResult,
 } from "../shared/protocol.js";
+import { withoutAdapterCopies } from "../shared/configure.js";
 import { checkConfigChanges } from "../shared/validate.js";
 
 import { randomBytes } from "node:crypto";
@@ -837,7 +838,7 @@ export class Machine {
   }
 
   configure(p: ConfigureParams): ConfigureResult {
-    const c = p.changes;
+    const c: unknown = withoutAdapterCopies(p.changes);
     checkConfigChanges(c);
     if (p.expectedVersion !== this.config.version) {
       throw new ProtocolError(

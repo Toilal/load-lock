@@ -243,6 +243,20 @@ for (const [what, changes, message] of badChanges) {
   });
 }
 
+test("configure: the snake_case copies an older MCP server sends are left out", () => {
+  const { m } = mk();
+  const changes = {
+    offer_timeout_ms: 41_000,
+    offerTimeoutMs: 41_000,
+    guidance: { heavy_work_heuristic: "builds", heavyWorkHeuristic: "builds" },
+  };
+  const { config, history } = m.configure({ expectedVersion: 1, changes, reason: "r", author: "t" });
+  assert.equal(config.offerTimeoutMs, 41_000);
+  assert.deepEqual(history.at(-1)!.changes, { offerTimeoutMs: 41_000, guidance: { heavyWorkHeuristic: "builds" } });
+  const differing = { offer_timeout_ms: 42_000, offerTimeoutMs: 43_000 };
+  assert.throws(() => m.configure({ expectedVersion: 2, changes: differing, reason: "r", author: "t" }), /unknown key "offer_timeout_ms"/);
+});
+
 test("configure: CAS versioning, capacity up admits, down never revokes", () => {
   const { m } = mk();
   const a = grant(m, A, "op1");
