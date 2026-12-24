@@ -501,7 +501,7 @@ export class Machine {
     this.offerTokens.delete(offerToken);
     this.newPermit(e);
     this.emit("claimed", e);
-    return { entry: this.ownerSnapshot(e) };
+    return { state: "granted", entry: this.ownerSnapshot(e) };
   }
 
   /** Why a token no longer stands for an offer, and what became of its request. */

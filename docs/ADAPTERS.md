@@ -191,7 +191,7 @@ The same words name the same things everywhere:
 
 | Word | Is |
 | --- | --- |
-| `granted` | the `state` of a result that gives a permit: `acquire`, `claim`, `wait_for_turn` |
+| `granted` | the `state` of a result that gives a permit: `acquire`, `claim` (the daemons up to 1.7.4 send no `state` there), `wait_for_turn` |
 | `held` | the `state` of an entry that has a permit |
 | `claimed`, `running_tracked`, `running_untracked` | the `phase` of a held entry; `claimed`: its work has not started, whether it came from an offer or at once. The event `claimed` is for an offer only, `granted` for a permit given at once |
 | `aborted` | the `state` of a wait its caller interrupted, for a turn or a job; what it waited for is untouched |

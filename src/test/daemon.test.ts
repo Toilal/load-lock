@@ -86,7 +86,7 @@ test("concurrent burst: exactly one grant, FIFO queue, no missed wakeup", async 
     assert.ok(starEv.offerToken, 'watch push for a "*" multiplexer carries the claim token');
 
     const claimed = await clients[headIdx].request("claim", { offerToken: p.offers[0].offerToken });
-    assert.equal((claimed as any).entry.state, "held");
+    assert.deepEqual([(claimed as any).state, (claimed as any).entry.state], ["granted", "held"]);
 
     // capacity again: claim consumed the offer, no double admission
     const st2 = (await c.request("status", {})) as any;

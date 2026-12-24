@@ -450,6 +450,8 @@ export interface ClaimParams {
   harness?: string;
 }
 export interface ClaimResult {
+  /** Absent from daemons up to 1.7.4. */
+  state?: "granted";
   entry: OwnerEntrySnapshot;
 }
 
