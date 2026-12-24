@@ -86,7 +86,7 @@ def _cli_json(args: List[str], timeout_s: float = 15.0) -> Dict[str, Any]:
             args, json_output=True, timeout_s=timeout_s
         )
     except Exception as exc:  # runtime missing, import failed, OSError, ...
-        return {"ok": False, "error": f"load-lock runtime unavailable: {exc}"}
+        return {"ok": False, "error": f"runtime unavailable: {exc}"}
     text = (stdout or "").strip()
     data: Optional[Any] = None
     if text:

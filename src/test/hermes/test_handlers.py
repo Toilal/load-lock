@@ -317,6 +317,13 @@ class DashboardApi(FakeCli):
         self.assertEqual(self.api.events(since=5), {"ok": True, "events": [{"id": 2}], "latest_event_id": 2, "epoch": 7})
         self.assertEqual(self.calls(), [["events", "--since", "5", "--json"]])
 
+    def test_a_missing_runtime_is_told_once(self):
+        def missing():
+            raise runtime.RuntimeNotFound("none found")
+
+        with mock.patch.object(runtime, "resolve_runtime", missing):
+            self.assertEqual(self.api.snapshot(), {"ok": False, "error": "runtime unavailable: none found"})
+
     def test_an_error_is_that_of_the_cli(self):
         self.answers(status={"exit": 70, "stderr": "load-lock: daemon unreachable"})
         self.assertEqual(self.api.snapshot(), {"ok": False, "error": "load-lock: daemon unreachable", "exit_code": 70})
