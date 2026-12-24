@@ -339,6 +339,30 @@ test("hooks: claude-code session-end leaves what another harness process waits f
   assert.deepEqual((await c.request("status")).pools[0].queue.map((e: any) => e.opKey), ["elsewhere"]);
 });
 
+test("hooks: claude-code session-end gives up within its time when the daemon is slow to answer", async (t) => {
+  const dir = tempDir("ll-hook-slow-", t);
+  const env = daemonEnv(dir);
+  const methods: string[] = [];
+  let connectedFor = Infinity;
+  const server = createServer((socket) => {
+    const connectedAt = Date.now();
+    socket.on("close", () => (connectedFor = Date.now() - connectedAt));
+    onCleanup(t, () => socket.destroy());
+    socket.on("data", (line) => {
+      const { id, method } = JSON.parse(String(line).split("\n")[0]);
+      methods.push(method);
+      const requests = { offers: [], queue: [{ requestId: "r" }], paused: [], held: [] };
+      if (method === "pending") setTimeout(() => socket.write(JSON.stringify({ id, ok: true, result: requests }) + "\n"), 900);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(env.LOAD_LOCK_SOCKET, resolve));
+  onCleanup(t, () => server.close());
+  const r = await runNode([cliMainPath, "hook", "claude-code", "session-end"], { env, input: JSON.stringify({ session_id: "s1" }) });
+  assert.deepEqual([r.code, r.stdout, r.stderr, methods], [0, "", "", ["pending", "cancel"]]);
+  await until("its connection is closed", () => connectedFor < Infinity);
+  assert.ok(connectedFor < 1_500, `one second for both answers, not for each: ${connectedFor} ms`);
+});
+
 test("hooks: claude-code session-end without a session id or a daemon does nothing, starts none, and exits 0", async (t) => {
   const d = await startDaemon(t);
   const noId = await runHook(d, ["claude-code", "session-end"], { cwd: "/tmp" });

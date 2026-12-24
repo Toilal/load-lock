@@ -135,8 +135,8 @@ async function sessionOffers(c: LLClient, harness: string, sessionId: string | u
   return !agentId || exported?.oneSessionPerProcess ? offers : offers.filter((o) => !o.cwd || sameWorkspace(o.cwd, cwd));
 }
 
-/** Longest the daemon is waited for when a session ends. */
-const SESSION_END_ANSWER_MS = 1_000;
+/** Longest a session end takes, once Node is started: it has 1.5 s in all. */
+const SESSION_END_MS = 1_000;
 
 /**
  * Cancels what a Claude Code session still waits for. LOAD_LOCK_AGENT is left
@@ -145,11 +145,13 @@ const SESSION_END_ANSWER_MS = 1_000;
 async function endSession(sessionId: string): Promise<void> {
   const { id } = HARNESS_SESSION_ENV.find((h) => h.harness === "claude-code")!;
   const c = new LLClient({ spawnDaemon: false });
+  const late = setTimeout(() => c.close(), SESSION_END_MS);
   try {
-    await cancelWaiting(c, { agentId: id(sessionId), harness: harnessProcess()?.id }, SESSION_END_ANSWER_MS);
+    await cancelWaiting(c, { agentId: id(sessionId), harness: harnessProcess()?.id });
   } catch {
     /* daemon down or slow: what stays is paused once offered, then expires */
   } finally {
+    clearTimeout(late);
     c.close();
   }
 }
