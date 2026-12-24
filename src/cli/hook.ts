@@ -211,12 +211,13 @@ export async function hookCommand(rest: string[]): Promise<void> {
       }
       // One live watcher per session: the key is held on this connection
       // and released by the daemon when the watcher exits.
+      let keyLost = false;
+      c.onDisconnect(() => (keyLost = true));
       if (!(await firstHook(c, harness, event, input.session_id, { hold: true }))) {
         c.close();
         process.exit(0);
       }
       let woken = false;
-      let subscribed = false;
       await new Promise<void>((resolve) => {
         const finish = () => {
           clearTimeout(done);
@@ -226,9 +227,9 @@ export async function hookCommand(rest: string[]): Promise<void> {
         const done = setTimeout(finish, maxWaitMs);
         const onEvent = async (ev: any) => {
           if (ev.type === "watch_started") {
-            // The key went with the previous connection.
-            if (subscribed && !(await firstHook(c, harness, event, input.session_id, { hold: true }))) finish();
-            subscribed = true;
+            if (!keyLost) return;
+            keyLost = false;
+            if (!(await firstHook(c, harness, event, input.session_id, { hold: true }))) finish();
           } else if (ev.type === "offered" && ev.entry?.cwd === cwd) {
             const offer = await standingOffer(c, ev);
             if (!offer || woken) return;

@@ -1,10 +1,11 @@
 /** LLClient: its connection, its subscription across daemon restarts, and late answers. */
-import { cliMainPath, daemonEnv, type DaemonHandle, daemonMainPath, daemonsIn, delay, onCleanup, setEnv, startDaemon, tempDir, trackChild, until, type CleanupScope } from "./testutil.js";
+import { cliMainPath, daemonEnv, type DaemonHandle, daemonMainPath, daemonsIn, delay, onCleanup, runNode, setEnv, startDaemon, tempDir, trackChild, until, type CleanupScope } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { LLClient } from "../shared/client.js";
 import plugin from "../adapters/opencode/plugin.js";
 
@@ -225,6 +226,40 @@ test("await-offer: an offer made after a daemon restart wakes the session", asyn
   assert.equal(await exited, 2);
   assert.match(stderr, /claim the offer/);
 });
+
+for (const lost of ["before", "after"]) {
+  test(`await-offer: the session key is taken once per connection (connection lost ${lost} the first watch_started)`, async (t) => {
+    const cwd = tempDir("ll-await-", t);
+    const asked: string[][] = [];
+    const { dir } = await fakeDaemon(t, (s, nth) => {
+      const methods: string[] = [];
+      asked.push(methods);
+      const send = (o: unknown): void => void s.write(JSON.stringify(o) + "\n");
+      const offer = { event: true, id: 10, type: "offered", offerToken: "off", entry: { cwd, pool: "heavy", opKey: "op" } };
+      createInterface({ input: s }).on("line", (line) => {
+        const { id, method } = JSON.parse(line);
+        const before = methods.filter((m) => m === method).length;
+        methods.push(method);
+        if (method === "hook_once") send({ id, ok: true, result: { first: before === 0 } });
+        else if (method === "events" && before === 0) send({ id, ok: false, error: { code: "internal", message: "busy" } });
+        else if (method === "events") send({ id, ok: true, result: { events: [], latestEventId: 9, epoch: 1 } });
+        else if (nth === 1 && lost === "before") s.destroy();
+        else {
+          send({ event: true, type: "watch_started", latestEventId: 9, epoch: 1 });
+          send({ id, ok: true, result: {} });
+          if (nth === 1) s.end();
+          else if (lost === "before" || before === 1) setTimeout(() => send(offer), 300);
+        }
+      });
+    });
+    const r = await runNode([cliMainPath, "hook", "claude-code", "await-offer"], {
+      env: { ...daemonEnv(dir), LOAD_LOCK_AWAIT_MS: "8000" },
+      input: JSON.stringify({ session_id: "s1", cwd }),
+    });
+    assert.equal(r.code, 2);
+    assert.deepEqual(asked.map((methods) => methods.filter((m) => m === "hook_once").length), [1, 1]);
+  });
+}
 
 test("client: half a line of a dropped connection does not spoil the next one", async (t) => {
   const { client } = await fakeDaemon(t, (s, nth) =>
