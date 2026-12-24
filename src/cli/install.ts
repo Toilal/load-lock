@@ -1544,6 +1544,7 @@ export async function uninstallCommand(opts: UninstallOptions): Promise<void> {
     default:
       throw new Error(`uninstall: unknown harness "${opts.harness}"`);
   }
+  if (actions.length === 0) actions.push("nothing to remove");
   process.stdout.write(`\nload-lock uninstalled for ${opts.harness}:\n`);
   for (const a of actions) process.stdout.write("  - " + a + "\n");
   process.stdout.write("\n");

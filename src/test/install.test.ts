@@ -186,7 +186,9 @@ for (const [harness, rel] of Object.entries(SECTION_FILES)) {
 
   test(`${harness}: uninstall reports no section removal when there is none`, async () => {
     const { home, file, cli } = setup();
-    assert.doesNotMatch(await cli("uninstall"), /section/);
+    const out = await cli("uninstall");
+    assert.doesNotMatch(out, /section/);
+    assert.match(out, /nothing to remove/);
     assert.equal(readFileSync(file, "utf8"), USER_BEFORE);
     rmSync(home, { recursive: true, force: true });
   });
