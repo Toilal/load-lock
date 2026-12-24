@@ -44,7 +44,7 @@ Status labels mean exactly this:
 | **Cline** | Yes (`cline_mcp_settings.json`, merge-only installer) | `~/.cline/rules/load-lock.md` (dedicated rule file) | Rules always loaded | No hooks — `wait_for_turn` bounded sleep is the primary idle mechanism | No | Via MCP `run_with_permit` only | **Implemented (fallback tier, config-tested)** |
 | **Roo Code** | Yes (project `.roo/mcp.json` + existing global `mcp_settings.json`, merge-only installer) | `~/.roo/rules/load-lock.md` (dedicated rule file) | Rules always loaded | No hooks — `wait_for_turn` bounded sleep is the primary idle mechanism | No | Via MCP `run_with_permit` only | **Implemented (fallback tier, config-tested)** |
 | **Goose** | Yes (`~/.config/goose/config.yaml` `extensions` block, merge-only installer) | `.goosehints` (global, marked section) | Hints always loaded | No hooks — `wait_for_turn` bounded sleep is the primary idle mechanism | No | Via MCP `run_with_permit` only | **Implemented (fallback tier, config-tested)** |
-| **omac** (agent sandbox; verified with 0.11.0 on Linux, 0.14.0 on macOS) | N/A — omac is a sandbox runtime, not a harness: the agent inside it uses whichever harness adapter applies (OpenCode, Claude Code, …) | via the inner harness | via the inner harness | via the inner harness | via the inner harness | Full for the sandbox grants: `load-lock uninstall --harness omac` removes exactly the entries install added (match-own-entries, empty sections pruned) | **Sandbox-profile grants installed + live-verified** (`install --harness omac`: `filesystem.allow_unix_dir` += state dir, `filesystem.read` += package tree when needed, `environment.allow_vars` += `LOAD_LOCK_*`) |
+| **omac** (agent sandbox; verified with 0.11.0 on Linux, 0.14.0 on macOS) | N/A — omac is a sandbox runtime, not a harness: the agent inside it uses whichever harness adapter applies (OpenCode, Claude Code, …) | via the inner harness | via the inner harness | via the inner harness | via the inner harness | Full for the sandbox grants: `load-lock uninstall --harness omac` removes exactly the entries install added (match-own-entries, empty sections pruned) | **Sandbox-profile grants installed; live-verified with the whole state dir granted, not yet with its `sandbox` directory** (`install --harness omac`: `filesystem.allow_unix_dir` += `<state dir>/sandbox`, `filesystem.read` += package tree when needed, `environment.allow_vars` += `LOAD_LOCK_*`) |
 | **Aider** | **No MCP support** | CONVENTIONS.md / `.aider.conf.yml` | Read each run | N/A | N/A | CLI-only: same-shell `load-lock acquire ... && cmd; load-lock release ...` (manual) | Proposed (manual CLI tier) |
 
 ## Rung per harness
@@ -167,14 +167,11 @@ Which copy is authoritative for what:
   the service after a successful apply.
 - **The daemon's code** — whichever copy spawned it (usually the CLI copy,
   since auto-spawn and `service start` run from the CLI client code). The
-  version handshake makes a daemon self-restart onto updated code when a
-  newer client contacts it. Since #53 the respawn moves onto the newer
-  client's own copy (validated from its `clientRoot` hint), so a daemon
-  spawned from a different copy than the one you updated follows the
-  newer client. Clients older than #52 send no `clientRoot`; for them the
-  respawn reuses the daemon's original argv and only picks up an in-place
-  update of its spawning copy — `load-lock service restart` (since #38)
-  re-spawns it from the current CLI copy.
+  version handshake makes a daemon self-restart when a newer client
+  contacts it, onto its own copy if that was updated in place, else onto
+  the PATH install if that is new enough. A newer copy elsewhere (an npx
+  or opencode cache copy) does not move the daemon: `load-lock service
+  restart` run from that copy does.
 - **npx-launched copies** (since #57) — skill / ACE / pinned MCP entries run
   `npx -y @aron98/load-lock@<pin>`, which installs a copy under the npm
   cache at `~/.npm/_npx/<hash>/node_modules/@aron98/load-lock/` (or under
@@ -539,8 +536,10 @@ reversible by uninstall; omac parses profiles strictly so the installer
 writes only known fields and never rewrites the user's bytes when
 nothing changed):
 
-- `filesystem.allow_unix_dir` += the load-lock state dir (AF_UNIX connect
-  to the host daemon socket + read/write on the state dir);
+- `filesystem.allow_unix_dir` += `<state dir>/sandbox`, the directory that
+  holds the sandbox socket and nothing else. A grant on the whole state dir
+  is replaced by it: re-run the installer on a profile that has one (`load-lock
+  setup` flags it), after `load-lock service restart` on the host;
 - `filesystem.read` += the installed package tree — **only when load-lock
   lives outside an already-granted workdir** (a repo checkout needs
   nothing: the sandbox workdir grant covers it; a global bun/npm install
@@ -550,7 +549,7 @@ nothing changed):
   `LOAD_LOCK_STATE_DIR`, `LOAD_LOCK_NO_SPAWN`, `LOAD_LOCK_LABEL_PREFIX`)
   through omac's env filter.
 
-Verified live against omac 0.11.0 (see OPERATIONS.md for the exact
+Verified live against omac 0.11.0, with the whole state dir granted (see OPERATIONS.md for the exact
 procedure and the two gotchas): profile accepted by omac's strict parser,
 sandboxed CLI → host daemon round-trip, prefixed holder labels
 (`omac:<label>`), client-only (`LOAD_LOCK_NO_SPAWN=1`) error contract, and
@@ -570,7 +569,7 @@ serve`'s sandboxed process and absent from a host-side sidecar's env.
 "Client-only by default inside omac" for the omac source citations.
 
 **macOS seatbelt — live-verified against omac 0.14.0** (2026-11-27,
-macOS 26.2 arm64, Homebrew omac). With the installer's grants and a
+macOS 26.2 arm64, Homebrew omac). With a grant on the whole state dir and a
 throwaway HOME/state dir:
 
 - **Host daemon stopped:** `omac sandbox run` (marker exported by hand;

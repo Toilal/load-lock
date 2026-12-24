@@ -11,12 +11,13 @@
  */
 import { after } from "node:test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { cpSync, mkdtempSync, rmSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 import { LLClient } from "../shared/client.js";
+import { packageRoot } from "../shared/version.js";
 
 const DIST = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const daemonMainPath = join(DIST, "core", "daemon-main.js");
@@ -245,6 +246,26 @@ export interface DaemonHandle {
   stop(): Promise<void>;
 }
 
+/**
+ * Plant a runnable load-lock copy: the built dist/ (minus tests), the real
+ * package.json with a different version, node_modules symlinked to ours.
+ */
+export function plantRuntime(base: string, name: string, version: string): string {
+  const root = realpathSync(packageRoot());
+  const dir = join(base, name);
+  mkdirSync(dir, { recursive: true });
+  cpSync(join(root, "dist"), join(dir, "dist"), { recursive: true, filter: (src) => !src.startsWith(join(root, "dist", "test")) });
+  symlinkSync(join(root, "node_modules"), join(dir, "node_modules"));
+  setCopyVersion(dir, version);
+  return realpathSync(dir);
+}
+
+/** Write a planted copy's package.json with `version`, as an in-place update would. */
+export function setCopyVersion(copy: string, version: string): void {
+  const pkg = JSON.parse(readFileSync(join(packageRoot(), "package.json"), "utf8"));
+  writeFileSync(join(copy, "package.json"), JSON.stringify({ ...pkg, version }));
+}
+
 /** Environment of a daemon, and of its clients, on the state dir `dir`. */
 export function daemonEnv(dir: string): Record<string, string> {
   return testEnv({
@@ -254,13 +275,17 @@ export function daemonEnv(dir: string): Record<string, string> {
   });
 }
 
-/** Start a daemon on `dir`, a fresh state dir unless given. */
-export async function startDaemon(scope: CleanupScope = fileScope, dir = tempDir("ll-daemon-", scope)): Promise<DaemonHandle> {
+/** Start a daemon on `dir`, a fresh state dir unless given, from `entry`, the build under test unless given. */
+export async function startDaemon(
+  scope: CleanupScope = fileScope,
+  dir = tempDir("ll-daemon-", scope),
+  entry = daemonMainPath,
+): Promise<DaemonHandle> {
   const sock = join(dir, "daemon.sock");
   const env = daemonEnv(dir);
   const launch = async () => {
     const child = trackChild(
-      spawn(process.execPath, [daemonMainPath, "--state-dir", dir, "--socket", sock], { stdio: "ignore", env }),
+      spawn(process.execPath, [entry, "--state-dir", dir, "--socket", sock], { stdio: "ignore", env }),
       scope,
     );
     await until("daemon listens", () => probe(sock), 15_000, 50);

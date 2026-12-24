@@ -39,6 +39,7 @@ import { buildDashboardView, type DashboardInputs } from "../dashboard/view.js";
 import { renderFrame } from "../dashboard/frame.js";
 import {
   detectInstallDrift,
+  hostInstalls,
   pathInstall,
   resolveDaemonEntry,
   type InstallDrift,
@@ -272,6 +273,17 @@ test("pathInstall: resolves through the fixture PATH dir", (t) => {
   assert.equal(inst!.version, "99.0.0");
 });
 
+test("pathInstall, hostInstalls: npm's Windows layout, the shim next to node_modules", (t) => {
+  const prefix = realpathSync(tempDir("ll-winprefix-", t));
+  const pkg = join(prefix, "node_modules", "@aron98", "load-lock");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(prefix, "load-lock.cmd"), "@echo off\r\n");
+  assert.equal(pathInstall("win32", { PATH: prefix }), null, "a shim without a package");
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@aron98/load-lock", version: "99.0.0" }));
+  assert.deepEqual(pathInstall("win32", { PATH: prefix }), { path: pkg, version: "99.0.0" });
+  assert.deepEqual(hostInstalls("win32", { PATH: prefix }), [{ path: pkg, version: "99.0.0" }]);
+});
+
 function viewInputs(drift: InstallDrift | null, surface?: "cli" | "opencode"): DashboardInputs {
   return {
     status: null,
@@ -304,6 +316,16 @@ test("view: no drift note when not stale or unknown", () => {
   assert.equal(buildDashboardView(viewInputs({ ownVersion: "1.4.0", pathVersion: "1.4.0", stale: false })).installDriftNote, undefined);
   assert.equal(buildDashboardView(viewInputs({ ownVersion: "1.4.0", pathVersion: null, stale: false })).installDriftNote, undefined);
   assert.equal(buildDashboardView(viewInputs(null)).installDriftNote, undefined);
+});
+
+test("frame: with an older daemon, the command to run fits an 80-column terminal", () => {
+  const note = (sandbox?: true) => {
+    const inputs = viewInputs(null);
+    inputs.status = { pools: [], config: { version: 1 }, daemon: { pid: 1, startedAt: 1, protocolVersion: 1, daemonVersion: "0.1.0", sandbox } } as any;
+    return renderFrame(buildDashboardView(inputs), 80).find((l) => l.includes("v0.1.0 is older")) ?? "";
+  };
+  assert.match(note(), /note: run `load-lock service restart`: daemon v0\.1\.0 is older/);
+  assert.match(note(true), /`load-lock service restart` on the host/);
 });
 
 test("frame: drift note renders as a `note:` line", () => {

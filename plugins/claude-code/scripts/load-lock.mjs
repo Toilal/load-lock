@@ -105,19 +105,23 @@ export function stateDir(env, platform) {
   return join(env.XDG_STATE_HOME || join(env.HOME ?? "~", ".local", "state"), "load-lock");
 }
 
-/** Newest known runtime copy >= PIN from runtimes.json / daemon.json, or null. */
+/**
+ * Newest known runtime copy >= PIN from runtimes.json / daemon.json, or null.
+ * Same formatVersion rule as src/shared/runtimes.ts.
+ */
 export function stateCopy(env, platform, entry) {
   const dir = stateDir(env, platform);
   const roots = [];
   try {
     const raw = JSON.parse(readFileSync(join(dir, "runtimes.json"), "utf8"));
-    for (const c of Array.isArray(raw?.copies) ? raw.copies : []) if (typeof c?.path === "string") roots.push(c.path);
+    const copies = raw?.formatVersion >= 1 && Array.isArray(raw.copies) ? raw.copies : [];
+    for (const c of copies) if (typeof c?.path === "string") roots.push(c.path);
   } catch {
     /* no runtimes.json */
   }
   try {
     const d = JSON.parse(readFileSync(join(dir, "daemon.json"), "utf8"));
-    if (typeof d?.packageRoot === "string") roots.push(d.packageRoot);
+    if (d?.formatVersion >= 1 && typeof d.packageRoot === "string") roots.push(d.packageRoot);
   } catch {
     /* no daemon.json */
   }

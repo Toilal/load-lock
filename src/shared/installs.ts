@@ -17,10 +17,10 @@
  * files, and unexpected layouts yield null / false / the input unchanged.
  */
 import { existsSync, realpathSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, posix as posixPath, win32 as winPath } from "node:path";
 import { isWindows } from "./transport.js";
 import { compareVersions, packageVersion } from "./version.js";
-import { enclosingPackage } from "./pkginfo.js";
+import { enclosingPackage, PKG_NAME } from "./pkginfo.js";
 
 /** All `load-lock` binaries found on PATH, in PATH order (files only). */
 export function pathBinCandidates(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
@@ -54,19 +54,55 @@ export interface PathInstall {
  */
 export function pathInstall(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): PathInstall | null {
   for (const binPath of pathBinCandidates(platform, env)) {
-    let realBin = binPath;
-    try {
-      realBin = realpathSync(binPath);
-    } catch {
-      /* keep the raw path */
-    }
-    // A shim/wrapper script is not itself the copy — resolve through its
-    // enclosing package, falling back to the PATH dir (same logic the
-    // doctor's multi-copy scan uses).
-    const found = enclosingPackage(dirname(realBin)) ?? enclosingPackage(dirname(binPath));
-    if (found) return { path: found.path, version: found.version };
+    const found = installOf(binPath);
+    if (found) return found;
   }
   return null;
+}
+
+/** The install behind a PATH binary, or null. */
+function installOf(binPath: string): PathInstall | null {
+  let realBin = binPath;
+  try {
+    realBin = realpathSync(binPath);
+  } catch {
+    /* keep the raw path */
+  }
+  // A shim/wrapper script is not itself the copy — resolve through its
+  // enclosing package, falling back to the PATH dir (same logic the
+  // doctor's multi-copy scan uses).
+  return (
+    enclosingPackage(dirname(realBin)) ??
+    enclosingPackage(dirname(binPath)) ??
+    // npm on Windows: <prefix>\load-lock.cmd next to <prefix>\node_modules.
+    enclosingPackage(join(dirname(binPath), "node_modules", PKG_NAME), 1)
+  );
+}
+
+/**
+ * The host-wide installs on PATH, in PATH order: those a restart may go onto.
+ * Entries that depend on where a process was launched are left out: relative
+ * ones, and `node_modules/.bin` directories (a project's, or npx's cache).
+ */
+export function hostInstalls(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): PathInstall[] {
+  const { isAbsolute } = isWindows(platform) ? winPath : posixPath;
+  const out: PathInstall[] = [];
+  for (const binPath of pathBinCandidates(platform, env)) {
+    const dir = dirname(binPath);
+    if (!isAbsolute(binPath) || isLocalBinDir(dir)) continue;
+    try {
+      if (isLocalBinDir(realpathSync(dir))) continue;
+    } catch {
+      continue;
+    }
+    const found = installOf(binPath);
+    if (found) out.push(found);
+  }
+  return out;
+}
+
+function isLocalBinDir(dir: string): boolean {
+  return basename(dir) === ".bin" && basename(dirname(dir)) === "node_modules";
 }
 
 export interface InstallDrift {

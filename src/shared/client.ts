@@ -22,7 +22,8 @@
  * Inside an omac sandbox this is the default even without the env var
  * (issue #109): omac profiles can only allow variables, not set them, so
  * the client detects omac's sandbox-only markers itself (see
- * omacSandboxMarker). LOAD_LOCK_NO_SPAWN=0 is the explicit override.
+ * omacSandboxMarker in shared/transport.ts). LOAD_LOCK_NO_SPAWN=0 is the
+ * explicit override.
  */
 import { connect, Socket } from "node:net";
 import { existsSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
@@ -32,7 +33,7 @@ import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { ProtocolError } from "./protocol.js";
 import { socketPath as defaultSocket, stateDir as defaultStateDir } from "../core/persist.js";
-import { probeTransport } from "./transport.js";
+import { isWindows, mainSocketPath, omacSandboxMarker, probeTransport, sandboxSocketPath } from "./transport.js";
 import { packageVersion, packageRoot } from "./version.js";
 import { resolveDaemonEntry } from "./installs.js";
 
@@ -40,6 +41,25 @@ export interface ClientOptions {
   socket?: string;
   stateDir?: string;
   spawnDaemon?: boolean; // default true
+}
+
+/**
+ * The sockets a client tries, in order. After the default sandbox socket
+ * comes the main one: a daemon older than the sandbox socket serves only
+ * that one, and grants on the whole state dir still reach it.
+ */
+function defaultSockets(): string[] {
+  const path = defaultSocket();
+  if (isWindows() || process.env.LOAD_LOCK_SOCKET) return [path];
+  const dir = defaultStateDir();
+  return path === sandboxSocketPath(dir) ? [path, mainSocketPath(dir)] : [path];
+}
+
+/** The socket a client with no explicit one reaches a daemon on, else the first it tries. */
+export async function answeringSocket(): Promise<string> {
+  const paths = defaultSockets();
+  for (const path of paths) if (await probeTransport(path)) return path;
+  return paths[0];
 }
 
 export class LLClient {
@@ -65,11 +85,13 @@ export class LLClient {
   }
 
   async connect(): Promise<void> {
-    try {
-      await this.tryConnect();
-      return;
-    } catch {
-      /* fall through to spawn */
+    for (const path of this.opts.socket ? [this.opts.socket] : defaultSockets()) {
+      try {
+        await this.tryConnect(path);
+        return;
+      } catch {
+        /* fall through to spawn */
+      }
     }
     if (noSpawnRequested()) {
       throw new ProtocolError("unavailable", noSpawnError(this.socketPath()));
@@ -78,12 +100,12 @@ export class LLClient {
       throw new ProtocolError("unavailable", `load-lock daemon is not running on ${this.socketPath()}`);
     }
     await ensureDaemon(this.stateDirPath(), this.socketPath());
-    await this.tryConnect();
+    await this.tryConnect(this.socketPath());
   }
 
-  private tryConnect(): Promise<void> {
+  private tryConnect(path: string): Promise<void> {
     return new Promise((resolve, reject) => {
-      const sock = connect(this.socketPath());
+      const sock = connect(path);
       sock.once("connect", () => {
         this.attach(sock);
         resolve();
@@ -185,8 +207,8 @@ export class LLClient {
       const sock = this.ensureSock();
       // clientVersion: lets the daemon detect version skew and self-restart
       // onto newer on-disk code (pre-handshake daemons ignore the field);
-      // clientRoot: where that code lives, so the daemon can record known
-      // runtime copies (issue #52; older daemons ignore it too).
+      // clientRoot: this copy's location, recorded as a known runtime copy
+      // (issue #52), never as the code to restart onto.
       sock.write(JSON.stringify({ id, method, params, clientVersion: packageVersion(), clientRoot: packageRoot() }) + "\n");
     });
   }
@@ -217,29 +239,6 @@ export class LLClient {
 }
 
 // ------------------------------------------------------------------- spawning
-
-/**
- * Environment variables omac (oh-my-agentic-coder) sets ONLY for the
- * sandboxed inner process of `omac start` / `omac serve`, never for a
- * skill sidecar (sidecars run on the host and must keep auto-spawning).
- * Verified against omac v0.14.0 source:
- *  - set for the sandbox child: internal/cli/start.go:902 (OMAC_SOCKET),
- *    :947 (OMAC_FACADE_TOKEN); internal/cli/serve.go:1852, :1859;
- *  - sidecar env is built from scratch, not inherited
- *    (internal/supervisor/supervisor.go:279 `cmd.Env = s.buildEnv(...)`,
- *    :340-389): host passthrough of PATH/HOME/USER/LANG/LC_ALL/LC_CTYPE/
- *    TMPDIR plus the skill's own passthrough/config/secrets and
- *    SIDECAR_PORT, SIDECAR_SKILL, OMAC_WORKDIR, OMAC_HARNESS_SKILLS_DIR —
- *    neither marker.
- * A bare `omac sandbox run` sets neither marker (it is the low-level
- * primitive; agent sessions go through start/serve).
- */
-export const OMAC_SANDBOX_MARKERS = ["OMAC_FACADE_TOKEN", "OMAC_SOCKET"] as const;
-
-/** The omac sandbox marker present in `env`, if any. */
-export function omacSandboxMarker(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return OMAC_SANDBOX_MARKERS.find((k) => !!env[k]);
-}
 
 /**
  * Why auto-spawn is disabled, or undefined when spawning is allowed.
@@ -278,7 +277,7 @@ function noSpawnError(sockPath: string): string {
   return (
     `load-lock daemon is not reachable at ${sockPath} and auto-spawn is disabled (${noSpawnReason() ?? "LOAD_LOCK_NO_SPAWN is set"}): ` +
     `this client is client-only and started no daemon. Run the daemon on the host machine ` +
-    `(e.g. load-lock service start) and bridge its socket into this sandbox, ` +
+    `(e.g. load-lock service start) and bridge its sandbox socket directory (<state dir>/sandbox) into this sandbox, ` +
     `then point LOAD_LOCK_SOCKET at the bridged path — see the "Sandboxes" section of ` +
     `docs/OPERATIONS.md for per-sandbox recipes (bubblewrap/omac, Docker, seatbelt, WSL2). ` +
     `To allow spawning a daemon here instead, set LOAD_LOCK_NO_SPAWN=0.`

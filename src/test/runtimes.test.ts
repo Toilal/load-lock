@@ -5,22 +5,35 @@
  *    list (runtimes.json) deduped by real path, ignoring bogus hints and
  *    dropping copies whose path is gone
  *  - `doctor` lists the copies
- *  - self-restart onto the newer client's copy (issue #53), with bogus or
- *    mismatched hints falling back to the same-argv respawn, no loops
+ *  - self-restart only onto the daemon's own copy or the PATH install, when
+ *    one is at least the announced version; clientRoot is never executed
  *
  * Real daemons over real sockets in temp state dirs (never the user's).
  */
-import { type CleanupScope, daemonEnv, delay, probe, runCli, spawnSleep, startDaemon, tempDir, trackChild, until } from "./testutil.js";
+import {
+  type CleanupScope,
+  daemonEnv,
+  delay,
+  plantRuntime,
+  probe,
+  runCli,
+  setCopyVersion,
+  spawnSleep,
+  startDaemon,
+  tempDir,
+  trackChild,
+  until,
+} from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { rmSync, mkdirSync, writeFileSync, readFileSync, realpathSync, symlinkSync, cpSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, rmSync, mkdirSync, writeFileSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
+import { join, relative } from "node:path";
 import { connect, createServer } from "node:net";
 import { LLClient } from "../shared/client.js";
 import { packageVersion, packageRoot } from "../shared/version.js";
-import { loadRuntimes } from "../shared/runtimes.js";
-import { restartEntry } from "../core/daemon.js";
+import { loadRuntimes, saveRuntimes } from "../shared/runtimes.js";
+import { Daemon, restartTarget } from "../core/daemon.js";
 
 /** Send one raw envelope line; resolve the first response (or null). */
 function rawRequest(sockPath: string, envelope: Record<string, unknown>, timeoutMs = 3000): Promise<any | null> {
@@ -122,6 +135,45 @@ test("known copies: recorded from handshakes, deduped by real path, bogus hints 
   }
 });
 
+test("a daemon still opening its sandbox socket keeps the known copies and handles signals", { skip: process.platform === "win32" }, async (t) => {
+  const base = tempDir("ll-start-", t);
+  const dir = join(base, "s");
+  mkdirSync(dir);
+  const handlers = process.listeners("SIGTERM");
+  const daemons: Daemon[] = [];
+  const starting = (whileOpening: (d: Daemon) => Promise<void>) => {
+    const d = new Daemon({ stateDir: dir, socket: join(dir, "daemon.sock") });
+    daemons.push(d);
+    const open = (d as any).openSandboxSocket.bind(d);
+    (d as any).openSandboxSocket = async () => {
+      await whileOpening(d);
+      return open();
+    };
+    return d.start();
+  };
+  try {
+    const known = ["a", "b", "c"].map((n) => plantCopy(base, n, "@aron98/load-lock", "0.0.1"));
+    const seen = known.slice(0, 2).map((path) => ({ path: realpathSync(path), version: "0.0.1", lastSeen: 1 }));
+    saveRuntimes(dir, seen);
+    await starting(async () => {
+      assert.ok((await rawRequest(join(dir, "daemon.sock"), { id: 1, method: "hello", params: {}, clientRoot: known[2] }))?.ok);
+      assert.ok(process.listenerCount("SIGTERM") > handlers.length, "signals handled");
+    });
+    const paths = loadRuntimes(dir).map((c) => c.path);
+    for (const k of known) assert.ok(paths.includes(realpathSync(k)), `${k} in ${paths}`);
+    daemons[0].stop();
+
+    await starting(async (d) => d.stop());
+    assert.equal(existsSync(join(dir, "daemon.json")), false, "stopped meanwhile: no daemon.json");
+    assert.deepEqual(readdirSync(join(dir, "sandbox")), [], "stopped meanwhile: no sandbox socket");
+  } finally {
+    for (const d of daemons) d.stop();
+    for (const sig of ["SIGTERM", "SIGINT"] as const) {
+      for (const l of process.listeners(sig)) if (!handlers.includes(l as any)) process.removeListener(sig, l as any);
+    }
+  }
+});
+
 test("doctor lists the daemon's runtime and known copies", async (t) => {
   const d = await startDaemon(t);
   const base = tempDir("ll-copies-", t);
@@ -141,31 +193,24 @@ test("doctor lists the daemon's runtime and known copies", async (t) => {
   }
 });
 
-// ------------------------------------------------------------- issue #53
+// ---------------------------------------------------------- self-restart target
 
-/**
- * Plant a runnable load-lock copy: the built dist/ (minus tests), the real
- * package.json with a different version, node_modules symlinked to ours.
- */
-function plantRuntime(base: string, name: string, version: string): string {
-  const root = realpathSync(packageRoot());
-  const dir = join(base, name);
-  mkdirSync(dir, { recursive: true });
-  cpSync(join(root, "dist"), join(dir, "dist"), { recursive: true, filter: (src) => !src.startsWith(join(root, "dist", "test")) });
-  const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  writeFileSync(join(dir, "package.json"), JSON.stringify({ ...pkg, version }));
-  symlinkSync(join(root, "node_modules"), join(dir, "node_modules"));
-  return realpathSync(dir);
+/** Make `copy` the only load-lock on the returned PATH. */
+function pathWith(base: string, copy?: string): string {
+  const bin = join(base, "bin");
+  mkdirSync(bin, { recursive: true });
+  if (copy) symlinkSync(join(copy, "dist", "cli", "main.js"), join(bin, "load-lock"));
+  return bin;
 }
 
 /** Start a daemon from a planted copy; only raw (version-less) envelopes talk to it. */
-async function startCopyDaemon(copy: string, dir: string, t: CleanupScope): Promise<{ sock: string; pid: number }> {
+async function startCopyDaemon(copy: string, dir: string, path: string, t: CleanupScope): Promise<{ sock: string; pid: number }> {
   const sock = join(dir, "daemon.sock");
   const child = trackChild(
     spawn(process.execPath, [join(copy, "dist", "core", "daemon-main.js"), "--state-dir", dir, "--socket", sock], {
       stdio: "ignore",
       detached: true,
-      env: daemonEnv(dir),
+      env: { ...daemonEnv(dir), PATH: path },
     }),
     t,
   );
@@ -188,80 +233,161 @@ async function waitNewPid(sock: string, oldPid: number): Promise<any> {
   return hello;
 }
 
-test("restartEntry: only a matching load-lock copy with a daemon entry qualifies", (t) => {
-  const base = tempDir("ll-entry-", t);
-  const good = plantCopy(base, "good", "@aron98/load-lock", "0.2.0");
-  mkdirSync(join(good, "dist", "core"), { recursive: true });
-  writeFileSync(join(good, "dist", "core", "daemon-main.js"), "");
-  const noEntry = plantCopy(base, "noentry", "@aron98/load-lock", "0.2.0");
-  const foreign = plantCopy(base, "foreign", "not-load-lock", "0.2.0");
-  mkdirSync(join(foreign, "dist", "core"), { recursive: true });
-  writeFileSync(join(foreign, "dist", "core", "daemon-main.js"), "");
-  assert.equal(restartEntry(good, "0.2.0"), join(realpathSync(good), "dist", "core", "daemon-main.js"));
-  assert.equal(restartEntry(good, "0.3.0"), null, "claimed version must match the copy on disk");
-  assert.equal(restartEntry(noEntry, "0.2.0"), null, "copy without a daemon entry");
-  assert.equal(restartEntry(foreign, "0.2.0"), null, "foreign package");
-  assert.equal(restartEntry(join(base, "missing"), "0.2.0"), null, "nonexistent path");
-  assert.equal(restartEntry(undefined, "0.2.0"), null, "no hint");
+test("restartTarget: the daemon's own copy, else the PATH install, at least as new as announced", (t) => {
+  const base = tempDir("ll-target-", t);
+  const own = plantRuntime(base, "own", "0.1.0");
+  const installed = plantRuntime(base, "installed", "0.3.0");
+  const argv = [join(own, "dist", "core", "daemon-main.js"), "--state-dir", "/s"];
+  const args = ["--state-dir", "/s", "--socket", "/s/x.sock"];
+  const env = { PATH: pathWith(base, installed) };
+  const viaPath = { args: [join(installed, "dist", "core", "daemon-main.js"), ...args], version: "0.3.0" };
+
+  assert.deepEqual(restartTarget("0.2.0", args, argv, env), viaPath, "own copy too old: PATH install");
+  assert.deepEqual(restartTarget("0.3.0", args, argv, env), viaPath);
+  assert.equal(restartTarget("0.4.0", args, argv, env), null, "neither is new enough");
+  assert.equal(restartTarget("0.2.0", args, argv, { PATH: "" }), null, "no PATH install");
+  setCopyVersion(own, "0.2.0");
+  assert.deepEqual(restartTarget("0.2.0", args, argv, env), { args: argv, version: "0.2.0" }, "own copy updated in place: same argv");
+  rmSync(join(installed, "dist", "core", "daemon-main.js"));
+  assert.equal(restartTarget("0.3.0", args, argv, env), null, "PATH install without a daemon entry");
 });
 
-test("self-restart moves the daemon onto the newer client's copy; state and journal survive", async (t) => {
-  const base = tempDir("ll-2c-", t);
-  const dir = join(base, "s");
-  mkdirSync(dir);
-  const sleeper = spawnSleep(60, t);
-  try {
-    const oldCopy = plantRuntime(base, "old", "0.1.0");
-    const newCopy = plantRuntime(base, "new", "0.2.0");
-    const { sock, pid } = await startCopyDaemon(oldCopy, dir, t);
-    assert.equal((await helloRaw(sock)).daemonVersion, "0.1.0");
+test("restartTarget: only host-wide PATH installs count, and all of them are looked at", (t) => {
+  const base = realpathSync(tempDir("ll-target-", t));
+  const older = plantRuntime(base, "older", "0.1.0");
+  const project = plantRuntime(base, "project-copy", "0.9.0");
+  const global = plantRuntime(base, "global", "0.3.0");
+  const bin = (dir: string, copy: string) => {
+    mkdirSync(join(base, dir), { recursive: true });
+    symlinkSync(join(copy, "dist", "cli", "main.js"), join(base, dir, "load-lock"));
+    return join(base, dir);
+  };
+  const local = bin("project/node_modules/.bin", project);
+  const plain = bin("project/tools", project);
+  symlinkSync(local, join(base, "linked-bin"));
+  const olderBin = bin("older-bin", older);
+  const globalBin = bin("global-bin", global);
+  const argv = [join(older, "dist", "core", "daemon-main.js")];
+  const target = (...path: string[]) => restartTarget("0.2.0", [], argv, { PATH: path.join(":") })?.version ?? null;
 
-    // A tracked permit held on the old daemon.
-    const g = await rawRequest(sock, { id: 2, method: "acquire", params: { agentId: "A", opKey: "op1", reason: "two copies" } });
-    const permitToken = g.result.entry.permitToken as string;
-    await rawRequest(sock, { id: 3, method: "attach_pid", params: { permitToken, pid: sleeper.pid } });
-
-    // A newer client from a different copy shows up.
-    assert.ok(await helloRaw(sock, { clientVersion: "0.2.0", clientRoot: newCopy }));
-    const h = await waitNewPid(sock, pid);
-    assert.equal(h.daemonVersion, "0.2.0", "daemon now runs the newer copy");
-    const info = JSON.parse(readFileSync(join(dir, "daemon.json"), "utf8"));
-    assert.equal(info.packageRoot, newCopy);
-    assert.equal(info.version, "0.2.0");
-
-    const st = await rawRequest(sock, { id: 4, method: "status", params: {} });
-    assert.equal(st.result.pools[0].holders.length, 1, "held permit survives the move");
-    assert.equal(st.result.pools[0].holders[0].pid, sleeper.pid);
-    const rel = await rawRequest(sock, { id: 5, method: "release", params: { permitToken } });
-    assert.equal(rel.result.releasedNow, true, "same permit token still releases");
-
-    // Stable afterwards: the same newer client does not restart it again.
-    await helloRaw(sock, { clientVersion: "0.2.0", clientRoot: newCopy });
-    await delay(600);
-    assert.equal((await helloRaw(sock)).pid, h.pid);
-  } finally {
-    sleeper.kill("SIGKILL");
-  }
+  assert.equal(target(local), null, "a node_modules/.bin directory");
+  assert.equal(target(join(base, "linked-bin")), null, "a link to one");
+  assert.equal(target(relative(process.cwd(), plain)), null, "a relative entry");
+  assert.equal(target(local, relative(process.cwd(), plain), globalBin), "0.3.0", "the host install after them");
+  assert.equal(target(olderBin, globalBin), "0.3.0", "a new enough install after an older one");
+  assert.equal(target(globalBin), "0.3.0");
 });
 
-test("bogus or mismatched copy hint: no respawn onto it, same-argv fallback, no restart loop", async (t) => {
+test("a newer client's package root is not run: with no newer own copy or PATH install the daemon keeps running", async (t) => {
   const base = tempDir("ll-2c-", t);
   const dir = join(base, "s");
   mkdirSync(dir);
   const oldCopy = plantRuntime(base, "old", "0.1.0");
-  // Claims 0.2.0 but the copy on disk is 0.3.0.
-  const mismatched = plantRuntime(base, "mismatch", "0.3.0");
-  const { sock, pid } = await startCopyDaemon(oldCopy, dir, t);
-
-  await helloRaw(sock, { clientVersion: "0.2.0", clientRoot: mismatched });
-  const h = await waitNewPid(sock, pid);
-  assert.equal(h.daemonVersion, "0.1.0", "respawned on its own copy, not the mismatched hint");
+  const newCopy = plantRuntime(base, "new", "0.2.0");
+  const { sock, pid } = await startCopyDaemon(oldCopy, dir, pathWith(base), t);
+  for (let i = 0; i < 2; i++) {
+    assert.ok(await helloRaw(sock, { clientVersion: "0.2.0", clientRoot: newCopy }));
+    await delay(800);
+    const h = await helloRaw(sock);
+    assert.equal(h?.pid, pid, "same daemon");
+    assert.equal(h.daemonVersion, "0.1.0");
+  }
   assert.equal(JSON.parse(readFileSync(join(dir, "daemon.json"), "utf8")).packageRoot, oldCopy);
 
-  // Further bogus hints for the same or an older version: no loop.
-  await helloRaw(sock, { clientVersion: "0.2.0", clientRoot: mismatched });
-  await helloRaw(sock, { clientVersion: "0.2.0", clientRoot: join(base, "nowhere") });
-  await helloRaw(sock, { clientVersion: "0.1.5", clientRoot: "/" });
+  // The copy it runs from is updated in place: the next contact restarts it.
+  setCopyVersion(oldCopy, "0.2.0");
+  await helloRaw(sock, { clientVersion: "0.2.0", clientRoot: newCopy });
+  const h = await waitNewPid(sock, pid);
+  assert.equal(h.daemonVersion, "0.2.0");
+  assert.equal(JSON.parse(readFileSync(join(dir, "daemon.json"), "utf8")).packageRoot, oldCopy);
+});
+
+test("self-restart moves the daemon onto a newer PATH install; state and journal survive", async (t) => {
+  const base = tempDir("ll-2c-", t);
+  const dir = join(base, "s");
+  mkdirSync(dir);
+  const sleeper = spawnSleep(60, t);
+  const oldCopy = plantRuntime(base, "old", "0.1.0");
+  const newCopy = plantRuntime(base, "new", "0.2.0");
+  const installed = plantRuntime(base, "installed", "0.3.0");
+  const { sock, pid } = await startCopyDaemon(oldCopy, dir, pathWith(base, installed), t);
+
+  // A tracked permit held on the old daemon.
+  const g = await rawRequest(sock, { id: 2, method: "acquire", params: { agentId: "A", opKey: "op1", reason: "two copies" } });
+  const permitToken = g.result.entry.permitToken as string;
+  await rawRequest(sock, { id: 3, method: "attach_pid", params: { permitToken, pid: sleeper.pid } });
+
+  assert.ok(await helloRaw(sock, { clientVersion: "0.2.0", clientRoot: newCopy }));
+  const h = await waitNewPid(sock, pid);
+  assert.equal(h.daemonVersion, "0.3.0", "daemon now runs the PATH install");
+  const info = JSON.parse(readFileSync(join(dir, "daemon.json"), "utf8"));
+  assert.equal(info.packageRoot, installed);
+
+  const st = await rawRequest(sock, { id: 4, method: "status", params: {} });
+  assert.equal(st.result.pools[0].holders.length, 1, "held permit survives the move");
+  assert.equal(st.result.pools[0].holders[0].pid, sleeper.pid);
+  const rel = await rawRequest(sock, { id: 5, method: "release", params: { permitToken } });
+  assert.equal(rel.result.releasedNow, true, "same permit token still releases");
+
+  // Stable afterwards, for the same client and for a newer one.
+  await helloRaw(sock, { clientVersion: "0.2.0", clientRoot: newCopy });
+  await helloRaw(sock, { clientVersion: "9.0.0", clientRoot: newCopy });
+  await delay(600);
+  assert.equal((await helloRaw(sock)).pid, h.pid);
+});
+
+test("sandbox socket: with an older daemon, the CLI sends the user to the host and leaves the daemon alone", { skip: process.platform === "win32" }, async (t) => {
+  const base = tempDir("ll-sb-", t);
+  const dir = join(base, "s");
+  mkdirSync(dir);
+  const own = plantRuntime(base, "own", "0.1.0");
+  const { sock, pid } = await startCopyDaemon(own, dir, pathWith(base), t);
+  const boxed = join(dir, "sandbox", "daemon.sock");
+  await until("sandbox socket up", () => probe(boxed));
+  const cli = (args: string[], env: Record<string, string> = {}) =>
+    runCli({ env: { ...daemonEnv(dir), LOAD_LOCK_SOCKET: boxed, ...env } }, args);
+
+  const warnings = JSON.parse((await cli(["doctor", "--json"])).stdout).warnings.filter((w: string) => w.includes("v0.1.0") && w.startsWith("daemon"));
+  assert.equal(warnings.length, 1, warnings.join("\n"));
+  for (const text of [warnings[0], (await cli(["status"])).stdout, (await cli(["service", "status"])).stdout, (await cli(["service", "start"])).stdout]) {
+    assert.match(text, /service restart` on the host/);
+    assert.doesNotMatch(text, /PATH install/);
+  }
+  for (const sub of ["stop", "restart"]) {
+    const r = await cli(["service", sub]);
+    assert.equal(r.code, 70, r.stdout);
+    assert.match(r.stderr, /nothing was signalled.* on the host/);
+  }
+  const refused = await cli(["service", "restart"], { LOAD_LOCK_SOCKET: sock, LOAD_LOCK_NO_SPAWN: "1" });
+  assert.equal(refused.code, 70, refused.stdout);
+  assert.match(refused.stderr, /client-only .*on the host/);
+  assert.equal((await helloRaw(sock))?.pid, pid, "main socket still served");
+  assert.equal((await helloRaw(boxed))?.pid, pid, "sandbox socket still served");
+  assert.equal((await helloRaw(sock)).sandbox, undefined);
+});
+
+test("sandbox socket: an announced version and package root change neither the running daemon nor runtimes.json", async (t) => {
+  const base = tempDir("ll-sb-", t);
+  const dir = join(base, "s");
+  mkdirSync(dir);
+  const own = plantRuntime(base, "own", "0.1.0");
+  const other = plantRuntime(base, "other", "0.2.0");
+  const { sock, pid } = await startCopyDaemon(own, dir, pathWith(base), t);
+  const sandboxSock = join(dir, "sandbox", "daemon.sock");
+  await until("sandbox socket up", () => probe(sandboxSock));
+  setCopyVersion(own, "0.2.0"); // a trusted announcement would restart it
+  const runtimes = readFileSync(join(dir, "runtimes.json"), "utf8");
+
+  const announce = { clientVersion: "0.2.0", clientRoot: other };
+  assert.equal((await helloRaw(sandboxSock, announce))?.pid, pid, "the sandbox socket is served by the same daemon");
+  const failed = await rawRequest(sandboxSock, { id: 2, method: "no_such_method", params: {}, ...announce });
+  assert.equal(failed.ok, false);
   await delay(800);
-  assert.equal((await helloRaw(sock)).pid, h.pid, "no restart loop");
+  assert.equal((await helloRaw(sock))?.pid, pid, "no restart");
+  assert.equal(readFileSync(join(dir, "runtimes.json"), "utf8"), runtimes, "runtimes.json unchanged");
+
+  // Same announcement on the main socket.
+  await helloRaw(sock, announce);
+  await waitNewPid(sock, pid);
+  assert.ok(loadRuntimes(dir).some((c) => c.path === other), "recorded from the main socket");
 });

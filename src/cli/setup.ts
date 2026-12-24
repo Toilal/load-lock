@@ -19,7 +19,7 @@ import path from "node:path";
 import { findInstalledCopies, npxCacheRoot, opencodeCacheDir, thisCopy, type InstalledCopy } from "./copies.js";
 import { describeMdRemoval, hasMdSection } from "./md-section.js";
 import { loadRuntimes, readDaemonInfo, type RuntimeCopy } from "../shared/runtimes.js";
-import { resolveStateDir } from "../shared/transport.js";
+import { probeTransport, resolveStateDir, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
 import { PKG_NAME } from "../shared/pkginfo.js";
 
 /**
@@ -69,6 +69,8 @@ export interface Integration {
   stale?: boolean;
   /** Plugins only: the harness's enabled flag. */
   enabled?: boolean;
+  /** omac grants only: the whole state dir is granted, not just the sandbox socket's directory. */
+  wide?: boolean;
   /** OpenCode plugins only: the load-lock version the entry pins or points at, when known. */
   version?: string | null;
 }
@@ -573,16 +575,16 @@ function scanOmac(c: Ctx): Integration[] {
   if (!isObject(p)) return [];
   const stateDir = resolveStateDir(c.platform, c.env);
   const grants: string[] = [];
-  if (isObject(p.filesystem) && Array.isArray(p.filesystem.allow_unix_dir) && p.filesystem.allow_unix_dir.includes(stateDir)) {
-    grants.push("filesystem.allow_unix_dir");
-  }
+  const unixDirs = isObject(p.filesystem) && Array.isArray(p.filesystem.allow_unix_dir) ? p.filesystem.allow_unix_dir : [];
+  const wide = unixDirs.includes(stateDir);
+  if (wide || unixDirs.includes(sandboxDir(stateDir))) grants.push("filesystem.allow_unix_dir");
   if (isObject(p.filesystem) && Array.isArray(p.filesystem.read) && p.filesystem.read.some((r: unknown) => typeof r === "string" && r.endsWith(path.join("node_modules", PKG_NAME)))) {
     grants.push("filesystem.read");
   }
   if (isObject(p.environment) && Array.isArray(p.environment.allow_vars) && p.environment.allow_vars.includes("LOAD_LOCK_*")) {
     grants.push("environment.allow_vars");
   }
-  return grants.length ? [{ kind: "grants", scope: "user", file, detail: grants.join(", "), owner: "installer" }] : [];
+  return grants.length ? [{ kind: "grants", scope: "user", file, detail: grants.join(", "), owner: "installer", ...(wide ? { wide } : {}) }] : [];
 }
 
 const SCANNERS: Record<Harness, (c: Ctx) => Integration[]> = {
@@ -641,6 +643,7 @@ function findingsOf(h: Harness, list: Integration[]): string[] {
   if (skills.length > 1) f.push(`skill installed ${skills.length} times: ${skills.map((i) => i.file).join("; ")}`);
   for (const i of list) {
     if (i.stale) f.push(`stale ${i.kind} entry (${i.detail} in ${i.file}) points at a missing copy${i.copy ? ` ${i.copy}` : ""}`);
+    if (i.wide) f.push(`${i.file} grants the sandbox the whole state dir: re-run \`load-lock install --harness omac\` to grant the sandbox socket only`);
     if (i.kind === "plugin" && i.enabled === false) f.push(`plugin ${i.detail} is installed but disabled`);
     if (i.kind === "plugin" && i.owner === "ace") f.push(`ACE skills-dir plugin at ${i.file} (whether Claude Code loads it is unverified, see #63)`);
   }
@@ -696,7 +699,7 @@ export function inventory(opts: InventoryOptions): Inventory {
   const findings: string[] = [];
   const versions = new Set(copies.map((x) => x.version).filter((v): v is string => v !== null));
   if (versions.size > 1) {
-    findings.push(`multiple load-lock versions installed (${[...versions].sort().join(", ")}); the daemon moves to the newest copy that contacts it`);
+    findings.push(`multiple load-lock versions installed (${[...versions].sort().join(", ")}); the daemon restarts by itself only onto its own updated copy or the PATH install`);
   }
   return {
     home: c.home,
@@ -817,7 +820,7 @@ function needsRefresh(h: HarnessInventory): boolean {
     return !L.some(activePlugin) || L.some((i) => i.detail.includes("legacy") || (i.owner === "installer" && i.stale));
   }
   if (EXPECTED[h.harness].some((k) => installerOwned(L, k).length === 0)) return true;
-  if (L.some((i) => i.owner === "installer" && i.stale)) return true;
+  if (L.some((i) => i.owner === "installer" && (i.stale || i.wide))) return true;
   const hooks = installerOwned(L, "hooks");
   if (new Set(hooks.map((i) => i.copy)).size > 1) return true;
   return hooks.some((i) => new Set(i.detail.split(", ")).size !== i.detail.split(", ").length);
@@ -1036,6 +1039,12 @@ export async function applyPlan(inv: Inventory, plan: Plan, opts: ApplyOptions):
       }
       await installCommand({ harness: h.harness, project: opts.project, json: true, global: true, binDir: opts.binDir });
       done.push(`${h.harness}: ran load-lock install --harness ${h.harness}`);
+      if (h.harness === "omac" && !(await probeTransport(sandboxSocketPath(resolveStateDir(process.platform, process.env))))) {
+        done.push(
+          "omac: no daemon serves the sandbox socket yet: run `load-lock service restart` on the host, " +
+            "sandboxes cannot reach the daemon until then",
+        );
+      }
     }
   }
   return done;
