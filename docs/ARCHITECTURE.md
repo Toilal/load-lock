@@ -320,6 +320,8 @@ any error means the hook acts exactly as before.
 
 `daemon.json` records the daemon's package root and version, and
 `runtimes.json` the copies seen via the handshake (#52) on the main socket.
+Both carry a `formatVersion`; the daemon, `doctor` and the plugin launchers
+take no path from a file without one, which an earlier version wrote.
 
 When a strictly newer client connects, the daemon looks for code at least as
 new as the version the client announces, in this order:

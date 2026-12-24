@@ -15,6 +15,13 @@ import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } fro
 import { join } from "node:path";
 import { PKG_NAME } from "./pkginfo.js";
 
+/**
+ * Written in runtimes.json and daemon.json, whose paths launchers may run.
+ * A file without it was not written under the host-only layout
+ * (docs/ARCHITECTURE.md), so no path is taken from it.
+ */
+const FORMAT_VERSION = 1;
+
 export interface RuntimeCopy {
   /** Real path of the copy's package root. */
   path: string;
@@ -66,7 +73,7 @@ export function inspectPackageRoot(root: string): { path: string; version: strin
 export function loadRuntimes(stateDir: string): RuntimeCopy[] {
   try {
     const raw = JSON.parse(readFileSync(runtimesPath(stateDir), "utf8"));
-    const list: unknown[] = Array.isArray(raw?.copies) ? raw.copies : [];
+    const list: unknown[] = raw?.formatVersion >= FORMAT_VERSION && Array.isArray(raw.copies) ? raw.copies : [];
     return list.filter(
       (c): c is RuntimeCopy =>
         typeof (c as RuntimeCopy)?.path === "string" &&
@@ -82,14 +89,14 @@ export function loadRuntimes(stateDir: string): RuntimeCopy[] {
 /** Replaces daemon.json atomically: readers never see a partial file. */
 export function saveDaemonInfo(stateDir: string, info: DaemonInfo): void {
   const tmp = join(stateDir, ".daemon.json.tmp-" + process.pid);
-  writeFileSync(tmp, JSON.stringify(info, null, 2) + "\n");
+  writeFileSync(tmp, JSON.stringify({ formatVersion: FORMAT_VERSION, ...info }, null, 2) + "\n");
   renameSync(tmp, join(stateDir, "daemon.json"));
 }
 
 export function saveRuntimes(stateDir: string, copies: RuntimeCopy[]): void {
   const path = runtimesPath(stateDir);
   const tmp = join(stateDir, ".runtimes.json.tmp-" + process.pid);
-  writeFileSync(tmp, JSON.stringify({ copies }, null, 2) + "\n", { mode: 0o644 });
+  writeFileSync(tmp, JSON.stringify({ formatVersion: FORMAT_VERSION, copies }, null, 2) + "\n", { mode: 0o644 });
   renameSync(tmp, path);
 }
 

@@ -919,7 +919,14 @@ again.** Setups that grant the whole state dir keep working through
 `<state dir>/daemon.sock`, but give the sandbox more than it needs. Restart the
 host daemon on the upgraded version (`load-lock service restart`), then change
 the mount as below, or re-run `load-lock install --harness omac`, which replaces
-the wide grant (`load-lock setup` flags it).
+the wide grant (`load-lock setup` flags it). Then, with the sandboxes on the
+wide grant closed, let the daemon list its known copies afresh:
+
+```sh
+load-lock service stop
+rm ~/.local/state/load-lock/runtimes.json
+load-lock service start
+```
 
 A third mechanism matters once the client is inside a PID namespace:
 **lease-mode (untracked) permits**, because the host daemon cannot
