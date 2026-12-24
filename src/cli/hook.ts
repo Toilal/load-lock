@@ -232,13 +232,15 @@ function awaitOfferMs(): number {
 
 /**
  * `claude -p` with one prompt waits for its background hooks to end, but they
- * no longer wake it. A terminal session says it is one ("cli"): on macOS, where
- * arguments are split on spaces, a word of its prompt may look like `-p`.
+ * no longer wake it. Claude Code tells its hooks a terminal session ("cli") from
+ * a headless run ("sdk-cli"), which its arguments do not always show: `-cp`, a
+ * piped output, or on macOS, where they are split on spaces, a `-p` in a prompt.
  */
 function runsOnePrompt(): boolean {
-  if (process.env.CLAUDE_CODE_ENTRYPOINT === "cli") return false;
+  const entrypoint = process.env.CLAUDE_CODE_ENTRYPOINT;
+  if (entrypoint === "cli") return false;
   const argv = harnessArgv();
-  const headless = argv.includes("-p") || argv.includes("--print");
+  const headless = entrypoint === "sdk-cli" || argv.includes("-p") || argv.includes("--print");
   const streamed = argv.includes("--input-format=stream-json") || argv[argv.indexOf("--input-format") + 1] === "stream-json";
   return headless && !streamed;
 }

@@ -220,9 +220,9 @@ test("a headless run of one prompt keeps no watcher; one fed by a stream, or a t
   const { offer } = await s.queue("w");
   const stop = (entrypoint: string, ...flags: string[]) =>
     fire(s.d, "Stop", {}, { ms: 8_000, as: (args) => inOtherHarness([...args, ...flags]), env: { CLAUDE_CODE_ENTRYPOINT: entrypoint } })["await-offer"];
-  for (const entrypoint of ["sdk-cli", ""]) {
+  for (const [entrypoint, ...flags] of [["sdk-cli", "-p", "hi", "--output-format", "stream-json"], ["sdk-cli", "-cp", "hi"], ["sdk-cli", "hi"], ["", "-p", "hi"]]) {
     const from = Date.now();
-    silent(await stop(entrypoint, "-p", "hi", "--output-format", "stream-json"));
+    silent(await stop(entrypoint, ...flags));
     assert.ok(Date.now() - from < 8_000);
   }
   const waiting = [stop("sdk-cli", "-p", "--input-format", "stream-json"), stop("cli", "run", "mkdir", "-p", "build")];
