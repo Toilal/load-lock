@@ -38,6 +38,22 @@ function tablesIn(text: string): Table[] {
   return found.map((m, i) => ({ keys: keysOf(m[1]), start: m.index, body: m.index + m[0].length, end: found[i + 1]?.index ?? text.length }));
 }
 
+/** [start, end) of our table with the keys added to it, then of each of its subtables: the comments above the next header are not in it. */
+function ourSpans(text: string, block: [start: number, end: number]): [start: number, end: number][] {
+  const spans: [start: number, end: number][] = [];
+  let last = -1;
+  for (const [i, t] of tablesIn(text).entries()) {
+    const main = t.start > block[0] && t.start < block[1];
+    if (!main && !(t.keys.length > 2 && isOurName(t.keys))) continue;
+    const from = main ? block[1] : t.body;
+    const end = from + text.slice(from, t.end).replace(/(?:^[ \t]*(?:#.*)?(?:\r?\n|$(?![^])))+$(?![^])/m, "").length;
+    if (last === i - 1 && spans.length) spans[spans.length - 1][1] = end;
+    else spans.push([main ? block[0] : t.start, end]);
+    last = i;
+  }
+  return spans;
+}
+
 /** Is `mcp_servers.load-lock` set, in any of the spellings of TOML? A second one makes the file invalid. */
 function hasServer(file: string, text: string): boolean {
   const tables = tablesIn(text);
@@ -116,11 +132,14 @@ function serverPart(file: string, root: string | undefined): Part {
       const text = readConfigText(file);
       const found = findBlock(text);
       if (!found) return [];
-      const after = text.slice(found[1]);
-      let before = text.slice(0, found[0]).replace(/\r?\n$/, "");
-      // The line before must not end up joined with the one after.
-      if (before !== "" && !before.endsWith("\n") && after !== "" && !/^\r?\n/.test(after)) before = text.slice(0, found[0]);
-      const rest = before + after;
+      let rest = text;
+      for (const [start, end] of ourSpans(text, found).reverse()) {
+        const after = rest.slice(end);
+        let before = rest.slice(0, start).replace(/\r?\n$/, "");
+        // The line before must not end up joined with the one after.
+        if (before !== "" && !before.endsWith("\n") && after !== "" && !/^\r?\n/.test(after)) before = rest.slice(0, start);
+        rest = before + after;
+      }
       return writeWithout(file, rest, rest.trim() === "", "[mcp_servers.load-lock]", root);
     },
   };

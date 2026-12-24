@@ -336,3 +336,23 @@ test("codex: install never declares the server twice, however the config spells 
   assert.equal(r.code, 65, r.stdout + r.stderr);
   assert.equal(read(rel), inline);
 });
+
+test("codex: uninstall removes our table with the keys and the subtables added to it, and nothing else", async (t) => {
+  const { home, ok, write, read } = sandbox(t);
+  const rel = ".codex/config.toml";
+  await ok(["install", "--harness", "codex"]);
+  const ours = read(rel);
+  const sub = '\n[mcp_servers.load-lock.tools.acquire]\napproval_mode = "approve"\n';
+  const cases: [text: string, left: string | undefined][] = [
+    [`${ours}startup_timeout_sec = 20\n`, undefined],
+    [`${ours}# slow machine\nstartup_timeout_sec = 20\n${sub}`, undefined],
+    [`model = "x"\n\n${ours}startup_timeout_sec = 20\n${sub}\n# theirs\n[other]\na = 1\n`, 'model = "x"\n\n# theirs\n[other]\na = 1\n'],
+    [`${ours}\n[other]\na = 1\n${sub}\n[last]\nb = 2\n`, "\n[other]\na = 1\n\n[last]\nb = 2\n"],
+    [`${ours}\n[mcp_servers.other]\ncommand = "x"\n`, '\n[mcp_servers.other]\ncommand = "x"\n'],
+  ];
+  for (const [text, left] of cases) {
+    write(rel, text);
+    await ok(["uninstall", "--harness", "codex"]);
+    assert.equal(existsSync(join(home, rel)) ? read(rel) : undefined, left, text);
+  }
+});
