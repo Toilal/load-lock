@@ -413,7 +413,8 @@ load-lock service restart  # stop then start; both phases reported; failures nam
 
 `service stop` is honest, not fire-and-forget: it signals the pid the
 answering daemon gives (never the one written in `daemon.json`; a daemon that
-does not answer is reported with nothing signalled)
+does not answer is reported with nothing signalled), or, when nothing listens
+because the socket file was deleted, the live process that `daemon.lock` names
 (`--timeout <ms>` bounds the wait, default 5s), escalates to SIGKILL if the
 socket still answers, and only reports success once the endpoint is
 verifiably free (stale `daemon.json`/socket files are cleaned up either way).

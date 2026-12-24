@@ -6,7 +6,8 @@
  *
  *  - stop (hardened): SIGTERM → bounded wait → SIGKILL → verify the
  *    socket is actually free; crash leftovers cleaned either way. Only the
- *    pid the answering daemon gives in `hello` is ever signalled.
+ *    pid the answering daemon gives in `hello` is ever signalled or, when
+ *    none answers, the live process that `daemon.lock` names.
  *  - start (honest): auto-spawn via connect, hello confirmation;
  *    refusals name the conflicting pid.
  *  - restart: stop then start, reporting both phases; any failure names
@@ -24,6 +25,8 @@ import { answeringSocket, noSpawnReason, withClient } from "../shared/client.js"
 import { isWindows, probeTransport } from "../shared/transport.js";
 import { compareVersions, packageVersion, skewHint } from "../shared/version.js";
 import { rawHello } from "../shared/raw-hello.js";
+import { lockHolder } from "../core/daemon-lock.js";
+import { isProcessAlive } from "../core/daemon.js";
 import { stateDir } from "../core/persist.js";
 
 /** A service-phase failure with the exit code the CLI should use. */
@@ -73,6 +76,31 @@ export async function awaitDaemonUpgraded(
 }
 
 /**
+ * Stop the daemon that holds the lock for `sock` without answering there: its
+ * socket file was deleted, and it would listen again at its next sweep. The
+ * start time in the lock proves that the pid is still that daemon.
+ */
+async function stopSilentDaemon(dir: string, sock: string, timeoutMs: number): Promise<string | null> {
+  const holder = lockHolder(dir);
+  if (!holder?.startTime || holder.socket !== sock) return null;
+  const { pid, startTime } = holder;
+  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
+    if (!isProcessAlive(pid, startTime)) return null;
+    try {
+      process.kill(pid, signal);
+    } catch (e: any) {
+      if (e?.code !== "ESRCH") throw new ServiceError(`cannot signal daemon pid ${pid}, which holds ${dir}: ${e?.message ?? e}`);
+    }
+    const deadline = Date.now() + timeoutMs;
+    do {
+      await delay(100);
+      if (!isProcessAlive(pid, startTime)) return `daemon (pid ${pid}) stopped, which no longer answered on ${sock}`;
+    } while (Date.now() < deadline);
+  }
+  throw new ServiceError(`daemon pid ${pid} did not stop within ${timeoutMs}ms even after SIGKILL — run \`load-lock doctor\``);
+}
+
+/**
  * Hardened stop: signal the daemon, wait bounded for its socket to go
  * silent, escalate to SIGKILL, and only report success once the endpoint
  * is verifiably free. A leftover silent socket file or daemon.json (crash
@@ -86,7 +114,8 @@ export async function serviceStop(timeoutMs: number): Promise<string> {
   if (!answering) {
     const clientOnly = noSpawnReason();
     if (clientOnly) return `no daemon answers on ${sock}; nothing cleaned, this client is client-only (${clientOnly})`;
-    // Nothing is listening: no daemon to stop. Clean crash leftovers.
+    const silent = await stopSilentDaemon(dir, sock, timeoutMs);
+    // Nothing is listening: clean crash leftovers.
     try {
       if (!isWindows() && existsSync(sock)) unlinkSync(sock);
     } catch {
@@ -97,7 +126,7 @@ export async function serviceStop(timeoutMs: number): Promise<string> {
     } catch {
       /* ignore */
     }
-    return "no running daemon found (stale files cleaned)";
+    return silent ?? "no running daemon found (stale files cleaned)";
   }
   // Only the pid the answering daemon gives is signalled. The hello carries
   // no version: stopping must not make the daemon look for newer code.

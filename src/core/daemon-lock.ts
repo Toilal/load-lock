@@ -23,7 +23,7 @@ const START_GRACE_MS = 15_000;
 
 const HELLO_TIMEOUT_MS = 1_000;
 
-interface Holder {
+export interface Holder {
   id: string;
   pid: number;
   /** As processStartTime() gives it; absent where the platform has none. */
@@ -49,6 +49,15 @@ function parseHolder(text: string): Holder | null {
     return isJsonObject(raw) && typeof raw.id === "string" && typeof raw.pid === "number" && typeof raw.socket === "string"
       ? (raw as unknown as Holder)
       : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The daemon named by the state dir's lock, which may be gone. */
+export function lockHolder(stateDir: string): Holder | null {
+  try {
+    return parseHolder(readFileSync(lockPath(stateDir), "utf8"));
   } catch {
     return null;
   }

@@ -426,7 +426,8 @@ removes the directory, so mounts on it stay valid.
 The rule these follow: nothing sent through the sandbox socket, and nothing a
 sandbox can write, decides which file the host executes or which process it
 signals. `service stop` accordingly signals only the pid the answering daemon
-gives in `hello`; `daemon.json` is informative.
+gives in `hello` or, when the socket is gone, the process `daemon.lock` names if
+its start time matches; `daemon.json` is informative.
 
 A sandbox socket that cannot be opened (a path over the Unix-socket length
 limit, for instance) is recorded in `daemon.json`, shown by `doctor`, and

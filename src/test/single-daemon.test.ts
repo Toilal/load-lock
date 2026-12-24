@@ -2,7 +2,7 @@
  * One daemon per state dir: simultaneous first starts, what a crash leaves
  * behind, a daemon that lost the state dir, and a stopped one.
  */
-import { type DaemonHandle, daemonEnv, daemonMainPath, daemonsIn, deadPids, delay, isRunning, plantRuntime, probe, runNode, setCopyVersion, spawnSleep, startDaemon, tempDir, terminate, trackChild, until } from "./testutil.js";
+import { type DaemonHandle, daemonEnv, daemonMainPath, daemonsIn, deadPids, delay, isRunning, plantRuntime, probe, runCli, runNode, setCopyVersion, spawnSleep, startDaemon, tempDir, terminate, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -182,6 +182,19 @@ test("a deleted socket file comes back, with the same daemon", { skip: !POSIX },
   assert.equal(lockOf(d.dir).pid, d.child.pid);
   await until("the sandbox socket answers", () => probe(join(d.dir, "sandbox", "daemon.sock")), 5_000, 20);
   before.close();
+});
+
+test("service stop: stops the daemon whose socket file was deleted", { skip: !POSIX }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  await answers(c);
+  c.close();
+  d.child.kill("SIGSTOP"); // no sweep binds the socket again meanwhile
+  rmSync(d.sock);
+  const { code, stdout, stderr } = await runCli(d, ["service", "stop", "--timeout", "500"]);
+  assert.equal(code, 0, stderr);
+  assert.ok(stdout.includes(`daemon (pid ${d.child.pid}) stopped`), stdout);
+  await until("it is gone", () => d.child.signalCode !== null, 5_000, 20);
 });
 
 test("a daemon that cannot bind its deleted socket again stops, saying why, and gives the state dir up", { skip: !POSIX }, async (t) => {
