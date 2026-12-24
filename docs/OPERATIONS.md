@@ -1108,7 +1108,7 @@ pid you do (host-run jobs, or containers started with `--pid=host`).
    process heartbeats every 30s for its own agent and for every other
    `agent_id` it acquired, claimed or marked a permit as, until it exits or
    its stdin ends; the OpenCode plugin heartbeats every 30s per known
-   session; the Hermes plugin every 15s for the owner of each permit marked
+   session, and for every other agent it claimed or marked a permit as; the Hermes plugin every 15s for the owner of each permit marked
    as started in it, until the permit's release or the end of the turn
    (Hermes's `on_session_end`), and for each session that called load-lock in
    the last 15 minutes. The CLI has **no** automatic heartbeat — for a CLI-held

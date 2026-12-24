@@ -31,6 +31,8 @@ import { packageVersion } from "../../shared/version.js";
 
 const client = new LLClient();
 const knownSessions = new Set<string>();
+/** The other agents whose untracked permits are kept alive. */
+const renewed = new Set<string>();
 const jobs = new Map<string, PermitJob>();
 
 async function statusBrief(): Promise<string> {
@@ -152,6 +154,7 @@ export default Plugin.define({
         { offer_token: { type: "string" }, agent_id: ACQUIRED_AS },
         async (input, context) => {
           const res = await requestAs(input, context, "claim", { offerToken: input.offer_token });
+          renewed.add(res.entry.agentId);
           return answerAs(
             input,
             context,
@@ -388,7 +391,11 @@ export default Plugin.define({
         "mark_started",
         "Tell load-lock you started the work when no process can be associated. Weaker guarantee: heartbeat lease applies (see docs). Prefer run_with_permit.",
         { permit_token: { type: "string" } },
-        async (input, context) => answer(context, await request(context, "mark_started", { permitToken: input.permit_token })),
+        async (input, context) => {
+          const res = await request(context, "mark_started", { permitToken: input.permit_token });
+          renewed.add(res.entry.agentId);
+          return answer(context, res);
+        },
       );
     });
 
@@ -422,8 +429,8 @@ export default Plugin.define({
 
     // -------------------------------------------- automatic heartbeats
     const hb = setInterval(() => {
-      for (const s of knownSessions) {
-        void client.request("heartbeat", { agentId: s }).catch(() => {});
+      for (const agentId of new Set([...knownSessions, ...renewed])) {
+        void client.request("heartbeat", { agentId }).catch(() => {});
       }
     }, 30_000);
     hb.unref?.();
