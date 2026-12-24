@@ -223,12 +223,12 @@ mechanisms, and labels exactly which apply per harness:
    plugin's `load_lock_wait_for_turn` tool: it polls light
    events+pending pulls on the local socket, auto-claims inside the
    offer window, returns structured results on every path (granted /
-   still_queued with position / paused / cancelled / not_found), is
+   still_queued with position / paused / cancelled / reclaimed / not_found), is
    bounded by `timeout_ms` (capped by the `maxTurnWaitMs` config), and —
    being purely client-side — holds no permit, consumes no capacity, and
    can never orphan a daemon-side waiter when the harness cancels the
-   tool mid-sleep. Daemon restarts are detected via the event cursor and
-   resolve bounded. No model-authored busy-polling required.
+   tool mid-sleep. A daemon restart resets the event cursor and the
+   wait carries on with the same request id. No model-authored busy-polling required.
    The execution phase has its mirror, `wait_for_completion`
    (`src/shared/wait-completion.ts`), surfaced as the same CLI `wait`
    command (`--job`), the MCP/OpenCode `wait_for_completion` tool and

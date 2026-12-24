@@ -192,7 +192,7 @@ export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<Wa
     } catch (err) {
       // Synchronous connect failures surface here too — same retry path.
       if (isUnavailable(err)) {
-        if (deadline && Date.now() >= deadline) break;
+        if (Date.now() >= deadline) break;
         try {
           await sleep(RETRY_MS, signal);
         } catch {
@@ -212,7 +212,7 @@ export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<Wa
         return await waitForTrackedJobViaPoll(client, requestId, { start, deadline, pollMs, signal, effective });
       }
       if (isUnavailable(err)) {
-        if (deadline && Date.now() >= deadline) break;
+        if (Date.now() >= deadline) break;
         try {
           await sleep(RETRY_MS, signal);
         } catch {

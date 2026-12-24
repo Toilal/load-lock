@@ -4,11 +4,11 @@
  * the shared client-side bounded wait (src/shared/wait-turn.ts) that serves
  * the CLI `wait` command, the MCP wait_for_turn tool and the OpenCode plugin
  * tool: FIFO wakeup with auto-claim, structured timeout, paused/rejoin,
- * mid-wait cancellation, bounded resolution across a daemon restart, and
+ * mid-wait cancellation, waits that carry on across a daemon restart, and
  * clean AbortSignal cancellation with no orphaned waiter.
  */
-import { delay, startDaemon, until } from "./testutil.js";
-import test from "node:test";
+import { delay, startDaemon, until, type DaemonHandle } from "./testutil.js";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { LLClient } from "../shared/client.js";
 import { waitForTurn, WaitAbortedError } from "../shared/wait-turn.js";
@@ -221,47 +221,132 @@ test("wait_for_turn: request cancelled mid-wait resolves cancelled with re-acqui
   }
 });
 
-test("wait_for_turn: daemon restart mid-wait resolves bounded with not_found + re-acquire guidance", async (t) => {
+/** holdA holds the only permit and waitB is queued behind it. */
+async function heldAndQueued(
+  t: TestContext,
+): Promise<{ d: DaemonHandle; cA: LLClient; cB: LLClient; permitToken: string; requestId: string }> {
   const d = await startDaemon(t);
-  const clients: LLClient[] = [];
-  try {
-    const cA = d.client();
-    await cA.connect();
-    clients.push(cA);
-    await cA.request("configure", {
-      expectedVersion: 1,
-      changes: { offerTimeoutMs: 60_000, maxWaitMs: 0 },
-      reason: "test timings",
-      author: "test",
-    });
-    const a = (await cA.request("acquire", ACQ("holdA", "opA"))) as any;
-    assert.equal(a.state, "granted");
-    const cB = d.client();
-    await cB.connect();
-    clients.push(cB);
-    const b = (await cB.request("acquire", ACQ("waitB", "opB"))) as any;
-    assert.equal(b.state, "queued");
-    const requestId = b.entry.requestId as string;
+  const cA = d.client();
+  const cB = d.client();
+  t.after(() => {
+    cA.close();
+    cB.close();
+  });
+  await cA.request("configure", {
+    expectedVersion: 1,
+    changes: { offerTimeoutMs: 60_000, maxWaitMs: 0 },
+    reason: "test timings",
+    author: "test",
+  });
+  const a = await cA.request("acquire", ACQ("holdA", "opA"));
+  assert.equal(a.state, "granted");
+  const b = await cB.request("acquire", ACQ("waitB", "opB"));
+  assert.equal(b.state, "queued");
+  return { d, cA, cB, permitToken: a.entry.permitToken, requestId: b.entry.requestId };
+}
 
-    const wait = waitForTurn({ client: cB, agentId: "waitB", requestId, timeoutMs: 60_000 });
-    const early = await Promise.race([wait.then(() => "done"), expectPending(400)]);
-    assert.equal(early, "pending");
+/** Free the permit and return the token of the offer waitB gets. */
+async function offerToB(cA: LLClient, permitToken: string): Promise<string> {
+  await cA.request("release", { permitToken });
+  const pending = await cA.request("pending", { agentId: "waitB" });
+  assert.equal(pending.offers.length, 1);
+  return pending.offers[0].offerToken;
+}
 
-    // Restart the daemon mid-wait.
-    const t0 = Date.now();
-    await d.stop();
-    await d.respawn();
+test("wait_for_turn: a wait carries on across a daemon restart and is granted on the same request id", async (t) => {
+  const { d, cA, cB, permitToken, requestId } = await heldAndQueued(t);
+  const wait = waitForTurn({ client: cB, agentId: "waitB", requestId, timeoutMs: 60_000 });
+  assert.equal(await Promise.race([wait.then(() => "done"), expectPending(400)]), "pending");
 
-    const r = await wait;
-    const elapsed = Date.now() - t0;
-    assert.ok(elapsed < 20_000, `restart resolution is bounded (took ${elapsed}ms)`);
-    assert.equal(r.state, "not_found", "queued requests do not survive a restart");
-    assert.match(r.nextAction ?? "", /acquire/i, "re-acquire guidance included");
-    assert.ok(r.waitedMs >= 300);
-  } finally {
-    for (const cl of clients) cl.close();
-    await d.stop();
-  }
+  await d.stop();
+  await d.respawn();
+
+  const pending = await cA.request("pending", { agentId: "waitB" });
+  assert.deepEqual(pending.queue.map((e: any) => e.requestId), [requestId], "the daemon restored the request");
+  assert.equal(await Promise.race([wait.then((r) => r.state), expectPending(1_000)]), "pending");
+
+  await cA.request("release", { permitToken });
+  const r = await wait;
+  assert.equal(r.state, "granted");
+  assert.equal(r.autoClaimed, true);
+  assert.equal(r.requestId, requestId);
+  assert.equal(r.entry?.requestId, requestId);
+});
+
+test("wait_for_turn: a cancellation after a daemon restart still ends the wait as cancelled", async (t) => {
+  const { d, cA, cB, requestId } = await heldAndQueued(t);
+  const wait = waitForTurn({ client: cB, agentId: "waitB", requestId, timeoutMs: 60_000 });
+  assert.equal(await Promise.race([wait.then(() => "done"), expectPending(400)]), "pending");
+
+  await d.stop();
+  await d.respawn();
+  await cA.request("cancel", { requestId });
+
+  assert.equal((await wait).state, "cancelled");
+});
+
+test("wait_for_turn: a request paused when the daemon restarts is not_found", async (t) => {
+  const { d, cA, cB, permitToken, requestId } = await heldAndQueued(t);
+  await cA.request("decline", { offerToken: await offerToB(cA, permitToken) });
+
+  await d.stop();
+  await d.respawn();
+
+  const r = await waitForTurn({ client: cB, agentId: "waitB", requestId, timeoutMs: 5_000 });
+  assert.equal(r.state, "not_found");
+  assert.match(r.nextAction, /acquire again/);
+});
+
+test("wait_for_turn: a daemon unreachable at the deadline leaves the request still_queued as last seen", async (t) => {
+  const { d, cB, requestId } = await heldAndQueued(t);
+  const wait = waitForTurn({ client: cB, agentId: "waitB", requestId, timeoutMs: 1_500 });
+  assert.equal(await Promise.race([wait.then(() => "done"), expectPending(400)]), "pending");
+
+  await d.stop();
+
+  const r = await wait;
+  assert.equal(r.state, "still_queued");
+  assert.equal(r.queuePosition, 1);
+  assert.match(r.nextAction, /unreachable/);
+});
+
+test("wait_for_turn: an offer landing during the last sleep before the deadline is claimed", async (t) => {
+  const { cA, cB, permitToken, requestId } = await heldAndQueued(t);
+  const wait = waitForTurn({ client: cB, agentId: "waitB", requestId, timeoutMs: 1_500, pollMs: 60_000 });
+  assert.equal(await Promise.race([wait.then(() => "done"), expectPending(500)]), "pending");
+
+  await offerToB(cA, permitToken);
+
+  const r = await wait;
+  assert.equal(r.state, "granted");
+  assert.equal(r.autoClaimed, true);
+  assert.equal(r.requestId, requestId);
+});
+
+test("wait_for_turn: a request declined mid-wait is reported paused", async (t) => {
+  const { cA, cB, permitToken, requestId } = await heldAndQueued(t);
+  const wait = waitForTurn({ client: cB, agentId: "waitB", requestId, timeoutMs: 15_000, pollMs: 1_500 });
+  assert.equal(await Promise.race([wait.then(() => "done"), expectPending(500)]), "pending");
+
+  await cA.request("decline", { offerToken: await offerToB(cA, permitToken) });
+
+  const r = await wait;
+  assert.equal(r.state, "paused");
+  assert.equal(r.entry?.state, "paused");
+  assert.match(r.nextAction, /rejoin/);
+});
+
+test("wait_for_turn: a permit claimed elsewhere then reclaimed mid-wait is reported reclaimed", async (t) => {
+  const { cA, cB, permitToken, requestId } = await heldAndQueued(t);
+  const wait = waitForTurn({ client: cB, agentId: "waitB", requestId, timeoutMs: 15_000, pollMs: 1_500 });
+  assert.equal(await Promise.race([wait.then(() => "done"), expectPending(500)]), "pending");
+
+  await cA.request("claim", { offerToken: await offerToB(cA, permitToken) });
+  await cA.request("admin_release", { requestId });
+
+  const r = await wait;
+  assert.equal(r.state, "reclaimed");
+  assert.match(r.nextAction, /acquire again/);
 });
 
 test("wait_for_turn: caller abort leaves no orphan — the request stays healthy and FIFO", async (t) => {
