@@ -94,6 +94,7 @@ test("mcp: tool listing + acquire/release/configure round trip", async (t) => {
       assert.ok(names.includes(expected), `tool ${expected} registered`);
     }
     assert.doesNotMatch(JSON.stringify(tools.tools), /"propertyNames"/, "a keyword some model APIs refuse");
+    assert.deepEqual(tools.tools.filter((tool) => tool.inputSchema.additionalProperties !== false).map((tool) => tool.name), [], "a misspelled argument shows in the schema");
 
     // agent_guide (issue #61): the same text `load-lock agent-guide` prints.
     const guide = await c.callTool({ name: "agent_guide", arguments: {} });

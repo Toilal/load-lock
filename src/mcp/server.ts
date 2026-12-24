@@ -72,7 +72,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
   const content = (result: ToolResult) => [{ type: "text" as const, text: typeof result === "string" ? result : JSON.stringify(result, null, 2) }];
 
   for (const tool of TOOLS) {
-    const inputSchema: Record<string, z.ZodTypeAny> = zodShape(tool.input);
+    const inputSchema = z.object(zodShape(tool.input)).meta({ additionalProperties: false });
     server.registerTool(tool.name, { title: tool.title, description: tool.description, inputSchema }, async (input, extra) => {
       try {
         return { content: content(await tool.run(input, { ...host, signal: extra?.signal })) };
