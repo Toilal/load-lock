@@ -112,14 +112,27 @@ test("attach_pid: a caller that names no group to ignore gets the pid alone", po
   await until("the sweep releases the permit", async () => !(await held()));
 });
 
-test("attach_pid: an unreadable group, and a malformed list of groups", posix, async (t) => {
+test("attach_pid: a shell that has already exited holds the permit until its background child exits", posix, async (t) => {
+  const d = await startDaemon(t);
+  const { c, permit, held } = await heldPermit(t, d);
+  const { shell, child } = await shellWithChild(t);
+  await endShell(shell);
+  const res = await attachPid(c, permit, shell.pid!, []);
+  assert.equal(res.tracks, "process_group");
+  await delay(SWEEPS_MS);
+  assert.equal(await held(), true, "held while the child runs");
+  process.kill(child, "SIGKILL");
+  await until("the sweep releases the permit", async () => !(await held()));
+});
+
+test("attach_pid: a missing process, and a malformed list of groups", posix, async (t) => {
   const d = await startDaemon(t);
   const { c, permit } = await heldPermit(t, d);
   const [pid] = await deadPids(1);
   await assert.rejects(c.request("attach_pid", { permitToken: permit, pid, ignorePgids: [0] }), /ignorePgids must be a list of positive integers/);
   const res = await attachPid(c, permit, pid, []);
   assert.equal(res.tracks, "pid");
-  assert.match(res.note!, /cannot be read/);
+  assert.match(res.note!, /no process group is found/);
 });
 
 test("attach_pid: an older daemon is reported as tracking the pid alone", async () => {

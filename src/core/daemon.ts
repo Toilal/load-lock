@@ -1280,8 +1280,9 @@ function groupToTrack(pid: number, ignored: number[] | undefined): { pgid?: numb
   const alone = (why: string) => ({ note: `Only this pid is tracked: ${why}. The permit is released when it exits, even if its children still run.` });
   if (isWindows()) return alone("Windows has no process groups");
   if (!ignored) return alone("the caller did not say which process groups outlive the job");
-  const pgid = processGroup(pid);
-  if (pgid === undefined) return alone("its process group cannot be read");
+  // A shell that has exited still names the group it led.
+  const pgid = processGroup(pid) ?? (livenessChecker()(undefined, pid) ? pid : undefined);
+  if (pgid === undefined) return alone("no process group is found for it");
   if (ignored.includes(pgid)) return alone(`its process group ${pgid} is also the one of the harness or of its load-lock server, which outlives the job`);
   return { pgid };
 }
