@@ -595,6 +595,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
   // identity each renew the same lease; heartbeats are idempotent, so that is
   // harmless.
   const heartbeat = setInterval(() => {
+    if (opts.harnessGone?.aborted) return clearInterval(heartbeat);
     for (const caller of [callerOf({}), ...[...renewed].map((agentId) => ({ agentId }))]) {
       void client.request("heartbeat", caller).catch(() => {
         /* daemon unreachable; next tool call reconnects */
@@ -602,7 +603,6 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
     }
   }, opts.heartbeatMs ?? 30_000);
   heartbeat.unref?.();
-  opts.harnessGone?.addEventListener("abort", () => clearInterval(heartbeat));
 
   return server;
 }

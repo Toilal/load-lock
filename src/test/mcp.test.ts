@@ -13,6 +13,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildServer } from "../mcp/server.js";
 import { CONFIGURE_CHANGES_SCHEMA } from "../shared/configure.js";
 
 async function callJson(c: Client, name: string, args: Record<string, unknown>): Promise<any> {
@@ -574,4 +575,15 @@ test("mcp: a permit claimed as another agent has its lease renewed (#20)", async
     await until(`the lease taken by ${agentId} is renewed`, async () => (await c.request("status")).pools[0].holders[0].leaseDeadline! > leaseDeadline!);
     await c.request("release", { permitToken: permit_token });
   }
+});
+
+test("mcp: a server built once its harness is gone renews nothing (#20)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const { entry } = await c.request("acquire", { agentId: "gone", opKey: "k", reason: "build" });
+  const { leaseDeadline } = (await c.request("mark_started", { permitToken: entry.permitToken })).entry;
+  buildServer({ client: c, agentId: "gone", drift: null, heartbeatMs: 20, harnessGone: AbortSignal.abort() });
+  await delay(500);
+  assert.equal((await c.request("status")).pools[0].holders[0].leaseDeadline, leaseDeadline);
 });
