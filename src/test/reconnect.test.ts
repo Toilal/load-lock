@@ -147,6 +147,11 @@ class MockClient implements FeedClient {
   daemon: { pid: number; startedAt: number; protocolVersion: number; daemonVersion?: string };
   events: P.MachineEvent[];
   latestEventId: number;
+  /** Daemons older than the epoch give none. */
+  withEpoch = false;
+  /** Runs once the answer to a request is made, before the client reads it. */
+  answered: (method: string) => void = () => {};
+  private disconnected: () => void = () => {};
   private watcher: ((ev: Record<string, unknown>) => void) | null = null;
 
   constructor(version: string | undefined) {
@@ -158,6 +163,12 @@ class MockClient implements FeedClient {
   async connect(): Promise<void> {}
 
   async request<T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    const answer = this.answer<T>(method, params);
+    this.answered(method);
+    return answer;
+  }
+
+  private answer<T>(method: string, params: Record<string, unknown>): T {
     if (method === "status") {
       return {
         daemon: this.daemon,
@@ -175,8 +186,11 @@ class MockClient implements FeedClient {
       } as T;
     }
     if (method === "events") {
-      const since = (params.sinceEventId as number) ?? 0;
+      const epoch = this.withEpoch ? this.daemon.startedAt : undefined;
+      const otherDaemon = epoch !== undefined && params.epoch !== undefined && params.epoch !== epoch;
+      const since = otherDaemon ? 0 : ((params.sinceEventId as number) ?? 0);
       return {
+        epoch,
         events: this.events.filter((e) => e.id > since),
         latestEventId: this.latestEventId,
       } as T;
@@ -189,11 +203,23 @@ class MockClient implements FeedClient {
     this.watcher = onEvent;
   }
 
-  onDisconnect(): () => void {
+  onDisconnect(cb: () => void): () => void {
+    this.disconnected = cb;
     return () => {};
   }
 
   close(): void {}
+
+  disconnect(): void {
+    this.disconnected();
+  }
+
+  /** Emit an event, pushed to the watcher. */
+  push(): void {
+    const ev = { id: ++this.latestEventId, ts: this.daemon.startedAt, type: "config_changed" } as P.MachineEvent;
+    this.events.push(ev);
+    this.watcher?.({ ...ev, event: true });
+  }
 
   /** Simulate a daemon restart, optionally onto a different version. */
   restart(newVersion: string | undefined): void {
@@ -209,6 +235,7 @@ function mockFeed(c: MockClient): DashboardFeed {
     driftCheckMs: 0,
     refreshDebounceMs: 60_000,
     inspectEveryMs: 60_000,
+    reconnectBaseMs: 1,
   });
 }
 
@@ -248,6 +275,151 @@ test("resync: pre-handshake daemon (no version) never gets an 'onto' note", asyn
   const note = feed.view().daemonRestartNote ?? "";
   assert.match(note, /daemon restarted/);
   assert.doesNotMatch(note, /onto/);
+  await feed.stop();
+});
+
+for (const withEpoch of [true, false]) {
+  const daemon = withEpoch ? "a daemon with an epoch" : "a daemon without one";
+
+  test(`resync: a restart is noticed when the new event ids are past the cursor (${daemon})`, async () => {
+    const c = new MockClient("1.4.0");
+    c.withEpoch = withEpoch;
+    const feed = mockFeed(c);
+    await feed.start();
+    c.restart("1.4.0");
+    c.push();
+    c.push();
+    await feed.resync();
+    const v = feed.view();
+    assert.match(v.daemonRestartNote ?? "", /daemon restarted/);
+    assert.deepEqual(v.events.map((e) => e.id).sort(), [1, 2, 3]);
+    await feed.stop();
+  });
+
+  test(`feed: an event pushed before the first pull hides no history and is no restart (${daemon})`, async () => {
+    const c = new MockClient("1.4.0");
+    c.withEpoch = withEpoch;
+    const watch = c.watch.bind(c);
+    c.watch = async (agentId, onEvent) => {
+      await watch(agentId, onEvent);
+      c.push();
+    };
+    const feed = mockFeed(c);
+    await feed.start();
+    const v = feed.view();
+    assert.deepEqual(v.events.map((e) => e.id).sort(), [1, 2]);
+    assert.equal(v.latestEventId, 2);
+    assert.equal(v.daemonRestartNote, undefined);
+    await feed.stop();
+  });
+
+  for (const restart of [true, false]) {
+    test(`resync: an event pushed as the history is read is kept (${daemon}, restart: ${restart})`, async () => {
+      const c = new MockClient("1.4.0");
+      c.withEpoch = withEpoch;
+      const feed = mockFeed(c);
+      await feed.start();
+      if (restart) c.restart("1.4.0");
+      c.push();
+      let pulls = 0;
+      const lastPull = restart && !withEpoch ? 2 : 1;
+      c.answered = (method) => {
+        if (method === "events" && ++pulls === lastPull) c.push();
+      };
+      await feed.resync();
+      c.push();
+      const v = feed.view();
+      assert.deepEqual(v.events.map((e) => e.id).sort(), [1, 2, 3, 4]);
+      assert.equal(v.latestEventId, 4);
+      assert.equal(v.daemonRestartNote !== undefined, restart);
+      await feed.stop();
+    });
+  }
+
+  test(`feed: a first sync that fails leaves nothing of a daemon that died (${daemon})`, async () => {
+    const c = new MockClient("1.4.0");
+    c.withEpoch = withEpoch;
+    c.answered = (method) => {
+      if (method !== "events") return;
+      c.push();
+      c.answered = () => {};
+      c.restart("1.4.0");
+      c.push();
+      throw new Error("connection lost");
+    };
+    const feed = mockFeed(c);
+    await assert.rejects(feed.start(), /connection lost/);
+    await until("the feed is live", () => feed.currentState() === "live", 5_000, 5);
+    assert.deepEqual(feed.view().events.map((e) => [e.id, e.ts]).sort(), [[1, 2_000], [2, 2_000]]);
+    await feed.stop();
+  });
+
+  test(`resync: a restart is still noticed after a history pull that failed (${daemon})`, async () => {
+    const c = new MockClient("1.4.0");
+    c.withEpoch = withEpoch;
+    const feed = mockFeed(c);
+    await feed.start();
+    c.restart("1.4.0");
+    c.push();
+    let pulls = 0;
+    c.answered = (method) => {
+      if (method === "events" && ++pulls === (withEpoch ? 1 : 2)) throw new Error("timeout");
+    };
+    await assert.rejects(feed.resync(), /timeout/);
+    await feed.resync();
+    const v = feed.view();
+    assert.match(v.daemonRestartNote ?? "", /daemon restarted/);
+    assert.deepEqual(v.events.map((e) => [e.id, e.ts]).sort(), [[1, 2_000], [2, 2_000]]);
+    await feed.stop();
+  });
+}
+
+test("resync: events pushed during a pull that fails are kept", async () => {
+  const c = new MockClient("1.4.0");
+  const feed = mockFeed(c);
+  await feed.start();
+  c.answered = (method) => {
+    if (method !== "events") return;
+    c.push();
+    c.answered = () => {};
+    throw new Error("timeout");
+  };
+  await assert.rejects(feed.resync(), /timeout/);
+  c.push();
+  assert.deepEqual(feed.view().events.map((e) => e.id).sort(), [1, 2, 3]);
+  await feed.stop();
+});
+
+test("resync: two at once on a restarted daemon lose no event", async () => {
+  const c = new MockClient("1.4.0");
+  c.withEpoch = true;
+  const feed = mockFeed(c);
+  await feed.start();
+  c.restart("1.4.0");
+  let pulls = 0;
+  c.answered = (method) => {
+    if (method === "events" && ++pulls === 2) c.push();
+  };
+  await Promise.all([feed.resync(), feed.resync()]);
+  c.push();
+  assert.deepEqual(feed.view().events.map((e) => e.id).sort(), [1, 2, 3]);
+  await feed.stop();
+});
+
+test("resync: an event pushed by a connection that dropped is not taken for the next daemon's", async () => {
+  const c = new MockClient("1.4.0");
+  const feed = mockFeed(c);
+  await feed.start();
+  c.answered = (method) => {
+    if (method !== "status") return;
+    c.answered = () => {};
+    for (let i = 0; i < 5; i++) c.push();
+    c.restart("1.4.0");
+    c.disconnect();
+  };
+  await feed.resync();
+  await until("the feed is live", () => feed.currentState() === "live", 5_000, 5);
+  assert.deepEqual(feed.view().events.map((e) => [e.id, e.ts]), [[1, 2_000]]);
   await feed.stop();
 });
 

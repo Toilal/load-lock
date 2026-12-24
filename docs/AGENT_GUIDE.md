@@ -237,8 +237,11 @@ load-lock help                                                    # one-screen u
   versioned CAS budget changes; every change is recorded with author and
   rationale. On `version_conflict`, re-read and retry with the fresh
   version.
-- Events have durable ids; after reconnects or restarts, consult
-  `events(since)` rather than assuming.
+- Event ids increase from 1 in each daemon. After a reconnect or a restart,
+  run `load-lock events --since <id> --epoch <epoch>` rather than assuming,
+  with the last id you saw and the `epoch` printed with it: after a restart
+  it prints all the events of the new daemon. `truncated: true` means older
+  events were left out; `status` and `pending` give the current state.
 
 ## 5. Cleanup and failure etiquette
 

@@ -126,7 +126,7 @@ const HELP_GROUPS: { title: string; items: HelpItem[] }[] = [
     items: [
       { names: ["status"], desc: "pools, holders, offers, queue — the machine-wide view" },
       { names: ["pending"], desc: "your outstanding offers, queue entries and paused requests" },
-      { names: ["events"], desc: "durable event log: [--since <id>] [--follow]" },
+      { names: ["events"], desc: "event log of the running daemon: [--since <id> [--epoch <epoch>]] [--follow]" },
       { names: ["inspect", "machine"], desc: "machine resources (incl. cgroup limits) and current pressure" },
       { names: ["config", "get-config"], desc: "current configuration" },
       { names: ["configure"], desc: "change configuration (compare-and-swap): --reason required" },
@@ -294,7 +294,8 @@ async function main(): Promise<void> {
 
     case "events": {
       const since = Number(S("since", "0"));
-      const r = await withClient((c) => c.request("events", { sinceEventId: since, agentId: S("agent") || undefined }));
+      const epoch = f["epoch"] === undefined ? undefined : Number(S("epoch") || NaN);
+      const r = await withClient((c) => c.request("events", { sinceEventId: since, epoch, agentId: S("agent") || undefined }));
       if (B("follow")) {
         const c = new LLClient();
         await c.connect();

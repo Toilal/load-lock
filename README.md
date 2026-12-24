@@ -63,8 +63,8 @@ Three agents, one budget — the queue drains FIFO while everyone keeps coding:
   idle wakeup where the harness supports it (live-verified on OpenCode;
   hook-based on Claude Code and Codex CLI); a bounded blocking
   `wait_for_turn` (`load-lock wait` on the CLI) that sleeps until your
-  turn and auto-claims for harnesses without idle wakeup; durable event
-  ids for reconnects. A notification never authorizes work — only
+  turn and auto-claims for harnesses without idle wakeup; an event
+  cursor that resumes across reconnects and daemon restarts. A notification never authorizes work — only
   `claim` does.
 - **Policy that actually reaches the model** — installed per harness via
   its real mechanism (plugin context hook, SessionStart hooks incl.

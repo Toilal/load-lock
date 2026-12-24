@@ -31,6 +31,7 @@ import {
   WaitForCompletionResult,
 } from "./protocol.js";
 import { LLClient } from "./client.js";
+import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { requestAtWaitStart } from "./wait-start.js";
 
 /**
@@ -287,12 +288,12 @@ async function waitForTrackedJobViaPoll(
   const { start, deadline, pollMs, signal, effective } = o;
 
   // ---- no-missed-wakeup registration: cursor BEFORE the first status pull
-  let cursor = 0;
+  let cursor: EventCursor = { id: 0 };
   let sawDaemon = false; // any successful observation this call
   try {
     const head = (await client.request("events", { sinceEventId: Number.MAX_SAFE_INTEGER })) as EventsResult;
     sawDaemon = true;
-    cursor = head.latestEventId ?? 0;
+    cursor = cursorAt(head);
   } catch {
     /* transient — status() below still gives us truth */
   }
@@ -339,16 +340,12 @@ async function waitForTrackedJobViaPoll(
       let classified: WaitForCompletionResult | undefined;
       let eventsOk = false;
       try {
-        const r = (await client.request("events", { sinceEventId: cursor })) as EventsResult;
+        const pulled = await pullNewEvents(client, cursor);
+        cursor = pulled.cursor;
         eventsOk = true;
         sawDaemon = true;
-        // Daemon restart: ids restart at 1. Tracked permits may have
-        // survived via the journal — re-register the cursor and continue;
-        // if they did not, the next iteration's absence says so.
-        if (r.latestEventId < cursor) cursor = r.latestEventId;
         let newest: MachineEvent | undefined;
-        for (const ev of r.events) {
-          if (ev.id > cursor) cursor = ev.id;
+        for (const ev of pulled.events) {
           if (ev.entry?.requestId === requestId) newest = ev; // last wins = newest
         }
         if (newest) {

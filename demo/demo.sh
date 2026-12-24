@@ -102,7 +102,7 @@ say "final state"
     for (const h of j.history) console.log(`  v${h.resultingVersion} by ${h.author}: ${h.reason}`);
   });'
 
-say "event log (durable identities — every grant, offer, claim, release)"
+say "event log (every grant, offer, claim, release)"
 "${CLI[@]}" events --json | node -e '
   let s=""; process.stdin.on("data", d => (s += d)).on("end", () => {
     const j = JSON.parse(s);

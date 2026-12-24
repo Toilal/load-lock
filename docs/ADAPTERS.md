@@ -147,9 +147,18 @@ normally touches:
 | `start_job {permitToken, pid, pgid?}` | atomic permit↔process association (tracked) |
 | `mark_started {permitToken}` | untracked lease fallback |
 | `heartbeat {agentId}` | keep untracked leases alive |
-| `watch {agentId\|*}` / `events {sinceEventId, agentId?}` | push/pull event streams (durable ids) |
+| `watch {agentId\|*}` / `events {sinceEventId, epoch?, agentId?, limit?}` | push/pull event streams (see below) |
 | `offers_for_cwd {cwd}` | for hook scripts without session identity |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
+
+Event ids increase from 1 in each daemon. `hello`, `events` and the
+`watch_started` push return the daemon's `epoch`: keep it with the last event
+id, and send both to resume. When the epoch is not the running daemon's,
+`events` starts from its first event; without `epoch`, a restart goes
+unnoticed. `limit` keeps the newest events (500 at most, the default), and
+`truncated: true` says that some after the cursor were left out. Daemons that
+return no `epoch` ignore the one they are sent: take a `latestEventId` below
+your cursor for a restart, and pull again from 0.
 
 The daemon checks the params of every request and answers `invalid` with the
 field's name on a missing or mistyped one: numbers sent as strings are
