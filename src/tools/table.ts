@@ -106,8 +106,6 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
         request_id: e.requestId,
         pool: e.pool ?? input.pool ?? "heavy",
         queue_position: e.position,
-        offer_token: e.offerToken,
-        offer_expires_at: e.offerExpiresAt,
         permit_token: e.permitToken,
         start_deadline: e.startDeadline,
         reason: e.reason,
@@ -152,13 +150,13 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
       "Release a held permit immediately after the heavy work finishes — success, failure, or termination (idempotent: releasing twice is fine). A permit survives the tool call and session that acquired it; automatic cleanup releases it when a tracked job exits or, for untracked permits, when your adapter stops heartbeating — but do not rely on that: release as soon as the work is done. When the permit had been taken back before (start deadline, lease, force-release), the note says so.",
     params: {
       permit_token: PERMIT_TOKEN,
-      outcome: text("Optional outcome note: 'success' or 'failure'"),
-      reason: text("Optional outcome note (e.g. 'tests passed')"),
+      outcome: text("How the work ended: 'success' or 'failure', shown in the event log"),
+      reason: text("More about how it ended, shown in the event log (e.g. 'tests passed')"),
       agent_id: SHOW_OFFERS_OF,
     },
     required: ["permit_token"],
     async run(input, host) {
-      const res = await request(input, host, "release", { permitToken: input.permit_token, outcome: input.outcome });
+      const res = await request(input, host, "release", { permitToken: input.permit_token, outcome: input.outcome, reason: input.reason });
       return answer(
         input,
         host,

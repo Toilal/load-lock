@@ -389,7 +389,6 @@ _RUNNING_NEXT_ACTION = {
 
 _ACQUIRE_NEXT_ACTION = {
     "granted": "You hold the permit. " + _START_WORK,
-    "offered": "You have a reserved offer: call load_lock_claim(offer_token) NOW — it expires and capacity passes to the next waiter.",
     "queued": "Keep doing light work. Capacity will be offered to you in FIFO order; check load_lock_pending at tool boundaries or pass wait_ms next time.",
     "paused": "Your request was paused (offer expired or declined). Call load_lock_rejoin(request_id) when ready to queue again.",
     "denied": "No capacity, or others wait for it, and you are not queued: do not start the heavy work. Retry later, or call load_lock_acquire without subscribe_if_busy: false to queue.",
@@ -432,10 +431,7 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         cli += ["--no-queue"]
     timeout = 60.0 if wait_ms is None else max(wait_ms / 1000.0 + 30.0, 30.0)
     envelope = _envelope(cli, kwargs, timeout)
-    _hoist_entry(envelope, "request_id", "pool", "position", "offer_expires_at",
-                 "permit_token", "start_deadline", "reason")
-    if envelope.get("offer_token") is None and isinstance(envelope.get("entry"), dict):
-        envelope.setdefault("offer_token", envelope["entry"].get("offer_token"))
+    _hoist_entry(envelope, "request_id", "pool", "position", "permit_token", "start_deadline", "reason")
     if envelope.get("position") is not None:
         envelope.setdefault("queue_position", envelope["position"])
     phase = (envelope.get("entry") or {}).get("phase")
@@ -462,9 +458,10 @@ def h_release(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     if not token:
         return {"ok": False, "error": "release requires 'permit_token'"}
     cli = ["release", "--permit", token]
-    outcome = _as_str(args.get("outcome"))
-    if outcome in ("success", "failure"):
-        cli += ["--outcome", outcome]
+    for name in ("outcome", "reason"):
+        value = _as_str(args.get(name))
+        if value:
+            cli.append(f"--{name}={value}")
     envelope = _envelope(cli, kwargs, 60.0)
     if isinstance(envelope.get("note"), str):
         envelope["note"] = re.sub(r"\b(run_with_permit|attach_pid|mark_started)\b", r"load_lock_\1", envelope["note"])
@@ -771,6 +768,14 @@ def h_job_stop(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
 
 
 def h_wait_for_completion(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
+    envelope = _wait_for_completion(args, kwargs)
+    offers = runtime.call_cli(["pending", "--agent", _caller(args, kwargs)], timeout_s=30.0).get("offers")
+    if offers:
+        envelope["offers"] = offers
+    return envelope
+
+
+def _wait_for_completion(args: Dict[str, Any], kwargs: Dict[str, Any]) -> Dict[str, Any]:
     job_id = _as_str(args.get("job_id"))
     request_id = _as_str(args.get("request_id"))
     if not job_id and not request_id:

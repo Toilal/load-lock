@@ -295,7 +295,7 @@ async function main(): Promise<void> {
 
     case "release": {
       const token = S("permit") || fail("release: --permit <token> required");
-      const r = await withClient((c) => c.request("release", { permitToken: token, outcome: S("outcome") || undefined }));
+      const r = await withClient((c) => c.request("release", { permitToken: token, outcome: S("outcome") || undefined, reason: S("reason") || undefined }));
       out({ ...r, note: releaseNote(r) });
       return;
     }
@@ -609,7 +609,6 @@ async function main(): Promise<void> {
         harness: S("harness"),
         project: S("project", process.cwd()),
         json: B("json"),
-        global: true,
         binDir: import.meta.dirname ? join(import.meta.dirname, "..") : undefined,
         legacy: B("legacy"),
         pin: S("pin") || undefined,

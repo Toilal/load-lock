@@ -243,7 +243,7 @@ function eventSentence(ev: P.MachineEvent): string {
     case "started":
       return `started${w}: ${ev.detail ?? "execution began"}`;
     case "released":
-      return `released ${ev.pool ?? ""}${w}${reason}${detail}`;
+      return `released ${ev.pool ?? ""}${w}${reason}${ev.outcome ? ` — ${ev.outcome}` : ""}${detail}`;
     case "auto_released":
       return `auto-released ${ev.pool ?? ""}${w}${detail}${reason}`;
     case "reclaimed":

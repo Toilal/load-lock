@@ -334,6 +334,23 @@ test("hermes plugin: claim, cancel and rejoin act as the agent that acquired", {
   assert.deepEqual((await c.request("status")).pools[0].queue, []);
 });
 
+test("hermes plugin: release records its outcome and reason; wait_for_completion shows the offers of agent_id (#36)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const { permit_token, request_id } = await call("h_acquire", { reason: "test", op_key: "k" });
+  await c.request("acquire", { agentId: "worker", opKey: "next", reason: "test" });
+  await call("h_release", { permit_token, outcome: "failure", reason: "--bail: 3 tests failed" });
+  const released = (await c.request("events")).events.find((e: any) => e.type === "released");
+  assert.deepEqual([released.outcome, released.detail], ["failure", "--bail: 3 tests failed"]);
+
+  const ended = await call("h_wait_for_completion", { request_id, timeout_ms: 0, agent_id: "worker" });
+  assert.equal(ended.state, "finished", JSON.stringify(ended));
+  assert.deepEqual(ended.offers.map((o: any) => o.op_key), ["next"]);
+  assert.equal((await call("h_wait_for_completion", { request_id, timeout_ms: 0 })).offers, undefined);
+});
+
 test("hermes plugin: the permit token stays out of the arguments of load-lock run", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const c = d.client();

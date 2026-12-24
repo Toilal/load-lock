@@ -8,7 +8,7 @@
  * share one daemon, and refused in `configure.changes`, where they mean a
  * lost setting.
  */
-import { ConfigChange, JournalEntry, MachineConfig, MAX_WAIT_MS, ProtocolError } from "./protocol.js";
+import { ConfigChange, JournalEntry, MachineConfig, MAX_WAIT_MS, ProtocolError, type RpcMethod, type RpcParams } from "./protocol.js";
 import { MAX_PREFIXED_LABEL, boundedRequestText } from "./text.js";
 
 type JsonObject = Record<string, unknown>;
@@ -33,58 +33,65 @@ interface ParamSpec {
   optional?: Record<string, Kind>;
 }
 
-const RPC_PARAMS = new Map<string, ParamSpec>([
-  [
-    "acquire",
-    {
-      required: { agentId: nonEmptyText, opKey: nonEmptyText, reason: nonEmptyText },
-      optional: {
-        pool: text,
-        harness: nonEmptyText,
-        agentLabel: text,
-        labelPrefix: text,
-        cwd: text,
-        weight: positiveInteger,
-        subscribeIfBusy: flag,
-        waitMs: finite,
-      },
+type RequiredKey<P> = { [K in keyof P]-?: {} extends Pick<P, K> ? never : K }[keyof P];
+type Kinds<Group extends keyof ParamSpec, K extends PropertyKey> = [K] extends [never] ? unknown : Record<Group, Record<K, Kind>>;
+/** A kind for each field of `P`, required or optional as it is there. */
+type SpecOf<P> = Kinds<"required", RequiredKey<P>> & Kinds<"optional", Exclude<keyof P, RequiredKey<P>>>;
+
+export const RPC_PARAMS: { [M in RpcMethod]: SpecOf<RpcParams<M>> } = {
+  hello: {},
+  acquire: {
+    required: { agentId: nonEmptyText, opKey: nonEmptyText, reason: nonEmptyText },
+    optional: {
+      pool: text,
+      harness: nonEmptyText,
+      agentLabel: text,
+      labelPrefix: text,
+      cwd: text,
+      weight: positiveInteger,
+      subscribeIfBusy: flag,
+      waitMs: finite,
     },
-  ],
-  ["claim", { required: { offerToken: nonEmptyText }, optional: { agentId: nonEmptyText, harness: nonEmptyText } }],
-  ["release", { required: { permitToken: nonEmptyText }, optional: { outcome: text } }],
-  ["decline", { required: { offerToken: nonEmptyText } }],
-  ["cancel", { required: { requestId: nonEmptyText }, optional: { agentId: nonEmptyText, harness: nonEmptyText, admin: flag } }],
-  ["rejoin", { required: { requestId: nonEmptyText }, optional: { agentId: nonEmptyText, harness: nonEmptyText } }],
-  ["permit_info", { required: { permitToken: nonEmptyText } }],
-  ["start_job", { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { pgid: positiveInteger } }],
-  ["mark_started", { required: { permitToken: nonEmptyText } }],
-  ["attach_pid", { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { ignorePgids: positiveIntegers } }],
-  ["heartbeat", { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } }],
-  ["pending", { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } }],
-  ["status", { optional: { pool: text } }],
-  ["configure", { required: { expectedVersion: integer, changes: object, reason: nonEmptyText, author: nonEmptyText } }],
-  ["events", { optional: { agentId: text, sinceEventId: finite, epoch: finite, limit: nonNegative } }],
-  ["watch", { optional: { agentId: text } }],
-  ["offers_for_cwd", { required: { cwd: text } }],
-  [
-    "hook_once",
-    {
-      required: { harness: nonEmptyText, sessionId: nonEmptyText, event: nonEmptyText },
-      optional: { occurrence: text, ttlMs: finite, hold: flag },
-    },
-  ],
-  ["admin_release", { required: { requestId: nonEmptyText } }],
-  ["wait_for_completion", { required: { requestId: nonEmptyText }, optional: { timeoutMs: nonNegative } }],
-]);
+  },
+  claim: { required: { offerToken: nonEmptyText }, optional: { agentId: nonEmptyText, harness: nonEmptyText } },
+  release: { required: { permitToken: nonEmptyText }, optional: { outcome: text, reason: text } },
+  decline: { required: { offerToken: nonEmptyText } },
+  cancel: { required: { requestId: nonEmptyText }, optional: { agentId: nonEmptyText, harness: nonEmptyText, admin: flag } },
+  rejoin: { required: { requestId: nonEmptyText }, optional: { agentId: nonEmptyText, harness: nonEmptyText } },
+  permit_info: { required: { permitToken: nonEmptyText } },
+  start_job: { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { pgid: positiveInteger } },
+  mark_started: { required: { permitToken: nonEmptyText } },
+  attach_pid: { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { ignorePgids: positiveIntegers } },
+  heartbeat: { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } },
+  pending: { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } },
+  status: { optional: { pool: text } },
+  get_config: {},
+  configure: { required: { expectedVersion: integer, changes: object, reason: nonEmptyText, author: nonEmptyText } },
+  inspect: {},
+  events: { optional: { agentId: text, sinceEventId: finite, epoch: finite, limit: nonNegative } },
+  watch: { optional: { agentId: text } },
+  offers_for_cwd: { required: { cwd: text } },
+  hook_once: {
+    required: { harness: nonEmptyText, sessionId: nonEmptyText, event: nonEmptyText },
+    optional: { occurrence: text, ttlMs: finite, hold: flag },
+  },
+  admin_list: {},
+  admin_release: { required: { requestId: nonEmptyText } },
+  wait_for_completion: { required: { requestId: nonEmptyText }, optional: { timeoutMs: nonNegative } },
+};
 
 export function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Throws unless `params` fits `method`. Methods without a spec take no params. */
-export function checkRpcParams(method: string, params: unknown): void {
+export function isRpcMethod(method: unknown): method is RpcMethod {
+  return typeof method === "string" && Object.hasOwn(RPC_PARAMS, method);
+}
+
+/** Throws unless `params` fits `method`. */
+export function checkRpcParams<M extends RpcMethod>(method: M, params: unknown): asserts params is RpcParams<M> {
   if (!isJsonObject(params)) throw invalid(`${method}: params must be an object`);
-  checkFields(method, params, RPC_PARAMS.get(method) ?? {});
+  checkFields(method, params, RPC_PARAMS[method] as ParamSpec);
 }
 
 function checkFields(what: string, given: JsonObject, { required = {}, optional = {} }: ParamSpec): void {
@@ -248,7 +255,6 @@ const JOURNAL_ENTRY = {
     pidStartTime: text,
     startDeadline: finite,
     startedAt: finite,
-    leaseDeadline: finite,
     enqueuedAt: finite,
   },
 };
