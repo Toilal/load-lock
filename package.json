@@ -102,13 +102,12 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.1",
-    "@opencode/plugin": "^2.0.29",
-    "zod": "^3.24.0"
+    "zod": "^4.0.0"
   },
   "peerDependencies": {
-    "@opentui/core": ">=0.5.8",
-    "@opentui/solid": ">=0.5.8",
-    "solid-js": ">=1.9.0"
+    "@opentui/core": ">=0.5.17 <0.6",
+    "@opentui/solid": ">=0.5.17 <0.6",
+    "solid-js": ">=1.9.12 <2"
   },
   "peerDependenciesMeta": {
     "@opentui/core": {
@@ -122,10 +121,11 @@
     }
   },
   "devDependencies": {
+    "@opencode/plugin": "2.0.29",
     "@opencode/theme": "2.0.29",
     "@opentui/core": "0.5.17",
     "@opentui/solid": "0.5.17",
-    "@types/node": "^24.0.0",
+    "@types/node": "^20.0.0",
     "solid-js": "1.9.12",
     "typescript": "^5.9.0"
   }

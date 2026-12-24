@@ -68,7 +68,7 @@ jobs:
           # local tarball's shrinkwrap; --check above asserts the shipped one
           # lists no dev-only packages, which covers registry installs.)
           root="$(npm root -g)/@aron98/load-lock/node_modules"
-          for dev in typescript solid-js @opentui/core @opentui/solid @opencode/theme; do
+          for dev in typescript @opencode solid-js @opentui/core @opentui/solid; do
             if [ -e "$root/$dev" ]; then echo "devDependency $dev installed from tarball"; exit 1; fi
           done
       - name: Smoke test installed CLI

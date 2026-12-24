@@ -1750,7 +1750,11 @@ tested with (with npm 10/11; see
 [COMPATIBILITY.md](COMPATIBILITY.md#locked-dependency-tree-npm-shrinkwrapjson)
 for where it is not honoured). A fix in a transitive dependency no longer
 reaches users by itself: update `package-lock.json` (`npm update <dep>` /
-`npm audit fix`) and cut a load-lock release.
+`npm audit fix`) and cut a load-lock release. Check it with
+`npm audit --omit=dev`: advisories on devDependencies, `@opencode/plugin` and its
+tree included, never reach users. An update may also raise a package's Node
+floor above ours, which `src/test/runtime-deps.test.ts` refuses:
+`@hono/node-server` is held at 2.1.x because 2.2.0 needs Node 22.12.
 
 Pinned files (the skill's npx fallback, ACE `ace/mcp/mcp.json` and
 `ace/opencode/package.json`, the Claude Code plugin's `plugin.json` and
