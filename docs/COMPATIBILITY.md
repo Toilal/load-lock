@@ -684,7 +684,7 @@ Labels stay human-readable: session-derived ids get a short holder label
 
 | Harness | Identity | Notes |
 | --- | --- | --- |
-| OpenCode | plugin context `sessionID` (also MCP `_meta` when used); CLI via `OPENCODE_SESSION_ID` (same id) ; the tools also take explicit `agent_id` | automatic |
+| OpenCode | plugin context `sessionID` (also MCP `_meta` when used); CLI via `OPENCODE_SESSION_ID` (same id); the tools also take explicit `agent_id` | automatic |
 | Hermes | plugin handlers derive `hermes:<session_id>` from tool-call kwargs (falls back to task_id, else `hermes:pid-N`); `on_session_end` looks up the same id | automatic |
 | Claude Code | hooks get `session_id`; CLI and MCP server via `CLAUDE_CODE_SESSION_ID`, else the harness ancestor; MCP tools also take explicit `agent_id` | automatic; explicit `agent_id` still wins |
 | Codex | hooks, CLI and MCP server via harness ancestor process; MCP tools also take explicit `agent_id` | same |
