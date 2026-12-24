@@ -333,8 +333,7 @@ test("a permit held in a pool lost with config.json brings the pool back with ca
     join(dir, "journal.json"),
     JSON.stringify([held("running", { pool: "gpu" }), held("next", { pool: "gpu", state: "queued", permitToken: undefined, phase: undefined })]),
   );
-  const first = await startDaemon(t, dir);
-  let c = await connected(first);
+  const c = await connected(await startDaemon(t, dir));
 
   const st = await status(c);
   assert.deepEqual(
@@ -344,10 +343,28 @@ test("a permit held in a pool lost with config.json brings the pool back with ca
       ["gpu", 0, ["running"], ["next"]],
     ],
   );
-  assert.match(st.warnings!.join(), /pool "gpu" is not configured but has a held permit: it is back with capacity 0/);
+  assert.match(st.warnings!.join(), /pool "gpu" was not configured but had a held permit: it is back with capacity 0/);
+  assert.equal((await recoveries(c)).filter((detail) => detail.startsWith('pool "gpu"')).length, 1);
   assert.equal((await c.request("release", { permitToken: "prm_running" })).releasedNow, true);
   assert.equal((await status(c)).pools[1].queue.length, 1, "nothing is admitted before the capacity is set");
 
+  const other = await c.request("configure", { expectedVersion: st.config.version, changes: { maxWaitMs: 1 }, reason: "r", author: "t" });
+  assert.match((await status(c)).warnings!.join(), /pool "gpu"/, "another change leaves the warning");
+  await c.request("configure", { expectedVersion: other.config.version, changes: { pools: { gpu: { capacity: 2 } } }, reason: "r", author: "t" });
+  assert.deepEqual((await status(c)).warnings, []);
+  c.close();
+});
+
+test("the queue of a pool brought back for a held permit survives the next restart", async (t) => {
+  const dir = tempDir("ll-persist-", t);
+  writeFileSync(
+    join(dir, "journal.json"),
+    JSON.stringify([held("running", { pool: "gpu" }), held("next", { pool: "gpu", state: "queued", permitToken: undefined, phase: undefined })]),
+  );
+  const first = await startDaemon(t, dir);
+  let c = await connected(first);
+  const st = await status(c);
+  await c.request("release", { permitToken: "prm_running" });
   c.close();
   await first.stop();
   c = await connected(await startDaemon(t, dir));

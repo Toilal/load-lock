@@ -117,6 +117,7 @@ export class Daemon {
   private recoveryWarnings: string[] = [];
   /** Bad values of config.json, there until the file is saved without them. */
   private configWarnings: string[] = [];
+  private recreatedPools: string[] = [];
   /** Failures of the last write of each state file, by file name. */
   private writeFailures = new Map<string, string>();
   /** Known runtime copies (issue #52), mirrored to runtimes.json. */
@@ -155,9 +156,8 @@ export class Daemon {
       ...(dropped > 0 ? [`dropped ${dropped} waiting request${dropped === 1 ? "" : "s"} of pools that are not configured`] : []),
     ];
     if (recreatedPools.length > 0) this.persist("config.json", () => saveState(this.stateDirPath, this.machine.config, this.machine.history));
-    this.reportRecovery(
-      recreatedPools.map((name) => `pool "${name}" is not configured but has a held permit: it is back with capacity 0; set its capacity, or remove it once it is empty`),
-    );
+    this.recreatedPools = recreatedPools;
+    this.reportRecovery(this.poolWarnings(), []);
     if (lost.length > 0) {
       this.reportRecovery([`${journalPath(this.stateDirPath)}: ${lost.join(", ")}; ${copyJournalAside(this.stateDirPath)}`]);
     }
@@ -171,6 +171,13 @@ export class Daemon {
       this.machine.reportRecovery(problem);
       this.log(problem);
     }
+  }
+
+  /** The pools brought back for a held permit that still have no capacity. */
+  private poolWarnings(): string[] {
+    return this.recreatedPools
+      .filter((name) => this.machine.config.pools[name]?.capacity === 0)
+      .map((name) => `pool "${name}" was not configured but had a held permit: it is back with capacity 0; set its capacity, or remove it once it is empty`);
   }
 
   /** Permissions that are not the ones wanted: shown in `status` as long as this daemon runs. */
@@ -775,7 +782,7 @@ export class Daemon {
       case "status": {
         const res = m.status(p.pool ? String(p.pool) : undefined);
         res.daemon.daemonVersion = DAEMON_VERSION;
-        res.warnings = [...this.configWarnings, ...this.recoveryWarnings, ...this.writeFailures.values()];
+        res.warnings = [...this.configWarnings, ...this.poolWarnings(), ...this.recoveryWarnings, ...this.writeFailures.values()];
         if (!trusted) res.daemon.sandbox = true;
         return [res, undefined];
       }
