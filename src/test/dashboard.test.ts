@@ -296,9 +296,9 @@ test("renderFrame clamps width and height", () => {
   for (const [w, h] of [
     [60, 20],
     [100, 40],
-    [10, 10], // width floors at 48
+    [10, 10], // width floors at 40
   ] as const) {
-    const maxW = Math.max(48, Math.min(w, 240));
+    const maxW = Math.max(40, Math.min(w, 240));
     const lines = renderFrame(v, w, h).map(lineText);
     assert.ok(lines.length <= h, `height respected for ${w}x${h}`);
     for (const line of lines) assert.ok(line.length <= maxW, `width respected for ${w}x${h}`);
