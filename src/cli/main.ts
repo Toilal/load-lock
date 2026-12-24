@@ -796,17 +796,21 @@ async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: 
   return "unknown";
 }
 
+/** A flag given to this command, for the commands its output suggests. */
+function sameFlag(name: "agent" | "cwd"): string {
+  return S(name) ? ` --${name} '${S(name).replaceAll("'", `'\\''`)}'` : "";
+}
+
 /** What to do about a request that waits for its turn, or missed it. */
 function notGranted(entry: OwnerEntrySnapshot): string {
   const id = entry.requestId;
-  const agent = S("agent") ? ` --agent '${S("agent").replaceAll("'", `'\\''`)}'` : "";
   const paused = entry.state === "paused";
   return [
     paused
       ? `request ${id} is paused: its offer expired or was declined; the command was not started. Put it back in the queue, then sleep until its turn:`
       : `queued at position ${entry.position ?? "?"} (request ${id}); the command was not started. Sleep until its turn, then run the command under the permit it prints:`,
     ...(paused ? [`  load-lock rejoin --id ${id}`] : []),
-    `  load-lock wait --id ${id}${agent}`,
+    `  load-lock wait --id ${id}${sameFlag("agent")}`,
     `  load-lock run --permit <permit_token> -- <cmd>`,
   ].join("\n");
 }
@@ -816,7 +820,7 @@ function alreadyRunning(entry: OwnerEntrySnapshot): string {
   const next =
     entry.phase === "running_tracked"
       ? `sleep until it finishes: load-lock wait --job ${entry.requestId}`
-      : "release it once its work is done: load-lock pending shows its permit token";
+      : `release it once its work is done: load-lock pending${sameFlag("agent")} shows its permit token`;
   return `permit already in use: request ${entry.requestId} has the same --op-key and is ${entry.phase}; the command was not started; ${next}`;
 }
 

@@ -280,6 +280,10 @@ test("run: a permit held for the same --op-key is used while claimed, refused on
   assert.ok(refused.stderr.includes(`load-lock wait --job ${entry.requestId}`), refused.stderr);
   assert.equal(existsSync(ran), false);
   assert.equal((await poolOf(c)).holders.length, 1);
+  await c.request("release", { permitToken: entry.permitToken });
+
+  await c.request("mark_started", { permitToken: (await acquire()).entry.permitToken });
+  assert.match((await run("true")).stderr, /load-lock pending --agent 'me' shows its permit token/);
 });
 
 test("run: a failed final release is a warning, the exit code is the command's", async (t) => {
