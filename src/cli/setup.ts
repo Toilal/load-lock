@@ -909,8 +909,9 @@ function needsRefresh(h: HarnessInventory): boolean {
   if (L.some((i) => i.owner === "installer" && (i.stale || i.wide))) return true;
   const hooks = installerOwned(L, "hooks");
   if (new Set(hooks.map((i) => i.copy)).size > 1) return true;
-  const wired = hooks.flatMap((i) => i.detail.split(", "));
-  return new Set(wired).size !== wired.length || (INSTALLED_HOOKS[h.harness] ?? []).some((hook) => !wired.includes(hook));
+  const wired = hooks.map((i) => i.detail.split(", "));
+  if (wired.some((names) => new Set(names).size !== names.length)) return true;
+  return (INSTALLED_HOOKS[h.harness] ?? []).some((name) => !wired.flat().includes(name));
 }
 
 /** Manual steps for entries we will not touch. */

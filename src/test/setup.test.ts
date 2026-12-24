@@ -349,6 +349,23 @@ test("setup converge: loose hooks that lack one install writes are completed, th
   }
 });
 
+test("setup converge: from the home directory, whose settings are read twice, complete hooks are left and others converge", async (t) => {
+  const sb = sandbox(t);
+  const home = { ...sb, project: sb.home };
+  await install(home, "claude-code");
+  const file = join(sb.home, ".claude", "settings.json");
+  const complete = readFileSync(file, "utf8");
+  assert.deepEqual(steps(await setupOut(home), "claude-code"), []);
+
+  const { SessionEnd, ...lacking } = JSON.parse(complete).hooks;
+  for (const hooks of [lacking, { ...lacking, SessionEnd: [...SessionEnd, ...SessionEnd] }]) {
+    writeJsonFile(file, { ...JSON.parse(complete), hooks });
+    assert.deepEqual(steps(await setupYes(home), "claude-code"), ["install"]);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), JSON.parse(complete));
+    assert.deepEqual(steps(await setupOut(home), "claude-code"), []);
+  }
+});
+
 test("setup converge: remove-loose keeps text around the CLAUDE.md section, and leaves one without its end marker", async (t) => {
   const sb = sandbox(t);
   const claudeMd = join(sb.home, ".claude", "CLAUDE.md");
