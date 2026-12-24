@@ -70,12 +70,12 @@ class Heartbeat:
 
     The plugin process is long-lived with the agent, so — unlike one-shot
     CLI calls — it can keep ``mark_started`` permits alive while the session
-    lives. Every ``interval_s``, ``load-lock heartbeat`` renews the owner of
-    each permit marked as started here, until its release or the
-    ``on_session_end`` of the session that marked it (Hermes sends it at
-    the end of each turn), and the agent ids seen
-    in the last ``window_s``. When a session (or this
-    plugin/agent process) dies, renewal stops and the daemon reclaims the
+    lives. Every ``interval_s``, ``load-lock heartbeat`` renews the sessions
+    seen in the last ``window_s``, and the owner of each permit marked as
+    started here, until its release: up to the ``on_session_end`` of the
+    session that marked it (Hermes sends it at the end of each turn), then as
+    long as that session is renewed. When a session (or this plugin/agent
+    process) dies, renewal stops and the daemon reclaims the
     lease: a dead agent never strands a permit. Heartbeats are idempotent
     and harmless for agents that hold nothing.
     """
@@ -85,7 +85,7 @@ class Heartbeat:
         self.window_s = window_s
         self._lock = threading.Lock()
         self._seen: Dict[str, float] = {}
-        self._held: Dict[str, Tuple[str, str]] = {}  # permit token -> (session, owner)
+        self._held: Dict[str, Tuple[str, str, bool]] = {}  # permit token -> (session, owner, in its turn)
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -100,7 +100,7 @@ class Heartbeat:
 
     def hold(self, permit_token: str, session: str, owner: str) -> None:
         with self._lock:
-            self._held[permit_token] = (session, owner)
+            self._held[permit_token] = (session, owner, True)
 
     def release(self, permit_token: str) -> None:
         with self._lock:
@@ -108,7 +108,19 @@ class Heartbeat:
 
     def end_session(self, session: str) -> None:
         with self._lock:
-            self._held = {p: h for p, h in self._held.items() if h[0] != session}
+            for permit, (holder, owner, _) in self._held.items():
+                if holder == session:
+                    self._held[permit] = (session, owner, False)
+
+    def renewed(self) -> List[str]:
+        now = time.monotonic()
+        with self._lock:
+            agents = {a for a, t in self._seen.items() if now - t < self.window_s}
+            agents.update([
+                owner for session, owner, in_turn in self._held.values()
+                if in_turn or session in agents
+            ])
+        return sorted(agents)
 
     def start(self) -> None:
         if self._thread is not None:
@@ -124,13 +136,7 @@ class Heartbeat:
     def _run(self) -> None:
         while not self._stop_evt.wait(self.interval_s):
             try:
-                now = time.monotonic()
-                with self._lock:
-                    agents = {owner for _, owner in self._held.values()}
-                    agents.update(
-                        a for a, t in self._seen.items() if now - t < self.window_s
-                    )
-                for agent in agents:
+                for agent in self.renewed():
                     runtime.run_cli(
                         ["heartbeat", "--agent", agent], timeout_s=15.0
                     )

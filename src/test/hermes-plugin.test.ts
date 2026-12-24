@@ -105,9 +105,9 @@ def fail_pending(args):
     runtime.call_cli = lambda a, **k: {"ok": False, "exit_code": 70, "stderr": "pending failed"} if args["on"] and a[0] == "pending" else call_cli(a, **k)
 tools.fail_pending = fail_pending
 runtime.terminal_backend = lambda: "local"
-tools.HEARTBEAT.touch = lambda *a: None
 def start_heartbeat(args):
     tools.HEARTBEAT.interval_s = 0.2
+    tools.HEARTBEAT.window_s = args["window_s"]
     tools.HEARTBEAT.start()
 tools.start_heartbeat = start_heartbeat
 tools.end_session = lambda args: tools.on_session_end(**args)
@@ -226,6 +226,32 @@ test("hermes plugin: claim, cancel and rejoin act as the agent that acquired", {
   assert.deepEqual((await c.request("status")).pools[0].queue, []);
 });
 
+/** Whether a lease moves within `ms`. */
+const leaseMoves = async (lease: () => Promise<number | undefined>, ms = 1_500): Promise<boolean> => {
+  const before = await lease();
+  await delay(ms);
+  return (await lease()) !== before;
+};
+
+test("hermes plugin: after its turn, a permit taken as another agent is renewed as long as the session (#20)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const lease = async () => (await c.request("status")).pools[0].holders[0]?.leaseDeadline;
+
+  await call("start_heartbeat", { window_s: 900 });
+  const { permit_token } = await call("h_acquire", { reason: "test", op_key: "k", agent_id: "worker" });
+  await call("h_mark_started", { permit_token });
+  await call("end_session", {});
+  await delay(1_000); // a beat of the turn may be under way
+  const ended = await lease();
+  await until("the lease is renewed after the turn", async () => (await lease())! > ended!);
+
+  await call("start_heartbeat", { window_s: 0 });
+  await until("the lease is renewed no more once the session is", async () => !(await leaseMoves(lease)), 8_000, 0);
+});
+
 test("hermes plugin: an untracked permit outlives its lease until its release or the end of the session (#20)", { skip: noPython }, async (t) => {
   const d = await startShortLeaseDaemon(t, 3);
   const c = d.client();
@@ -240,7 +266,7 @@ test("hermes plugin: an untracked permit outlives its lease until its release or
   };
   const inPlugin = (permit_token: string) => call("h_mark_started", { permit_token });
 
-  await call("start_heartbeat", {});
+  await call("start_heartbeat", { window_s: 0 });
   const own = await markedBy(inPlugin);
   const worker = await markedBy(inPlugin, "worker");
   await markedBy((permitToken) => c.request("mark_started", { permitToken }), "elsewhere");
@@ -250,11 +276,7 @@ test("hermes plugin: an untracked permit outlives its lease until its release or
   await call("h_release", { permit_token: worker.permit_token });
   await markedBy((permitToken) => c.request("mark_started", { permitToken }), "worker");
   const stops = (agentId: string) =>
-    until(`the lease of ${agentId} is renewed no more`, async () => {
-      const lease = await leaseOf(agentId);
-      await delay(1_500);
-      return lease === (await leaseOf(agentId));
-    }, 8_000, 0);
+    until(`the lease of ${agentId} is renewed no more`, async () => !(await leaseMoves(() => leaseOf(agentId))), 8_000, 0);
   await stops("worker");
   await call("end_session", {});
   await stops(own.agentId);
