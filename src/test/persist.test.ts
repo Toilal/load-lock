@@ -333,3 +333,17 @@ test("a sound journal is neither reported nor copied", async (t) => {
   assert.equal(existsSync(join(dir, "journal.json.corrupt")), false);
   c.close();
 });
+
+test("daemon.json that cannot be written at start is written once it can be", async (t) => {
+  const dir = tempDir("ll-persist-", t);
+  const path = join(dir, "daemon.json");
+  mkdirSync(path);
+  const d = await startDaemon(t, dir);
+  const c = await connected(d);
+  assert.ok((await status(c)).warnings!.some((w) => w.startsWith(`${path} cannot be written: `)));
+
+  rmdirSync(path);
+  await until("a sweep writes it", async () => (await status(c)).warnings!.length === 0, 5_000, 20);
+  assert.equal(JSON.parse(readFileSync(path, "utf8")).pid, d.child.pid);
+  c.close();
+});

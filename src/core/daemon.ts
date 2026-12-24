@@ -99,6 +99,7 @@ export class Daemon {
   private expiryTimer: NodeJS.Timeout | null = null;
   private restartTimer: NodeJS.Timeout | null = null;
   private stopped = false;
+  private info: DaemonInfo | null = null;
   private log: (message: string) => void;
   /** Problems met while restoring the state, for as long as this daemon runs. */
   private recoveryWarnings: string[] = [];
@@ -171,6 +172,10 @@ export class Daemon {
     if (failing) this.log(`${join(this.stateDirPath, name)} is written again`);
   }
 
+  private persistInfo(): void {
+    this.persist("daemon.json", () => saveDaemonInfo(this.stateDirPath, this.info!));
+  }
+
   private persistJournal(): void {
     this.persist("journal.json", () => saveJournal(this.stateDirPath, this.machine.journalEntries()));
   }
@@ -185,7 +190,7 @@ export class Daemon {
     if (!this.machine) this.restoreState();
     this.sentEventId = this.machine.latestEventId(); // don't replay history to watchers
     const own = inspectPackageRoot(packageRoot());
-    const info: DaemonInfo = {
+    this.info = {
       pid: process.pid,
       startedAt: Date.now(),
       socket: this.socketPath,
@@ -197,14 +202,15 @@ export class Daemon {
     this.log(`started v${DAEMON_VERSION} on ${this.socketPath}`);
     process.once("SIGTERM", () => this.stop());
     process.once("SIGINT", () => this.stop());
-    this.persist("daemon.json", () => saveDaemonInfo(this.stateDirPath, info));
+    this.persistInfo();
     if (!isWindows()) {
       const sandbox = await this.openSandboxSocket();
       if (this.stopped) {
         this.closeSandboxSocket();
         return;
       }
-      this.persist("daemon.json", () => saveDaemonInfo(this.stateDirPath, { ...info, ...sandbox }));
+      Object.assign(this.info, sandbox);
+      this.persistInfo();
     }
     this.sweepTimer = setInterval(() => this.sweep(), this.sweepMs);
     this.sweepTimer.unref?.();
@@ -980,6 +986,7 @@ export class Daemon {
     }
     m.tick(m.now());
     this.persistJournal();
+    if (this.writeFailures.has("daemon.json")) this.persistInfo();
     const fresh = m.eventsSince(this.sentEventId);
     if (fresh.length > 0) {
       this.sentEventId = m.latestEventId();
