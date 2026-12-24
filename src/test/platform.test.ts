@@ -11,7 +11,8 @@ import { deadPids, spawnSleep, tempDir } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { rmSync, existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, posix, win32 } from "node:path";
 import { createServer, type Server } from "node:net";
 import { spawn } from "node:child_process";
 import {
@@ -63,6 +64,11 @@ test("resolveStateDir: linux uses XDG_STATE_HOME, then HOME fallback", () => {
   assert.equal(resolveStateDir("linux", env), "/xdg/state/load-lock");
   const env2 = { HOME: "/home/u" };
   assert.equal(resolveStateDir("linux", env2), "/home/u/.local/state/load-lock");
+});
+
+test("resolveStateDir: without HOME or USERPROFILE, the user's home from the system", () => {
+  assert.equal(resolveStateDir("linux", {}), posix.join(homedir(), ".local", "state", "load-lock"));
+  assert.equal(resolveStateDir("win32", {}), win32.join(homedir(), "AppData", "Local", "load-lock"));
 });
 
 test("resolveSocketPath: win32 default is the named pipe", () => {

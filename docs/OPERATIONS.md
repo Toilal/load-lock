@@ -388,7 +388,8 @@ counting it as an active plugin.
 - Files: `config.json` (settings + history), `journal.json` (held permits +
   queued requests), `daemon.json` (pid, plus since #52 the daemon's
   `packageRoot` and `version`), `runtimes.json` (known runtime copies, see
-  below), `spawn.lock` (bootstrap race guard), `daemon.log` (one line per
+  below), `spawn.lock` (bootstrap race guard), `daemon.lock` (held by the running
+  daemon; one left by a crash is replaced at the next start), `daemon.log` (one line per
   start, stop, damaged file or failed write; becomes `daemon.log.1` at 1 MiB),
   `config.json.corrupt` / `journal.json.corrupt` (the latest damaged file the
   daemon set aside at start, or a copy of the journal when it left entries
@@ -790,6 +791,7 @@ Recovery policy summary:
 | Symptom | Check / fix |
 | --- | --- |
 | Tools hang | `load-lock doctor`. Daemon down? It auto-spawns; if the socket file is stale it is detected and replaced automatically. |
+| `did not come up within 10s`, and `daemon.log` says `not started on <socket>` | A daemon already serves this state dir on another socket: one state dir has one daemon. Use its socket, or give the other daemon a state dir of its own (`LOAD_LOCK_STATE_DIR`). |
 | `offer_expired` on claim | Claim window elapsed (default 30s) — the request is paused; `rejoin` it and claim promptly. Consider a longer `--offer-timeout-ms`. |
 | Agent got "undefined" wakeup / no offer | Offers match the cwd recorded at acquire time; verify with `load-lock pending`. Claude Code/Codex wakeups require cwd match between hook session and acquire call. |
 | Capacity seems stuck | `status` + `recover list`: look for untracked leases (`[untracked, leased]`), long holds, or dead holders awaiting sweep (runs every 5s). Use `force-release` with the printed request id. |

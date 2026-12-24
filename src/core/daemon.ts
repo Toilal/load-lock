@@ -23,6 +23,7 @@ import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { spawn } from "node:child_process";
 
 import { Machine } from "./state.js";
+import { DaemonLock } from "./daemon-lock.js";
 import { openLog } from "./log.js";
 import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
 import { inspectMachine } from "./sysinfo.js";
@@ -79,6 +80,11 @@ export class Daemon {
   server: Server | null = null;
   /** Listens on the sandbox socket (POSIX); null when it is not open. */
   private sandboxServer: Server | null = null;
+  /** Held from start to stop: only its holder touches the sockets and the state files. */
+  private lock: DaemonLock | null = null;
+  /** Inode of the main socket (POSIX), to tell it from one bound there since. */
+  private socketInode: number | null = null;
+  private reopening = false;
   private watchers = new Set<Watcher>();
   /** All open client connections — destroyed on stop() so a graceful
    *  shutdown cuts waiting clients loose (they reconnect + detect the
@@ -125,7 +131,7 @@ export class Daemon {
     this.recover = opts.recover !== false;
   }
 
-  /** Runs once the socket is owned: a daemon that loses the start race leaves the files alone. */
+  /** Runs once the lock and the socket are owned: a daemon that loses the start race leaves the files alone. */
   private restoreState(): void {
     const st = loadState(this.stateDirPath);
     this.machine = new Machine(Date.now, st.config);
@@ -159,6 +165,7 @@ export class Daemon {
 
   /** Runs `write` for the state file `name`; a failure stays in `status` until a write succeeds. */
   private persist(name: string, write: () => void): void {
+    if (!this.mayWrite()) return;
     const failing = this.writeFailures.has(name);
     try {
       write();
@@ -184,8 +191,7 @@ export class Daemon {
 
   async start(): Promise<void> {
     mkdirSync(this.stateDirPath, { recursive: true });
-    await this.claimSocket(this.socketPath);
-    this.server = await this.listen(this.socketPath, true);
+    await this.takeOver();
     // Clients are served as soon as this method yields, so what they need comes first.
     if (!this.machine) this.restoreState();
     this.sentEventId = this.machine.latestEventId(); // don't replay history to watchers
@@ -217,6 +223,111 @@ export class Daemon {
     this.sweep(); // catch anything that expired while we were down
   }
 
+  /** Take the lock, then the main socket. Throws `denied` when another daemon has either. */
+  private async takeOver(): Promise<void> {
+    try {
+      this.lock = await DaemonLock.take(this.stateDirPath, {
+        socket: this.socketPath,
+        startTime: processStartTime(process.pid),
+        isAlive: (pid, startTime) => isProcessAlive(pid, startTime),
+      });
+    } catch (err) {
+      // Clients of this socket would wait for it in vain, so this one is no ordinary start race.
+      const held = err instanceof ProtocolError ? (err.details as { socket?: string } | undefined)?.socket : undefined;
+      if (held !== undefined && held !== this.socketPath) this.log(`not started on ${this.socketPath}: ${(err as Error).message}`);
+      throw err;
+    }
+    try {
+      await this.claimSocket(this.socketPath);
+      await this.openMainSocket();
+    } catch (err) {
+      this.lock.release();
+      this.lock = null;
+      throw err;
+    }
+    if (!this.ownsState()) this.leave();
+  }
+
+  private async openMainSocket(): Promise<void> {
+    try {
+      this.server = await this.listen(this.socketPath, true);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "EADDRINUSE" && (await probeTransport(this.socketPath))) {
+        throw new ProtocolError("denied", `another daemon is already listening on ${this.socketPath}`);
+      }
+      throw err;
+    }
+    this.socketInode = this.inodeAtSocketPath();
+  }
+
+  /** null when there is none, or on Windows; a path that cannot be read is taken as unchanged. */
+  private inodeAtSocketPath(): number | null {
+    if (isWindows()) return null;
+    try {
+      return lstatSync(this.socketPath, { throwIfNoEntry: false })?.ino ?? null;
+    } catch {
+      return this.socketInode;
+    }
+  }
+
+  // ---------------------------------------------------------------- ownership
+
+  /** False once another daemon holds the lock or, taking none (earlier versions), listens on the main socket. */
+  private ownsState(): boolean {
+    if (!this.lock?.isHeld()) return false;
+    const inode = this.inodeAtSocketPath();
+    return inode === null || this.socketInode === null || inode === this.socketInode;
+  }
+
+  /** Whether the state files are this daemon's to write; one that lost them exits here. */
+  private mayWrite(): boolean {
+    if (this.stopped) return false;
+    if (!this.ownsState()) this.leave();
+    return true;
+  }
+
+  /**
+   * Exit, leaving everything to the daemon that took over. Closing the server
+   * would unlink the socket path, which is that daemon's; exiting does not.
+   */
+  private leave(): never {
+    this.stopped = true;
+    this.log("another daemon serves this state dir: exiting");
+    process.exit(0);
+  }
+
+  /** Listen again when the socket file was deleted: the lock keeps any other daemon from replacing this one. */
+  private async reopenSockets(): Promise<void> {
+    if (isWindows() || this.reopening || this.inodeAtSocketPath() !== null) return;
+    this.reopening = true;
+    const lost = this.socketInode;
+    // Unknown until the new one is bound, so that a write meanwhile does not take it for another daemon's.
+    this.socketInode = null;
+    try {
+      this.server?.close();
+      this.server = null;
+      await this.openMainSocket();
+      if (this.stopped) {
+        (this.server as Server | null)?.close();
+        return;
+      }
+      this.log(`${this.socketPath} had disappeared: listening again`);
+      this.closeSandboxSocket();
+      const sandbox = await this.openSandboxSocket();
+      if (this.stopped) {
+        this.closeSandboxSocket();
+        return;
+      }
+      this.info = { ...this.info!, sandboxSocket: undefined, sandboxSocketError: undefined, ...sandbox };
+      this.persistInfo();
+    } catch {
+      // The next sweep tries again, or leaves if another daemon has the path.
+      this.socketInode ??= lost;
+    } finally {
+      this.reopening = false;
+    }
+  }
+
   private listen(path: string, trusted: boolean): Promise<Server> {
     return new Promise((resolve, reject) => {
       const server = createServer((sock) => this.onConnection(sock, trusted));
@@ -240,6 +351,7 @@ export class Daemon {
       // The path belongs to the daemon alone, so anything else there is a leftover.
       if (lstatSync(path, { throwIfNoEntry: false })?.isSocket() === false) rmSync(path, { recursive: true });
       await this.claimSocket(path);
+      if (this.stopped) return {};
       this.sandboxServer = await this.listen(path, false);
       return { sandboxSocket: path };
     } catch (err) {
@@ -277,6 +389,7 @@ export class Daemon {
       if (live) {
         throw new ProtocolError("denied", `another daemon is already listening on ${path}`);
       }
+      if (!this.mayWrite()) return;
       try {
         unlinkSync(path);
       } catch {
@@ -287,8 +400,19 @@ export class Daemon {
 
   stop(): void {
     if (this.stopped) return;
+    if (!this.lock) {
+      this.stopped = true;
+      return;
+    }
+    // A request still waiting for admission is not in the journal yet.
+    this.persistJournal();
     this.stopped = true;
     this.log("stopped");
+    for (const w of this.waiters.values()) {
+      clearTimeout(w.timer);
+      w.resolve(null);
+    }
+    this.waiters.clear();
     // Resolve blocked wait_for_completion calls first so no promise dangles.
     // Responses may not make it out (conns are destroyed below) — that is
     // fine: clients see the disconnect, reconnect, and re-issue the wait.
@@ -328,6 +452,7 @@ export class Daemon {
     }
     try {
       rmSync(join(this.stateDirPath, "daemon.json"), { force: true });
+      this.lock.release();
     } catch {
       /* ignore */
     }
@@ -429,6 +554,7 @@ export class Daemon {
    * a stale lastSeen — never per request. Best-effort: never throws.
    */
   private recordRuntime(root: string): void {
+    if (this.stopped) return;
     try {
       let real = this.runtimeHints.get(root);
       const now = Date.now();
@@ -444,7 +570,7 @@ export class Daemon {
       if (!merged) return;
       // Drop copies whose path disappeared since they were last seen.
       this.runtimes = merged.filter((c) => c.path === real || existsSync(join(c.path, "package.json")));
-      saveRuntimes(this.stateDirPath, this.runtimes);
+      if (this.mayWrite()) saveRuntimes(this.stateDirPath, this.runtimes);
     } catch {
       /* bookkeeping only */
     }
@@ -471,14 +597,13 @@ export class Daemon {
   }
 
   /**
-   * Drain + respawn onto the updated on-disk code. Persists the journal
-   * FIRST (config.json is saved by each `configure`), then stops (destroying all client connections — they
-   * reconnect to the fresh daemon), then spawns the replacement and exits.
+   * Drain + respawn onto the updated on-disk code: stops, which saves the
+   * journal (config.json is saved by each `configure`) and destroys all client
+   * connections (they reconnect to the fresh daemon), then spawns the
+   * replacement and exits.
    */
   private selfRestart(target: RestartTarget): void {
     if (this.stopped) return;
-    // A failed save must not block the restart.
-    this.persistJournal();
     this.stop();
     try {
       const child = spawn(process.execPath, target.args, {
@@ -603,6 +728,7 @@ export class Daemon {
 
       case "configure": {
         const res = m.configure(p as never, (config, history) => {
+          if (!this.mayWrite()) throw new ProtocolError("unavailable", "the daemon is stopping");
           try {
             saveState(this.stateDirPath, config, history);
           } catch (err) {
@@ -887,6 +1013,7 @@ export class Daemon {
 
   /** Runs after every dispatch: sweep deadlines, auto-claim for waiters, flush events, journal. */
   private afterOp(): void {
+    if (this.stopped) return;
     const m = this.machine;
     m.tick(m.now());
     // Auto-claim on behalf of blocking waiters when their request is offered.
@@ -973,6 +1100,8 @@ export class Daemon {
    * lease lapses, which requires the owner's adapter to be gone.
    */
   private sweep(): void {
+    if (!this.mayWrite()) return;
+    void this.reopenSockets();
     const m = this.machine;
     // One checker per sweep: on macOS all tracked jobs share one ps call.
     const check = livenessChecker();
@@ -1068,9 +1197,11 @@ export function livenessChecker(opts: LivenessOptions = {}): JobLiveness {
     }
     try {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const close = stat.lastIndexOf(")");
+      const fields = stat.slice(close + 2).split(" ");
+      // Exited but never reaped, which a container's init may leave for good.
+      if (fields[0] === "Z" || fields[0] === "X") return false;
       if (expectedStartTime !== undefined) {
-        const close = stat.lastIndexOf(")");
-        const fields = stat.slice(close + 2).split(" ");
         const starttime = fields[19]; // field 22 overall (1-based), minus pid + comm
         if (starttime !== expectedStartTime) return false; // pid was reused
       }

@@ -31,6 +31,7 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -100,9 +101,9 @@ export function pathCopy(env, platform, entry) {
 export function stateDir(env, platform) {
   if (env.LOAD_LOCK_STATE_DIR) return env.LOAD_LOCK_STATE_DIR;
   if (platform === "win32") {
-    return join(env.LOCALAPPDATA || join(env.USERPROFILE ?? "~", "AppData", "Local"), "load-lock");
+    return join(env.LOCALAPPDATA || join(env.USERPROFILE ?? homedir(), "AppData", "Local"), "load-lock");
   }
-  return join(env.XDG_STATE_HOME || join(env.HOME ?? "~", ".local", "state"), "load-lock");
+  return join(env.XDG_STATE_HOME || join(env.HOME ?? homedir(), ".local", "state"), "load-lock");
 }
 
 /**

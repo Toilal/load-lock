@@ -17,6 +17,7 @@
  */
 import { connect } from "node:net";
 import { unlinkSync } from "node:fs";
+import { homedir } from "node:os";
 import { win32 as winPath, posix as posixPath } from "node:path";
 import { spawn } from "node:child_process";
 
@@ -40,8 +41,9 @@ export function namedPipePath(name: string = DEFAULT_PIPE_NAME): string {
  * Resolve the state directory. Precedence: explicit override >
  * LOAD_LOCK_STATE_DIR > platform default (POSIX: XDG_STATE_HOME or
  * ~/.local/state; Windows: %LOCALAPPDATA% or %USERPROFILE%\AppData\Local),
- * each + "/load-lock". Pure function of its arguments so tests can
- * exercise the Windows branches on Linux.
+ * each + "/load-lock"; without HOME or USERPROFILE, the user's home from the
+ * system. The platform is an argument so tests can exercise the Windows
+ * branches on Linux.
  */
 export function resolveStateDir(
   platform: NodeJS.Platform,
@@ -51,10 +53,10 @@ export function resolveStateDir(
   if (override) return override;
   if (env.LOAD_LOCK_STATE_DIR) return env.LOAD_LOCK_STATE_DIR;
   if (isWindows(platform)) {
-    const base = env.LOCALAPPDATA || pathJoin(platform, env.USERPROFILE ?? "~", "AppData", "Local");
+    const base = env.LOCALAPPDATA || pathJoin(platform, env.USERPROFILE ?? homedir(), "AppData", "Local");
     return pathJoin(platform, base, "load-lock");
   }
-  const xdg = env.XDG_STATE_HOME || pathJoin(platform, env.HOME ?? "~", ".local", "state");
+  const xdg = env.XDG_STATE_HOME || pathJoin(platform, env.HOME ?? homedir(), ".local", "state");
   return pathJoin(platform, xdg, "load-lock");
 }
 
