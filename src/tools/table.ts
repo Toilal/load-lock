@@ -77,7 +77,7 @@ export const TOOLS: readonly Tool[] = [
     title: "Acquire heavy-work permit",
     description: `Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
 
-Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.`,
+Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key and pool return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.`,
     params: {
       reason: requiredText("Why you need the machine (shown to other agents, e.g. 'cargo test --all in worktree feat-x')"),
       op_key: requiredText("Stable key for the pending operation (idempotency; e.g. 'wt-feat-x/cargo-test')"),

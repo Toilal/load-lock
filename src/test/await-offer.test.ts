@@ -1,0 +1,239 @@
+/**
+ * The life of the `await-offer` watcher (#10): the hooks of the Claude Code
+ * plugin, run on the events that Claude Code fires, against a real daemon.
+ */
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, onCleanup, runNode, startDaemon, tempDir, until } from "./testutil.js";
+import test, { afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import { sessionIdentity } from "../shared/identity.js";
+
+const HOOKS_JSON = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugins", "claude-code", "hooks", "hooks.json");
+const AGENT = "claude-code:s1";
+
+/** What the watchers of this process hold their key under: it stands for Claude Code. */
+const KEY = sessionIdentity({ env: {}, startPid: process.pid, fallback: "s1" }).id;
+
+type Hook = (args: string[]) => string[];
+const here: Hook = (args) => args;
+
+/** Every hook run ends within its test. */
+const running: Promise<unknown>[] = [];
+afterEach(() => Promise.allSettled(running.splice(0)));
+
+/** Runs the hooks wired on a Claude Code event, all at once as Claude Code does, by the name of each. */
+function fire(d: DaemonHandle, event: string, input: Record<string, unknown> = {}, { ms = 20_000, as = here, env = {} as Record<string, string> } = {}) {
+  const groups: { hooks: { command: string }[] }[] = JSON.parse(readFileSync(HOOKS_JSON, "utf8")).hooks[event] ?? [];
+  const subs = groups.flatMap((g) => g.hooks.map((h) => h.command.split(" ").pop()!));
+  const run = (sub: string) =>
+    runNode(as([cliMainPath, "hook", "claude-code", sub]), {
+      env: { ...d.env, ...env, LOAD_LOCK_AWAIT_MS: String(ms) },
+      input: JSON.stringify({ hook_event_name: event, session_id: "s1", ...input }),
+    });
+  const runs = Object.fromEntries(subs.map((sub) => [sub, run(sub)]));
+  running.push(...Object.values(runs));
+  return runs;
+}
+
+/** A daemon, and requests of the session queued behind a holder. */
+async function sessionOn(t: CleanupScope) {
+  const d = await startDaemon(t);
+  const cwd = tempDir("ll-await-", t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  return {
+    d,
+    c,
+    /** Queues a request; `offer` frees the permit it waits for. */
+    async queue(opKey: string) {
+      const holder = await c.request("acquire", { agentId: "holder", opKey, reason: "holding" });
+      const { state, entry } = await c.request("acquire", { agentId: AGENT, opKey, reason: "waiting", cwd });
+      assert.equal(state, "queued");
+      return { requestId: entry.requestId as string, offer: () => c.request("release", { permitToken: holder.entry.permitToken }) };
+    },
+    offered: async () => (await c.request("pending", { agentId: AGENT })).offers[0],
+    /** Resolves once a watcher is live. A probe that comes first takes its key, and ends it. */
+    watching: () =>
+      delay(700).then(() => until("a watcher is live", async () => {
+        const probe = d.client();
+        try {
+          return !(await probe.request("hook_once", { harness: "claude-code", sessionId: KEY, event: "await-offer", hold: true })).first;
+        } finally {
+          probe.close();
+        }
+      })),
+    async claimAndRelease() {
+      const { entry } = await c.request("claim", { offerToken: (await this.offered()).offerToken, agentId: AGENT });
+      await c.request("release", { permitToken: entry.permitToken });
+    },
+  };
+}
+
+const silent = (r: { code: number | null; stderr: string }, why?: string) => assert.deepEqual([r.code, r.stderr], [0, ""], why);
+
+test("a session is woken again by its second offer, queued long after its start", async (t) => {
+  const s = await sessionOn(t);
+  silent(await fire(s.d, "SessionStart", { source: "startup" }, { ms: 500 })["await-offer"]);
+
+  for (const [opKey, stop_hook_active] of [["w1", false], ["w2", true]] as const) {
+    const { offer, requestId } = await s.queue(opKey);
+    const hooks = fire(s.d, "Stop", { stop_hook_active });
+    assert.equal((await hooks.stop).stdout, "");
+    assert.ok(hooks["await-offer"], "Stop arms a watcher");
+    await s.watching();
+    await offer();
+    const { code, stderr } = await hooks["await-offer"];
+    assert.equal(code, 2, opKey);
+    assert.ok(stderr.includes(requestId), stderr);
+    await s.claimAndRelease();
+  }
+});
+
+test("an offer made during the turn that queued the request is told then", async (t) => {
+  const s = await sessionOn(t);
+  const { offer, requestId } = await s.queue("w");
+  const watcher = fire(s.d, "PostToolUse", { tool_name: "mcp__load-lock__acquire" })["await-offer"];
+  assert.ok(watcher, "the acquire tool arms a watcher");
+  await s.watching();
+  await offer();
+  const { code, stderr } = await watcher;
+  assert.equal(code, 2);
+  assert.ok(stderr.includes(requestId), stderr);
+});
+
+test("a watcher ends at once, or as soon as, the session has nothing queued or offered", async (t) => {
+  const s = await sessionOn(t);
+  for (const event of ["SessionStart", "PostToolUse", "Stop"]) {
+    const from = Date.now();
+    silent(await fire(s.d, event)["await-offer"], event);
+    assert.ok(Date.now() - from < 10_000, event);
+  }
+  const { requestId } = await s.queue("w");
+  const waiting = fire(s.d, "Stop")["await-offer"];
+  await s.watching();
+  await s.c.request("cancel", { requestId, agentId: AGENT });
+  silent(await waiting);
+});
+
+test("an offer is told once, by the Stop hook or by the watcher", async (t) => {
+  const s = await sessionOn(t);
+  await (await s.queue("w1")).offer();
+  const first = fire(s.d, "Stop", { stop_hook_active: false }, { ms: 3_000 });
+  assert.match((await first.stop).stdout, /"block"/);
+  silent(await first["await-offer"], "told by the Stop hook");
+
+  await s.claimAndRelease();
+  await (await s.queue("w2")).offer();
+  const second = fire(s.d, "Stop", { stop_hook_active: true });
+  assert.equal((await second.stop).stdout, "", "silent in a session it already continued");
+  assert.equal((await second["await-offer"]).code, 2);
+  const third = fire(s.d, "Stop", { stop_hook_active: false }, { ms: 3_000 });
+  assert.equal((await third.stop).stdout, "", "told by the watcher");
+  silent(await third["await-offer"]);
+});
+
+test("the mark of an offer told lasts as long as the offer", async (t) => {
+  const dir = tempDir("ll-await-", t);
+  const sock = join(dir, "daemon.sock");
+  const offer = { requestId: "req", offerToken: "off", offerExpiresAt: Date.now() + 600_000 };
+  const marks: any[] = [];
+  const server = createServer((socket) =>
+    createInterface({ input: socket.on("error", () => {}) }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      if (method === "hook_once" && params.occurrence) marks.push(params);
+      const result = method === "pending" ? { offers: [offer], queue: [] } : { first: true };
+      socket.write(JSON.stringify({ id, ok: true, result }) + "\n");
+    }),
+  );
+  await new Promise<void>((resolve) => server.listen(sock, resolve));
+  onCleanup(t, () => server.close());
+  const d = { env: { ...daemonEnv(dir), LOAD_LOCK_NO_SPAWN: "1" } } as unknown as DaemonHandle;
+  assert.match((await fire(d, "Stop", {}, { ms: 500 }).stop).stdout, /"block"/);
+  assert.equal(marks[0].occurrence, offer.offerToken);
+  assert.ok(Date.now() + marks[0].ttlMs >= offer.offerExpiresAt, String(marks[0].ttlMs));
+});
+
+test("an offer that a wait of the session claims wakes nobody", async (t) => {
+  const s = await sessionOn(t);
+  const { offer, requestId } = await s.queue("w");
+  const watcher = fire(s.d, "Stop")["await-offer"];
+  await s.watching();
+  const wait = runNode([cliMainPath, "wait", "--id", requestId, "--agent", AGENT], { env: s.d.env });
+  await delay(1_000);
+  await offer();
+  assert.equal((await wait).code, 0);
+  silent(await watcher);
+});
+
+test("a watcher outlives a restart of the daemon, and wakes its session", async (t) => {
+  const s = await sessionOn(t);
+  const { offer } = await s.queue("w");
+  const watcher = fire(s.d, "Stop")["await-offer"];
+  await s.watching();
+  await s.d.stop();
+  await s.d.respawn();
+  await offer();
+  assert.equal((await watcher).code, 2);
+});
+
+test("a watcher ends when the request is gone once the daemon has restarted", async (t) => {
+  const s = await sessionOn(t);
+  const { requestId } = await s.queue("w");
+  const watcher = fire(s.d, "Stop", {}, { ms: 60_000 })["await-offer"];
+  await s.watching();
+  await s.d.stop();
+  const journal = join(s.d.dir, "journal.json");
+  writeFileSync(journal, readFileSync(journal, "utf8").replaceAll(requestId, "req_other").replaceAll(AGENT, "claude-code:other"));
+  await s.d.respawn();
+  silent(await watcher);
+});
+
+const noProcess = KEY === "s1" && "no process to go by";
+
+test("a watcher left by a killed Claude Code does not silence the session resumed from it", { skip: noProcess }, async (t) => {
+  const s = await sessionOn(t);
+  const { offer } = await s.queue("w");
+  const left = fire(s.d, "Stop", {}, { as: inOtherHarness })["await-offer"];
+  await delay(1_000);
+  const resumed = fire(s.d, "SessionStart", { source: "resume" })["await-offer"];
+  await s.watching();
+  await offer();
+  assert.deepEqual([(await left).code, (await resumed).code], [2, 2]);
+});
+
+test("after /clear, one watcher wakes the session", { skip: noProcess }, async (t) => {
+  const s = await sessionOn(t);
+  const { offer } = await s.queue("w");
+  const watcher = fire(s.d, "Stop")["await-offer"];
+  await s.watching();
+  silent(await fire(s.d, "SessionStart", { session_id: "s2", source: "clear" })["await-offer"]);
+  await offer();
+  assert.equal((await watcher).code, 2);
+});
+
+test("a headless run of one prompt keeps no watcher; one fed by a stream, or a terminal session, does", { skip: noProcess }, async (t) => {
+  const s = await sessionOn(t);
+  const { offer } = await s.queue("w");
+  const stop = (entrypoint: string, ...flags: string[]) =>
+    fire(s.d, "Stop", {}, { ms: 8_000, as: (args) => inOtherHarness([...args, ...flags]), env: { CLAUDE_CODE_ENTRYPOINT: entrypoint } })["await-offer"];
+  for (const [entrypoint, ...flags] of [["sdk-cli", "-p", "hi", "--output-format", "stream-json"], ["sdk-cli", "-cp", "hi"], ["sdk-cli", "hi"], ["", "-p", "hi"]]) {
+    const from = Date.now();
+    silent(await stop(entrypoint, ...flags));
+    assert.ok(Date.now() - from < 8_000);
+  }
+  const waiting = [stop("sdk-cli", "-p", "--input-format", "stream-json"), stop("cli", "run", "mkdir", "-p", "build")];
+  await delay(1_500);
+  await offer();
+  assert.deepEqual((await Promise.all(waiting)).map((r) => r.code), [2, 2]);
+});
+
+test("a daemon that cannot be reached, or no session id during a session, ends it at once and silently", async (t) => {
+  const s = await sessionOn(t);
+  silent(await fire(s.d, "Stop", { session_id: undefined, cwd: s.d.dir })["await-offer"]);
+  await s.d.stop();
+  silent(await fire(s.d, "Stop")["await-offer"]);
+});

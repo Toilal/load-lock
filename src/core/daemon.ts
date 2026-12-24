@@ -117,6 +117,7 @@ export class Daemon {
   private recoveryWarnings: string[] = [];
   /** Bad values of config.json, there until the file is saved without them. */
   private configWarnings: string[] = [];
+  private recreatedPools: string[] = [];
   /** Failures of the last write of each state file, by file name. */
   private writeFailures = new Map<string, string>();
   /** Known runtime copies (issue #52), mirrored to runtimes.json. */
@@ -149,11 +150,16 @@ export class Daemon {
     if (!this.recover) return;
     const { entries, problems } = loadJournal(this.stateDirPath);
     this.reportRecovery(problems);
-    const { skipped, dropped } = this.machine.restore(entries, byEntry(livenessChecker()));
+    const { skipped, dropped, recreatedPools } = this.machine.restore(entries, byEntry(livenessChecker()));
     const lost = [
       ...(skipped > 0 ? [`skipped ${skipped} entr${skipped === 1 ? "y" : "ies"} malformed or of an unknown kind`] : []),
       ...(dropped > 0 ? [`dropped ${dropped} waiting request${dropped === 1 ? "" : "s"} of pools that are not configured`] : []),
     ];
+    // A file with bad values stays as the user wrote it, to be repaired.
+    const repairable = st.problems.length > 0 && !st.damaged;
+    if (recreatedPools.length > 0 && !repairable) this.persist("config.json", () => saveState(this.stateDirPath, this.machine.config, this.machine.history));
+    this.recreatedPools = recreatedPools;
+    this.reportRecovery(this.poolWarnings(), []);
     if (lost.length > 0) {
       this.reportRecovery([`${journalPath(this.stateDirPath)}: ${lost.join(", ")}; ${copyJournalAside(this.stateDirPath)}`]);
     }
@@ -167,6 +173,13 @@ export class Daemon {
       this.machine.reportRecovery(problem);
       this.log(problem);
     }
+  }
+
+  /** The pools brought back for a held permit that still have no capacity. */
+  private poolWarnings(): string[] {
+    return this.recreatedPools
+      .filter((name) => this.machine.config.pools[name]?.capacity === 0)
+      .map((name) => `pool "${name}" was not configured but had a held permit: it is back with capacity 0; set its capacity, or remove it once it is empty`);
   }
 
   /** Permissions that are not the ones wanted: shown in `status` as long as this daemon runs. */
@@ -771,7 +784,7 @@ export class Daemon {
       case "status": {
         const res = m.status(p.pool ? String(p.pool) : undefined);
         res.daemon.daemonVersion = DAEMON_VERSION;
-        res.warnings = [...this.configWarnings, ...this.recoveryWarnings, ...this.writeFailures.values()];
+        res.warnings = [...this.configWarnings, ...this.poolWarnings(), ...this.recoveryWarnings, ...this.writeFailures.values()];
         if (!trusted) res.daemon.sandbox = true;
         return [res, undefined];
       }
@@ -791,6 +804,7 @@ export class Daemon {
           }
         });
         this.configWarnings = [];
+        this.writeFailures.delete("config.json");
         return [res, undefined];
       }
 
@@ -1237,10 +1251,7 @@ export function livenessChecker(opts: LivenessOptions = {}): JobLiveness {
       const close = stat.lastIndexOf(")");
       const fields = stat.slice(close + 2).split(" ");
       if (expectedStartTime !== undefined && fields[19] !== expectedStartTime) return "reused"; // field 22 overall (1-based), minus pid + comm
-      // Exited but never reaped, which a container's init may leave for good.
-      // With threads left (field 20), only the main one has exited.
-      if ((fields[0] === "Z" || fields[0] === "X") && Number(fields[17]) <= 1) return "dead";
-      return "alive";
+      return hasExited(fields) ? "dead" : "alive";
     } catch {
       // /proc unavailable: signal 0, no pid-reuse defense.
       return signaled();
@@ -1316,6 +1327,15 @@ export function jobAlive(pid?: number, pgid?: number, pidStartTime?: string, pla
 }
 
 /**
+ * Whether /proc/<pid>/stat, from field 3 on, is that of a process that exited
+ * but was never reaped, which a container's init may leave for good. With
+ * threads left (field 20), only the main one has exited.
+ */
+function hasExited(fields: string[]): boolean {
+  return (fields[0] === "Z" || fields[0] === "X") && Number(fields[17]) <= 1;
+}
+
+/**
  * Scan /proc for any live process whose pgrp matches pgid. null = /proc unavailable.
  * A zombie is not live: a container's init may never reap the orphans it inherits.
  */
@@ -1332,9 +1352,8 @@ function scanProcessGroup(pgid: number): boolean | null {
       const stat = readFileSync(`/proc/${name}/stat`, "utf8");
       const close = stat.lastIndexOf(")");
       const fields = stat.slice(close + 2).split(" ");
-      const state = fields[0]; // field 3 overall, minus pid + comm
       const pgrp = Number(fields[2]); // field 5 overall
-      if (pgrp === pgid && state !== "Z" && state !== "X") return true;
+      if (pgrp === pgid && !hasExited(fields)) return true;
     } catch {
       /* process vanished mid-scan */
     }

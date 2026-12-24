@@ -392,7 +392,7 @@ _ACQUIRE_NEXT_ACTION = {
     "offered": "You have a reserved offer: call load_lock_claim(offer_token) NOW — it expires and capacity passes to the next waiter.",
     "queued": "Keep doing light work. Capacity will be offered to you in FIFO order; check load_lock_pending at tool boundaries or pass wait_ms next time.",
     "paused": "Your request was paused (offer expired or declined). Call load_lock_rejoin(request_id) when ready to queue again.",
-    "denied": "No capacity, and you are not queued: do not start the heavy work. Retry later, or call load_lock_acquire without subscribe_if_busy: false to queue.",
+    "denied": "No capacity, or others wait for it, and you are not queued: do not start the heavy work. Retry later, or call load_lock_acquire without subscribe_if_busy: false to queue.",
 }
 
 
@@ -583,10 +583,15 @@ def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
                 "error": "this adapter sets one pool per configure call; adjust additional pools in separate calls (read get_config for the new version each time)",
             }
         name, spec = next(iter(pools.items()))
-        capacity = _as_int((spec or {}).get("capacity"))
-        if capacity is None:
+        spec = spec if isinstance(spec, dict) else {}
+        capacity = _as_int(spec.get("capacity"))
+        remove = spec.get("remove") is True
+        if capacity is None and (not remove or spec.get("capacity") is not None):
             return {"ok": False, "error": "pool capacity must be an integer"}
-        cli += ["--pool", str(name), "--capacity", str(capacity)]
+        cli += ["--pool", str(name)]
+        if capacity is not None:
+            cli += ["--capacity", str(capacity)]
+        cli += [flag for flag, given in (("--create", spec.get("create") is True), ("--remove", remove)) if given]
     for key, flag in (
         ("offer_timeout_ms", "--offer-timeout-ms"),
         ("max_wait_ms", "--max-wait-ms"),

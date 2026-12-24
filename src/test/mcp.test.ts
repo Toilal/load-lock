@@ -469,9 +469,14 @@ test("mcp: every configure field reaches the config, and the history holds the d
     guidance: { heavyWorkHeuristic: "builds", notes: "n", agent: { id: "a1", parallelism: "2", note: "x" } },
   });
 
+  const added = await change({ pools: { gpu: { capacity: 2, create: true } }, guidance: { agent: { id: "a1", remove: true } } });
+  assert.deepEqual([added.config.pools.gpu, added.config.guidance.agents], [{ capacity: 2 }, {}]);
+  const removed = await change({ pools: { gpu: { remove: true } } });
+  assert.deepEqual(removed.config.pools, { heavy: { capacity: 3 } });
+
   const refused = (await c.callTool({
     name: "configure",
-    arguments: { expected_version: config.version, changes: { max_wait_ms: 1, capacity: 2 }, reason: "typo", author: "mcp test" },
+    arguments: { expected_version: removed.config.version, changes: { max_wait_ms: 1, capacity: 2 }, reason: "typo", author: "mcp test" },
   })) as any;
   assert.equal(refused.isError, true);
   assert.match(refused.content[0].text, /unknown key "capacity"; valid keys: pools/);

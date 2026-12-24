@@ -165,7 +165,8 @@ to a node that path no longer exists for, re-run `load-lock install`.
   `load-lock 1.7.2 @aron98/load-lock@1.7.2`. OpenCode 1.x used the
   `plugin` key and was not checked.
 - **claude-code** — adds `mcpServers.load-lock` to `~/.claude.json`; hooks
-  (`SessionStart`, `Stop`, `SessionEnd`, async `await-offer`) to `~/.claude/settings.json`;
+  (`SessionStart`, `Stop`, `SessionEnd`, and the async `await-offer` on the first
+  two and on `PostToolUse`) to `~/.claude/settings.json`;
   a marked section to `~/.claude/CLAUDE.md`; copies the skill to
   `~/.claude/skills/load-lock/`. A skill dir it didn't write (an ACE
   install with an `.ace.json` stamp, or a symlink) is left alone by both
@@ -309,10 +310,12 @@ in `plugins/claude-code/`:
 - **MCP server** `load-lock`, declared inline in `plugin.json` and started
   through the launcher (`--bin load-lock-mcp`). Tools are named
   `mcp__plugin_load-lock-plugin_load-lock__<tool>`.
-- **Hooks** in `hooks/hooks.json`, the same four as the loose install:
-  `SessionStart` (policy + machine summary), `Stop` (offer continuation),
-  `SessionEnd` (cancels what the session still waits for)
-  and the `async` + `asyncRewake` `await-offer` watcher. Each runs in shell
+- **Hooks** in `hooks/hooks.json`, the same as the loose install, timeouts
+  included: `SessionStart` (policy + machine summary), `Stop` (offer
+  continuation), `SessionEnd` (cancels what the session still waits for) and, on
+  the first two and after `acquire` and `rejoin` (`PostToolUse`), the `async` +
+  `asyncRewake` `await-offer` watcher ([its lifetime](#claude-code-idle-wakeup)).
+  Each runs in shell
   form, one command string `node "${CLAUDE_PLUGIN_ROOT}/scripts/load-lock.mjs"
   hook claude-code <event>` with the root quoted (#63). Shell form is the
   long-documented hook shape; exec form (`command` + `args`) has no
@@ -532,6 +535,29 @@ So the launcher adds about 20 ms (one extra Node start plus PATH/package.json
 lookups). A warm npx (`--offline`) run adds about 0.2 s; a cold one fails in
 about 0.2 s.
 
+## Claude Code idle wakeup
+
+The `await-offer` watcher wakes an idle Claude Code session when its offer
+arrives. `SessionStart`, the tools `acquire` and `rejoin`, and `Stop` start one
+unless one already runs for that Claude Code process. It ends:
+
+- at once when the session has nothing queued or offered, when the daemon
+  cannot be reached, or in a `claude -p` run of one prompt, which it could not
+  wake;
+- when it has told the session of an offer (each is told once, by the watcher
+  or by the `Stop` hook);
+- once what the session waited for is claimed, cancelled or paused;
+- `LOAD_LOCK_AWAIT_MS` milliseconds after it started, 4 hours (14400000) by default. The
+  hooks have a `timeout` one minute above that default (14460 s), at which
+  Claude Code stops the watcher: a higher `LOAD_LOCK_AWAIT_MS` has no effect
+  past it. A value that is not a positive number means the default.
+
+An offer that comes after that wakes nobody: the session finds it, or its paused
+request, at its next load-lock call.
+
+After an update of a loose install, `load-lock setup --yes` adds the hooks it
+lacks; the plugin brings its own.
+
 ## Update lifecycle
 
 The daemon is long-lived, so an update (`npm i -g @aron98/load-lock@latest`,
@@ -701,11 +727,27 @@ Semantics of changes:
 - **Capacity increase** — queued requests are admitted immediately (FIFO
   offers); outstanding offers keep their reservations.
 - **Capacity decrease** — current holders finish untouched; new admissions
-  are delayed until usage fits.
+  are delayed until usage fits. A queued request of a weight above the new
+  capacity stays at its place and blocks those behind it until the capacity is
+  raised or it is cancelled; `load-lock status` says which.
+- **Capacity 0** — the pool is paused: requests of weight 1 queue, and are
+  admitted once the capacity is raised.
+- **Pools** — an unknown pool name is refused, so that a typo makes no pool:
+  `--create` (`create: true` beside `capacity` in the tools) makes one, and
+  `--remove` (`remove: true` alone) removes one. A pool with live requests and
+  the last pool cannot be removed. `acquire` uses `heavy` when no
+  pool is named: once `heavy` is removed, every caller has to name one.
+- **Guidance per agent** (`guidance.agent`, tools only) — `remove: true` removes
+  the entry of an agent; the 50 most recently updated are kept.
+
+```sh
+load-lock configure --pool gpu --capacity 1 --create --reason "one GPU" --author ops
+load-lock configure --pool gpu --remove --reason "GPU gone" --author ops
+```
 
 `inspect_machine` reports logical cores, cgroup v2/v1 CPU quota and memory
 limits (containers respected — we never assume 2 cores means 2 jobs),
-available memory, and current load/memory pressure with an advisory
+available memory, current load/memory pressure and the capacity of each pool, with an advisory
 suggestion. Agents are expected to consult it before proposing capacity.
 
 ## Dashboard: watching the budget live
@@ -863,14 +905,15 @@ Recovery policy summary:
 | --- | --- |
 | Tools hang | `load-lock doctor`. Daemon down? It auto-spawns; if the socket file is stale it is detected and replaced automatically. |
 | `did not come up within 10s`, and `daemon.log` says `not started on <socket>` | A daemon already serves this state dir on another socket: one state dir has one daemon. Use its socket, or give the other daemon a state dir of its own (`LOAD_LOCK_STATE_DIR`). |
-| `offer_expired` on claim | Claim window elapsed (default 30s) — the request is paused; `rejoin` it and claim promptly. Consider a longer `--offer-timeout-ms`. |
+| `offer_expired` on claim or decline | Claim window elapsed (default 30s), or the offer was declined: the message says which, and where the request is now. When paused: `rejoin` it and claim promptly. Consider a longer `--offer-timeout-ms`. |
 | Agent got "undefined" wakeup / no offer | Hooks deliver the offers of their session; compare the `agentId` of the request in `load-lock status` with the one of the session (see "Session identity" in COMPATIBILITY). A request acquired under another `--agent` / `agent_id` wakes nobody, except in OpenCode, where the plugin wakes the session that called `acquire` or `rejoin` for it. |
 | `denied`: request belongs to another agent | `claim`, `cancel` and `rejoin` act on your own requests. Yours, acquired under another id: pass it as `--agent` (CLI) or `agent_id` (MCP, OpenCode, Hermes). Someone else's, to clean up: `load-lock cancel --id <request-id> --admin`. |
+| `pool "…" was not configured but had a held permit` in `warnings` | The pool was lost with `config.json`. It is back with capacity 0: set its capacity again, or remove it once it is empty. |
 | Capacity seems stuck | `status` + `recover list`: look for untracked leases (`[untracked, leased]`), long holds, or dead holders awaiting sweep (runs every 5s). Use `force-release` with the printed request id. |
 | Codex hooks never fire | Run `/hooks` in Codex and trust the load-lock entries; check `[features] hooks` is not disabled. |
 | Settings are back to defaults, or permits vanished after a restart | A state file was damaged. `load-lock status` and `load-lock doctor` name it (`warnings`), `daemon.log` in the state dir keeps the trace. A `journal.json` with entries the daemon had to leave out is copied to `journal.json.corrupt`. Repair `config.json.corrupt`, stop the daemon, put it back as `config.json`; or set the values again with `load-lock configure`. |
 | `status` warns that `journal.json` cannot be written | Disk full or state dir not writable. Permits still work, but a daemon that stops cannot start again until the state dir can be written, and restores the last journal written. The warning goes at the first write that succeeds. |
-| Claude Code doesn't wake when idle | The async `await-offer` hook must be in `~/.claude/settings.json` with `async: true, asyncRewake: true` — verify with `load-lock doctor` / inspect the file. |
+| Claude Code doesn't wake when idle | The async `await-offer` hook must be in `~/.claude/settings.json` under `SessionStart`, `PostToolUse` and `Stop`, with `async: true, asyncRewake: true` — `load-lock setup` lists the hooks, `load-lock setup --yes` adds those missing. It also stops waiting after 4 hours: see [Claude Code idle wakeup](#claude-code-idle-wakeup). |
 | Config change lost | Configuration is CAS-versioned: fetch `get_config`, retry with the fresh `version` on `version_conflict`. |
 | After OS reboot | Nothing to do: state dir persists config; daemon respawns on first use; journal reconciliation releases permits whose processes died. |
 

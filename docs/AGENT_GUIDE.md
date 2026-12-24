@@ -75,8 +75,8 @@ acquire(reason, op_key)
   │             no light work left? wait_for_turn() = "sleep until it
   │             is my turn" (bounded; auto-claims the offer for you)
   ├─ paused   → you missed the offer → rejoin(request_id) when ready
-  └─ denied   → only with subscribe_if_busy: false: no capacity, and you
-                are not queued → retry later, or acquire to queue
+  └─ denied   → only with subscribe_if_busy: false: no capacity, or others
+                wait for it, and you are not queued → retry later, or acquire to queue
 offer arrives (token, expiry) → claim(token) BEFORE the window closes
 claim → held → start the heavy work, within the start deadline
   best:  run_with_permit(permit_token, command)   # daemon tracks the process
@@ -122,7 +122,8 @@ Rules, in order of importance:
 Notes on the details:
 
 - `op_key` makes duplicate acquires idempotent: if your pending request for
-  the same op already exists, `acquire` returns it instead of a second one.
+  the same op already exists, `acquire` returns it instead of a second one;
+  name the same pool again, another one is refused.
   Use a stable key per distinct operation (e.g. `build/auth-module`), and
   different keys for different operations.
 - `wait_ms` makes `acquire` wait for capacity: default 0, capped at the
@@ -282,7 +283,8 @@ or a malformed value exits 64, names the flag and does nothing else;
 - `inspect_machine()` — cores/memory incl. cgroup limits, pressure.
 - `get_config()` / `configure(expected_version, changes, reason, author)` —
   versioned CAS budget changes; every change is recorded with author and
-  rationale. On `version_conflict`, re-read and retry with the fresh
+  rationale. A new pool needs `create: true` beside its capacity; `remove: true`
+  removes one without live requests. On `version_conflict`, re-read and retry with the fresh
   version.
 - `load-lock events` (CLI only, no tool): the event log. Event ids increase
   from 1 in each daemon. After a reconnect or a restart, run
