@@ -150,6 +150,7 @@ def stop_once_exited(args):
     tools._permit_holder = ask
     return {"stop": stop, "end": end}
 tools.stop_once_exited = stop_once_exited
+tools.slash = lambda args: json.loads(tools.slash_load_lock(**args))
 tools.end_session = lambda args: tools.on_session_end(**args)
 for line in sys.stdin:
     name, args = json.loads(line)
@@ -207,12 +208,9 @@ test("hermes plugin: job results say what became of the command and its permit",
   const permit = await acquire("background");
   const bg = await run(permit, "printf unterminated >&2; sleep 60 >/dev/null 2>&1 & true");
   const [holder] = await holders();
-  onCleanup(t, () => process.kill(-holder.pgid, "SIGKILL"));
+  onCleanup(t, () => processAlive(-holder.pgid) && process.kill(-holder.pgid, "SIGKILL"));
   assert.deepEqual(outcome(bg), ["finished", true, 0, false]);
   assert.ok(bg.next_action.includes(`request ${holder.requestId}, process group ${holder.pgid}`), bg.next_action);
-  const stop = await call("h_job_stop", { job_id: bg.job_id });
-  assert.deepEqual([stop.stopping, stop.permit_released], [false, false]);
-  assert.ok(stop.note.includes(`process group ${holder.pgid}`), stop.note);
 
   const busy = await run(permit, "true");
   assert.deepEqual(outcome(busy), ["failed", false, 69, false]);
@@ -223,7 +221,11 @@ test("hermes plugin: job results say what became of the command and its permit",
   assert.match(unasked.next_action, /could not be asked \(pending failed\)/);
   await call("fail_pending", { on: false });
 
-  await c.request("release", { permitToken: permit });
+  const refused = await call("h_job_stop", { job_id: busy.job_id });
+  assert.deepEqual([refused.stopping, refused.permit_released], [false, false], "the processes are those of another job");
+  assert.ok(refused.note.includes(`process group ${holder.pgid}`), refused.note);
+  assert.equal((await call("h_job_stop", { job_id: bg.job_id })).stopping, true);
+  await until("the background processes are gone", async () => (await holders()).length === 0);
   for (const [tool, input] of [["h_wait_for_completion", { job_id: bg.job_id }], ["h_job_stop", { job_id: bg.job_id }]] as const) {
     assert.equal((await call(tool, input)).permit_released, true, `${tool} asks again`);
   }
@@ -282,6 +284,44 @@ test("hermes plugin: acquire advises to rejoin a paused request only", { skip: n
   assert.equal(failed.next_action, undefined);
 });
 
+test("hermes plugin: wait_for_turn answers a paused request with what to do next (#21)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const held = await c.request("acquire", { agentId: "holder", opKey: "hold", reason: "hold" });
+  const { request_id } = await call("h_acquire", { agent_id: "me", op_key: "K", reason: "test" });
+  const wait = () => call("h_wait_for_turn", { agent_id: "me", request_id, timeout_ms: 0 });
+
+  const queued = await wait();
+  assert.deepEqual([queued.ok, queued.state, queued.queue_position, queued.queue_length], [true, "still_queued", 1, 1]);
+  assert.deepEqual(queued.holders.map((h: any) => h.agent_id), ["holder"]);
+  assert.match(queued.next_action, /load_lock_wait_for_turn/);
+
+  await c.request("release", { permitToken: held.entry.permitToken });
+  const { offers } = await c.request("pending", { agentId: "me" });
+  await c.request("decline", { offerToken: offers[0].offerToken });
+  const paused = await wait();
+  assert.deepEqual([paused.ok, paused.exit_code, paused.state], [true, 69, "paused"]);
+  assert.match(paused.next_action, /load_lock_rejoin\(request_id\)/);
+
+  await call("h_rejoin", { agent_id: "me", request_id });
+  const granted = await wait();
+  assert.deepEqual([granted.ok, granted.state, granted.auto_claimed], [true, "granted", true]);
+  assert.ok(granted.permit_token);
+});
+
+test("hermes plugin: /load-lock pending lists what the session queued (#21)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  await c.request("acquire", { agentId: "holder", opKey: "hold", reason: "hold" });
+  const { request_id } = await call("h_acquire", { agent_id: "hermes:s1", op_key: "K", reason: "test" });
+  const listed = await call("slash", { raw_args: "pending", session_id: "s1" });
+  assert.deepEqual(listed.queue.map((e: any) => e.request_id), [request_id]);
+});
+
 test("hermes plugin: the note of a late release names the tools of Hermes", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
@@ -334,6 +374,25 @@ test("hermes plugin: claim, cancel and rejoin act as the agent that acquired", {
   assert.deepEqual((await c.request("status")).pools[0].queue, []);
 });
 
+test("hermes plugin: release records its outcome and reason; wait_for_completion shows the offers of agent_id (#36)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const { permit_token, request_id } = await call("h_acquire", { reason: "test", op_key: "k" });
+  await c.request("acquire", { agentId: "worker", opKey: "next", reason: "test" });
+  await call("h_release", { permit_token, outcome: "failure", reason: "--bail: 3 tests failed" });
+  const released = (await c.request("events")).events.find((e: any) => e.type === "released");
+  assert.deepEqual([released.outcome, released.detail], ["failure", "--bail: 3 tests failed"]);
+
+  const ended = await call("h_wait_for_completion", { request_id, timeout_ms: 0, agent_id: "worker" });
+  assert.equal(ended.state, "finished", JSON.stringify(ended));
+  assert.deepEqual(ended.offers.map((o: any) => o.op_key), ["next"]);
+  assert.equal((await call("h_wait_for_completion", { request_id, timeout_ms: 0 })).offers, undefined);
+  const unnamed = await call("h_wait_for_completion", { agent_id: "worker" });
+  assert.deepEqual([unnamed.state, unnamed.offers], ["job_unknown", undefined], "nothing to wait for: the CLI is not run");
+});
+
 test("hermes plugin: the permit token stays out of the arguments of load-lock run", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
@@ -369,6 +428,15 @@ test("hermes plugin: the permit token stays out of the arguments of load-lock ru
   assert.ok(old.args.includes(JSON.stringify(["run", "--permit", old.permit, "--", "exit 3"])), old.args);
 });
 
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const PUSH_DRIVER = `
 import json, sys, types
 path, node, cli = sys.argv[1:4]
@@ -389,8 +457,16 @@ test("hermes plugin: the dashboard pushes the changes, not the events before the
   const c = d.client();
   onCleanup(t, () => c.close());
   await c.request("acquire", { agentId: "a", opKey: "before", reason: "test" });
+  const pidFile = join(d.dir, "tail.pid");
+  const cli = join(d.dir, "tail.mjs");
+  writeFileSync(
+    cli,
+    `import { writeFileSync } from "node:fs";
+     writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+     await import(${JSON.stringify(pathToFileURL(cliMainPath).href)});`,
+  );
   const python = trackChild(
-    spawn("python3", ["-B", "-c", PUSH_DRIVER, join(pluginDir, "dashboard", "plugin_api.py"), process.execPath, cliMainPath], {
+    spawn("python3", ["-B", "-c", PUSH_DRIVER, join(pluginDir, "dashboard", "plugin_api.py"), process.execPath, cli], {
       env: { ...d.env, LOAD_LOCK_NO_SPAWN: "1" },
       stdio: ["ignore", "pipe", "inherit"],
     }),
@@ -400,6 +476,15 @@ test("hermes plugin: the dashboard pushes the changes, not the events before the
   assert.equal((await lines.next()).value, "watch_started");
   await c.request("acquire", { agentId: "a", opKey: "after", reason: "test" });
   assert.equal((await lines.next()).value, "queued");
+
+  const tail = Number(readFileSync(pidFile, "utf8"));
+  onCleanup(t, () => processAlive(tail) && process.kill(tail, "SIGKILL"));
+  python.kill("SIGKILL");
+  await until("the tail ends with the Hermes that started it", async () => !processAlive(tail));
+});
+
+test("hermes plugin: both dashboards show the outcome of a release (#36)", () => {
+  for (const rel of ["dashboard/dist/index.js", "desktop/plugin.js"]) assert.match(read(rel), /ev\.outcome, ev\.detail\]/, rel);
 });
 
 test("hermes plugin: dashboard surface is coherent", () => {

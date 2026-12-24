@@ -16,7 +16,7 @@ import { LLClient, answeringSocket, withClient } from "../shared/client.js";
 import { cursorAt } from "../shared/event-cursor.js";
 import { type AcquireResult, type EventsResult, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type StatusResult } from "../shared/protocol.js";
 import { MAX_REASON, boundedOpKey, printable, printableJson, printableLines } from "../shared/text.js";
-import { waitForTurn } from "../shared/wait-turn.js";
+import { waitForTurn, waitForTurnAnswer } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
 import { stateDir, stateFileProblems } from "../core/persist.js";
@@ -295,7 +295,7 @@ async function main(): Promise<void> {
 
     case "release": {
       const token = S("permit") || fail("release: --permit <token> required");
-      const r = await withClient((c) => c.request("release", { permitToken: token, outcome: S("outcome") || undefined }));
+      const r = await withClient((c) => c.request("release", { permitToken: token, outcome: S("outcome") || undefined, reason: S("reason") || undefined }));
       out({ ...r, note: releaseNote(r) });
       return;
     }
@@ -373,6 +373,7 @@ async function main(): Promise<void> {
             waited_ms: r.waitedMs,
             effective_wait_ms: r.effectiveWaitMs,
             started_at: r.startedAt,
+            next_action: r.nextAction,
             detail: r.detail ?? r.nextAction,
           });
           if (r.state === "finished") return;
@@ -381,11 +382,9 @@ async function main(): Promise<void> {
         }
         const id = S("id") || fail("wait: --id <request-id> (queue wait) or --job <request-id> (job wait) required");
         const r = await waitForTurn({ client: c, ...caller(), requestId: id, timeoutMs });
-        if (r.state === "granted" && r.entry?.permitToken) {
-          out({ permit_token: r.entry.permitToken, state: r.state, request_id: r.requestId, auto_claimed: r.autoClaimed ?? false });
-          return;
-        }
-        out({ state: r.state, request_id: r.requestId, detail: r.detail ?? r.nextAction });
+        // Hermes plugins up to 1.7.4 look for the advice in `detail`.
+        out({ ...waitForTurnAnswer(r), detail: r.detail ?? r.nextAction });
+        if (r.state === "granted" && r.entry?.permitToken) return;
         if (r.state === "still_queued") fail(`wait: still queued (position ${r.queuePosition ?? "?"}) after ${r.waitedMs}ms`, 68);
         fail(`wait: request is ${r.state.replace("_", " ")} — ${r.nextAction}`, 69);
       } finally {
@@ -609,7 +608,6 @@ async function main(): Promise<void> {
         harness: S("harness"),
         project: S("project", process.cwd()),
         json: B("json"),
-        global: true,
         binDir: import.meta.dirname ? join(import.meta.dirname, "..") : undefined,
         legacy: B("legacy"),
         pin: S("pin") || undefined,
@@ -820,7 +818,7 @@ async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: 
         if (named) return entry;
         await client.request("cancel", { requestId: entry.requestId, agentId });
       } else if (entry.phase === "claimed" && entry.since >= at) {
-        await client.request("release", { permitToken: entry.permitToken, outcome: "failure" });
+        await client.request("release", { permitToken: entry.permitToken, reason: "given back: no command started under it" });
       }
       return "nothing left";
     } catch {

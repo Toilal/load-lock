@@ -101,11 +101,28 @@
     return origin ? origin + ":" + rest : rest;
   }
 
-  function shortPath(cwd) {
-    if (!cwd) return "";
-    var segs = String(cwd).replace(/\/+$/, "").split("/").filter(Boolean);
-    if (segs.length <= 2) return "/" + segs.join("/");
-    return "…/" + segs.slice(-2).join("/");
+  function agentName(entry) {
+    return entry.agentLabel || shortAgent(entry.agentId);
+  }
+
+  // The same words as `load-lock dashboard` (src/dashboard/view.ts).
+  var PHASE_LABEL = {
+    claimed: "claimed (must start)",
+    running_tracked: "running (tracked)",
+    running_untracked: "running (untracked)"
+  };
+
+  // The one scale of a pool: in use is normal, full included; over its capacity is not.
+  function poolTone(used, cap) {
+    return used > cap ? "bad" : used > 0 ? "good" : "muted";
+  }
+
+  // Whether another daemon than the one the cursor was read from answered
+  // (daemonRestarted in src/shared/event-cursor.ts).
+  function daemonRestarted(cursor, answer) {
+    if (cursor.id === 0) return false;
+    if (cursor.epoch == null && answer.epoch == null) return answer.latest_event_id < cursor.id;
+    return cursor.epoch !== answer.epoch;
   }
 
   function mergeEvents(prev, incoming) {
@@ -136,13 +153,19 @@
     cancelled: "ll-tone-warn",
     offer_expired: "ll-tone-warn",
     declined: "ll-tone-warn",
+    state_recovered: "ll-tone-warn",
     daemon_started: "ll-tone-info",
     daemon_recovered: "ll-tone-info",
     config_changed: "ll-tone-info"
   };
 
   function eventText(ev) {
-    return [ev.entry && ev.entry.reason, ev.detail].filter(Boolean).join(" — ");
+    return [ev.entry && ev.entry.reason, ev.outcome, ev.detail].filter(Boolean).join(" — ");
+  }
+
+  function eventAgent(ev) {
+    if (ev.entry) return agentName(ev.entry);
+    return ev.targetAgent && ev.targetAgent !== "*" ? shortAgent(ev.targetAgent) : "daemon";
   }
 
   function EventRow(props) {
@@ -152,7 +175,7 @@
     return h("div", { className: "ll-evt", key: ev.id },
       h("span", { className: "ll-evt-time", title: new Date(ev.ts).toLocaleString() }, fmtClock(ev.ts)),
       h("span", { className: "ll-badge " + tone }, String(ev.type || "?").replace(/_/g, " ")),
-      h("span", { className: "ll-evt-agent", title: ev.targetAgent || "" }, shortAgent(ev.targetAgent)),
+      h("span", { className: "ll-evt-agent", title: ev.targetAgent || "" }, eventAgent(ev)),
       text
         ? h("span", { className: "ll-evt-text", title: text }, text)
         : null
@@ -166,7 +189,8 @@
   function HolderRow(props) {
     var e = props.entry;
     var now = props.now;
-    var running = e.phase === "running_tracked" || e.phase === "running";
+    var phase = PHASE_LABEL[e.phase] ? e.phase : "claimed";
+    var running = phase !== "claimed";
     var title = [
       e.agentId || e.agentLabel || "",
       e.cwd || "",
@@ -174,9 +198,9 @@
     ].filter(Boolean).join("\n");
     return h("div", { className: "ll-row", title: title },
       h("span", { className: "ll-dot " + (running ? "ll-dot-run" : "ll-dot-hold") }),
-      h("span", { className: "ll-agent" }, e.agentLabel || shortAgent(e.agentId)),
+      h("span", { className: "ll-agent" }, agentName(e)),
       h("span", { className: "ll-reason" }, e.reason || e.opKey || ""),
-      running ? h("span", { className: "ll-badge ll-tone-good" }, "running") : null,
+      h("span", { className: "ll-badge " + (running ? "ll-tone-good" : "ll-tone-warn") }, PHASE_LABEL[phase]),
       h("span", { className: "ll-age" }, fmtAge(e.heldFor != null ? e.heldFor : now - (e.since || now)))
     );
   }
@@ -187,7 +211,7 @@
     var expires = e.offerExpiresAt != null ? e.offerExpiresAt : e.startDeadline;
     return h("div", { className: "ll-row", title: e.agentId || "" },
       h("span", { className: "ll-dot ll-dot-info" }),
-      h("span", { className: "ll-agent" }, e.agentLabel || shortAgent(e.agentId)),
+      h("span", { className: "ll-agent" }, agentName(e)),
       h("span", { className: "ll-reason" }, e.reason || "offered — claim it (offers expire)"),
       h("span", { className: "ll-badge ll-tone-info" },
         expires ? "expires in " + fmtAge(expires - now) : "offered")
@@ -197,12 +221,18 @@
   function QueueRow(props) {
     var e = props.entry;
     return h("div", { className: "ll-row", title: e.agentId || "" },
-      h("span", { className: "ll-badge ll-tone-muted" }, "#" + (e.position != null ? e.position : "?")),
-      h("span", { className: "ll-agent" }, e.agentLabel || shortAgent(e.agentId)),
+      h("span", { className: "ll-badge ll-tone-muted" }, "#" + props.position),
+      h("span", { className: "ll-agent" }, agentName(e)),
+      h("span", { className: "ll-reason" }, e.reason || "")
+    );
+  }
+
+  function PausedRow(props) {
+    var e = props.entry;
+    return h("div", { className: "ll-row", title: e.agentId || "" },
+      h("span", { className: "ll-agent" }, agentName(e)),
       h("span", { className: "ll-reason" }, e.reason || ""),
-      e.paused
-        ? h("span", { className: "ll-badge ll-tone-warn" }, "paused")
-        : null
+      h("span", { className: "ll-badge ll-tone-warn" }, "paused, rejoin required")
     );
   }
 
@@ -215,8 +245,9 @@
     var now = props.now;
     var used = pool.used || 0;
     var cap = pool.capacity || 0;
-    var ratio = cap > 0 ? used / cap : 0;
-    var fillClass = ratio >= 1 ? " is-full" : ratio >= 0.67 ? " is-mid" : "";
+    var tone = poolTone(used, cap);
+    var overBy = used > cap ? " · over by " + (used - cap) : "";
+    var inUse = used + " of " + cap + " in use" + overBy;
     var holders = pool.holders || [];
     var offers = pool.offers || [];
     var queue = pool.queue || [];
@@ -227,13 +258,21 @@
       h(CardHeader, null,
         h(CardTitle, { className: "ll-card-title" },
           pool.pool,
-          h("span", { className: "ll-badge " + (used >= cap ? "ll-tone-warn" : used > 0 ? "ll-tone-info" : "ll-tone-good") },
-            used + " / " + cap + " in use")
+          h("span", { className: "ll-badge ll-tone-" + tone }, used + " / " + cap + " in use" + overBy)
         )
       ),
       h(CardContent, null,
-        h("div", { className: "ll-bar", title: used + " of " + cap + " permits in use" },
-          h("div", { className: "ll-bar-fill" + fillClass, style: { width: Math.min(100, ratio * 100) + "%" } })
+        h("div", {
+          className: "ll-bar",
+          role: "progressbar",
+          "aria-label": "Capacity of pool " + pool.pool,
+          "aria-valuemin": 0,
+          "aria-valuemax": cap,
+          "aria-valuenow": Math.min(used, cap),
+          "aria-valuetext": inUse,
+          title: inUse
+        },
+          h("div", { className: "ll-bar-fill ll-fill-" + tone, style: { width: (used < cap ? used / cap * 100 : used > 0 ? 100 : 0) + "%" } })
         ),
         idle
           ? h("div", { className: "ll-empty" }, "idle — full capacity available for heavy work")
@@ -243,9 +282,9 @@
         offers.length ? h(SectionLabel, null, "Offers") : null,
         offers.map(function (e) { return h(OfferRow, { entry: e, now: now, key: e.requestId }); }),
         queue.length ? h(SectionLabel, null, "Queue") : null,
-        queue.map(function (e) { return h(QueueRow, { entry: e, key: e.requestId }); }),
+        queue.map(function (e, i) { return h(QueueRow, { entry: e, position: e.position != null ? e.position : i + 1, key: e.requestId }); }),
         paused.length ? h(SectionLabel, null, "Paused") : null,
-        paused.map(function (e) { return h(QueueRow, { entry: e, key: e.requestId }); })
+        paused.map(function (e) { return h(PausedRow, { entry: e, key: e.requestId }); })
       )
     );
   }
@@ -267,10 +306,26 @@
     var updatedAt = updatedState[0], setUpdatedAt = updatedState[1];
     var autoState = useState(true);
     var auto = autoState[0], setAuto = autoState[1];
-    var latestRef = useRef(0);
+    var cursorRef = useRef({ id: 0, epoch: null });
     var nowState = useState(Date.now());
     var now = nowState[0], setNow = nowState[1];
     useI18n(); // keep locale reactive for future copy
+
+    var refreshEvents = useCallback(function () {
+      var cursor = cursorRef.current;
+      SDK.fetchJSON(API + "/events?since=" + cursor.id + "&limit=" + MAX_EVENTS).then(function (r) {
+        if (!r || !r.ok || !Array.isArray(r.events) || cursor !== cursorRef.current) return;
+        if (daemonRestarted(cursor, r)) {
+          // The ids of the new daemon start again: ask for its events from the first.
+          cursorRef.current = { id: 0, epoch: null };
+          setEvents([]);
+          refreshEvents();
+          return;
+        }
+        cursorRef.current = { id: r.latest_event_id, epoch: r.epoch };
+        if (r.events.length) setEvents(function (prev) { return mergeEvents(prev, r.events); });
+      }).catch(function () { /* transient — the snapshot poll reports errors */ });
+    }, []);
 
     var refresh = useCallback(function () {
       setNow(Date.now());
@@ -282,18 +337,8 @@
         } else {
           setError((s && s.error) || "snapshot request failed");
         }
-      }).catch(function (e) { setError(parseApiError(e)); });
-      SDK.fetchJSON(API + "/events?since=" + latestRef.current + "&limit=" + MAX_EVENTS)
-        .then(function (r) {
-          if (r && r.ok && Array.isArray(r.events)) {
-            if (r.events.length) {
-              setEvents(function (prev) { return mergeEvents(prev, r.events); });
-            }
-            if (typeof r.latest_event_id === "number" && r.latest_event_id > latestRef.current) {
-              latestRef.current = r.latest_event_id;
-            }
-          }
-        }).catch(function () { /* transient — the snapshot poll reports errors */ });
+      }).catch(function (e) { setError("the Hermes dashboard did not answer: " + parseApiError(e)); });
+      refreshEvents();
     }, []);
 
     // main poll: pause while hidden, resume (with an immediate refresh) on visibility
@@ -340,9 +385,7 @@
 
     return h("div", { className: "ll-page" },
       error
-        ? h("div", { className: "ll-error", title: error },
-            "load-lock: " + error,
-            " — install or enable the load-lock CLI, or check the plugin settings")
+        ? h("div", { className: "ll-error", role: "alert" }, "load-lock: " + error.replace(/^load-lock: /, ""))
         : null,
       h("div", { className: "ll-head" },
         h("div", { className: "ll-head-left" },
@@ -357,15 +400,17 @@
             : null
         ),
         h("div", { className: "ll-head-right" },
-          // The live toggle beside it already says "live"; only a paused
-          // feed needs its (fixed) last-update time.
-          updatedAt && !auto
-            ? h("span", { className: "ll-updated" }, "updated " + fmtClock(updatedAt))
+          // The live toggle beside it already says "live"; only a paused or
+          // failing feed needs its (fixed) last-update time.
+          updatedAt && (!auto || error)
+            ? h("span", { className: "ll-updated" }, "last update " + fmtClock(updatedAt))
             : null,
           h("button", { className: "ll-btn", onClick: refresh, title: "Refresh now" }, "Refresh"),
           h("button", {
             className: "ll-btn" + (auto ? " is-on" : ""),
             onClick: function () { setAuto(!auto); },
+            "aria-label": "Live updates",
+            "aria-pressed": auto,
             title: auto ? "Polling every " + (POLL_MS / 1000) + "s — click to pause" : "Click to resume live updates"
           }, auto ? "● live" : "❚❚ paused")
         )

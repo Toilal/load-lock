@@ -13,7 +13,7 @@ import { requestWithOffers, withOffers } from "../shared/offers.js";
 import type { AcquireResult, EntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJobResult, unknownJobResult } from "../shared/run-job.js";
 import { waitForLocalJob, waitForTrackedJob } from "../shared/wait-completion.js";
-import { waitForTurn, WaitAbortedError } from "../shared/wait-turn.js";
+import { waitForTurn, waitForTurnAnswer, WaitAbortedError } from "../shared/wait-turn.js";
 import { defineTool, type Tool, type ToolHost, ToolRefusedError } from "./tool.js";
 
 const text = (description: string) => ({ type: "string", description }) as const;
@@ -106,8 +106,6 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
         request_id: e.requestId,
         pool: e.pool ?? input.pool ?? "heavy",
         queue_position: e.position,
-        offer_token: e.offerToken,
-        offer_expires_at: e.offerExpiresAt,
         permit_token: e.permitToken,
         start_deadline: e.startDeadline,
         reason: e.reason,
@@ -152,13 +150,13 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
       "Release a held permit immediately after the heavy work finishes — success, failure, or termination (idempotent: releasing twice is fine). A permit survives the tool call and session that acquired it; automatic cleanup releases it when a tracked job exits or, for untracked permits, when your adapter stops heartbeating — but do not rely on that: release as soon as the work is done. When the permit had been taken back before (start deadline, lease, force-release), the note says so.",
     params: {
       permit_token: PERMIT_TOKEN,
-      outcome: text("Optional outcome note: 'success' or 'failure'"),
-      reason: text("Optional outcome note (e.g. 'tests passed')"),
+      outcome: text("How the work ended: 'success' or 'failure', shown in the event log"),
+      reason: text("More about how it ended, shown in the event log (e.g. 'tests passed')"),
       agent_id: SHOW_OFFERS_OF,
     },
     required: ["permit_token"],
     async run(input, host) {
-      const res = await request(input, host, "release", { permitToken: input.permit_token, outcome: input.outcome });
+      const res = await request(input, host, "release", { permitToken: input.permit_token, outcome: input.outcome, reason: input.reason });
       return answer(
         input,
         host,
@@ -244,20 +242,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
           timeoutMs: input.timeout_ms,
           signal: host.signal,
         });
-        return await answer(input, host, {
-          state: r.state,
-          request_id: r.requestId,
-          auto_claimed: r.autoClaimed,
-          permit_token: r.state === "granted" ? r.entry?.permitToken : undefined,
-          waited_ms: r.waitedMs,
-          effective_wait_ms: r.effectiveWaitMs,
-          entry: r.entry,
-          queue_position: r.queuePosition,
-          queue_length: r.queueLength,
-          holders: r.holders,
-          next_action: r.nextAction,
-          detail: r.detail,
-        });
+        return await answer(input, host, waitForTurnAnswer(r));
       } catch (err) {
         if (!(err instanceof WaitAbortedError)) throw err;
         return answer(input, host, { state: "aborted", detail: "wait cancelled by the harness/caller; the request keeps its queue position" });

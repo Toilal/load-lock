@@ -111,11 +111,13 @@ What it registers:
   the bundled `load-lock:agent-guide` skill), wrapping the CLI with
   `--agent hermes:<session_id>` derived from handler kwargs. CLI exit codes
   (68 not granted / 69 wait-resolution) map into structured JSON results — tools
-  never raise.
+  never raise. `ok` is false only for a call that failed: a wait that resolves
+  as `paused` or `still_running` is an answer.
 - A local Python job registry for `run_with_permit` mirroring the MCP
   server's semantics: spawn via `load-lock run --permit ... -- <cmd>`,
   output ring buffer, watcher/reaper threads, auto-release on exit,
-  `job_status` / `job_stop` / `wait_for_completion(job_id)`.
+  `job_status` / `job_stop` / `wait_for_completion(job_id)`. `job_stop` kills
+  after 5 s the process group the daemon tracks for the permit.
 - `pre_llm_call` hook injecting `POLICY_BRIEF` on the first turn and
   re-injecting after compaction (the `post_compaction` hook on 0.23+,
   with a shrinking-history heuristic as the fallback for older builds),
@@ -130,13 +132,13 @@ What it registers:
   `status` / `inspect` / `events --since`, the frontend polls them.
 - A desktop half (`desktop/plugin.js`, Hermes Desktop 0.23+): a Load Lock
   tiling pane on the workspace's right edge, an `LL used/total` status-bar
-  chip colored by pressure, and a command-palette row — all fed by the
+  chip (red when a pool is over its capacity, `LL offline` on a failure), and a command-palette row — all fed by the
   same routes through `ctx.rest`. Polling (2s) stays the source of truth;
   the backend additionally tails `events --follow` and broadcasts
   `plugin.load-lock.state.changed` (0.23+ plugin events) so an attached
   Desktop invalidates instantly.
 
-Runtime resolution mirrors `plugins/claude-code/scripts/load-lock.mjs`:
+Runtime resolution, looked up again when the copy in use is gone:
 `load_lock_command` setting → `load-lock` on PATH (version-checked) →
 newest state-dir copy → optional pinned `npx` fallback (`auto_install`,
 off by default).
@@ -159,7 +161,7 @@ normally touches:
 | --- | --- |
 | `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity or others wait for it (idempotent per agent+opKey, and `invalid` when the live request is in another pool; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client). Free text is stored bounded and cleaned: compare requests by `requestId`, not by the `opKey` sent |
 | `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work). For an offer that ended: `offer_expired` when it expired or was declined, `wrong_state` when the request was cancelled, and `details.cause` says which (`expired`, `declined`, `cancelled`); send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
-| `release {permitToken, outcome?}` | idempotent: `releasedNow` is false for a permit that had already ended, and `entry.endCause` says how (`released`, `job_ended`, `start_deadline`, `lease_expired`, `admin`) |
+| `release {permitToken, outcome?, reason?}` | `outcome` (`success` or `failure`, any text is accepted) and `reason` are the `outcome` and the `detail` of the `released` event, cleaned and bounded; daemons up to 1.7.4 ignore them. Idempotent: `releasedNow` is false for a permit that had already ended, and `entry.endCause` says how (`released`, `job_ended`, `start_deadline`, `lease_expired`, `admin`) |
 | `cancel {requestId, agentId?, harness?, admin?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
 | `pending {agentId, harness?}` | the caller's offers/queue/holds (attach to every tool result) |
 | `status {pool?}` / `inspect` / `get_config` / `configure {expectedVersion, changes, reason, author}` | state + versioned CAS config. In `changes.pools`, `{capacity, create: true}` makes a pool, `{remove: true}` removes one, and an unknown name without `create` is `invalid` |
@@ -169,7 +171,7 @@ normally touches:
 | `mark_started {permitToken}` | untracked lease fallback |
 | `heartbeat {agentId, harness?}` | keep untracked leases alive |
 | `wait_for_completion {requestId, timeoutMs?}` | held until the tracked job ends or `timeoutMs` (0, the default: answers at once): `{state, cause?, permitReleased?, durationMs?, waitedMs, nextAction, detail?}`. On `cause: "daemon_stopping"`, ask the next daemon |
-| `watch {agentId\|*}` / `events {sinceEventId, epoch?, agentId?, limit?}` | push/pull event streams (see below) |
+| `watch {agentId?}` / `events {sinceEventId?, epoch?, agentId?, limit?}` | push/pull event streams (see below), of one agent or, without `agentId`, of all |
 | `offers_for_cwd {cwd}` | the offers of any agent whose request has this cwd, for hook scripts without session identity |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
 

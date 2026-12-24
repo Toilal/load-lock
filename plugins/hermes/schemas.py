@@ -54,7 +54,7 @@ Set wait to true to sleep through execution in this one call (bounded by wait_ti
 
 JOB_STATUS_DESC = "Quick check of a job started with load_lock_run_with_permit (to wait for its end, use load_lock_wait_for_completion): running/exited, exit code, recent output. The permit auto-releases when the job and its background processes have ended."
 
-JOB_STOP_DESC = "Terminate a job started with load_lock_run_with_permit (SIGTERM to its process group, escalating to SIGKILL). The permit auto-releases once it exits."
+JOB_STOP_DESC = "Terminate a job started with load_lock_run_with_permit (SIGTERM to its process group, SIGKILL after 5 s to what is left of it), or the background processes a finished one left. The permit auto-releases once it exits: load_lock_wait_for_completion(job_id) then says stopped_by_request and permit_released."
 
 WAIT_FOR_COMPLETION_DESC = """Bounded blocking sleep for the EXECUTION phase — "sleep honestly until my heavy job finishes", replacing sleep-and-poll cycles. Two mechanisms, selected by identifier:
 - job_id of a load_lock_run_with_permit job: resolves on the job's exact exit event — prompt wake, exact exit code + output tail;
@@ -95,7 +95,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                 "label_prefix": _str_param("Prefix prepended to your holder label so sandboxed clients are identifiable"),
                 "wait_ms": _int_param("Bounded blocking wait for capacity, clamped by config (default 0)"),
                 "subscribe_if_busy": _bool_param("false = fail fast instead of queueing (default true)"),
-                "pool": _str_param("Resource pool (default 'heavy')"),
+                "pool": _str_param("Resource pool (default: the pool setting of the plugin, 'heavy' unless the user changed it)"),
             },
             "required": ["reason", "op_key"],
         },
@@ -116,8 +116,8 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
             "type": "object",
             "properties": {
                 "permit_token": _str_param("Token from acquire/claim"),
-                "outcome": _str_param("Optional outcome note: 'success' or 'failure'"),
-                "reason": _str_param("Optional outcome note (e.g. 'tests passed')"),
+                "outcome": _str_param("How the work ended: 'success' or 'failure', shown in the event log"),
+                "reason": _str_param("More about how it ended, shown in the event log (e.g. 'tests passed')"),
             },
             "required": ["permit_token"],
         },
@@ -307,7 +307,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                 "job_id": _str_param("A load_lock_run_with_permit job_id (exact exit wake)"),
                 "request_id": _str_param("A daemon-tracked permit's request_id (attach_pid etc.; liveness-sweep wake)"),
                 "timeout_ms": _int_param("Bounded sleep (ms); default 600000. 0 = check-only. still_running on timeout — re-call."),
-                "agent_id": _str_param("Override agent identity (rarely needed)"),
+                "agent_id": _str_param("The agent_id given to acquire, if any: the result shows the offers of that agent"),
             },
             "required": [],
         },

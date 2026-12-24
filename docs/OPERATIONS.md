@@ -1762,10 +1762,16 @@ before changing the flow). The release commit itself is manual:
    lockfile in git: the tarball's `npm-shrinkwrap.json` is regenerated
    from it by the `prepack` script (`node scripts/shrinkwrap.mjs`), so there
    is nothing extra to commit. `npm pack` fails if the lock is stale, and CI
-   (`install-from-tarball` job) fails if the tarball's shrinkwrap is missing
-   or differs from one derived from the committed lock. Pack with npm 10/11
+   (`install-from-tarball` job) and the publish workflow fail if the tarball's
+   shrinkwrap is missing, differs from one derived from the committed lock, or
+   lists a package that no production dependency reaches. Pack with npm 10/11
    (Node 20–26); npm 12 leaves the shrinkwrap out of the tarball.
-4. Merge, then publish a GitHub Release tagged `v<version>`.
+4. Merge, then publish a GitHub Release tagged `v<version>`. The `verify` job
+   checks that the tag names the version of `package.json`, audits the
+   production dependencies (high and critical advisories fail it), runs the full suite on the tagged commit, packs and checks the tarball; the
+   `publish` job then publishes that very file, and is the only one to hold the
+   npm credentials (`id-token`). When `verify` fails nothing is published: re-run
+   it if the failure was a passing one, else fix and release a new version.
 
 **Dependency security fixes need a release.** Since #103 the published
 tarball ships an `npm-shrinkwrap.json`, so `npm i -g`, `npx` and OpenCode's
@@ -1774,7 +1780,21 @@ tested with (with npm 10/11; see
 [COMPATIBILITY.md](COMPATIBILITY.md#locked-dependency-tree-npm-shrinkwrapjson)
 for where it is not honoured). A fix in a transitive dependency no longer
 reaches users by itself: update `package-lock.json` (`npm update <dep>` /
-`npm audit fix`) and cut a load-lock release.
+`npm audit fix`) and cut a load-lock release. The `Audit` workflow tells when one
+is due: every week it runs `npm audit --omit=dev` on the tree of the latest
+published version (`published` job) and on the default branch's lockfile
+(`lockfile` job), and fails on an advisory of any severity. `published` alone
+failing means that the fix is merged and waits for a release. GitHub turns
+scheduled workflows off in a public repository after 60 days without activity,
+and leaves them off in a fork: turn it on again in the Actions tab, or run
+`npm audit --omit=dev` by hand. Advisories on devDependencies, `@opencode/plugin`
+and its tree included, never reach users. An update may also raise a package's
+Node floor above ours, which `src/test/runtime-deps.test.ts` refuses:
+`@hono/node-server` is held at 2.1.x because 2.2.0 needs Node 22.12.
+
+**GitHub Actions are pinned by commit**, with the release in a comment, and
+`src/test/workflows.test.ts` refuses a tag. Dependabot proposes their updates
+every week (`.github/dependabot.yml`); npm packages are updated by hand.
 
 Pinned files (the skill's npx fallback, ACE `ace/mcp/mcp.json` and
 `ace/opencode/package.json`, the Claude Code plugin's `plugin.json` and

@@ -2,7 +2,10 @@
 
 `@aron98/load-lock` — machine-wide counting semaphore coordinating heavy work
 across parallel coding agents. Single TypeScript ESM package, no monorepo.
-Node >= 20 required.
+Node >= 20 required. `npm ci` prints `EBADENGINE` warnings for
+devDependencies that declare a newer Node (`@opentui/core`, and on older Nodes
+packages of the `@opencode/plugin` tree): expected, they never reach users.
+`@types/node` stays on the lowest supported major.
 
 ## Commands
 
@@ -10,6 +13,7 @@ Node >= 20 required.
 npm run build        # tsc -p tsconfig.json  (compiles src/ -> dist/)
 npm test             # removes dist/test, builds, then node --test dist/test/*.test.js
 npm run typecheck    # tsc --noEmit
+python3 -m unittest discover -s src/test/hermes   # Hermes handlers against a fake CLI
 ```
 
 There is no lint or formatter config — don't add one unasked.
@@ -53,7 +57,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   machine (`state.ts`), journal/persistence (`persist.ts`), machine
   inspection (`sysinfo.ts`). The daemon is a long-lived process,
   auto-spawned by clients on first use, communicating over a Unix socket.
-- `src/shared/` — `protocol.ts` (wire types), `validate.ts` (daemon-side
+- `src/shared/` — `protocol.ts` (wire types; its `RpcMethods` map types the
+  checks and the handlers of the daemon), `validate.ts` (daemon-side
   checks of RPC params, dependency-free) and `client.ts` (client + daemon
   spawn logic). All adapters and the CLI talk through this; protocol changes
   ripple everywhere. `run-job.ts` is the one lifecycle of a command under a
@@ -94,6 +99,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
 - TSX only in the OpenCode TUI adapter (`jsxImportSource: @opentui/solid`);
   the opentui/solid-js deps are optional peers — never import them from
   core/shared/cli code.
+- `@opencode/plugin` is a devDependency: import its types only (`import type`),
+  since it is not installed with load-lock.
 - Installers for every harness must be merge-only/non-destructive and
   reversible by uninstall; contract-test them via temp-HOME round-trips
   (see `src/test/install.test.ts`).
@@ -107,8 +114,10 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   the release commit runs `npm run check-pins -- --write`. See "Releasing"
   in `docs/OPERATIONS.md`.
 - Publishing (`publish.yml`) is triggered by a GitHub Release, uses npm
-  Trusted Publishing (OIDC, no tokens), requires Node 24. Read its comments
-  before touching the release flow.
+  Trusted Publishing (OIDC, no tokens), requires Node 24. Its `verify` job tests
+  and packs, `publish` only publishes that tarball. Read its comments before
+  touching the release flow.
+- Actions are pinned by commit with a `# vX.Y.Z` comment (`src/test/workflows.test.ts`).
 
 ## Decisions
 

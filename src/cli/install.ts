@@ -18,7 +18,6 @@ export interface InstallOptions extends HarnessOptions {
   harness: string;
   project: string;
   json?: boolean;
-  global?: boolean;
   binDir?: string; // dist/ of the copy to install
   /** Read and merge every config, refusing as an install would, but write nothing. */
   check?: boolean;

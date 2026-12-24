@@ -210,8 +210,8 @@ observed live on this machine before the feature existed.
 #### Locked dependency tree (npm-shrinkwrap.json)
 
 Since #103 the published tarball ships an `npm-shrinkwrap.json`, derived from
-`package-lock.json` with dev-only entries removed. Whether an installer
-uses it was checked with a registry package that ships one
+`package-lock.json` with only what production dependencies reach. Whether an
+installer uses it was checked with a registry package that ships one
 (`netlify-cli@17.38.1`, registry flag `_hasShrinkwrap: true`) and two
 transitive marker packages that float to newer versions without it
 (picocolors locked 1.1.0, @babel/helper-validator-identifier locked 7.25.9),
@@ -225,10 +225,14 @@ on 2026-11-27, macOS:
 | `bun add` (bun 1.3.14) | **No**, markers floated. If an OpenCode version installs plugins through bun, its plugin path still floats. Which OpenCode release moved from bun to arborist was not established |
 | Installing a local tarball (`npm i -g ./load-lock-x.y.z.tgz`) | **No**, on any npm version: npm uses a dependency's shrinkwrap only when the registry metadata marks it (`_hasShrinkwrap`) |
 
-The npm 10/11 result for load-lock's own tarball has not been checked
-end-to-end against a registry. CI checks that the tarball ships the
-shrinkwrap and that it matches the committed lockfile, and that a global
-install of the tarball contains no devDependencies.
+load-lock's own tarball was checked end to end on 2026-12-25, Linux, with
+`npm i -g` from a local registry that sets `_hasShrinkwrap`: on Node 20.0.0
+with npm 9.6.4 and on Node 26.15.1 with npm 11.21.3, the locked versions were
+installed (95 packages) without an `EBADENGINE` warning. Where the
+shrinkwrap is not honoured, `@hono/node-server` floats to 2.2.0, which
+declares Node >= 22.12. CI checks that the tarball ships the shrinkwrap and
+that it matches the committed lockfile, and that a global install of the
+tarball contains no devDependencies.
 
 ### Tier 2 — Claude Code / Codex CLI (hooks + MCP, live-verified)
 
@@ -641,7 +645,7 @@ UI** — where no UI surface exists, we say so rather than claim parity.
 | Harness | In-harness dashboard | Also available |
 | --- | --- | --- |
 | **OpenCode** | Native TUI panel: `/load-lock` opens `load-lock.dashboard` **in-window** as a side panel (also opened by clicking the sidebar widget; deliberately **not** bound to any key — issue #28: the old `gl` sequence swallowed plain `g` typing, and the candidate `ctrl+g` is the host's `session.first` default) with pools, holder cards, offer claim-window countdowns, queue, paused, event feed, `inspect_machine`; home-footer `lock 1/1` indicator on the home screen plus a clickable, health-colored `load-lock 0/3` widget in the session sidebar; `x` force-release behind select + confirm. Implemented as the package's `./tui` companion plugin (main plugin unchanged). Live-verified: opencode 2.0.29 (panel render, palette/slash command, confirm-gated force-release) and opencode 2.0.32 in a real pty (sidebar widget render, click-to-open, in-window presentation, plain `g` reaches the composer, `ctrl+g` not intercepted by load-lock). | `load-lock dashboard` (alias `top`) |
-| **Hermes Agent** | Native plugin surfaces, all read-only over the same API routes: a **Load Lock tab** in `hermes dashboard` (browser/webapp) with capacity bars, holders, offer countdowns, queue and activity feed; on Hermes Desktop (0.23+) a **Load Lock tiling pane** on the workspace's right edge, an `LL used/total` **status-bar chip** colored by pressure (click reveals the pane) and an **Open Load Lock** palette row (desktop half loads disabled — enable under Capabilities ▸ Plugins). Updates poll at 2s with instant invalidation via the backend's `plugin.load-lock.state.changed` broadcast. | `load-lock dashboard` (alias `top`) |
+| **Hermes Agent** | Native plugin surfaces, all read-only over the same API routes: a **Load Lock tab** in `hermes dashboard` (browser/webapp) with capacity bars, holders, offer countdowns, queue and activity feed; on Hermes Desktop (0.23+) a **Load Lock tiling pane** on the workspace's right edge, an `LL used/total` **status-bar chip** red when a pool is over its capacity (click reveals the pane) and an **Open Load Lock** palette row (desktop half loads disabled — enable under Capabilities ▸ Plugins). Updates poll at 2s with instant invalidation via the backend's `plugin.load-lock.state.changed` broadcast. | `load-lock dashboard` (alias `top`) |
 | **Claude Code** | None in-app — load-lock ships no in-app view for Claude Code: `load-lock-plugin` bundles the MCP server + hooks only, and the loose install adds no UI either. The model can report status via the load-lock `status` MCP tool at tool boundaries, and each `SessionStart` hook injects a one-line machine summary. | `load-lock dashboard` (any terminal) |
 | **Codex CLI** | None in-app — same reason. `load_lock_status` MCP tool; `SessionStart`/`SubagentStart` machine summary. | `load-lock dashboard` (alias `top`) |
 | **Gemini CLI** | None in-app (no hooks, no UI plugin surface). `load_lock_status` MCP tool at tool boundaries. | `load-lock dashboard` (alias `top`) |

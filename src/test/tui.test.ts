@@ -4,8 +4,8 @@
  *
  * What is testable here without a TUI host:
  *  - the compiled plugin module loads headless (its runtime imports are
- *    only @opencode/plugin/tui, solid-js, and the shared client/feed —
- *    @opentui/* are type-only) and self-describes as "load-lock.tui"
+ *    only solid-js, the JSX runtime of @opentui/solid and the shared
+ *    client/feed) and self-describes as "load-lock.tui"
  *  - the dashboard opens via the in-window PanelPresentation ("panel",
  *    never fullscreen), pinned by the exported PANEL_PRESENTATION constant
  *  - poolGlance(): the pure summary (text + health) both indicator
@@ -61,8 +61,6 @@ function view(pools: PoolView[], state: FeedState = "live", over: Partial<Dashbo
 
 test("tui plugin module loads headless and self-describes", () => {
   assert.ok(tui, "default export exists");
-  // @opencode/plugin's define() is a passthrough, so the raw shape is
-  // visible without a TUI host.
   const anyTui = tui as unknown as { id?: string };
   assert.equal(anyTui.id, "load-lock.tui");
 });

@@ -75,7 +75,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
     items: [
       { names: ["acquire"], desc: "request a permit", required: ["op-key", "reason"], optional: ["pool", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue"] },
       { names: ["claim"], desc: "claim an offered permit before its window expires (--agent: the one that acquired)", required: ["offer"], optional: ["agent"] },
-      { names: ["release"], desc: "release a held permit", required: ["permit"], optional: ["outcome"] },
+      { names: ["release"], desc: "release a held permit", required: ["permit"], optional: ["outcome", "reason"] },
       { names: ["cancel"], desc: "cancel a queued/offered/paused request of yours; --admin cancels anyone's and force-releases a held permit", required: ["id"], optional: ["agent", "admin"] },
       { names: ["decline"], desc: "decline an offered permit (capacity passes to the next waiter)", required: ["offer"] },
       { names: ["rejoin"], desc: "rejoin the queue after your offer expired or you declined", required: ["id"], optional: ["agent"] },
