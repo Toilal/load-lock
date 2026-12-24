@@ -21,6 +21,9 @@ function modesIn(dir: string): Record<string, string> {
   return Object.fromEntries((readdirSync(dir, { recursive: true }) as string[]).sort().map((name) => [name, modeOf(join(dir, name))]));
 }
 
+/** The sandbox socket is bound last: a daemon that listens on it has set every permission. */
+const sandboxListens = (dir: string) => until("sandbox socket listens", () => probe(join(dir, "sandbox", "daemon.sock")), 15_000, 50);
+
 /** Starts a daemon under `umask` at the default location of `home`. */
 async function startAtHome(t: TestContext, home: string, umask: string, extra: Record<string, string> = {}): Promise<{ dir: string; env: Record<string, string> }> {
   const dir = join(home, ".local", "state", "load-lock");
@@ -31,7 +34,7 @@ async function startAtHome(t: TestContext, home: string, umask: string, extra: R
     t,
   );
   await until("daemon listens", () => probe(sock), 15_000, 50);
-  await until("sandbox socket listens", () => probe(join(dir, "sandbox", "daemon.sock")), 15_000, 50);
+  await sandboxListens(dir);
   const r = await runCli({ env }, ["acquire", "--op-key", "op", "--reason", "r"]);
   assert.equal(r.code, 0, r.stderr);
   return { dir, env };
@@ -80,6 +83,7 @@ test("a state dir the user chose keeps its mode, its files and sockets are still
   const dir = tempDir("ll-perm-", t);
   fillLoosely(dir);
   await startDaemon(t, dir);
+  await sandboxListens(dir);
   assert.equal(modeOf(dir), "0775");
   assert.equal(modeOf(join(dir, "sandbox")), "0700");
   for (const name of [...STATE_FILES, "daemon.sock"]) assert.equal(modeOf(join(dir, name)), "0600", name);
