@@ -207,6 +207,7 @@ test("an unknown or malformed flag exits 64 naming it, and nothing is done", asy
     [["update", "-x"], /unknown flag -x/],
     [["run", "--raison", "x", "--", "echo", "hello"], /run: unknown flag --raison — did you mean --reason\?/],
     [["run", "--permit", "--", "echo", "hello"], /--permit needs a value/],
+    [["run", "--permit", "", "--", "echo", "hello"], /run: --permit is empty/],
     [["wait", "--id", "x", "--timeout", "10s"], /wait: --timeout must be a number, got "10s"/],
     [["wait", "--id", "x", "--timeout", "Infinity"], /--timeout must be a number/],
     [["configure", "--reason", "r", "--capacity"], /configure: --capacity needs a value/],

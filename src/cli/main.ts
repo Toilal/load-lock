@@ -360,6 +360,7 @@ async function main(): Promise<void> {
     // ----------------------------------------------------------- run helper
     case "run": {
       if (rest.length === 0) fail("run: missing command: load-lock run [flags] -- <cmd>");
+      if (args.values.permit === "") fail("run: --permit is empty");
       await runWithPermit(rest);
       return;
     }
