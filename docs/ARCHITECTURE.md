@@ -256,10 +256,10 @@ having a notification mechanism says nothing about whether the harness wakes
 an idle agent or injects into context. load-lock therefore uses four
 mechanisms, and labels exactly which apply per harness:
 
-1. **Tool-boundary delivery (always available).** Every load-lock tool
-   result and every `status`/`pending` call carries the caller's current
-   offers (with claim tokens) — an agent performing light work discovers its
-   offer at its next tool call, without polling.
+1. **Tool-boundary delivery (always available).** Every result of the MCP
+   and OpenCode tools, errors and `agent_guide`'s text excepted, carries the
+   caller's current offers in `offers` (with claim tokens) — an agent performing light
+   work discovers its offer at its next tool call, without polling.
 2. **Bounded blocking wait.** `acquire(wait_ms)` blocks briefly (default
    5s) inside the tool call and auto-claims if capacity frees during the
    wait. A client that disconnects meanwhile ends its wait, not its

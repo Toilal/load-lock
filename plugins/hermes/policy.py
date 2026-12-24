@@ -23,10 +23,11 @@ Rules:
    (load_lock_acquire; pass a short reason and a stable op_key for the
    pending operation).
 3. If you are queued: keep working on light tasks. When you receive an offer
-   (in any load-lock tool result), claim it promptly — offers expire (default
-   30s) and capacity passes to the next waiter. Out of light work? Sleep
-   honestly with load_lock_wait_for_turn — a bounded sleep until your turn
-   that auto-claims and holds no capacity.
+   (in a result's "pending"; call load_lock_pending between light tasks, since
+   not every tool shows it), claim it promptly — offers expire (default 30s)
+   and capacity passes to the next waiter. Out of light work? Sleep honestly
+   with load_lock_wait_for_turn — a bounded sleep until your turn that
+   auto-claims and holds no capacity.
 4. Start heavy work ONLY after acquire/claim succeeds. Never start heavy work
    on a "queued" result; never treat a notification as authorization.
 5. Hold the permit until the heavy process actually finishes — including when

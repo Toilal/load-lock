@@ -280,8 +280,16 @@ export class LLClient {
     return this.sock;
   }
 
-  /** Issue one RPC. Reconnects once if the connection was lost. */
-  async request<T = any>(method: string, params: Record<string, unknown> = {}, timeoutMs = answerTimeoutMs(method, params)): Promise<T> {
+  /**
+   * Issue one RPC. Reconnects once if the connection was lost. With `agentId`,
+   * the agent asking, the answer has that agent's `pending`.
+   */
+  async request<T = any>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = answerTimeoutMs(method, params),
+    agentId?: string,
+  ): Promise<T> {
     if (method === "acquire" && params.labelPrefix === undefined) {
       // Sandbox wrapper tagging (LOAD_LOCK_LABEL_PREFIX): applied by the
       // shared client so every adapter (CLI, MCP, plugin, hooks) gets it.
@@ -293,7 +301,7 @@ export class LLClient {
     // onto newer on-disk code (pre-handshake daemons ignore the field);
     // clientRoot: this copy's location, recorded as a known runtime copy
     // (issue #52), never as the code to restart onto.
-    const line = JSON.stringify({ id, method, params, clientVersion: packageVersion(), clientRoot: packageRoot() });
+    const line = JSON.stringify({ id, method, params, clientVersion: packageVersion(), clientRoot: packageRoot(), agentId });
     if (Buffer.byteLength(line) > MAX_LINE_BYTES) {
       throw new ProtocolError("invalid", `${method}: the request is longer than ${MAX_LINE_BYTES} bytes`);
     }

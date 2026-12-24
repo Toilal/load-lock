@@ -534,7 +534,7 @@ export class Daemon {
   }
 
   private async handleLine(sock: Socket, lineText: string, trusted: boolean): Promise<void> {
-    let msg: { id: number; method: string; params?: Record<string, unknown>; clientVersion?: unknown; clientRoot?: unknown };
+    let msg: { id: number; method: string; params?: Record<string, unknown>; clientVersion?: unknown; clientRoot?: unknown; agentId?: unknown };
     try {
       msg = JSON.parse(lineText);
     } catch {
@@ -553,7 +553,7 @@ export class Daemon {
     try {
       const [res, agent] = await this.dispatch(sock, msg.method, msg.params ?? {}, trusted);
       result = res;
-      agentId = agent;
+      agentId = typeof msg.agentId === "string" && msg.agentId ? msg.agentId : agent;
       this.afterOp();
     } catch (err) {
       this.afterOp();
@@ -569,9 +569,7 @@ export class Daemon {
     }
     // Tool-boundary delivery: surface this agent's outstanding offers/queue
     // on every response so the next tool result always carries them.
-    if (agentId) {
-      (result as Record<string, unknown>).pending = this.machine.pending(agentId);
-    }
+    if (agentId) result = { ...(result as object), pending: this.machine.pending(agentId) };
     const acquired = msg.method === "acquire" ? (result as AcquireResult).entry?.requestId : undefined;
     this.send(sock, { id: msg.id, ok: true, result }, (delivered) => {
       if (acquired) this.acquireAnswered(acquired, delivered);
