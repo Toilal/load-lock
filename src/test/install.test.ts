@@ -1783,3 +1783,13 @@ for (const [harness, rel, entry] of [
     rmSync(home, { recursive: true, force: true });
   });
 }
+
+test("readJsonConfig: the error doesn't quote the config's content (#2)", () => {
+  const dir = tempHome();
+  const file = join(dir, "c.json");
+  for (const text of ['{\n  "K": sk-abcdef123456\n}', '{"a": "sk-abcdef" "b"}', '{"K": "sk-abcdef', "sk-abcdef"]) {
+    writeFileSync(file, text);
+    assert.throws(() => readJsonConfig(file), (e: Error) => /not valid JSON \(.+\)/.test(e.message) && !e.message.includes("sk-"), text);
+  }
+  rmSync(dir, { recursive: true, force: true });
+});

@@ -47,7 +47,9 @@ export function readJsonConfig(file: string): Record<string, any> | undefined {
   try {
     parsed = JSON.parse(text);
   } catch (e) {
-    throw new ConfigFileError(file, `is not valid JSON (${errorText(e)})`);
+    // V8 quotes the text around the error, which may hold a secret.
+    const error = errorText(e).replace(/, (\.\.\.)?"[^]*"(\.\.\.)? is not valid JSON$/, "");
+    throw new ConfigFileError(file, `is not valid JSON (${error})`);
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new ConfigFileError(file, "is not a JSON object");
