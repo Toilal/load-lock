@@ -9,10 +9,11 @@
  * permit tokens so late releases stay idempotent); queued requests are
  * re-queued FIFO with the same requestIds (see docs/ARCHITECTURE.md).
  */
-import { copyFileSync, mkdirSync, writeFileSync, renameSync, readFileSync, rmSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { copyFileSync, mkdirSync, renameSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { MachineConfig, ConfigHistoryEntry, JournalEntry } from "../shared/protocol.js";
 import { defaultConfig } from "./state.js";
+import { replaceFile } from "../shared/replace-file.js";
 import { resolveStateDir, resolveSocketPath } from "../shared/transport.js";
 import { checkStoredConfig, isJsonObject } from "../shared/validate.js";
 
@@ -152,22 +153,6 @@ export function saveState(dir: string, config: MachineConfig, history: ConfigHis
     /* missing or corrupt: nothing to preserve */
   }
   replaceFile(path, { formatVersion: STATE_FORMAT_VERSION, ...extra, config, history });
-}
-
-/** Atomic on POSIX: readers never see a partial file. */
-function replaceFile(path: string, content: unknown): void {
-  const tmp = join(dirname(path), `.${basename(path)}.tmp-${process.pid}`);
-  try {
-    writeFileSync(tmp, JSON.stringify(content, null, 2) + "\n", { mode: 0o644 });
-    renameSync(tmp, path);
-  } catch (err) {
-    try {
-      rmSync(tmp, { force: true });
-    } catch {
-      /* the write error is the one to report */
-    }
-    throw err;
-  }
 }
 
 // --------------------------------------------------------------------------

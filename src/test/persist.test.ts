@@ -6,7 +6,7 @@
 import { type DaemonHandle, daemonEnv, daemonMainPath, runCli, runNode, startDaemon, tempDir, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { LOG_MAX_BYTES, openLog } from "../core/log.js";
 import { loadState } from "../core/persist.js";
@@ -341,6 +341,7 @@ test("daemon.json that cannot be written at start is written once it can be", as
   const d = await startDaemon(t, dir);
   const c = await connected(d);
   assert.ok((await status(c)).warnings!.some((w) => w.startsWith(`${path} cannot be written: `)));
+  assert.deepEqual(readdirSync(dir).filter((name) => name.includes(".tmp-")), [], "no temporary file is left");
 
   rmdirSync(path);
   await until("a sweep writes it", async () => (await status(c)).warnings!.length === 0, 5_000, 20);
