@@ -1743,7 +1743,7 @@ before changing the flow). The release commit itself is manual:
    lists a package that no production dependency reaches. Pack with npm 10/11
    (Node 20–26); npm 12 leaves the shrinkwrap out of the tarball.
 4. Merge, then publish a GitHub Release tagged `v<version>`. The `verify` job
-   audits the production dependencies (high and critical advisories fail it),
+   checks that the tag names the version of `package.json`, audits the production dependencies (high and critical advisories fail it),
    runs the full suite on the tagged commit, packs and checks the tarball; the
    `publish` job then publishes that very file, and is the only one to hold the
    npm credentials (`id-token`). When `verify` fails nothing is published: re-run

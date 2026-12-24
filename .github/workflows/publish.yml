@@ -37,6 +37,10 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false  # never use caching in release builds
+      - name: The release tag names the version of package.json
+        run: test "$TAG" = "v$(node -p 'require("./package.json").version')"
+        env:
+          TAG: ${{ github.event.release.tag_name }}
       - run: npm ci --ignore-scripts
       # Lower severities are left to audit.yml: one without a fix must not block a release.
       - run: npm audit --omit=dev --audit-level=high
