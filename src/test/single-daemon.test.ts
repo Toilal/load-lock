@@ -2,7 +2,7 @@
  * One daemon per state dir: simultaneous first starts, what a crash leaves
  * behind, a daemon that lost the state dir, and a stopped one.
  */
-import { type DaemonHandle, daemonEnv, daemonMainPath, daemonsIn, deadPids, delay, isRunning, probe, runNode, spawnSleep, startDaemon, tempDir, terminate, trackChild, until } from "./testutil.js";
+import { type DaemonHandle, daemonEnv, daemonMainPath, daemonsIn, deadPids, delay, isRunning, plantRuntime, probe, runNode, setCopyVersion, spawnSleep, startDaemon, tempDir, terminate, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { DaemonLock, lockPath } from "../core/daemon-lock.js";
 import { Daemon, isProcessAlive, processStartTime } from "../core/daemon.js";
 import type { LLClient } from "../shared/client.js";
+import { packageVersion } from "../shared/version.js";
 
 const POSIX = process.platform !== "win32";
 const LINUX = process.platform === "linux";
@@ -247,6 +248,23 @@ test("a stopped daemon writes nothing more, even with a request waiting for admi
   assert.equal(await waiting, "unavailable");
   await delay(700);
   for (const name of ["journal.json", "daemon.json", "daemon.lock"]) assert.equal(existsSync(join(dir, name)), false, name);
+});
+
+test("a self-restart waits until the state dir can be written", async (t) => {
+  const copy = plantRuntime(tempDir("ll-single-", t), "copy", "0.0.1");
+  const d = await startDaemon(t, undefined, join(copy, "dist", "core", "daemon-main.js"));
+  const c = d.client();
+  await answers(c); // orders a restart, which finds no newer code
+  setCopyVersion(copy, packageVersion());
+  const info = join(d.dir, "daemon.json");
+  rmSync(info);
+  mkdirSync(info);
+  assert.equal(await answers(c), d.child.pid);
+  await delay(800);
+  assert.equal(await answers(c), d.child.pid, "still served");
+  rmSync(info, { recursive: true });
+  await until("it restarts once it can", async () => (await answers(c).catch(() => d.child.pid)) !== d.child.pid, 10_000, 100);
+  c.close();
 });
 
 const take = (dir: string, isAlive = isProcessAlive as (pid: number, startTime?: string) => boolean) =>

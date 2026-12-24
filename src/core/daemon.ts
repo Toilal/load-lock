@@ -606,6 +606,9 @@ export class Daemon {
    */
   private selfRestart(target: RestartTarget): void {
     if (this.stopped) return;
+    // The replacement has to write its lock: on a full disk it could not start.
+    this.persistInfo();
+    if (this.writeFailures.has("daemon.json")) return;
     this.stop();
     try {
       const child = spawn(process.execPath, target.args, {
