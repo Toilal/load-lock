@@ -275,6 +275,11 @@ export interface StatusResult {
   };
   pools: PoolStatus[];
   events: { latestEventId: number };
+  /**
+   * What is wrong with the persisted state: damage met at start, writes that
+   * fail now. Daemons up to 1.7.4 never send it.
+   */
+  warnings?: string[];
 }
 
 export interface CpuInfo {
@@ -314,6 +319,7 @@ export interface InspectResult {
 export type EventType =
   | "daemon_started"
   | "daemon_recovered" // journal reconciliation after restart
+  | "state_recovered" // a state file or a value in it was damaged; the detail says what the daemon did
   | "granted" // acquire got a permit immediately
   | "queued"
   | "offered" // queue -> offer; capacity reserved; claim window started

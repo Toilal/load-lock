@@ -216,6 +216,8 @@ export function eventText(ev: P.MachineEvent): string {
       return `daemon started${detail}`;
     case "daemon_recovered":
       return `daemon recovered after restart${detail}`;
+    case "state_recovered":
+      return `state recovered${detail}`;
     case "granted":
       return `granted ${ev.pool ?? ""}${w}${reason}`;
     case "queued":

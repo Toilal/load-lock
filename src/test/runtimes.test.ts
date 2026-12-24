@@ -65,6 +65,7 @@ function plantCopy(base: string, name: string, pkgName: string, version: string)
 test("daemon.json records the daemon's package root and version", async (t) => {
   const d = await startDaemon(t);
   try {
+    assert.ok((await rawRequest(d.sock, { id: 1, method: "hello", params: {} }))?.ok, "an answer means that the start is over");
     const info = JSON.parse(readFileSync(join(d.dir, "daemon.json"), "utf8"));
     assert.equal(info.pid, d.child.pid);
     assert.equal(info.version, packageVersion());

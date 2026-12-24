@@ -23,7 +23,8 @@ import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { spawn } from "node:child_process";
 
 import { Machine } from "./state.js";
-import { loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
+import { openLog } from "./log.js";
+import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
 import { inspectMachine } from "./sysinfo.js";
 import { AcquireParams, EventsParams, MAX_LINE_BYTES, MachineEvent, OwnerEntrySnapshot, ProtocolError, WaitForCompletionResult } from "../shared/protocol.js";
 import { HOOK_ONCE_DEFAULT_TTL_MS, HOOK_ONCE_MAX_TTL_MS, type HookOnceParams, type HookOnceResult } from "../shared/protocol.js";
@@ -73,7 +74,8 @@ interface CompletionWaiter {
 }
 
 export class Daemon {
-  machine: Machine;
+  /** Set by start() unless given to the constructor. */
+  machine!: Machine;
   server: Server | null = null;
   /** Listens on the sandbox socket (POSIX); null when it is not open. */
   private sandboxServer: Server | null = null;
@@ -88,7 +90,8 @@ export class Daemon {
   /** hook_once keys (issue #54): in-memory only, never persisted. A key is
    *  live until expiresAt, or — when held — until its socket closes. */
   private hookKeys = new Map<string, { expiresAt: number; sock?: Socket }>();
-  private sentEventId: number;
+  private sentEventId = 0;
+  private recover: boolean;
   private stateDirPath: string;
   private socketPath: string;
   private sweepTimer: NodeJS.Timeout | null = null;
@@ -96,6 +99,14 @@ export class Daemon {
   private expiryTimer: NodeJS.Timeout | null = null;
   private restartTimer: NodeJS.Timeout | null = null;
   private stopped = false;
+  private info: DaemonInfo | null = null;
+  private log: (message: string) => void;
+  /** Problems met while restoring the state, for as long as this daemon runs. */
+  private recoveryWarnings: string[] = [];
+  /** Bad values of config.json, there until the file is saved without them. */
+  private configWarnings: string[] = [];
+  /** Failures of the last write of each state file, by file name. */
+  private writeFailures = new Map<string, string>();
   /** Known runtime copies (issue #52), mirrored to runtimes.json. */
   private runtimes: RuntimeCopy[] = [];
   /** clientRoot hints already resolved this run: raw hint -> real path (null = invalid). */
@@ -104,54 +115,102 @@ export class Daemon {
   constructor(opts: { stateDir?: string; socket?: string; machine?: Machine; recover?: boolean; sweepMs?: number } = {}) {
     this.sweepMs = opts.sweepMs ?? sweepIntervalMs(process.env.LOAD_LOCK_SWEEP_MS);
     this.stateDirPath = defaultStateDir(opts.stateDir);
+    this.log = openLog(this.stateDirPath);
     this.socketPath = defaultSocket(opts.socket);
     // The main socket carries trusted hints, so it never sits on the sandbox path.
     if (!isWindows() && realLocation(this.socketPath) === realLocation(sandboxSocketPath(this.stateDirPath))) {
       this.socketPath = mainSocketPath(this.stateDirPath);
     }
-    if (opts.machine) {
-      this.machine = opts.machine;
-    } else {
-      mkdirSync(this.stateDirPath, { recursive: true });
-      const st = loadState(this.stateDirPath);
-      this.machine = new Machine(Date.now, st.config);
-      this.machine.history.push(...st.history);
-      // Conservative restart reconciliation: keep permits whose job still
-      // runs; release permits whose process is confirmed dead. Same permit
-      // tokens remain valid, so a late explicit release after restart works.
-      if (opts.recover !== false) {
-        this.machine.restore(loadJournal(this.stateDirPath), byEntry(livenessChecker()));
-      }
+    if (opts.machine) this.machine = opts.machine;
+    this.recover = opts.recover !== false;
+  }
+
+  /** Runs once the socket is owned: a daemon that loses the start race leaves the files alone. */
+  private restoreState(): void {
+    const st = loadState(this.stateDirPath);
+    this.machine = new Machine(Date.now, st.config);
+    this.machine.history.push(...st.history);
+    this.reportRecovery(st.problems, st.damaged ? this.recoveryWarnings : this.configWarnings);
+    // Conservative restart reconciliation: keep permits whose job still
+    // runs; release permits whose process is confirmed dead. Same permit
+    // tokens remain valid, so a late explicit release after restart works.
+    if (!this.recover) return;
+    const { entries, problems } = loadJournal(this.stateDirPath);
+    this.reportRecovery(problems);
+    const { skipped, dropped } = this.machine.restore(entries, byEntry(livenessChecker()));
+    const lost = [
+      ...(skipped > 0 ? [`skipped ${skipped} entr${skipped === 1 ? "y" : "ies"} malformed or of an unknown kind`] : []),
+      ...(dropped > 0 ? [`dropped ${dropped} waiting request${dropped === 1 ? "" : "s"} of pools that are not configured`] : []),
+    ];
+    if (lost.length > 0) {
+      this.reportRecovery([`${journalPath(this.stateDirPath)}: ${lost.join(", ")}; ${copyJournalAside(this.stateDirPath)}`]);
     }
-    this.sentEventId = this.machine.latestEventId(); // don't replay history to watchers
+  }
+
+  // ------------------------------------------------------- persistence trouble
+
+  private reportRecovery(problems: string[], warnings = this.recoveryWarnings): void {
+    for (const problem of problems) {
+      warnings.push(problem);
+      this.machine.reportRecovery(problem);
+      this.log(problem);
+    }
+  }
+
+  /** Runs `write` for the state file `name`; a failure stays in `status` until a write succeeds. */
+  private persist(name: string, write: () => void): void {
+    const failing = this.writeFailures.has(name);
+    try {
+      write();
+    } catch (err) {
+      const failure = `${join(this.stateDirPath, name)} cannot be written: ${(err as Error).message}`;
+      this.writeFailures.set(name, failure);
+      if (!failing) this.log(failure);
+      return;
+    }
+    this.writeFailures.delete(name);
+    if (failing) this.log(`${join(this.stateDirPath, name)} is written again`);
+  }
+
+  private persistInfo(): void {
+    this.persist("daemon.json", () => saveDaemonInfo(this.stateDirPath, this.info!));
+  }
+
+  private persistJournal(): void {
+    this.persist("journal.json", () => saveJournal(this.stateDirPath, this.machine.journalEntries()));
   }
 
   // -------------------------------------------------------------------- start
 
   async start(): Promise<void> {
+    mkdirSync(this.stateDirPath, { recursive: true });
     await this.claimSocket(this.socketPath);
     this.server = await this.listen(this.socketPath, true);
+    // Clients are served as soon as this method yields, so what they need comes first.
+    if (!this.machine) this.restoreState();
+    this.sentEventId = this.machine.latestEventId(); // don't replay history to watchers
     const own = inspectPackageRoot(packageRoot());
-    const info: DaemonInfo = {
+    this.info = {
       pid: process.pid,
       startedAt: Date.now(),
       socket: this.socketPath,
       packageRoot: own?.path ?? packageRoot(),
       version: DAEMON_VERSION,
     };
-    // Clients are served as soon as this method yields, so what they need comes first.
     this.runtimes = loadRuntimes(this.stateDirPath);
     this.recordRuntime(packageRoot());
+    this.log(`started v${DAEMON_VERSION} on ${this.socketPath}`);
     process.once("SIGTERM", () => this.stop());
     process.once("SIGINT", () => this.stop());
-    saveDaemonInfo(this.stateDirPath, info);
+    this.persistInfo();
     if (!isWindows()) {
       const sandbox = await this.openSandboxSocket();
       if (this.stopped) {
         this.closeSandboxSocket();
         return;
       }
-      saveDaemonInfo(this.stateDirPath, { ...info, ...sandbox });
+      Object.assign(this.info, sandbox);
+      this.persistInfo();
     }
     this.sweepTimer = setInterval(() => this.sweep(), this.sweepMs);
     this.sweepTimer.unref?.();
@@ -229,6 +288,7 @@ export class Daemon {
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
+    this.log("stopped");
     // Resolve blocked wait_for_completion calls first so no promise dangles.
     // Responses may not make it out (conns are destroyed below) — that is
     // fine: clients see the disconnect, reconnect, and re-issue the wait.
@@ -411,19 +471,14 @@ export class Daemon {
   }
 
   /**
-   * Drain + respawn onto the updated on-disk code. Persists state and the
-   * journal FIRST, then stops (destroying all client connections — they
+   * Drain + respawn onto the updated on-disk code. Persists the journal
+   * FIRST (config.json is saved by each `configure`), then stops (destroying all client connections — they
    * reconnect to the fresh daemon), then spawns the replacement and exits.
    */
   private selfRestart(target: RestartTarget): void {
     if (this.stopped) return;
-    // Best-effort persistence; a failed save must not block the restart.
-    try {
-      saveState(this.stateDirPath, this.machine.config, this.machine.history);
-      saveJournal(this.stateDirPath, this.machine.journalEntries());
-    } catch {
-      /* journal is best-effort */
-    }
+    // A failed save must not block the restart.
+    this.persistJournal();
     this.stop();
     try {
       const child = spawn(process.execPath, target.args, {
@@ -539,6 +594,7 @@ export class Daemon {
       case "status": {
         const res = m.status(p.pool ? String(p.pool) : undefined);
         res.daemon.daemonVersion = DAEMON_VERSION;
+        res.warnings = [...this.configWarnings, ...this.recoveryWarnings, ...this.writeFailures.values()];
         if (!trusted) res.daemon.sandbox = true;
         return [res, undefined];
       }
@@ -547,8 +603,16 @@ export class Daemon {
         return [m.get_config(), undefined];
 
       case "configure": {
-        const res = m.configure(p as never);
-        saveState(this.stateDirPath, m.config, m.history);
+        const res = m.configure(p as never, (config, history) => {
+          try {
+            saveState(this.stateDirPath, config, history);
+          } catch (err) {
+            const failure = `configure: ${join(this.stateDirPath, "config.json")} cannot be written, so nothing changed: ${(err as Error).message}`;
+            this.log(failure);
+            throw new ProtocolError("internal", failure);
+          }
+        });
+        this.configWarnings = [];
         return [res, undefined];
       }
 
@@ -855,12 +919,7 @@ export class Daemon {
     // flushed, i.e. after finish() already freed the capacity (ordering
     // guarantee: a woken agent sees the pool as free).
     this.resolveCompletionWaiters();
-    // Persist held permits for restart reconciliation.
-    try {
-      saveJournal(this.stateDirPath, m.journalEntries());
-    } catch {
-      /* journal is best-effort; config.json already persisted */
-    }
+    this.persistJournal();
     this.armExpiryTimer();
   }
 
@@ -881,11 +940,7 @@ export class Daemon {
       }
       // Reclaims performed by the tick above must also wake waiters.
       this.resolveCompletionWaiters();
-      try {
-        saveJournal(this.stateDirPath, this.machine.journalEntries());
-      } catch {
-        /* ignore */
-      }
+      this.persistJournal();
       this.armExpiryTimer();
     }, ms);
     this.expiryTimer.unref?.();
@@ -931,11 +986,8 @@ export class Daemon {
       }
     }
     m.tick(m.now());
-    try {
-      saveJournal(this.stateDirPath, m.journalEntries());
-    } catch {
-      /* ignore */
-    }
+    this.persistJournal();
+    if (this.writeFailures.has("daemon.json")) this.persistInfo();
     const fresh = m.eventsSince(this.sentEventId);
     if (fresh.length > 0) {
       this.sentEventId = m.latestEventId();

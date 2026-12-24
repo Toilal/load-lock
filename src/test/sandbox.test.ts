@@ -271,7 +271,8 @@ test("a sandbox socket that cannot be opened is reported and the daemon still se
     const child = trackChild(spawn(process.execPath, [daemonMainPath, "--state-dir", dir, "--socket", sock], { stdio: "ignore", env }), t);
     try {
       await until("daemon up", () => probe(sock));
-      await until("failure recorded", () => /sandboxSocketError/.test(readFileSync(join(dir, "daemon.json"), "utf8")));
+      const info = join(dir, "daemon.json");
+      await until("failure recorded", () => existsSync(info) && /sandboxSocketError/.test(readFileSync(info, "utf8")));
       const r = await runCli({ env }, ["doctor", "--json"]);
       const report = JSON.parse(r.stdout);
       assert.equal(report.hello.pid, child.pid, name);
