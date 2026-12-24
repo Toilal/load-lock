@@ -8,7 +8,7 @@ Node >= 20 required.
 
 ```sh
 npm run build        # tsc -p tsconfig.json  (compiles src/ -> dist/)
-npm test             # builds, then node --test dist/test/*.test.js
+npm test             # removes dist/test, builds, then node --test dist/test/*.test.js
 npm run typecheck    # tsc --noEmit
 ```
 
@@ -31,9 +31,18 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   cover restarts, races, expiry, PID-reuse. The full suite is genuinely
   heavy — acquire a load-lock permit before running it (yes, this repo is
   its own first customer).
-- Test daemons are isolated via `LOAD_LOCK_STATE_DIR` and `LOAD_LOCK_SOCKET`
-  env overrides (see `src/test/testutil.ts`). Always use these in new tests —
-  never touch the user's real state dir `~/.local/state/load-lock`.
+- Import `src/test/testutil.ts` first in a test file: it cuts `process.env`
+  down to an allow-list and gives the process a home of its own, so the state
+  dir `~/.local/state/load-lock` and the harness configs of the user are out of
+  reach. Child processes get `testEnv()`, `homeEnv()` or a daemon's `env`, never
+  a copy of the ambient environment.
+- Create directories with `tempDir(prefix, t)`, daemons with `startDaemon(t)`,
+  other processes with `trackChild(child, t)`: they are gone when the test ends,
+  pass or fail. Never signal a pid the test did not start; `deadPids()` gives
+  ids of exited processes.
+- Test daemons sweep every 250 ms (`LOAD_LOCK_SWEEP_MS`), 5 s in production.
+- `npm test` bounds the tests to 120 s with `--test-timeout`: each test on
+  Node 24, each test file on Node 20 and 22.
 - `src/test/testutil.ts` is a helper, not a test file (excluded by the
   `*.test.js` pattern); path constants there resolve binaries from `dist/`,
   not `src/`.

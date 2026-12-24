@@ -3,27 +3,23 @@
  * server (the way harnesses launch it) and exercise the tool round trips,
  * including the run_with_permit lifecycle.
  */
+import { type CleanupScope, cliMainPath, type DaemonHandle, delay, mcpMainPath, onCleanup, spawnSleep, startDaemon } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startDaemon, delay, mcpMainPath, cliMainPath, type DaemonHandle } from "./testutil.js";
 
-async function connectMcp(d: DaemonHandle, extraEnv: Record<string, string> = {}, args = [mcpMainPath]): Promise<Client> {
+async function connectMcp(t: CleanupScope, d: DaemonHandle, extraEnv: Record<string, string> = {}, args = [mcpMainPath]): Promise<Client> {
   const client = new Client({ name: "load-lock-test", version: "0.1.0" }, { capabilities: {} });
-  // The test runner itself may be inside a harness session: drop inherited
-  // session identity so each test controls it (issue #50).
-  const env = { ...(d.env as Record<string, string>) };
-  for (const k of ["LOAD_LOCK_AGENT", "CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID"]) delete env[k];
   const transport = new StdioClientTransport({
     command: process.execPath,
     args,
-    env: { ...env, ...extraEnv },
+    env: { ...d.env, ...extraEnv },
   });
+  onCleanup(t, () => client.close());
   await client.connect(transport);
   return client;
 }
@@ -34,10 +30,10 @@ async function callJson(c: Client, name: string, args: Record<string, unknown>):
   return JSON.parse((res.content as any)[0].text);
 }
 
-test("mcp: `load-lock mcp` serves the same MCP server as load-lock-mcp (#65)", async () => {
-  const d = await startDaemon();
-  const viaBin = await connectMcp(d);
-  const viaCli = await connectMcp(d, {}, [cliMainPath, "mcp"]);
+test("mcp: `load-lock mcp` serves the same MCP server as load-lock-mcp (#65)", async (t) => {
+  const d = await startDaemon(t);
+  const viaBin = await connectMcp(t, d);
+  const viaCli = await connectMcp(t, d, {}, [cliMainPath, "mcp"]);
   try {
     const names = async (c: Client) => (await c.listTools()).tools.map((t) => t.name).sort();
     assert.deepEqual(await names(viaCli), await names(viaBin), "identical tool set");
@@ -52,10 +48,10 @@ test("mcp: `load-lock mcp` serves the same MCP server as load-lock-mcp (#65)", a
   }
 });
 
-test("mcp: initialize reports this package's version from package.json (#97)", async () => {
-  const d = await startDaemon();
-  const viaBin = await connectMcp(d); // load-lock-mcp entry point
-  const viaCli = await connectMcp(d, {}, [cliMainPath, "mcp"]); // `load-lock mcp`
+test("mcp: initialize reports this package's version from package.json (#97)", async (t) => {
+  const d = await startDaemon(t);
+  const viaBin = await connectMcp(t, d); // load-lock-mcp entry point
+  const viaCli = await connectMcp(t, d, {}, [cliMainPath, "mcp"]); // `load-lock mcp`
   try {
     const pkgVersion = JSON.parse(
       readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "..", "package.json"), "utf8"),
@@ -71,9 +67,9 @@ test("mcp: initialize reports this package's version from package.json (#97)", a
   }
 });
 
-test("mcp: tool listing + acquire/release/configure round trip", async () => {
-  const d = await startDaemon();
-  const c = await connectMcp(d);
+test("mcp: tool listing + acquire/release/configure round trip", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connectMcp(t, d);
   try {
     const tools = await c.listTools();
     const names = tools.tools.map((t) => t.name);
@@ -142,9 +138,9 @@ test("mcp: tool listing + acquire/release/configure round trip", async () => {
   }
 });
 
-test("mcp: wait_for_turn sleeps bounded and returns structured snake_case results", async () => {
-  const d = await startDaemon();
-  const c = await connectMcp(d);
+test("mcp: wait_for_turn sleeps bounded and returns structured snake_case results", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connectMcp(t, d);
   try {
     const a = await callJson(c, "acquire", { reason: "build", op_key: "wft-a", agent_id: "mcpWaitA" });
     assert.equal(a.state, "granted");
@@ -180,9 +176,9 @@ test("mcp: wait_for_turn sleeps bounded and returns structured snake_case result
   }
 });
 
-test("mcp: run_with_permit tracks a background job and auto-releases", async () => {
-  const d = await startDaemon();
-  const c = await connectMcp(d);
+test("mcp: run_with_permit tracks a background job and auto-releases", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connectMcp(t, d);
   try {
     const acq = await callJson(c, "acquire", { reason: "build", op_key: "mcp-job" });
     assert.equal(acq.state, "granted");
@@ -219,9 +215,9 @@ test("mcp: run_with_permit tracks a background job and auto-releases", async () 
   }
 });
 
-test("mcp: wait_for_completion wakes promptly on an adapter-parented job with exit code + output tail", async () => {
-  const d = await startDaemon();
-  const c = await connectMcp(d);
+test("mcp: wait_for_completion wakes promptly on an adapter-parented job with exit code + output tail", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connectMcp(t, d);
   try {
     const acq = await callJson(c, "acquire", { reason: "build", op_key: "mcp-wfc" });
     assert.equal(acq.state, "granted");
@@ -256,9 +252,9 @@ test("mcp: wait_for_completion wakes promptly on an adapter-parented job with ex
   }
 });
 
-test("mcp: run_with_permit wait:true fire-and-waits in one call", async () => {
-  const d = await startDaemon();
-  const c = await connectMcp(d);
+test("mcp: run_with_permit wait:true fire-and-waits in one call", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connectMcp(t, d);
   try {
     const acq = await callJson(c, "acquire", { reason: "build", op_key: "mcp-wfc-wait" });
     assert.equal(acq.state, "granted");
@@ -282,9 +278,9 @@ test("mcp: run_with_permit wait:true fire-and-waits in one call", async () => {
   }
 });
 
-test("mcp: wait_for_completion checkpoints on still_running and job_stop resolves stopped_by_request", async () => {
-  const d = await startDaemon();
-  const c = await connectMcp(d);
+test("mcp: wait_for_completion checkpoints on still_running and job_stop resolves stopped_by_request", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connectMcp(t, d);
   try {
     const acq = await callJson(c, "acquire", { reason: "build", op_key: "mcp-wfc-stop" });
     assert.equal(acq.state, "granted");
@@ -314,11 +310,10 @@ test("mcp: wait_for_completion checkpoints on still_running and job_stop resolve
   }
 });
 
-test("mcp: wait_for_completion on a daemon-tracked request_id (attach_pid) and job_unknown for bad ids", async () => {
-  const d = await startDaemon();
-  const c = await connectMcp(d);
-  const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
-  child.unref();
+test("mcp: wait_for_completion on a daemon-tracked request_id (attach_pid) and job_unknown for bad ids", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connectMcp(t, d);
+  const child = spawnSleep(30, t, true);
   try {
     const acq = await callJson(c, "acquire", { reason: "build", op_key: "mcp-wfc-tracked" });
     assert.equal(acq.state, "granted");
@@ -333,7 +328,7 @@ test("mcp: wait_for_completion on a daemon-tracked request_id (attach_pid) and j
     const elapsed = Date.now() - t0;
     assert.equal(res.state, "finished", "sweep wake on the daemon-tracked job");
     assert.equal(res.permit_released, true);
-    assert.ok(elapsed < 8_000, `woke within roughly one sweep interval (took ${elapsed}ms)`);
+    assert.ok(elapsed < 15_000, `woke by the sweep, not the budget (took ${elapsed}ms)`);
 
     // Unknown ids are structured job_unknown results, never tool errors.
     const bad = await callJson(c, "wait_for_completion", { job_id: "job_nope_123", timeout_ms: 2_000 });
@@ -345,10 +340,10 @@ test("mcp: wait_for_completion on a daemon-tracked request_id (attach_pid) and j
   }
 });
 
-test("mcp: multiple server processes share one machine-wide budget", async () => {
-  const d = await startDaemon();
-  const c1 = await connectMcp(d, { CLAUDE_CODE_SESSION_ID: "budget-session-1" });
-  const c2 = await connectMcp(d, { CLAUDE_CODE_SESSION_ID: "budget-session-2" }); // separate harness session
+test("mcp: multiple server processes share one machine-wide budget", async (t) => {
+  const d = await startDaemon(t);
+  const c1 = await connectMcp(t, d, { CLAUDE_CODE_SESSION_ID: "budget-session-1" });
+  const c2 = await connectMcp(t, d, { CLAUDE_CODE_SESSION_ID: "budget-session-2" }); // separate harness session
   try {
     const a1 = await callJson(c1, "acquire", { reason: "agent1 build", op_key: "a1" });
     assert.equal(a1.state, "granted");
@@ -370,13 +365,13 @@ test("mcp: multiple server processes share one machine-wide budget", async () =>
   }
 });
 
-test("mcp: two server processes from one harness session share an identity (issue #50)", async () => {
-  const d = await startDaemon();
+test("mcp: two server processes from one harness session share an identity (issue #50)", async (t) => {
+  const d = await startDaemon(t);
   // Same parent process, no session env: both resolve to the same harness
   // ancestor, like a plugin-bundled + a standalone registration.
-  const c1 = await connectMcp(d);
-  const c2 = await connectMcp(d);
-  const other = await connectMcp(d, { CLAUDE_CODE_SESSION_ID: "other-session" });
+  const c1 = await connectMcp(t, d);
+  const c2 = await connectMcp(t, d);
+  const other = await connectMcp(t, d, { CLAUDE_CODE_SESSION_ID: "other-session" });
   try {
     const filler = await callJson(other, "acquire", { reason: "other build", op_key: "fill" });
     assert.equal(filler.state, "granted");

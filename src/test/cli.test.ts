@@ -8,9 +8,9 @@
  * real CLI against a real daemon (piped stdout, so `--once` behavior is
  * exercised both explicitly and via the non-TTY auto-once fallback).
  */
+import { type DaemonHandle, runCli, startDaemon } from "./testutil.js";
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
-import { startDaemon, runCli, type DaemonHandle } from "./testutil.js";
 
 let d: DaemonHandle;
 

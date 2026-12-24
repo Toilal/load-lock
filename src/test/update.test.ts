@@ -12,21 +12,30 @@
  *  - `doctor` reports installed copies (incl. npx-cache, #57) and warns on drift
  *
  * Modeled after daemon.test.ts: real daemons over real sockets in temp
- * state dirs (LL_TEST_TMP / $TMPDIR/opencode — never the user's real dir).
+ * state dirs (never the user's real dir).
  */
+import {
+  daemonEnv,
+  type DaemonHandle,
+  delay,
+  isRunning,
+  probe,
+  runCli,
+  spawnSleep,
+  startDaemon,
+  tempDir,
+  terminate,
+  trackChild,
+  until,
+} from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { connect, createServer } from "node:net";
 import { LLClient } from "../shared/client.js";
 import { packageVersion } from "../shared/version.js";
-import { startDaemon, probe, delay, until, cliMainPath, type DaemonHandle } from "./testutil.js";
-
-const TMP_BASE = process.env.LL_TEST_TMP ?? join(tmpdir(), "opencode");
-mkdirSync(TMP_BASE, { recursive: true });
 
 const ACQ = (agentId: string, opKey: string, extra: Record<string, unknown> = {}) => ({
   agentId,
@@ -72,46 +81,6 @@ function rawRequest(sockPath: string, envelope: Record<string, unknown>, timeout
 const helloFrom = (clientVersion?: string) =>
   ({ id: 1, method: "hello", params: {}, ...(clientVersion ? { clientVersion } : {}) }) as Record<string, unknown>;
 
-/** Run the CLI with an explicit env (for fake-daemon fixtures). */
-function runCliEnv(env: Record<string, string>, args: string[], timeoutMs = 60_000): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cliMainPath, ...args], { env });
-    let stdout = "";
-    let stderr = "";
-    child.stdout!.on("data", (b) => (stdout += b));
-    child.stderr!.on("data", (b) => (stderr += b));
-    child.stdin!.end();
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(new Error(`CLI timed out: load-lock ${args.join(" ")}`));
-    }, timeoutMs);
-    child.once("exit", (code) => {
-      clearTimeout(timer);
-      resolve({ code, stdout, stderr });
-    });
-    child.once("error", (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-  });
-}
-
-/** Kill whatever daemon currently owns the state dir (respawned daemons are not our child). */
-function killDaemonFromJson(dir: string): void {
-  try {
-    const info = JSON.parse(readFileSync(join(dir, "daemon.json"), "utf8"));
-    if (typeof info.pid === "number") {
-      try {
-        process.kill(info.pid, "SIGKILL");
-      } catch {
-        /* already gone */
-      }
-    }
-  } catch {
-    /* no daemon.json — nothing to kill */
-  }
-}
-
 /** Wait for the daemon on dir/sock to have a pid different from `oldPid`. */
 async function waitRespawned(d: DaemonHandle, oldPid: number, timeoutMs = 15_000): Promise<number> {
   let pid = 0;
@@ -129,8 +98,8 @@ async function waitRespawned(d: DaemonHandle, oldPid: number, timeoutMs = 15_000
 
 // ------------------------------------------------------------------ tests
 
-test("handshake: hello/status carry daemonVersion; client envelope carries clientVersion", async () => {
-  const d = await startDaemon();
+test("handshake: hello/status carry daemonVersion; client envelope carries clientVersion", async (t) => {
+  const d = await startDaemon(t);
   try {
     const c = d.client();
     await c.connect();
@@ -147,7 +116,7 @@ test("handshake: hello/status carry daemonVersion; client envelope carries clien
     assert.equal(r.result.daemonVersion, packageVersion());
 
     // The shared client stamps its envelope: a fake server captures the line.
-    const capDir = mkdtempSync(join(TMP_BASE, "ll-capture-"));
+    const capDir = tempDir("ll-capture-", t);
     const capSock = join(capDir, "cap.sock");
     let captured = "";
     const server = createServer((s) => {
@@ -172,10 +141,9 @@ test("handshake: hello/status carry daemonVersion; client envelope carries clien
     await new Promise<void>((r) => server.close(() => r()));
     const envelope = JSON.parse(captured.trim());
     assert.equal(envelope.clientVersion, packageVersion(), "client envelope carries clientVersion");
-    rmSync(capDir, { recursive: true, force: true });
 
     // `service status` surfaces the version too.
-    const svc = await runCliEnv(d.env, ["service", "status"]);
+    const svc = await runCli(d, ["service", "status"]);
     assert.equal(svc.code, 0);
     assert.ok(svc.stdout.includes(`daemon v${packageVersion()}`), `service status shows daemon version: ${svc.stdout}`);
   } finally {
@@ -183,8 +151,8 @@ test("handshake: hello/status carry daemonVersion; client envelope carries clien
   }
 });
 
-test("self-restart: newer client respawns the daemon; held permits and queued requests survive", async () => {
-  const d = await startDaemon();
+test("self-restart: newer client respawns the daemon; held permits and queued requests survive", async (t) => {
+  const d = await startDaemon(t);
   try {
     const pid1 = d.child.pid!;
     const c = d.client();
@@ -192,7 +160,7 @@ test("self-restart: newer client respawns the daemon; held permits and queued re
     // A: held, tracked on a live sleeper process.
     const g = (await c.request("acquire", ACQ("A", "op1"))) as any;
     const permitToken = g.entry.permitToken as string;
-    const sleeper = spawn("sleep", ["60"], { stdio: "ignore" });
+    const sleeper = spawnSleep(60, t);
     await c.request("attach_pid", { permitToken, pid: sleeper.pid });
     // B: queued behind A (capacity 1).
     const q = (await c.request("acquire", ACQ("B", "op2"))) as any;
@@ -227,16 +195,13 @@ test("self-restart: newer client respawns the daemon; held permits and queued re
     assert.equal(again.entry.requestId, bRequestId);
     c2.close();
 
-    sleeper.kill("SIGKILL");
-    await new Promise<void>((r) => sleeper.once("exit", r));
   } finally {
-    killDaemonFromJson(d.dir);
     await d.stop();
   }
 });
 
-test("no restart for same/older clients, and no restart loop after a respawn", async () => {
-  const d = await startDaemon();
+test("no restart for same/older clients, and no restart loop after a respawn", async (t) => {
+  const d = await startDaemon(t);
   try {
     const pid1 = d.child.pid!;
     // Same version: no restart.
@@ -267,13 +232,12 @@ test("no restart for same/older clients, and no restart loop after a respawn", a
     const s4 = await rawRequest(d.sock, helloFrom());
     assert.equal(s4.result.pid, pid2, "respawned daemon is stable (no restart loop)");
   } finally {
-    killDaemonFromJson(d.dir);
     await d.stop();
   }
 });
 
-test("offered entry restarts as queued and is re-offered with a fresh token", async () => {
-  const d = await startDaemon();
+test("offered entry restarts as queued and is re-offered with a fresh token", async (t) => {
+  const d = await startDaemon(t);
   try {
     const pid1 = d.child.pid!;
     const cA = d.client();
@@ -313,15 +277,14 @@ test("offered entry restarts as queued and is re-offered with a fresh token", as
     await c2.request("release", { permitToken: cl.entry.permitToken });
     c2.close();
   } finally {
-    killDaemonFromJson(d.dir);
     await d.stop();
   }
 });
 
-test("service stop: graceful stop verified socket-free, daemon.json cleaned", async () => {
-  const d = await startDaemon();
+test("service stop: graceful stop verified socket-free, daemon.json cleaned", async (t) => {
+  const d = await startDaemon(t);
   try {
-    const r = await runCliEnv(d.env, ["service", "stop"]);
+    const r = await runCli(d, ["service", "stop"]);
     assert.equal(r.code, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
     assert.ok(r.stdout.includes("stopped"), `honest success message: ${r.stdout}`);
     assert.ok(!(await probe(d.sock)), "socket is verifiably free");
@@ -331,8 +294,8 @@ test("service stop: graceful stop verified socket-free, daemon.json cleaned", as
   }
 });
 
-test("service stop: escalates to SIGKILL for a hung daemon and cleans the stale socket", async () => {
-  const dir = mkdtempSync(join(TMP_BASE, "ll-hung-"));
+test("service stop: escalates to SIGKILL for a hung daemon and cleans the stale socket", async (t) => {
+  const dir = tempDir("ll-hung-", t);
   const sock = join(dir, "daemon.sock");
   // A fake daemon: owns the socket, writes daemon.json, ignores SIGTERM.
   const script = `
@@ -345,44 +308,25 @@ test("service stop: escalates to SIGKILL for a hung daemon and cleans the stale 
     const srv = net.createServer((s) => { s.on("data", () => {}); });
     srv.listen(sock, () => { setInterval(() => {}, 1000); });
   `;
-  const child = spawn(process.execPath, ["-e", script, dir, sock], {
-    stdio: "ignore",
-    env: { ...process.env, LOAD_LOCK_STATE_DIR: dir, LOAD_LOCK_SOCKET: sock },
-  });
+  const env = daemonEnv(dir);
+  const child = trackChild(spawn(process.execPath, ["-e", script, dir, sock], { stdio: "ignore", env }), t);
   await until("fake hung daemon listens", () => probe(sock));
   const fakePid = child.pid!;
   try {
-    const r = await runCliEnv(
-      { ...process.env, LOAD_LOCK_STATE_DIR: dir, LOAD_LOCK_SOCKET: sock } as Record<string, string>,
-      ["service", "stop", "--timeout", "700"],
-    );
+    const r = await runCli({ env }, ["service", "stop", "--timeout", "700"]);
     assert.equal(r.code, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
     assert.ok(/SIGKILL/i.test(r.stdout), `reports the escalation honestly: ${r.stdout}`);
     // The hung process is really dead and the endpoint is really free.
-    await until("hung daemon exits", () => !isAlive(fakePid));
+    await until("hung daemon exits", () => !isRunning(fakePid));
     assert.ok(!existsSync(sock), "stale socket file cleaned");
     assert.ok(!existsSync(join(dir, "daemon.json")), "stale daemon.json cleaned");
   } finally {
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      /* ignore */
-    }
-    rmSync(dir, { recursive: true, force: true });
+    await terminate(child, "SIGKILL");
   }
 });
 
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-test("service start: refusal names the conflicting pid when the daemon hangs", async () => {
-  const dir = mkdtempSync(join(TMP_BASE, "ll-refuse-"));
+test("service start: refusal names the conflicting pid when the daemon hangs", async (t) => {
+  const dir = tempDir("ll-refuse-", t);
   const sock = join(dir, "daemon.sock");
   // Accepts connections but never answers hello; writes daemon.json.
   const script = `
@@ -395,36 +339,25 @@ test("service start: refusal names the conflicting pid when the daemon hangs", a
     const srv = net.createServer((s) => { s.on("data", () => {}); });
     srv.listen(sock, () => { setInterval(() => {}, 1000); });
   `;
-  const child = spawn(process.execPath, ["-e", script, dir, sock], {
-    stdio: "ignore",
-    env: { ...process.env, LOAD_LOCK_STATE_DIR: dir, LOAD_LOCK_SOCKET: sock },
-  });
+  const env = daemonEnv(dir);
+  const child = trackChild(spawn(process.execPath, ["-e", script, dir, sock], { stdio: "ignore", env }), t);
   await until("hung listener accepts", () => probe(sock));
   const fakePid = child.pid!;
   try {
-    const r = await runCliEnv(
-      { ...process.env, LOAD_LOCK_STATE_DIR: dir, LOAD_LOCK_SOCKET: sock } as Record<string, string>,
-      ["service", "start", "--timeout", "1500"],
-      30_000,
-    );
+    const r = await runCli({ env }, ["service", "start", "--timeout", "1500"], undefined, 30_000);
     assert.notEqual(r.code, 0, "start must fail honestly");
     const combined = r.stdout + r.stderr;
     assert.ok(combined.includes(String(fakePid)), `refusal names the conflicting pid: ${combined}`);
     assert.ok(/daemon\.json names pid|answered from pid/.test(combined), `refusal points at the hang: ${combined}`);
   } finally {
-    try {
-      child.kill("SIGKILL");
-    } catch {
-      /* ignore */
-    }
-    rmSync(dir, { recursive: true, force: true });
+    await terminate(child, "SIGKILL");
   }
 });
 
-test("service start: happy path reports pid + version", async () => {
-  const d = await startDaemon();
+test("service start: happy path reports pid + version", async (t) => {
+  const d = await startDaemon(t);
   try {
-    const r = await runCliEnv(d.env, ["service", "start"]);
+    const r = await runCli(d, ["service", "start"]);
     assert.equal(r.code, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
     assert.ok(r.stdout.includes(`running on pid ${d.child.pid}`), `names the daemon pid: ${r.stdout}`);
     assert.ok(r.stdout.includes(`daemon v${packageVersion()}`), `names the daemon version: ${r.stdout}`);
@@ -433,10 +366,10 @@ test("service start: happy path reports pid + version", async () => {
   }
 });
 
-test("doctor: reports installed copies, versions, daemon skew, and copy drift", async () => {
-  const d = await startDaemon();
-  const cacheHome = mkdtempSync(join(TMP_BASE, "ll-cachehome-"));
-  const fakePkg = mkdtempSync(join(TMP_BASE, "ll-fakepkg-"));
+test("doctor: reports installed copies, versions, daemon skew, and copy drift", async (t) => {
+  const d = await startDaemon(t);
+  const cacheHome = tempDir("ll-cachehome-", t);
+  const fakePkg = tempDir("ll-fakepkg-", t);
   try {
     // A stale copy in opencode's npm cache (issue #34 multi-copy reality).
     // Real layout: <cache>/opencode/npm/@aron98/load-lock@latest/<ts>/...
@@ -455,9 +388,9 @@ test("doctor: reports installed copies, versions, daemon skew, and copy drift", 
       ...d.env,
       XDG_CACHE_HOME: cacheHome,
       PATH: join(fakePkg, "bin") + ":" + (process.env.PATH ?? ""),
-    } as Record<string, string>;
+    };
 
-    const r = await runCliEnv(env, ["doctor", "--json"]);
+    const r = await runCli({ env }, ["doctor", "--json"]);
     assert.equal(r.code, 0, `stderr: ${r.stderr}`);
     const report = JSON.parse(r.stdout);
     assert.equal(report.installedVersion, packageVersion());
@@ -476,14 +409,12 @@ test("doctor: reports installed copies, versions, daemon skew, and copy drift", 
     );
   } finally {
     await d.stop();
-    rmSync(cacheHome, { recursive: true, force: true });
-    rmSync(fakePkg, { recursive: true, force: true });
   }
 });
 
-test("doctor: lists opencode cache copies under ~/.cache on every platform, macOS included (issue #115)", async () => {
-  const d = await startDaemon();
-  const home = mkdtempSync(join(TMP_BASE, "ll-ochome-"));
+test("doctor: lists opencode cache copies under ~/.cache on every platform, macOS included (issue #115)", async (t) => {
+  const d = await startDaemon(t);
+  const home = tempDir("ll-ochome-", t);
   try {
     // OpenCode caches under XDG_CACHE_HOME, else ~/.cache, on every platform
     // (never ~/Library/Caches). One copy per layout it has used:
@@ -505,11 +436,9 @@ test("doctor: lists opencode cache copies under ~/.cache on every platform, macO
     mkdirSync(decoy, { recursive: true });
     writeFileSync(join(decoy, "package.json"), JSON.stringify({ name: "@aron98/load-lock", version: "0.0.9" }));
 
-    const env = { ...d.env, HOME: home } as Record<string, string>;
-    // Resolve the cache from the temp HOME, never the real one.
-    delete env.XDG_CACHE_HOME;
+    const env = { ...d.env, HOME: home, USERPROFILE: home };
 
-    const r = await runCliEnv(env, ["doctor", "--json"]);
+    const r = await runCli({ env }, ["doctor", "--json"]);
     assert.equal(r.code, 0, `stderr: ${r.stderr}`);
     const report = JSON.parse(r.stdout);
     const copies = report.copies as Array<{ source: string; path: string; version: string | null }>;
@@ -525,13 +454,12 @@ test("doctor: lists opencode cache copies under ~/.cache on every platform, macO
     );
   } finally {
     await d.stop();
-    rmSync(home, { recursive: true, force: true });
   }
 });
 
-test("doctor: lists a planted npx-cache copy (issue #57)", async () => {
-  const d = await startDaemon();
-  const home = mkdtempSync(join(TMP_BASE, "ll-npxhome-"));
+test("doctor: lists a planted npx-cache copy (issue #57)", async (t) => {
+  const d = await startDaemon(t);
+  const home = tempDir("ll-npxhome-", t);
   try {
     // npx layout under the default npm cache: ~/.npm/_npx/<hash>/node_modules/@aron98/load-lock
     const npxCopy = join(home, ".npm", "_npx", "0123abcd4567ef89", "node_modules", "@aron98", "load-lock");
@@ -542,13 +470,9 @@ test("doctor: lists a planted npx-cache copy (issue #57)", async () => {
     mkdirSync(foreign, { recursive: true });
     writeFileSync(join(foreign, "package.json"), JSON.stringify({ name: "something-else", version: "1.0.0" }));
 
-    const env = { ...d.env, HOME: home } as Record<string, string>;
-    // npm sets npm_config_cache for scripts it runs (`npm test`); the test
-    // must resolve the planted temp HOME's default cache, never the real one.
-    delete env.npm_config_cache;
-    delete env.NPM_CONFIG_CACHE;
+    const env = { ...d.env, HOME: home, USERPROFILE: home };
 
-    const r = await runCliEnv(env, ["doctor", "--json"]);
+    const r = await runCli({ env }, ["doctor", "--json"]);
     assert.equal(r.code, 0, `stderr: ${r.stderr}`);
     const report = JSON.parse(r.stdout);
     const copies = report.copies as Array<{ source: string; path: string; version: string | null }>;
@@ -562,6 +486,5 @@ test("doctor: lists a planted npx-cache copy (issue #57)", async () => {
     );
   } finally {
     await d.stop();
-    rmSync(home, { recursive: true, force: true });
   }
 });

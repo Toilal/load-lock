@@ -1,95 +1,16 @@
 /**
  * Integration tests: a REAL daemon process over a real Unix socket, with
  * multiple independent client connections (and separate CLI processes via
- * run-helper/mcp tests). State dirs live in /tmp/opencode, never the user's.
+ * run-helper/mcp tests). State dirs are temp dirs, never the user's.
  */
+import { delay, spawnSleep, startDaemon, tempDir, terminate, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
-import { connect } from "node:net";
-import { fileURLToPath } from "node:url";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { LLClient } from "../shared/client.js";
-import { isProcessAlive, processStartTime } from "../core/daemon.js";
-
-const TMP_BASE = process.env.LL_TEST_TMP ?? join(tmpdir(), "opencode");
-mkdirSync(TMP_BASE, { recursive: true });
-const daemonMain = join(dirname(fileURLToPath(import.meta.url)), "..", "core", "daemon-main.js");
-
-interface DaemonHandle {
-  child: ChildProcess;
-  dir: string;
-  sock: string;
-  client(): LLClient;
-  stop(): Promise<void>;
-}
-
-async function startDaemon(): Promise<DaemonHandle> {
-  const dir = mkdtempSync(join(TMP_BASE, "ll-daemon-"));
-  const sock = join(dir, "daemon.sock");
-  const child = spawn(process.execPath, [daemonMain, "--state-dir", dir, "--socket", sock], {
-    stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, LOAD_LOCK_STATE_DIR: dir, LOAD_LOCK_SOCKET: sock },
-  });
-  const deadline = Date.now() + 10_000;
-  for (;;) {
-    if (await probe(sock)) break;
-    if (Date.now() > deadline) {
-      child.kill("SIGKILL");
-      throw new Error("daemon did not come up");
-    }
-    await delay(100);
-  }
-  const handle: DaemonHandle = {
-    child,
-    dir,
-    sock,
-    client: () => new LLClient({ socket: sock, stateDir: dir, spawnDaemon: false }),
-    stop: async () => {
-      if (child.exitCode === null && !child.killed) {
-        child.kill("SIGTERM");
-        await new Promise<void>((resolve) => {
-          const t = setTimeout(() => {
-            child.kill("SIGKILL");
-            resolve();
-          }, 3000);
-          child.once("exit", () => {
-            clearTimeout(t);
-            resolve();
-          });
-        });
-      }
-      rmSync(dir, { recursive: true, force: true });
-    },
-  };
-  return handle;
-}
-
-function probe(sock: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const s = connect(sock);
-    s.once("connect", () => {
-      s.destroy();
-      resolve(true);
-    });
-    s.once("error", () => resolve(false));
-  });
-}
-
-function delay(ms: number) {
-  return new Promise<void>((r) => setTimeout(r, ms));
-}
-
-async function until(desc: string, fn: () => boolean | Promise<boolean>, timeoutMs = 15_000, step = 200): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    if (await fn()) return;
-    if (Date.now() > deadline) throw new Error(`timeout waiting for: ${desc}`);
-    await delay(step);
-  }
-}
+import { isProcessAlive, processStartTime, sweepIntervalMs } from "../core/daemon.js";
 
 const ACQ = (agentId: string, opKey: string, extra: Record<string, unknown> = {}) => ({
   agentId,
@@ -98,8 +19,8 @@ const ACQ = (agentId: string, opKey: string, extra: Record<string, unknown> = {}
   ...extra,
 });
 
-test("concurrent burst: exactly one grant, FIFO queue, no missed wakeup", async () => {
-  const d = await startDaemon();
+test("concurrent burst: exactly one grant, FIFO queue, no missed wakeup", async (t) => {
+  const d = await startDaemon(t);
   try {
     const c = d.client();
     await c.connect();
@@ -178,8 +99,8 @@ test("concurrent burst: exactly one grant, FIFO queue, no missed wakeup", async 
   }
 });
 
-test("bounded blocking wait auto-claims when capacity frees in time", async () => {
-  const d = await startDaemon();
+test("bounded blocking wait auto-claims when capacity frees in time", async (t) => {
+  const d = await startDaemon(t);
   try {
     const a = d.client();
     const b = d.client();
@@ -202,8 +123,8 @@ test("bounded blocking wait auto-claims when capacity frees in time", async () =
   }
 });
 
-test("offer expiry pauses and hands capacity to the next waiter; rejoin works", async () => {
-  const d = await startDaemon();
+test("offer expiry pauses and hands capacity to the next waiter; rejoin works", async (t) => {
+  const d = await startDaemon(t);
   try {
     const c = d.client();
     await c.connect();
@@ -245,13 +166,13 @@ test("offer expiry pauses and hands capacity to the next waiter; rejoin works", 
   }
 });
 
-test("tracked process: auto-release on death; PID identity checked via start time", async () => {
-  const d = await startDaemon();
+test("tracked process: auto-release on death; PID identity checked via start time", async (t) => {
+  const d = await startDaemon(t);
   try {
     const c = d.client();
     await c.connect();
     const g = (await c.request("acquire", ACQ("A", "op1"))) as any;
-    const sleeper = spawn("sleep", ["60"], { stdio: "ignore" });
+    const sleeper = spawnSleep(60, t);
     if (process.platform === "linux" || process.platform === "darwin") {
       // PID-reuse defense: /proc on Linux, ps lstart on macOS (#116); on
       // Windows liveness is signal 0 (documented limitation), but the
@@ -282,8 +203,8 @@ test("tracked process: auto-release on death; PID identity checked via start tim
   }
 });
 
-test("subprocess survival: parent exits, child keeps the permit until it really ends", async () => {
-  const d = await startDaemon();
+test("subprocess survival: parent exits, child keeps the permit until it really ends", async (t) => {
+  const d = await startDaemon(t);
   try {
     const c = d.client();
     await c.connect();
@@ -291,7 +212,7 @@ test("subprocess survival: parent exits, child keeps the permit until it really 
     // parent exits immediately; a child (sleep 4) keeps the process group alive
     const parent = spawn("bash", ["-c", "sleep 4 & exit 0"], { stdio: "ignore", detached: true });
     const pgid = parent.pid!;
-    await delay(300); // let bash exit, leave the orphan sleep in the pgid
+    await new Promise<void>((r) => parent.once("exit", () => r())); // leaves the orphan sleep in the pgid
     const att = (await c.request("start_job", { permitToken: g.entry.permitToken, pid: parent.pid, pgid })) as any;
     assert.equal(att.entry.phase, "running_tracked");
 
@@ -312,17 +233,16 @@ test("subprocess survival: parent exits, child keeps the permit until it really 
   }
 });
 
-test("daemon restart: a tracked permit journaled without pidStartTime (older daemon) is still kept and swept", async () => {
-  const d = await startDaemon();
-  const sleeper = spawn("sleep", ["60"], { stdio: "ignore" });
+test("daemon restart: a tracked permit journaled without pidStartTime (older daemon) is still kept and swept", async (t) => {
+  const d = await startDaemon(t);
+  const sleeper = spawnSleep(60, t);
   try {
     const c = d.client();
     await c.connect();
     const g = (await c.request("acquire", ACQ("A", "op1"))) as any;
     await c.request("attach_pid", { permitToken: g.entry.permitToken, pid: sleeper.pid });
     c.close();
-    d.child.kill("SIGTERM");
-    await new Promise<void>((r) => d.child.once("exit", r));
+    await d.stop();
 
     // Rewrite the journal as a pre-#116 macOS daemon wrote it: no start time.
     const jpath = join(d.dir, "journal.json");
@@ -333,13 +253,9 @@ test("daemon restart: a tracked permit journaled without pidStartTime (older dae
     for (const e of journal) delete e.pidStartTime;
     writeFileSync(jpath, JSON.stringify(journal));
 
-    const child2 = spawn(process.execPath, [daemonMain, "--state-dir", d.dir, "--socket", d.sock], {
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, LOAD_LOCK_STATE_DIR: d.dir, LOAD_LOCK_SOCKET: d.sock },
-    });
+    await d.respawn();
     try {
-      await until("restarted daemon listens", async () => await probe(d.sock));
-      const c2 = new LLClient({ socket: d.sock, stateDir: d.dir, spawnDaemon: false });
+      const c2 = d.client();
       await c2.connect();
       let st = (await c2.request("status", {})) as any;
       assert.equal(st.pools[0].holders.length, 1, "live pid without a start time keeps its permit");
@@ -350,8 +266,7 @@ test("daemon restart: a tracked permit journaled without pidStartTime (older dae
       });
       c2.close();
     } finally {
-      child2.kill("SIGTERM");
-      await new Promise<void>((r) => (child2.exitCode !== null ? r() : child2.once("exit", () => r())));
+      await d.stop();
     }
   } finally {
     sleeper.kill("SIGKILL");
@@ -359,27 +274,22 @@ test("daemon restart: a tracked permit journaled without pidStartTime (older dae
   }
 });
 
-test("daemon restart: journal restores a running tracked permit; token still releases", async () => {
-  const d = await startDaemon();
+test("daemon restart: journal restores a running tracked permit; token still releases", async (t) => {
+  const d = await startDaemon(t);
   try {
     const c = d.client();
     await c.connect();
     const g = (await c.request("acquire", ACQ("A", "op1"))) as any;
     const permitToken = g.entry.permitToken as string;
-    const sleeper = spawn("sleep", ["60"], { stdio: "ignore" });
+    const sleeper = spawnSleep(60, t);
     await c.request("attach_pid", { permitToken: permitToken, pid: sleeper.pid });
     c.close();
 
     // ---- restart
-    d.child.kill("SIGTERM");
-    await new Promise<void>((r) => d.child.once("exit", r));
-    const child2 = spawn(process.execPath, [daemonMain, "--state-dir", d.dir, "--socket", d.sock], {
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, LOAD_LOCK_STATE_DIR: d.dir, LOAD_LOCK_SOCKET: d.sock },
-    });
-    await until("restarted daemon listens", async () => await probe(d.sock));
+    await d.stop();
+    await d.respawn();
 
-    const c2 = new LLClient({ socket: d.sock, stateDir: d.dir, spawnDaemon: false });
+    const c2 = d.client();
     await c2.connect();
     const st = (await c2.request("status", {})) as any;
     assert.equal(st.pools[0].holders.length, 1, "running permit survives the restart");
@@ -392,19 +302,13 @@ test("daemon restart: journal restores a running tracked permit; token still rel
 
     // ---- restart with a job that died while we were down
     const g2 = (await c2.request("acquire", ACQ("B", "op1"))) as any;
-    const short = spawn("sleep", ["30"], { stdio: "ignore" });
+    const short = spawnSleep(30, t);
     await c2.request("attach_pid", { permitToken: g2.entry.permitToken, pid: short.pid });
-    short.kill("SIGKILL");
-    await delay(300); // dies before the restart
     c2.close();
-    child2.kill("SIGTERM");
-    await new Promise<void>((r) => child2.once("exit", r));
-    const child3 = spawn(process.execPath, [daemonMain, "--state-dir", d.dir, "--socket", d.sock], {
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, LOAD_LOCK_STATE_DIR: d.dir, LOAD_LOCK_SOCKET: d.sock },
-    });
-    await until("third daemon listens", async () => await probe(d.sock));
-    const c3 = new LLClient({ socket: d.sock, stateDir: d.dir, spawnDaemon: false });
+    await d.stop();
+    await terminate(short, "SIGKILL");
+    await d.respawn();
+    const c3 = d.client();
     await c3.connect();
     const st3 = (await c3.request("status", {})) as any;
     assert.equal(st3.pools[0].holders.length, 0, "confirmed-dead job is released at restore, capacity free");
@@ -412,16 +316,28 @@ test("daemon restart: journal restores a running tracked permit; token still rel
     const rel2 = (await c3.request("release", { permitToken: g2.entry.permitToken })) as any;
     assert.equal(rel2.releasedNow, false);
     c3.close();
-    child3.kill("SIGTERM");
-    await new Promise<void>((r) => child3.once("exit", r));
-    sleeper.kill("SIGKILL");
   } finally {
     await d.stop();
   }
 });
 
-test("forgotten untracked permit: lease reclaims it (heartbeat would renew)", async () => {
-  const d = await startDaemon();
+test("sweep interval: LOAD_LOCK_SWEEP_MS sets it, 5 s without a usable value", async (t) => {
+  assert.equal(sweepIntervalMs("250"), 250);
+  for (const raw of [undefined, "", "abc", "0", "-1", "49", "1.5", "60001"]) assert.equal(sweepIntervalMs(raw), 5_000, String(raw));
+
+  // Each sweep writes the journal, so a removed one comes back once per sweep.
+  const d = await startDaemon(t);
+  const journal = join(d.dir, "journal.json");
+  const t0 = Date.now();
+  for (let i = 0; i < 4; i++) {
+    rmSync(journal, { force: true });
+    await until("the next sweep writes the journal", () => existsSync(journal), 15_000, 20);
+  }
+  assert.ok(Date.now() - t0 < 10_000, "four sweeps take less than two default intervals");
+});
+
+test("forgotten untracked permit: lease reclaims it (heartbeat would renew)", async (t) => {
+  const d = await startDaemon(t);
   try {
     const c = d.client();
     await c.connect();
@@ -446,14 +362,14 @@ test("forgotten untracked permit: lease reclaims it (heartbeat would renew)", as
   }
 });
 
-test("offers_for_cwd returns cwd-matched offers with tokens (hook support)", async () => {
-  const d = await startDaemon();
+test("offers_for_cwd returns cwd-matched offers with tokens (hook support)", async (t) => {
+  const d = await startDaemon(t);
   try {
     const a = d.client();
     const b = d.client();
     await a.connect();
     await b.connect();
-    const cwd = mkdtempSync(join(TMP_BASE, "ll-cwd-"));
+    const cwd = tempDir("ll-cwd-", t);
     const g = (await a.request("acquire", ACQ("A", "op1", { cwd }))) as any;
     await b.request("acquire", ACQ("B", "op1", { cwd }));
     await a.request("release", { permitToken: g.entry.permitToken });
@@ -464,7 +380,6 @@ test("offers_for_cwd returns cwd-matched offers with tokens (hook support)", asy
     assert.equal(r2.offers.length, 0);
     a.close();
     b.close();
-    rmSync(cwd, { recursive: true, force: true });
   } finally {
     await d.stop();
   }

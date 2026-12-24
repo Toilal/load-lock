@@ -16,11 +16,11 @@
  * and runs it over this repo's git tree (what a GitHub zipball contains).
  * Light: files only, no daemon.
  */
+import { tempDir } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -268,24 +268,20 @@ test("ace-opencode: folder is a thin pointer to the published package, pinned to
   assert.deepEqual(code, [`export { default } from "@aron98/load-lock";`]);
 });
 
-test("ace-opencode: pin is declared in check-pins and --write rewrites it", async () => {
+test("ace-opencode: pin is declared in check-pins and --write rewrites it", async (t) => {
   const script = join(REPO_ROOT, "scripts", "check-pins.mjs");
   const pins = await import(pathToFileURL(script).href);
   const entry = pins.PINNED.find((e: { path: string }) => e.path === "ace/opencode/package.json");
   assert.deepEqual(entry, { path: "ace/opencode/package.json", kind: "json", key: "dependencies.@aron98/load-lock" });
 
-  const root = mkdtempSync(join(tmpdir(), "ll-aceoc-"));
-  try {
-    mkdirSync(join(root, "ace", "opencode"), { recursive: true });
-    const src = readFileSync(join(REPO_ROOT, "ace", "opencode", "package.json"), "utf8");
-    writeFileSync(join(root, "ace", "opencode", "package.json"), src.replace(/"@aron98\/load-lock": "[^"]+"/, `"@aron98/load-lock": "0.0.1"`));
-    assert.equal(pins.checkPins(root, "9.9.9", [entry]).length, 1);
-    assert.deepEqual(pins.writePins(root, "9.9.9", [entry]), ["ace/opencode/package.json"]);
-    assert.deepEqual(pins.checkPins(root, "9.9.9", [entry]), []);
-    const after = JSON.parse(readFileSync(join(root, "ace", "opencode", "package.json"), "utf8"));
-    assert.equal(after.dependencies["@aron98/load-lock"], "9.9.9");
-    assert.equal(after.name, "load-lock-opencode");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  const root = tempDir("ll-aceoc-", t);
+  mkdirSync(join(root, "ace", "opencode"), { recursive: true });
+  const src = readFileSync(join(REPO_ROOT, "ace", "opencode", "package.json"), "utf8");
+  writeFileSync(join(root, "ace", "opencode", "package.json"), src.replace(/"@aron98\/load-lock": "[^"]+"/, `"@aron98/load-lock": "0.0.1"`));
+  assert.equal(pins.checkPins(root, "9.9.9", [entry]).length, 1);
+  assert.deepEqual(pins.writePins(root, "9.9.9", [entry]), ["ace/opencode/package.json"]);
+  assert.deepEqual(pins.checkPins(root, "9.9.9", [entry]), []);
+  const after = JSON.parse(readFileSync(join(root, "ace", "opencode", "package.json"), "utf8"));
+  assert.equal(after.dependencies["@aron98/load-lock"], "9.9.9");
+  assert.equal(after.name, "load-lock-opencode");
 });

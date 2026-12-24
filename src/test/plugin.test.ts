@@ -5,16 +5,15 @@
  * MCP commands run exactly the way the plugin runs them (through the
  * launcher, against this checkout's dist/ on an isolated daemon).
  */
+import { cliMainPath, startDaemon, tempDir } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { cliMainPath, startDaemon } from "./testutil.js";
 import { POLICY_BRIEF } from "../policy/text.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -108,15 +107,14 @@ test("marketplace.json: the root marketplace lists the plugin subfolder", () => 
   for (const k of ["commands", "agents", "skills", "hooks", "mcpServers", "strict"]) assert.equal(entry[k], undefined, k);
 });
 
-test("plugin commands run as the plugin runs them (launcher -> PATH copy of this checkout)", async () => {
-  const d = await startDaemon();
-  const tmp = mkdtempSync(join(process.env.LL_TEST_TMP ?? tmpdir(), "ll-plug-"));
+test("plugin commands run as the plugin runs them (launcher -> PATH copy of this checkout)", async (t) => {
+  const d = await startDaemon(t);
+  const tmp = tempDir("ll-plug-", t);
   try {
     const bin = join(tmp, "bin");
     mkdirSync(bin);
     symlinkSync(cliMainPath, join(bin, "load-lock"));
     const env: Record<string, string> = { ...d.env, PATH: bin, LOAD_LOCK_LAUNCHER_DEBUG: "1" };
-    for (const k of ["LOAD_LOCK_AGENT", "CLAUDE_CODE_SESSION_ID", "OPENCODE_SESSION_ID"]) delete env[k];
     // Hooks run as the harness runs a shell-form command: through sh, with
     // CLAUDE_PLUGIN_ROOT in the environment and `node` resolved from PATH.
     symlinkSync(process.execPath, join(bin, "node"));
@@ -132,9 +130,9 @@ test("plugin commands run as the plugin runs them (launcher -> PATH copy of this
     assert.match(s.stdout, /load-lock now: pool "heavy"/);
     assert.match(s.stderr, /launcher: path /);
 
-    const t = runHook("stop", { session_id: "plug-1", cwd: tmp, hook_event_name: "Stop" });
-    assert.equal(t.status, 0, t.stderr);
-    assert.equal(t.stdout, "", "no offer, no continuation");
+    const stop = runHook("stop", { session_id: "plug-1", cwd: tmp, hook_event_name: "Stop" });
+    assert.equal(stop.status, 0, stop.stderr);
+    assert.equal(stop.stdout, "", "no offer, no continuation");
 
     const mcp = manifest.mcpServers["load-lock"];
     const transport = new StdioClientTransport({ command: process.execPath, args: sub(mcp.args), env, stderr: "ignore" });
@@ -147,7 +145,6 @@ test("plugin commands run as the plugin runs them (launcher -> PATH copy of this
       await client.close();
     }
   } finally {
-    rmSync(tmp, { recursive: true, force: true });
     await d.stop();
   }
 });

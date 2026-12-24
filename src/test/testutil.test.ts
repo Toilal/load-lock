@@ -1,0 +1,109 @@
+/**
+ * The test harness itself: runs do not see the ambient environment, and leave
+ * neither a process nor a directory behind when a test fails or is killed.
+ * Each case runs a throwaway test file in a process of its own.
+ */
+import { daemonsIn, isRunning, runNode, tempDir, testEnv, trackChild, until } from "./testutil.js";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SOURCES = resolve(HERE, "..", "..", "src", "test");
+const moduleUrl = (rel: string) => JSON.stringify(new URL(rel, import.meta.url).href);
+
+const PRELUDE = `
+import { homedir } from "node:os";
+import { writeFileSync } from "node:fs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import * as util from ${moduleUrl("./testutil.js")};
+import { LLClient } from ${moduleUrl("../shared/client.js")};
+`;
+
+/**
+ * A test body that owns a killed daemon, the one auto-spawned in its place, a
+ * sleeper and a CLI run in progress, and has written their pids to `report`.
+ */
+const busyTest = (report: string) => `
+  const d = await util.startDaemon(t);
+  const sleeper = util.spawnSleep(120, t);
+  await util.terminate(d.child, "SIGKILL");
+  const c = new LLClient({ socket: d.sock, stateDir: d.dir });
+  await c.connect();
+  const spawned = (await c.request("hello", {})).pid;
+  await c.request("acquire", { agentId: "A", opKey: "o", reason: "r" });
+  const queued = await c.request("acquire", { agentId: "B", opKey: "o", reason: "r" });
+  void util.runCli(d, ["wait", "--id", queued.entry.requestId, "--agent", "B", "--timeout", "120000"]);
+  writeFileSync(${JSON.stringify(report)}, JSON.stringify([spawned, sleeper.pid]));
+`;
+
+function writeFixture(dir: string, body: string): string {
+  const file = join(dir, "fixture.test.mjs");
+  writeFileSync(file, PRELUDE + body);
+  return file;
+}
+
+function assertNothingLeft(tmp: string, report: string): void {
+  const pids = JSON.parse(readFileSync(report, "utf8")) as number[];
+  assert.equal(pids.length, 2);
+  assert.deepEqual(pids.filter(isRunning), [], "no process is left");
+  assert.deepEqual(daemonsIn([tmp]), [], "no daemon is left");
+  assert.deepEqual(readdirSync(tmp), [], "no directory is left");
+}
+
+test("ambient variables and the real home reach neither the test process nor its children", async (t) => {
+  const dir = tempDir("ll-harness-", t);
+  const report = join(dir, "env.json");
+  const file = writeFixture(dir, `
+    writeFileSync(${JSON.stringify(report)}, JSON.stringify({ own: process.env, child: util.testEnv(), home: homedir() }));
+  `);
+  const ambient = { LOAD_LOCK_LABEL_PREFIX: "bwrap", LOAD_LOCK_NO_SPAWN: "1", OMAC_SOCKET: "/x", XDG_CONFIG_HOME: "/x", HOME: "/x", USERPROFILE: "/x" };
+  const r = await runNode([file], { env: testEnv({ ...ambient, LL_TEST_TMP: dir }) });
+  assert.equal(r.code, 0, r.stderr);
+  const seen = JSON.parse(readFileSync(report, "utf8"));
+  for (const env of [seen.own, seen.child]) {
+    for (const key of ["LOAD_LOCK_LABEL_PREFIX", "LOAD_LOCK_NO_SPAWN", "OMAC_SOCKET", "XDG_CONFIG_HOME"]) assert.equal(env[key], undefined, key);
+    assert.ok(env.HOME.startsWith(dir), env.HOME);
+    assert.equal(env.USERPROFILE, env.HOME);
+    assert.ok(env.PATH);
+  }
+  assert.equal(seen.home, seen.own.HOME);
+});
+
+test("a failed assertion leaves no process and no directory", async (t) => {
+  const dir = tempDir("ll-harness-", t);
+  const tmp = tempDir("ll-harness-tmp-", t);
+  const report = join(dir, "pids.json");
+  const file = writeFixture(dir, `test("fails", async (t) => {${busyTest(report)} assert.fail("on purpose"); });`);
+  const r = await runNode(["--test", file], { env: testEnv({ LL_TEST_TMP: tmp }) });
+  assert.equal(r.code, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /on purpose/);
+  assertNothingLeft(tmp, report);
+});
+
+test("a test file killed on its time bound leaves no process and no directory", async (t) => {
+  const dir = tempDir("ll-harness-", t);
+  const tmp = tempDir("ll-harness-tmp-", t);
+  const report = join(dir, "pids.json");
+  const file = writeFixture(dir, `test("hangs", async (t) => {${busyTest(report)} await new Promise(() => {}); });`);
+  const child = trackChild(spawn(process.execPath, [file], { env: testEnv({ LL_TEST_TMP: tmp }), stdio: "ignore" }), t);
+  const exited = new Promise((r) => child.once("exit", r));
+  await until("the fixture is busy", () => existsSync(report), 30_000);
+  child.kill("SIGTERM");
+  await exited;
+  assertNothingLeft(tmp, report);
+});
+
+test("test files that start processes or need directories go through testutil, imported first", () => {
+  for (const name of readdirSync(SOURCES).filter((n) => n.endsWith(".test.ts"))) {
+    const source = readFileSync(join(SOURCES, name), "utf8");
+    assert.doesNotMatch(source, /import [^;]*\bmkdtempSync\b/, `${name}: use tempDir()`);
+    if (/\bchild_process\b|\btestutil\.js\b/.test(source)) {
+      assert.match(source, /^(?:\/\*[\s\S]*?\*\/\s*)?import [^;]*"\.\/testutil\.js";/, `${name}: import testutil first`);
+    }
+  }
+});

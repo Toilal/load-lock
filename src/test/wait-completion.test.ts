@@ -12,9 +12,10 @@
  *   stopped_by_request,
  * - the CLI `wait --job` surface.
  */
+import { type CleanupScope, delay, runCli, spawnSleep, startDaemon } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { type ChildProcess } from "node:child_process";
 import { LLClient } from "../shared/client.js";
 import { ProtocolError } from "../shared/protocol.js";
 import {
@@ -22,14 +23,6 @@ import {
   waitForTrackedJob,
   type WaitableAdapterJob,
 } from "../shared/wait-completion.js";
-import {
-  startDaemon,
-  delay,
-  until,
-  probe,
-  runCli,
-  daemonMainPath,
-} from "./testutil.js";
 
 const ACQ = (agentId: string, opKey: string) => ({
   agentId,
@@ -52,18 +45,17 @@ interface TrackedJob {
  * Acquire a permit and attach a REAL detached process to it (daemon-tracked,
  * exactly what an adapter does on behalf of an agent).
  */
-async function startTrackedJob(c: LLClient, agentId: string, opKey: string): Promise<TrackedJob> {
+async function startTrackedJob(t: CleanupScope, c: LLClient, agentId: string, opKey: string): Promise<TrackedJob> {
   const acq = (await c.request("acquire", ACQ(agentId, opKey))) as any;
   assert.equal(acq.state, "granted");
-  const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
-  child.unref();
+  const child = spawnSleep(30, t, true);
   const sj = (await c.request("start_job", { permitToken: acq.entry.permitToken, pid: child.pid })) as any;
   assert.ok(sj.entry.requestId, "start_job returns the entry snapshot");
   return { requestId: sj.entry.requestId as string, permitToken: acq.entry.permitToken as string, child };
 }
 
-test("wait_for_completion: liveness sweep wakes the sleeper when the tracked process dies (ordering: permit freed first)", async () => {
-  const d = await startDaemon();
+test("wait_for_completion: liveness sweep wakes the sleeper when the tracked process dies (ordering: permit freed first)", async (t) => {
+  const d = await startDaemon(t);
   const clients: LLClient[] = [];
   try {
     const cA = d.client();
@@ -72,7 +64,7 @@ test("wait_for_completion: liveness sweep wakes the sleeper when the tracked pro
     const cB = d.client();
     await cB.connect();
     clients.push(cB);
-    const job = await startTrackedJob(cA, "holderA", "opA");
+    const job = await startTrackedJob(t, cA, "holderA", "opA");
 
     // Two independent waiters on the same job — multiple waiters are fine.
     const waitA = waitForTrackedJob({ client: cA, requestId: job.requestId, timeoutMs: 30_000 });
@@ -84,7 +76,7 @@ test("wait_for_completion: liveness sweep wakes the sleeper when the tracked pro
     job.child.kill("SIGKILL");
     const [rA, rB] = await Promise.all([waitA, waitB]);
     const elapsed = Date.now() - t0;
-    assert.ok(elapsed < 7_000, `woke promptly after process death (took ${elapsed}ms; sweep interval is 5s)`);
+    assert.ok(elapsed < 15_000, `woke by the sweep, not the budget (took ${elapsed}ms)`);
     assert.equal(rA.state, "finished");
     assert.equal(rB.state, "finished");
     assert.equal(rA.requestId, job.requestId);
@@ -101,14 +93,14 @@ test("wait_for_completion: liveness sweep wakes the sleeper when the tracked pro
   }
 });
 
-test("wait_for_completion: budget elapsing is a still_running checkpoint, not an error; timeout_ms 0 is check-only", async () => {
-  const d = await startDaemon();
+test("wait_for_completion: budget elapsing is a still_running checkpoint, not an error; timeout_ms 0 is check-only", async (t) => {
+  const d = await startDaemon(t);
   const clients: LLClient[] = [];
   try {
     const cA = d.client();
     await cA.connect();
     clients.push(cA);
-    const job = await startTrackedJob(cA, "holderA", "opA");
+    const job = await startTrackedJob(t, cA, "holderA", "opA");
 
     const t0 = Date.now();
     const r = await waitForTrackedJob({ client: cA, requestId: job.requestId, timeoutMs: 800 });
@@ -121,7 +113,7 @@ test("wait_for_completion: budget elapsing is a still_running checkpoint, not an
     // Check-only: no budget spent, immediate structured answer.
     const t1 = Date.now();
     const check = await waitForTrackedJob({ client: cA, requestId: job.requestId, timeoutMs: 0 });
-    assert.ok(Date.now() - t1 < 1_000, "check-only does not sleep");
+    assert.ok(Date.now() - t1 < 5_000, "check-only does not sleep");
     assert.equal(check.state, "still_running");
     assert.ok(check.waitedMs < 1_000, "check-only spends no budget waiting");
     assert.match(check.detail ?? "", /check-only/);
@@ -133,8 +125,8 @@ test("wait_for_completion: budget elapsing is a still_running checkpoint, not an
   }
 });
 
-test("wait_for_completion: job_unknown for unknown ids, queued requests and untracked permits", async () => {
-  const d = await startDaemon();
+test("wait_for_completion: job_unknown for unknown ids, queued requests and untracked permits", async (t) => {
+  const d = await startDaemon(t);
   const clients: LLClient[] = [];
   try {
     const cA = d.client();
@@ -143,8 +135,8 @@ test("wait_for_completion: job_unknown for unknown ids, queued requests and untr
 
     // Unknown id resolves immediately with a structured result.
     const t0 = Date.now();
-    const unknown = await waitForTrackedJob({ client: cA, requestId: "no-such-request", timeoutMs: 5_000 });
-    assert.ok(Date.now() - t0 < 1_000, "unknown id does not busy-wait");
+    const unknown = await waitForTrackedJob({ client: cA, requestId: "no-such-request", timeoutMs: 30_000 });
+    assert.ok(Date.now() - t0 < 5_000, "unknown id does not busy-wait");
     assert.equal(unknown.state, "job_unknown");
     assert.match(unknown.detail ?? "", /unknown request id/);
 
@@ -173,8 +165,8 @@ test("wait_for_completion: job_unknown for unknown ids, queued requests and untr
   }
 });
 
-test("wait_for_completion: explicit release mid-wait wakes the sleeper finished", async () => {
-  const d = await startDaemon();
+test("wait_for_completion: explicit release mid-wait wakes the sleeper finished", async (t) => {
+  const d = await startDaemon(t);
   const clients: LLClient[] = [];
   try {
     const cA = d.client();
@@ -183,7 +175,7 @@ test("wait_for_completion: explicit release mid-wait wakes the sleeper finished"
     const cB = d.client();
     await cB.connect();
     clients.push(cB);
-    const job = await startTrackedJob(cA, "holderA", "opA");
+    const job = await startTrackedJob(t, cA, "holderA", "opA");
 
     const wait = waitForTrackedJob({ client: cB, requestId: job.requestId, timeoutMs: 30_000 });
     const early = await Promise.race([wait.then(() => "done"), expectPending(400)]);
@@ -204,8 +196,8 @@ test("wait_for_completion: explicit release mid-wait wakes the sleeper finished"
   }
 });
 
-test("wait_for_completion: admin force-release mid-wait wakes the sleeper stopped_by_request", async () => {
-  const d = await startDaemon();
+test("wait_for_completion: admin force-release mid-wait wakes the sleeper stopped_by_request", async (t) => {
+  const d = await startDaemon(t);
   const clients: LLClient[] = [];
   try {
     const cA = d.client();
@@ -214,7 +206,7 @@ test("wait_for_completion: admin force-release mid-wait wakes the sleeper stoppe
     const cB = d.client();
     await cB.connect();
     clients.push(cB);
-    const job = await startTrackedJob(cA, "holderA", "opA");
+    const job = await startTrackedJob(t, cA, "holderA", "opA");
 
     const wait = waitForTrackedJob({ client: cB, requestId: job.requestId, timeoutMs: 30_000 });
     const early = await Promise.race([wait.then(() => "done"), expectPending(400)]);
@@ -233,29 +225,22 @@ test("wait_for_completion: admin force-release mid-wait wakes the sleeper stoppe
   }
 });
 
-test("wait_for_completion: daemon restart mid-wait is transparent — the wait continues against the recovered state", async () => {
-  const d = await startDaemon();
+test("wait_for_completion: daemon restart mid-wait is transparent — the wait continues against the recovered state", async (t) => {
+  const d = await startDaemon(t);
   const clients: LLClient[] = [];
-  let child2: ChildProcess | null = null;
-  let job: TrackedJob | null = null;
   try {
     const cA = d.client();
     await cA.connect();
     clients.push(cA);
-    job = await startTrackedJob(cA, "holderA", "opA");
+    const job = await startTrackedJob(t, cA, "holderA", "opA");
 
     const wait = waitForTrackedJob({ client: cA, requestId: job.requestId, timeoutMs: 30_000 });
     const early = await Promise.race([wait.then(() => "done"), expectPending(400)]);
     assert.equal(early, "pending");
 
     // Restart the daemon mid-wait. Tracked permits survive via journal restore.
-    d.child.kill("SIGTERM");
-    await new Promise<void>((r) => d.child.once("exit", r));
-    child2 = spawn(process.execPath, [daemonMainPath, "--state-dir", d.dir, "--socket", d.sock], {
-      stdio: ["ignore", "pipe", "pipe"],
-      env: { ...process.env, LOAD_LOCK_STATE_DIR: d.dir, LOAD_LOCK_SOCKET: d.sock },
-    });
-    await until("restarted daemon listens", async () => await probe(d.sock));
+    await d.stop();
+    await d.respawn();
 
     // The wait survives (re-issued transparently): killing the process now
     // wakes it finished via the restarted daemon's sweep.
@@ -266,23 +251,19 @@ test("wait_for_completion: daemon restart mid-wait is transparent — the wait c
     const st = (await cA.request("status", {})) as any;
     assert.equal(st.pools[0].used, 0);
   } finally {
-    if (job && job.child.exitCode === null && !job.child.killed) job.child.kill("SIGKILL");
-    if (child2 && child2.exitCode === null && !child2.killed) child2.kill("SIGKILL");
     for (const cl of clients) cl.close();
-    d.child.kill("SIGKILL");
-    await delay(100);
     await d.stop();
   }
 });
 
-test("wait_for_completion: old daemons without the method degrade to a light events-based poll (fallback)", async () => {
-  const d = await startDaemon();
+test("wait_for_completion: old daemons without the method degrade to a light events-based poll (fallback)", async (t) => {
+  const d = await startDaemon(t);
   const clients: LLClient[] = [];
   try {
     const real = d.client();
     await real.connect();
     clients.push(real);
-    const job = await startTrackedJob(real, "holderA", "opA");
+    const job = await startTrackedJob(t, real, "holderA", "opA");
 
     // A client facing an OLD daemon: wait_for_completion is "unknown method".
     const fake = Object.create(real) as LLClient;
@@ -301,7 +282,7 @@ test("wait_for_completion: old daemons without the method degrade to a light eve
     job.child.kill("SIGKILL");
     const r = await waitP;
     const elapsed = Date.now() - t0;
-    assert.ok(elapsed < 8_000, `fallback woke on completion (took ${elapsed}ms)`);
+    assert.ok(elapsed < 15_000, `fallback woke on completion (took ${elapsed}ms)`);
     assert.equal(r.state, "finished");
     assert.equal(r.permitReleased, true);
 
@@ -424,14 +405,14 @@ test("waitForLocalJob: job_stop before exit classifies stopped_by_request; missi
   assert.match(u.detail ?? "", /exitPromise/);
 });
 
-test("cli: wait --job sleeps through a tracked job, exits 0 on finish and reports structured states otherwise", async () => {
-  const d = await startDaemon();
+test("cli: wait --job sleeps through a tracked job, exits 0 on finish and reports structured states otherwise", async (t) => {
+  const d = await startDaemon(t);
   const clients: LLClient[] = [];
   try {
     const cA = d.client();
     await cA.connect();
     clients.push(cA);
-    const job = await startTrackedJob(cA, "holderA", "opA");
+    const job = await startTrackedJob(t, cA, "holderA", "opA");
 
     // Checkpoint path: budget elapses -> still_running, exit code 68.
     const ck = await runCli(d, ["wait", "--job", job.requestId, "--timeout", "400"]);

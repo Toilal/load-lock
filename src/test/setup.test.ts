@@ -4,19 +4,15 @@
  * planted with the real installers (`load-lock install --harness ...`) plus
  * hand-written plugin / ACE / foreign entries.
  */
+import { type CleanupScope, cliMainPath, type CliResult, homeEnv, runNode, tempDir } from "./testutil.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const cliMain = join(HERE, "..", "cli", "main.js");
 const repoRoot = resolve(HERE, "..", "..");
-const TMP_BASE = process.env.LL_TEST_TMP ?? tmpdir();
-mkdirSync(TMP_BASE, { recursive: true });
 
 interface Sandbox {
   root: string;
@@ -25,18 +21,13 @@ interface Sandbox {
   env: Record<string, string>;
 }
 
-function sandbox(): Sandbox {
-  const root = mkdtempSync(join(TMP_BASE, "ll-setup-"));
+function sandbox(scope?: CleanupScope): Sandbox {
+  const root = tempDir("ll-setup-", scope);
   const home = join(root, "home");
   const project = join(root, "proj");
   mkdirSync(home, { recursive: true });
   mkdirSync(project, { recursive: true });
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !["XDG_CONFIG_HOME", "CODEX_HOME", "CLINE_MCP_SETTINGS_PATH", "LOAD_LOCK_SOCKET"].includes(k)) env[k] = v;
-  }
-  Object.assign(env, {
-    HOME: home,
+  const env = homeEnv(home, {
     LOAD_LOCK_STATE_DIR: join(root, "state"),
     XDG_CACHE_HOME: join(root, "cache"),
     npm_config_cache: join(root, "npm-cache"),
@@ -44,17 +35,8 @@ function sandbox(): Sandbox {
   return { root, home, project, env };
 }
 
-function runCli(sb: Sandbox, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  return new Promise((res, rej) => {
-    const child = spawn(process.execPath, [cliMain, ...args], { env: sb.env, cwd: sb.project });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (b) => (stdout += b));
-    child.stderr.on("data", (b) => (stderr += b));
-    child.stdin.end();
-    child.once("exit", (code) => res({ code, stdout, stderr }));
-    child.once("error", rej);
-  });
+function runCli(sb: Sandbox, args: string[]): Promise<CliResult> {
+  return runNode([cliMainPath, ...args], { env: sb.env, cwd: sb.project });
 }
 
 /** `setup --json` output: { inventory, plan }. */
@@ -96,8 +78,8 @@ function writeJsonFile(file: string, data: unknown): void {
 
 const ALL = ["claude-code", "opencode", "codex", "cursor", "gemini-cli", "copilot-cli", "cline", "roo-code", "goose", "omac"];
 
-test("setup: bare HOME lists every supported harness as not installed and writes nothing", async () => {
-  const sb = sandbox();
+test("setup: bare HOME lists every supported harness as not installed and writes nothing", async (t) => {
+  const sb = sandbox(t);
   const before = snapshot(sb.root);
   const inv = await setupJson(sb);
   assert.deepEqual(inv.harnesses.map((h: any) => h.harness), ALL);
@@ -112,11 +94,10 @@ test("setup: bare HOME lists every supported harness as not installed and writes
   assert.match(human.stdout, /inventory \(read-only\)/);
   assert.match(human.stdout, /goose\s+not installed/);
   assert.deepEqual(snapshot(sb.root), before, "setup must not write anything");
-  rmSync(sb.root, { recursive: true, force: true });
 });
 
-test("setup: each installer's wiring is inventoried with its rung, owner and copy; setup stays read-only", async () => {
-  const sb = sandbox();
+test("setup: each installer's wiring is inventoried with its rung, owner and copy; setup stays read-only", async (t) => {
+  const sb = sandbox(t);
   for (const h of ALL) await install(sb, h);
   const before = snapshot(sb.root);
   const inv = await setupJson(sb);
@@ -152,11 +133,10 @@ test("setup: each installer's wiring is inventoried with its rung, owner and cop
     ["SessionStart:await-offer", "SessionStart:session-start", "Stop:stop"],
   );
   assert.deepEqual(snapshot(sb.root), before, "setup must not write anything");
-  rmSync(sb.root, { recursive: true, force: true });
 });
 
-test("setup: flags loose + plugin double install and MCP registered more than once (Claude Code)", async () => {
-  const sb = sandbox();
+test("setup: flags loose + plugin double install and MCP registered more than once (Claude Code)", async (t) => {
+  const sb = sandbox(t);
   await install(sb, "claude-code");
   const settingsFile = join(sb.home, ".claude", "settings.json");
   const s = JSON.parse(readFileSync(settingsFile, "utf8"));
@@ -185,11 +165,10 @@ test("setup: flags loose + plugin double install and MCP registered more than on
   const cc2 = harness(await setupJson(sb), "claude-code");
   assert.equal(cc2.rung, "loose");
   assert.ok(cc2.findings.some((f: string) => /installed but disabled/.test(f)));
-  rmSync(sb.root, { recursive: true, force: true });
 });
 
-test("setup: hooks from a second (missing) copy are flagged as stale duplicates", async () => {
-  const sb = sandbox();
+test("setup: hooks from a second (missing) copy are flagged as stale duplicates", async (t) => {
+  const sb = sandbox(t);
   await install(sb, "codex");
   const hooksFile = join(sb.home, ".codex", "hooks.json");
   const h = JSON.parse(readFileSync(hooksFile, "utf8"));
@@ -205,11 +184,10 @@ test("setup: hooks from a second (missing) copy are flagged as stale duplicates"
   assert.equal(staleOne.owner, "installer");
   assert.ok(cx.findings.some((f: string) => f.startsWith("hooks from 2 different sources")), cx.findings.join("\n"));
   assert.ok(cx.findings.some((f: string) => f.startsWith("stale hooks entry")), cx.findings.join("\n"));
-  rmSync(sb.root, { recursive: true, force: true });
 });
 
-test("setup: OpenCode plugin listed twice plus an MCP entry; ACE skill and skills-dir plugin are attributed", async () => {
-  const sb = sandbox();
+test("setup: OpenCode plugin listed twice plus an MCP entry; ACE skill and skills-dir plugin are attributed", async (t) => {
+  const sb = sandbox(t);
   await install(sb, "opencode");
   const cfgFile = join(sb.home, ".config", "opencode", "opencode.json");
   const cfg = JSON.parse(readFileSync(cfgFile, "utf8"));
@@ -238,7 +216,6 @@ test("setup: OpenCode plugin listed twice plus an MCP entry; ACE skill and skill
   assert.equal(cc.integrations.find((i: any) => i.kind === "skill").owner, "ace");
   assert.equal(cc.integrations.find((i: any) => i.kind === "plugin").owner, "ace");
   assert.ok(cc.findings.some((f: string) => /ACE skills-dir plugin/.test(f)));
-  rmSync(sb.root, { recursive: true, force: true });
 });
 
 // ------------------------------------------------------------ converge (#59)
@@ -256,8 +233,8 @@ async function uninstall(sb: Sandbox, h: string): Promise<void> {
 
 const steps = (out: any, h: string) => out.plan.steps.filter((s: any) => s.harness === h).map((s: any) => s.action);
 
-test("setup converge: dry run is the default and writes nothing", async () => {
-  const sb = sandbox();
+test("setup converge: dry run is the default and writes nothing", async (t) => {
+  const sb = sandbox(t);
   await install(sb, "codex");
   const hooksFile = join(sb.home, ".codex", "hooks.json");
   const h = JSON.parse(readFileSync(hooksFile, "utf8"));
@@ -272,11 +249,10 @@ test("setup converge: dry run is the default and writes nothing", async () => {
   const j = await setupOut(sb);
   assert.deepEqual(steps(j, "codex"), ["install"]);
   assert.deepEqual(snapshot(sb.root), before, "a dry run must not write anything");
-  rmSync(sb.root, { recursive: true, force: true });
 });
 
-test("setup converge: Claude Code plugin + loose install -> loose removed (skill kept); install/uninstall reverse it", async () => {
-  const sb = sandbox();
+test("setup converge: Claude Code plugin + loose install -> loose removed (skill kept); install/uninstall reverse it", async (t) => {
+  const sb = sandbox(t);
   const claudeDir = join(sb.home, ".claude");
   // the user's own config, including the plugin they enabled with /plugin
   writeJsonFile(join(sb.home, ".claude.json"), { mcpServers: { fetch: { type: "stdio", command: "uvx", args: ["mcp-server-fetch"] } } });
@@ -317,11 +293,10 @@ test("setup converge: Claude Code plugin + loose install -> loose removed (skill
   // ... and uninstall restores the user's original bytes
   await uninstall(sb, "claude-code");
   assert.deepEqual(snapshot(sb.root), original);
-  rmSync(sb.root, { recursive: true, force: true });
 });
 
-test("setup converge: codex with a second copy's hooks and a stale MCP block -> one current set; uninstall restores", async () => {
-  const sb = sandbox();
+test("setup converge: codex with a second copy's hooks and a stale MCP block -> one current set; uninstall restores", async (t) => {
+  const sb = sandbox(t);
   const codexDir = join(sb.home, ".codex");
   writeJsonFile(join(codexDir, "hooks.json"), { hooks: { Stop: [{ hooks: [{ type: "command", command: "/usr/local/bin/user-stop" }] }] } });
   mkdirSync(codexDir, { recursive: true });
@@ -350,11 +325,10 @@ test("setup converge: codex with a second copy's hooks and a stale MCP block -> 
 
   await uninstall(sb, "codex");
   assert.deepEqual(snapshot(sb.root), original);
-  rmSync(sb.root, { recursive: true, force: true });
 });
 
-test("setup converge: MCP-only cline is upgraded to the installer's wiring; the foreign entry is left for the user", async () => {
-  const sb = sandbox();
+test("setup converge: MCP-only cline is upgraded to the installer's wiring; the foreign entry is left for the user", async (t) => {
+  const sb = sandbox(t);
   const file = join(sb.home, ".cline", "data", "settings", "cline_mcp_settings.json");
   writeJsonFile(file, {
     mcpServers: {
@@ -374,11 +348,10 @@ test("setup converge: MCP-only cline is upgraded to the installer's wiring; the 
 
   await uninstall(sb, "cline");
   assert.deepEqual(snapshot(sb.root), original);
-  rmSync(sb.root, { recursive: true, force: true });
 });
 
-test("setup converge: never overwrites a foreign entry in the installer's slot, an ACE skill, or from a cache copy", async () => {
-  const sb = sandbox();
+test("setup converge: never overwrites a foreign entry in the installer's slot, an ACE skill, or from a cache copy", async (t) => {
+  const sb = sandbox(t);
   writeJsonFile(join(sb.home, ".gemini", "settings.json"), {
     mcpServers: { "load-lock": { command: "npx", args: ["-y", "@aron98/load-lock@1.5.0", "mcp"] } },
   });
@@ -402,11 +375,10 @@ test("setup converge: never overwrites a foreign entry in the installer's slot, 
   const cp = plan.steps.filter((s) => s.harness === "copilot-cli");
   assert.deepEqual(cp.map((s) => s.action), ["manual"]);
   assert.match(cp[0].detail, /cache copy/);
-  rmSync(sb.root, { recursive: true, force: true });
 });
 
-test("setup: OpenCode path / exact-pin entries are the installer's; a stale path entry is converged to this copy (#110)", async () => {
-  const sb = sandbox();
+test("setup: OpenCode path / exact-pin entries are the installer's; a stale path entry is converged to this copy (#110)", async (t) => {
+  const sb = sandbox(t);
   const cfgFile = join(sb.home, ".config", "opencode", "opencode.json");
   const version = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version;
 
@@ -436,5 +408,4 @@ test("setup: OpenCode path / exact-pin entries are the installer's; a stale path
 
   await uninstall(sb, "opencode");
   assert.deepEqual(JSON.parse(readFileSync(cfgFile, "utf8")).plugins, ["other"]);
-  rmSync(sb.root, { recursive: true, force: true });
 });
