@@ -67,6 +67,7 @@ import path from "node:path";
 import { POLICY_BRIEF } from "../policy/text.js";
 import { resolveStateDir } from "../shared/transport.js";
 import { npxCacheRoot, opencodeCacheDir } from "../shared/pkginfo.js";
+import { describeMdRemoval } from "./md-section.js";
 import { activePlugin, inventoryHarness, isInstallerOpenCodeEntry, removeClaudeLoose, skillDirOwner, type Integration } from "./setup.js";
 
 export interface InstallOptions {
@@ -175,18 +176,6 @@ function mdSection(file: string, marker: string, section: string): boolean {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, existing === "" ? section : existing + "\n" + section);
   return true;
-}
-
-function removeMdSection(file: string, marker: string) {
-  if (!fs.existsSync(file)) return;
-  const text = fs.readFileSync(file, "utf8");
-  const idx = text.indexOf(marker);
-  if (idx === -1) return;
-  const next = text.indexOf(marker, idx + marker.length);
-  const end = next === -1 ? text.length : next;
-  // mdSection put exactly one newline before our section; take it back.
-  const start = idx > 0 && text[idx - 1] === "\n" ? idx - 1 : idx;
-  fs.writeFileSync(file, text.slice(0, start) + text.slice(end));
 }
 
 /**
@@ -473,8 +462,7 @@ function uninstallClaudeCode(opts: UninstallOptions): string[] {
     }
   }
   const md = path.join(HOME, ".claude", "CLAUDE.md");
-  removeMdSection(md, "<!-- load-lock:begin -->");
-  actions.push(`removed CLAUDE.md section`);
+  actions.push(...describeMdRemoval(md, "removed CLAUDE.md section"));
   const skillDir = claudeSkillDir();
   const owner = skillDirOwner(skillDir, skillDir);
   if (!fs.existsSync(skillDir)) {
@@ -604,8 +592,7 @@ function uninstallCodex(): string[] {
     }
   }
   const agentsMd = path.join(codexHome, "AGENTS.md");
-  removeMdSection(agentsMd, "<!-- load-lock:begin -->");
-  actions.push("removed AGENTS.md section");
+  actions.push(...describeMdRemoval(agentsMd, "removed AGENTS.md section"));
   return actions;
 }
 
@@ -665,8 +652,7 @@ function uninstallGeminiCli(): string[] {
     actions.push(`removed MCP server from ${settingsFile}`);
   }
   const geminiMd = path.join(HOME, ".gemini", "GEMINI.md");
-  removeMdSection(geminiMd, "<!-- load-lock:begin -->");
-  actions.push("removed GEMINI.md section");
+  actions.push(...describeMdRemoval(geminiMd, "removed GEMINI.md section"));
   return actions;
 }
 
@@ -790,8 +776,7 @@ function uninstallCopilotCli(): string[] {
   const actions: string[] = [];
   const cfgFile = path.join(HOME, ".copilot", "mcp-config.json");
   actions.push(...removeMcpServer(cfgFile, `removed MCP server from ${cfgFile}`));
-  removeMdSection(path.join(HOME, ".copilot", "copilot-instructions.md"), "<!-- load-lock:begin -->");
-  actions.push("removed copilot-instructions.md section");
+  actions.push(...describeMdRemoval(path.join(HOME, ".copilot", "copilot-instructions.md"), "removed copilot-instructions.md section"));
   return actions;
 }
 
@@ -1096,8 +1081,7 @@ function uninstallGoose(): string[] {
     }
   }
   const hints = path.join(configHome(), "goose", ".goosehints");
-  removeMdSection(hints, "<!-- load-lock:begin -->");
-  actions.push("removed hints section");
+  actions.push(...describeMdRemoval(hints, "removed hints section"));
   if (fs.existsSync(hints) && fs.readFileSync(hints, "utf8").trim() === "") {
     fs.rmSync(hints);
     actions.push(`removed ${hints} (nothing else was in it)`);
