@@ -119,7 +119,8 @@ becomes **paused** — it will not be re-offered until the agent explicitly
 
 Explicit `release` always remains available and is idempotent (a duplicate or
 late release is a no-op, not an error). A permit keeps how it ended
-(`endCause`), so releasing one that was reclaimed says so. `admin release` /
+(`endCause`), so releasing one that was reclaimed says so, for an hour and
+until the daemon restarts; later its token is unknown. `admin release` /
 `recover force-release` exists for humans with holder/job diagnostics.
 
 **Association is atomic.** `run_with_permit` and `load-lock run` share one

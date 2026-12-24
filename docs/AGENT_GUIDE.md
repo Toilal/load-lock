@@ -113,7 +113,9 @@ Rules, in order of importance:
    `attach_pid` is released by itself once the processes it tracks have ended.
    Releasing twice is safe. When the permit had been taken back before, the
    answer says so (`end_cause`: `start_deadline`, `lease_expired` or `admin`):
-   other heavy work may have overlapped yours.
+   other heavy work may have overlapped yours. After an hour or a daemon
+   restart, the release fails instead: the token is unknown, and the permit
+   may have been taken back.
 7. **Cancel** queued requests you no longer need, so someone else can have
    the capacity.
 

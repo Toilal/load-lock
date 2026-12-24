@@ -200,6 +200,9 @@ test("a permit keeps how it ended, and a late release returns it", () => {
     assert.deepEqual([late.releasedNow, late.entry.endCause], [false, op]);
   }
   assert.equal(m.eventsSince(0).findLast((e) => e.type === "reclaimed")?.entry?.endCause, "lease_expired");
+  advance(2 * 60 * 60_000);
+  m.tick(m.now());
+  assert.throws(() => m.release(tokens[3]), /unknown permit token.*taken back.*may have overlapped/);
 });
 
 test("release is idempotent; cancel paths behave", () => {

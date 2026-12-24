@@ -74,6 +74,7 @@ const MAX_EVENTS = 2000;
 const MAX_PULLED_EVENTS = 500;
 const MAX_HISTORY = 50;
 export const LONG_HOLD_MS = 30 * 60_000; // diagnostics threshold, never a revocation
+const UNKNOWN_PERMIT = "unknown permit token: the permit was released, or taken back, and then other heavy work may have overlapped yours";
 const PRUNE_AFTER_MS = 60 * 60_000; // terminal entries kept this long for idempotent retries
 
 export function defaultConfig(): MachineConfig {
@@ -499,7 +500,7 @@ export class Machine {
    */
   startJob(permitToken: string, pid: number, pgid?: number, pidStartTime?: string): OwnerEntrySnapshot {
     const e = this.heldByPermit(permitToken);
-    if (!e) throw new ProtocolError("stale_token", "unknown permit token (already released or the daemon restarted without a journal entry)");
+    if (!e) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     if (e.phase !== "claimed") {
       throw new ProtocolError("wrong_state", `permit is ${e.phase ?? e.state}; cannot start`);
     }
@@ -521,7 +522,7 @@ export class Machine {
    */
   markStarted(permitToken: string): OwnerEntrySnapshot {
     const e = this.heldByPermit(permitToken);
-    if (!e) throw new ProtocolError("stale_token", "unknown permit token (already released or the daemon restarted without a journal entry)");
+    if (!e) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     if (e.phase !== "claimed") throw new ProtocolError("wrong_state", `permit is ${e.phase ?? e.state}; cannot start`);
     e.phase = "running_untracked";
     e.startDeadline = undefined;
@@ -549,7 +550,7 @@ export class Machine {
   /** Idempotent release: a second release returns the terminal state. */
   release(permitToken: string): ReleaseResult {
     const id = this.permitTokens.get(permitToken);
-    if (!id) throw new ProtocolError("stale_token", "unknown permit token (already released or the daemon restarted without a journal entry)");
+    if (!id) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     const e = this.entries.get(id)!;
     if (e.state === "released") {
       return { entry: this.snapshot(e), releasedNow: false }; // idempotent
