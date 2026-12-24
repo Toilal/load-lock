@@ -240,7 +240,7 @@ test("resolution helpers: Windows npm shim layout, npx.cmd fallback, state dir p
   assert.equal(L.stateDir({ LOAD_LOCK_STATE_DIR: "/x" }, "linux"), "/x");
   assert.equal(L.stateDir({ XDG_STATE_HOME: "/xdg", HOME: "/h" }, "linux"), join("/xdg", "load-lock"));
   assert.equal(L.stateDir({ HOME: "/h" }, "linux"), join("/h", ".local", "state", "load-lock"));
-  assert.equal(L.stateDir({}, "linux"), join(homedir(), ".local", "state", "load-lock"));
+  for (const env of [{}, { HOME: "" }]) assert.equal(L.stateDir(env, "linux"), join(homedir(), ".local", "state", "load-lock"));
   assert.equal(L.stateDir({ LOCALAPPDATA: "C:/AppData" }, "win32"), join("C:/AppData", "load-lock"));
 
   assert.equal(L.compareVersions("1.10.0", "1.9.9"), 1);

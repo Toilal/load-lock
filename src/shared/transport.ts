@@ -17,7 +17,7 @@
  */
 import { connect } from "node:net";
 import { readdirSync, readFileSync, unlinkSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { win32 as winPath, posix as posixPath } from "node:path";
 import { spawn } from "node:child_process";
 
@@ -37,6 +37,11 @@ export function namedPipePath(name: string = DEFAULT_PIPE_NAME): string {
   return `\\\\.\\pipe\\${name}`;
 }
 
+/** homedir() repeats an empty HOME, which would make the state dir relative to the current directory. */
+function userHome(): string {
+  return homedir() || userInfo().homedir;
+}
+
 /**
  * Resolve the state directory. Precedence: explicit override >
  * LOAD_LOCK_STATE_DIR > platform default (POSIX: XDG_STATE_HOME or
@@ -53,10 +58,10 @@ export function resolveStateDir(
   if (override) return override;
   if (env.LOAD_LOCK_STATE_DIR) return env.LOAD_LOCK_STATE_DIR;
   if (isWindows(platform)) {
-    const base = env.LOCALAPPDATA || pathJoin(platform, env.USERPROFILE ?? homedir(), "AppData", "Local");
+    const base = env.LOCALAPPDATA || pathJoin(platform, env.USERPROFILE || userHome(), "AppData", "Local");
     return pathJoin(platform, base, "load-lock");
   }
-  const xdg = env.XDG_STATE_HOME || pathJoin(platform, env.HOME ?? homedir(), ".local", "state");
+  const xdg = env.XDG_STATE_HOME || pathJoin(platform, env.HOME || userHome(), ".local", "state");
   return pathJoin(platform, xdg, "load-lock");
 }
 

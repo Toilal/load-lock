@@ -31,7 +31,7 @@
  */
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -97,13 +97,18 @@ export function pathCopy(env, platform, entry) {
   return null;
 }
 
+/** homedir() repeats an empty HOME, which would make the state dir relative to the current directory. */
+function userHome() {
+  return homedir() || userInfo().homedir;
+}
+
 /** Same precedence as src/shared/transport.ts resolveStateDir. */
 export function stateDir(env, platform) {
   if (env.LOAD_LOCK_STATE_DIR) return env.LOAD_LOCK_STATE_DIR;
   if (platform === "win32") {
-    return join(env.LOCALAPPDATA || join(env.USERPROFILE ?? homedir(), "AppData", "Local"), "load-lock");
+    return join(env.LOCALAPPDATA || join(env.USERPROFILE || userHome(), "AppData", "Local"), "load-lock");
   }
-  return join(env.XDG_STATE_HOME || join(env.HOME ?? homedir(), ".local", "state"), "load-lock");
+  return join(env.XDG_STATE_HOME || join(env.HOME || userHome(), ".local", "state"), "load-lock");
 }
 
 /**

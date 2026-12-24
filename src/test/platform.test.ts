@@ -7,13 +7,13 @@
  * Windows machine was available for live verification — see
  * docs/COMPATIBILITY.md (platform matrix).
  */
-import { deadPids, spawnSleep, tempDir, trackChild, until } from "./testutil.js";
+import { deadPids, setEnv, spawnSleep, tempDir, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join, posix, win32 } from "node:path";
+import { homedir, userInfo } from "node:os";
+import { isAbsolute, join, posix, win32 } from "node:path";
 import { createServer, type Server } from "node:net";
 import { spawn } from "node:child_process";
 import {
@@ -71,6 +71,12 @@ test("resolveStateDir: linux uses XDG_STATE_HOME, then HOME fallback", () => {
 test("resolveStateDir: without HOME or USERPROFILE, the user's home from the system", () => {
   assert.equal(resolveStateDir("linux", {}), posix.join(homedir(), ".local", "state", "load-lock"));
   assert.equal(resolveStateDir("win32", {}), win32.join(homedir(), "AppData", "Local", "load-lock"));
+});
+
+test("resolveStateDir: an empty HOME counts as unset", (t) => {
+  setEnv({ HOME: "", USERPROFILE: "" }, t);
+  const dir = resolveStateDir(process.platform, { HOME: "", USERPROFILE: "" });
+  assert.ok(isAbsolute(dir) && dir.startsWith(userInfo().homedir), dir);
 });
 
 test("resolveSocketPath: win32 default is the named pipe", () => {
