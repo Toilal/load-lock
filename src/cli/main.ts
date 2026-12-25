@@ -666,7 +666,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
     }
     stopping ??= giveBack().then((left) => {
       const code = 128 + constants.signals[signal];
-      if (typeof left === "object") fail(notGranted(left), code, "interrupted");
+      if (typeof left === "object" && !commandStarted) fail(whatIsLeft(left), code, "interrupted");
       reportRun({ code: "interrupted", message: `${signal} received; the command ${commandStarted ? "had started and was killed" : "was not started"}` });
       process.exit(code);
     });
@@ -691,7 +691,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       } catch (err) {
         if (!(err instanceof ProtocolError && err.code === "unavailable")) throw err;
         const left = await giveBack();
-        fail(`${err.message}\n${typeof left === "object" ? notGranted(left) : unanswered(left, asked.agentId)}`, 70, err.code);
+        fail(`${err.message}\n${typeof left === "object" ? whatIsLeft(left) : unanswered(left, asked.agentId)}`, 70, err.code);
       }
       if (acquired.state === "denied") fail(`run: pool "${request.pool}" is busy and --no-queue was given; the command was not started`, 68, "busy");
       const { entry } = acquired;
@@ -759,7 +759,7 @@ interface AskedRequest {
   at: number;
 }
 
-/** What remains of a request given back: the one kept, or no answer from the daemon. */
+/** What remains of a request given back: the one kept, waiting or held, or no answer from the daemon. */
 type GivenBack = "nothing left" | "unknown" | OwnerEntrySnapshot;
 
 /**
@@ -781,7 +781,7 @@ async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: 
         await client.request("cancel", { requestId: entry.requestId, agentId });
       } else if (entry.phase === "claimed" && entry.since >= at) {
         await client.request("release", { permitToken: entry.permitToken, reason: "given back: no command started under it" });
-      }
+      } else return entry;
       return "nothing left";
     } catch {
       /* looked up again */
@@ -821,9 +821,19 @@ function unanswered(left: "nothing left" | "unknown", agentId: string): string {
     : `the command was not started and the state of its request is unknown. Look it up: load-lock pending ${agentOption(agentId)}`;
 }
 
+/** What to do about a request that a run which started nothing leaves in place. */
+function whatIsLeft(entry: OwnerEntrySnapshot): string {
+  if (entry.state !== "held") return notGranted(entry);
+  if (entry.phase !== "claimed") return `the command was not started; ${alreadyRuns(entry)}`;
+  return `the command was not started; the permit already held for its --op-key (request ${entry.requestId}) stays: run it again to use it`;
+}
+
+const alreadyRuns = (entry: OwnerEntrySnapshot) =>
+  `the work of request ${entry.requestId} already runs (${entry.phase}): do not start it again; ${untilItEnds(entry)}`;
+
 /** Ends `command` when the permit it was given is that of a work already running. */
 function refuseRunning(command: string, entry: OwnerEntrySnapshot): void {
-  if (entry.phase !== "claimed") fail(`${command}: the work of request ${entry.requestId} already runs (${entry.phase}): do not start it again; ${untilItEnds(entry)}`, 69);
+  if (entry.phase !== "claimed") fail(`${command}: ${alreadyRuns(entry)}`, 69);
 }
 
 /** What to do about a permit whose work already runs. */

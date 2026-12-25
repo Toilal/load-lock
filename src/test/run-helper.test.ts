@@ -573,6 +573,25 @@ test("run: an acquire answered too late names only a request that stays in the q
   assert.deepEqual((await poolOf(c)).queue.map((e) => e.requestId), [entry.requestId]);
 });
 
+test("run: an acquire answered too late tells of the permit already held for its --op-key (#104)", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const late = await lateToAcquire(t, d, 1_500);
+  const run = () => runCli(late, ["run", "--agent", "me", "--op-key", "K", "--wait-ms", "0", "--", "true"]);
+  const { entry } = await c.request("acquire", { agentId: "me", opKey: "K", reason: "taken earlier" });
+
+  const claimed = await run();
+  assert.equal(claimed.code, 70, claimed.stderr);
+  assert.ok(claimed.stderr.includes(`permit already held for its --op-key (request ${entry.requestId}) stays: run it again`), claimed.stderr);
+
+  await c.request("start_job", { permitToken: entry.permitToken, pid: process.pid });
+  const running = await run();
+  assert.equal(running.code, 70, running.stderr);
+  assert.ok(running.stderr.includes(`do not start it again; sleep until it finishes: load-lock wait --job ${entry.requestId}`), running.stderr);
+  assert.doesNotMatch(running.stderr, /nothing is left|run it again/);
+  assert.deepEqual((await poolOf(c)).holders.map((h) => h.requestId), [entry.requestId]);
+});
+
 test("run: an acquire that is never answered leaves a request whose state is told unknown (#104)", async (t) => {
   const d = await startDaemon(t);
   await fill(await connected(t, d));
