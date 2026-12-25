@@ -173,6 +173,26 @@ test("hermes plugin: acquire advises to rejoin a paused request only", { skip: n
   assert.equal(failed.next_action, undefined);
 });
 
+test("hermes plugin: acquire passes the weight to a CLI that takes one (#40)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  await c.request("configure", { expectedVersion: 1, changes: { pools: { heavy: { capacity: 3 } } }, reason: "r", author: "test" });
+  const call = hermesTools(d, t);
+  const acquire = async (op_key: string, more = {}) => {
+    const { ok, state, weight, weight_note, stderr } = await call("h_acquire", { op_key, reason: "test", ...more });
+    return { ok, state, weight, weight_note, stderr };
+  };
+  const none = { weight_note: undefined, stderr: undefined };
+  assert.deepEqual(await acquire("a", { weight: 2 }), { ok: true, state: "granted", weight: 2, ...none });
+  assert.deepEqual(await acquire("b"), { ok: true, state: "granted", weight: 1, ...none });
+  for (const weight of [4, 0, "many"]) {
+    const refused = await acquire("c", { weight });
+    assert.deepEqual([refused.ok, refused.state], [false, undefined]);
+    assert.match(refused.stderr, /weight/);
+  }
+});
+
 test("hermes plugin: wait_for_turn answers a paused request with what to do next (#21)", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const c = d.client();

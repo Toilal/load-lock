@@ -314,6 +314,16 @@ test("renderFrame clamps width and height", () => {
   assert.ok(tall.some((l) => l.includes("PAUSED agent-d")));
 });
 
+test("the frame gives the weight of a request that has one above 1 (#40)", () => {
+  const status = statusFixture();
+  const rows = () => renderFrame(buildDashboardView(inputs({ status })), 200).map(lineText).filter((l) => /^  (HELD|OFFER|QUEUE|PAUSED)/.test(l));
+  assert.doesNotMatch(rows().join("\n"), /weight/);
+  const [pool] = status.pools;
+  for (const e of [...pool.holders, ...pool.offers, ...pool.queue, ...pool.paused]) e.weight = 2;
+  assert.equal(rows().length, 4);
+  for (const row of rows()) assert.match(row, / · weight 2\)?$/);
+});
+
 /** The frame as text, one row per line. */
 const frameText = (over: Partial<DashboardInputs>, height?: number, hints?: string[]): string =>
   renderFrame(buildDashboardView(inputs(over)), 100, height, hints).map(lineText).join("\n");

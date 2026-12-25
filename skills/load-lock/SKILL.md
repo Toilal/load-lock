@@ -91,6 +91,9 @@ current pressure.
    (keep doing light work; an offer will arrive).
    When its `next_action` says that the work already runs (exit code 69 from
    `load-lock acquire` or `load-lock wait --id`), do not start it again, even if `granted`.
+   Leave the weight at 1, or give 2 to work clearly heavier than an ordinary
+   build, such as a full test suite; never more than the capacity of the pool:
+   with a capacity of 1, everything weighs 1.
 2. While queued: **continue useful light work**. Do not idle-poll.
    Out of light work? `wait_for_turn(request_id?, timeout_ms?)` — a
    bounded blocking sleep until your turn that auto-claims the offer and

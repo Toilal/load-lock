@@ -83,6 +83,9 @@ function holderMeta(h: HolderCard): string {
   return h.phaseLabel;
 }
 
+/** Nothing for the weight of an ordinary request. */
+const weightText = ({ weight }: { weight: number }) => (weight > 1 ? ` · weight ${weight}` : "");
+
 function poolLines(p: PoolView): Line[] {
   const lines: Line[] = [];
   const push = (text: string, role: Role) => lines.push([{ text, role }]);
@@ -94,19 +97,19 @@ function poolLines(p: PoolView): Line[] {
     { text: ` (held ${p.heldWeight}, offered ${p.offeredWeight}, free ${p.free}) · queue ${p.queue.length} · paused ${p.paused.length}`, role },
   ]);
   for (const h of p.holders) {
-    push(`  HELD   ${h.agent} (${h.requestId.slice(0, 14)}) · ${holderMeta(h)} · age ${fmtDuration(h.heldMs)}`, "good");
+    push(`  HELD   ${h.agent} (${h.requestId.slice(0, 14)}) · ${holderMeta(h)} · age ${fmtDuration(h.heldMs)}${weightText(h)}`, "good");
     push(`         reason: ${h.reason}`, "dim");
   }
   for (const o of p.offers) {
     const window = o.claimInMs >= 0 ? `claim within ${fmtDuration(o.claimInMs)}` : "claim window elapsed (pause pending)";
-    push(`  OFFER  ${o.agent} (${o.requestId.slice(0, 14)}) · ${window} · expires ${fmtClock(o.expiresAt)}`, "warn");
+    push(`  OFFER  ${o.agent} (${o.requestId.slice(0, 14)}) · ${window} · expires ${fmtClock(o.expiresAt)}${weightText(o)}`, "warn");
     push(`         reason: ${o.reason}`, "dim");
   }
   for (const q of p.queue) {
-    push(`  QUEUE  #${q.position}  ${q.agent} — ${q.reason} (waiting ${fmtDuration(q.waitMs)})`, "base");
+    push(`  QUEUE  #${q.position}  ${q.agent} — ${q.reason} (waiting ${fmtDuration(q.waitMs)}${weightText(q)})`, "base");
   }
   for (const q of p.paused) {
-    push(`  PAUSED ${q.agent} — ${q.reason} (paused ${fmtDuration(q.pausedMs)} · rejoin required)`, "bad");
+    push(`  PAUSED ${q.agent} — ${q.reason} (paused ${fmtDuration(q.pausedMs)} · rejoin required${weightText(q)})`, "bad");
   }
   return lines;
 }

@@ -390,14 +390,14 @@ function restarted({ m, now }: ReturnType<typeof mk>) {
 
 test("a weight above the pool's capacity is refused, even when nothing is queued", () => {
   const { m } = withPools({ heavy: 2 });
-  assert.throws(() => ask(m, A, { weight: 3 }), { code: "invalid", message: 'weight 3 can never be admitted: pool "heavy" takes 2 at most' });
+  assert.throws(() => ask(m, A, { weight: 3 }), { code: "invalid", message: 'weight 3 can never be admitted: pool "heavy" has a capacity of 2; ask for a weight of 2 at most' });
   assert.equal(ask(m, A, { weight: 2 }).state, "granted");
 });
 
 test("a pool of capacity 0 queues requests of weight 1 and refuses heavier ones", () => {
   const { m } = withPools({ heavy: 0 });
   assert.equal(ask(m, A).state, "queued");
-  assert.throws(() => ask(m, B, { weight: 2 }), { code: "invalid" });
+  assert.throws(() => ask(m, B, { weight: 2 }), { code: "invalid", message: /has a capacity of 0; ask for a weight of 1 at most/ });
   configure(m, { pools: { heavy: { capacity: 1 } } });
   assert.equal(m.pending(A).offers.length, 1);
 });

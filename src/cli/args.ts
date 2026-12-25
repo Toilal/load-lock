@@ -51,6 +51,7 @@ const FLAGS = {
   timeout: { type: "number", value: "<ms>" },
   "untracked-lease-ms": { type: "number", value: "<ms>" },
   "wait-ms": { type: "number", value: "<ms>" },
+  weight: { type: "number", value: "<n>" },
   yes: { type: "boolean" },
 } as const satisfies Record<string, { type: "boolean" } | { type: "string" | "number"; value: string }>;
 
@@ -83,7 +84,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
   {
     title: "permit operations",
     items: [
-      { names: ["acquire"], desc: "request a permit", required: ["op-key", "reason"], optional: ["pool", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue"] },
+      { names: ["acquire"], desc: "request a permit; --weight is the share of the pool's capacity it takes: 1, the default, for an ordinary build, 2 for about twice as much", required: ["op-key", "reason"], optional: ["pool", "weight", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue"] },
       { names: ["claim"], desc: "claim an offered permit before its window expires (--agent: the one that acquired)", required: ["offer"], optional: ["agent"] },
       { names: ["release"], desc: "release a held permit, given by --permit or LOAD_LOCK_PERMIT", optional: ["permit", "outcome", "reason"] },
       { names: ["cancel"], desc: "cancel a queued/offered/paused request of yours; --admin cancels anyone's and force-releases a held permit; --ended-session names the session (LOAD_LOCK_SESSION of acquire and rejoin) that has ended, and cancels the request only when nothing else relies on it", required: ["id"], optional: ["agent", "admin", "ended-session"] },
@@ -98,7 +99,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
     title: "waiting & running",
     items: [
       { names: ["wait"], desc: "sleep until a queued request's turn (--id), auto-claiming the offer — or until a heavy job finishes (--job), which exits 0 whatever the job's own exit code, unknown to the daemon", optional: ["id", "job", "agent", "timeout"] },
-      { names: ["run"], desc: "acquire (or reuse, with --permit or LOAD_LOCK_PERMIT) a permit and run a command under it, exiting with its code; --status-file gets in JSON whether the command started, its exit code once it has ended and, when the run refused it, why; --capture, with it, sends the output of the command to a file that it names, to read then remove", optional: ["permit", "op-key", "reason", "pool", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue", "status-file", "capture"], runs: true },
+      { names: ["run"], desc: "acquire (or reuse, with --permit or LOAD_LOCK_PERMIT) a permit and run a command under it, exiting with its code; --status-file gets in JSON whether the command started, its exit code once it has ended and, when the run refused it, why; --capture, with it, sends the output of the command to a file that it names, to read then remove", optional: ["permit", "op-key", "reason", "pool", "weight", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue", "status-file", "capture"], runs: true },
     ],
   },
   {

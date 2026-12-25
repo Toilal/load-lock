@@ -10,11 +10,12 @@ import { attachPid } from "../shared/attach-pid.js";
 import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../shared/configure.js";
 import { acquireNextAction, releaseNote, START_WORK } from "../shared/next-action.js";
 import { requestWithOffers, withOffers } from "../shared/offers.js";
-import type { AcquireResult, EntrySnapshot, PendingResult } from "../shared/protocol.js";
+import type { AcquireResult, EntrySnapshot, OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJobResult, unknownJobResult } from "../shared/run-job.js";
 import { waitForLocalJob, waitForTrackedJob } from "../shared/wait-completion.js";
 import { WaitAbortedError } from "../shared/wait-start.js";
 import { waitForTurn, waitForTurnAnswer } from "../shared/wait-turn.js";
+import { requestPermit } from "../shared/weight.js";
 import { defineTool, type Tool, type ToolHost, ToolRefusedError } from "./tool.js";
 
 const text = (description: string) => ({ type: "string", description }) as const;
@@ -80,6 +81,12 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
       wait_ms: integer("Bounded blocking wait for capacity, clamped by config (default 0)"),
       subscribe_if_busy: flag("false = fail fast instead of queueing (default true)"),
       pool: text("Resource pool (default 'heavy')"),
+      weight: {
+        type: "integer",
+        minimum: 1,
+        description:
+          "Share of the pool's capacity the work takes: 1 (default) for an ordinary build, 2 for about twice as much, such as a full test suite. Refused above the capacity; a request that exists keeps its own",
+      },
     },
     required: ["reason", "op_key"],
     async run(input, host) {
@@ -94,20 +101,22 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
         waitMs: input.wait_ms,
         session: host.session,
         subscribeIfBusy: input.subscribe_if_busy,
+        weight: input.weight,
       };
-      const res = await host.client.request("acquire", asked, { signal: host.signal });
+      const res: AcquireResult & { pending?: PendingResult } = await requestPermit(host.client, asked, { signal: host.signal });
       keepAlive(host, res.entry);
       if (res.entry) host.onRequest?.(res.entry, res.counted);
-      const e = res.entry ?? {};
+      const e: Partial<OwnerEntrySnapshot> = res.entry ?? {};
       return answer(input, host, {
         state: res.state,
         request_id: e.requestId,
         pool: e.pool ?? input.pool ?? "heavy",
+        weight: e.weight,
         queue_position: e.position,
         permit_token: e.permitToken,
         start_deadline: e.startDeadline,
         reason: e.reason,
-        next_action: acquireNextAction(res as AcquireResult),
+        next_action: acquireNextAction(res),
         entry: res.entry,
         pending: res.pending,
       });

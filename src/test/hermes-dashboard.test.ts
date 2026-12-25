@@ -33,7 +33,7 @@ function* elements(node: any): Generator<Element> {
 function text(node: any): string {
   if (node === null || node === undefined || typeof node === "boolean") return "";
   if (typeof node !== "object") return String(node);
-  if (Array.isArray(node)) return node.map(text).join(" ");
+  if (Array.isArray(node)) return node.filter((child) => child !== null && child !== undefined).map(text).join(" ");
   return text(typeof node.type === "function" ? node.type(node.props) : childrenOf(node));
 }
 
@@ -171,6 +171,14 @@ test("hermes dashboards: a paused request is said to need a rejoin (#21)", async
     assert.match(text(tree), /label p reason p paused, rejoin required/, name);
     assert.doesNotMatch(text(tree), /#\?/, name);
   }
+});
+
+test("hermes dashboards: a request says its weight above 1 (#40)", async () => {
+  const all = (weight: number) => snapshot({ holders: [entry("h", { weight })], offers: [entry("o", { weight })], queue: [entry("q", { weight, position: 1 })], paused: [entry("p", { weight })] });
+  for (const [name, tree] of await surfaces(all(2))) {
+    for (const id of ["h", "o", "q", "p"]) assert.ok(text(tree).includes(`reason ${id} weight 2`), `${name}: ${text(tree)}`);
+  }
+  for (const [name, tree] of await surfaces(all(1))) assert.doesNotMatch(text(tree), /weight/, name);
 });
 
 test("hermes dashboards: a full pool is normal, one over its capacity is not (#21)", async () => {

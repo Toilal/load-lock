@@ -825,12 +825,17 @@ def _wait_answer(envelope: Dict[str, Any]) -> Dict[str, Any]:
     return envelope
 
 
-def _takes_ended_session() -> bool:
-    """Whether the CLI can end the part of one session in a request; another would cancel it for all."""
+def _takes_flag(command: str, name: str) -> bool:
+    """Whether this command of the CLI has the flag; one up to 1.7.4 ignores a flag it does not have."""
     try:
-        return "--ended-session" in runtime.command_help("cancel")
+        return f"--{name}" in runtime.command_help(command)
     except RuntimeNotFound:
         return False
+
+
+def _takes_ended_session() -> bool:
+    """Whether the CLI can end the part of one session in a request; another would cancel it for all."""
+    return _takes_flag("cancel", "ended-session")
 
 
 def _end_request(request_id: str, owner: str, session: str) -> bool:
@@ -879,9 +884,16 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         cli += ["--wait-ms", str(wait_ms)]
     if args.get("subscribe_if_busy") is False:
         cli += ["--no-queue"]
+    weight = args.get("weight")
+    weighs = weight is not None and weight != 1
+    passed = weighs and _takes_flag("acquire", "weight")
+    if passed:
+        cli.append(flag("weight", str(weight)))
     timeout = 60.0 if wait_ms is None else max(wait_ms / 1000.0 + 30.0, 30.0)
     envelope = _request_envelope(cli, args, kwargs, timeout)
-    _hoist_entry(envelope, "request_id", "pool", "position", "permit_token", "start_deadline", "reason")
+    _hoist_entry(envelope, "request_id", "pool", "weight", "position", "permit_token", "start_deadline", "reason")
+    if weighs and not passed and envelope.get("state"):
+        envelope["weight_note"] = f"The load-lock CLI in use has no --weight: the weight of {weight} was not passed, and a new request weighs 1. A newer load-lock takes it."
     if envelope.get("position") is not None:
         envelope.setdefault("queue_position", envelope["position"])
     running = _RUNNING_NEXT_ACTION.get((envelope.get("entry") or {}).get("phase"))

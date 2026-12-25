@@ -186,6 +186,11 @@
    * pool card                                                           *
    * ------------------------------------------------------------------ */
 
+  /** Nothing for the weight of an ordinary request. */
+  function weightBadge(e) {
+    return e.weight > 1 ? h("span", { className: "ll-badge ll-tone-muted" }, "weight " + e.weight) : null;
+  }
+
   function HolderRow(props) {
     var e = props.entry;
     var now = props.now;
@@ -200,6 +205,7 @@
       h("span", { className: "ll-dot " + (running ? "ll-dot-run" : "ll-dot-hold") }),
       h("span", { className: "ll-agent" }, agentName(e)),
       h("span", { className: "ll-reason" }, e.reason || e.opKey || ""),
+      weightBadge(e),
       h("span", { className: "ll-badge " + (running ? "ll-tone-good" : "ll-tone-warn") }, PHASE_LABEL[phase]),
       h("span", { className: "ll-age" }, fmtAge(e.heldFor != null ? e.heldFor : now - (e.since || now)))
     );
@@ -213,6 +219,7 @@
       h("span", { className: "ll-dot ll-dot-info" }),
       h("span", { className: "ll-agent" }, agentName(e)),
       h("span", { className: "ll-reason" }, e.reason || "offered — claim it (offers expire)"),
+      weightBadge(e),
       h("span", { className: "ll-badge ll-tone-info" },
         expires ? "expires in " + fmtAge(expires - now) : "offered")
     );
@@ -223,7 +230,8 @@
     return h("div", { className: "ll-row", title: e.agentId || "" },
       h("span", { className: "ll-badge ll-tone-muted" }, "#" + props.position),
       h("span", { className: "ll-agent" }, agentName(e)),
-      h("span", { className: "ll-reason" }, e.reason || "")
+      h("span", { className: "ll-reason" }, e.reason || ""),
+      weightBadge(e)
     );
   }
 
@@ -232,6 +240,7 @@
     return h("div", { className: "ll-row", title: e.agentId || "" },
       h("span", { className: "ll-agent" }, agentName(e)),
       h("span", { className: "ll-reason" }, e.reason || ""),
+      weightBadge(e),
       h("span", { className: "ll-badge ll-tone-warn" }, "paused, rejoin required")
     );
   }

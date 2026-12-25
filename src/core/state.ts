@@ -77,6 +77,7 @@ import {
 import { withoutAdapterCopies } from "../shared/configure.js";
 import { boundedRequestText, boundedText, MAX_LABEL, MAX_OUTCOME, MAX_REASON } from "../shared/text.js";
 import { checkConfigChanges, checkNewPoolName, readJournalEntry } from "../shared/validate.js";
+import { checkWeight } from "../shared/weight.js";
 
 import { randomBytes } from "node:crypto";
 
@@ -465,10 +466,7 @@ export class Machine {
       return this.acquireResult(existing.id);
     }
 
-    const heaviest = Math.max(1, this.capacity(pool));
-    if (weight > heaviest) {
-      throw new ProtocolError("invalid", `weight ${weight} can never be admitted: pool "${pool}" takes ${heaviest} at most`);
-    }
+    checkWeight(pool, weight, this.capacity(pool));
 
     if (!this.queues.get(pool)?.length && this.used(pool) + weight <= this.capacity(pool)) {
       // Immediate grant: capacity is free. A permit token is issued directly;
