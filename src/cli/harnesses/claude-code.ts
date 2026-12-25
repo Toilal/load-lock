@@ -120,10 +120,12 @@ export const claudeCode: HarnessDescriptor = {
     refuseUneditableLoose(c);
     const writeSkill = skillPart(c).prepare(pkg, opts);
     return (notices) => {
-      const removed = removeClaudeLoose(c);
+      const left: string[] = [];
+      const removed = removeClaudeLoose(c, left);
+      notices.push(...left);
       return [
         `plugin ${pluginKey(plugin)} is enabled in ${plugin.file}: it provides the MCP server and hooks, so the loose ones are not installed (--legacy installs them anyway)`,
-        ...(removed.length ? removed : ["no loose MCP server, hooks or CLAUDE.md section to remove"]),
+        ...(removed.length || left.length ? removed : ["no loose MCP server, hooks or CLAUDE.md section to remove"]),
         ...writeSkill(notices),
       ];
     };
@@ -156,11 +158,14 @@ function refuseUneditableLoose(c: Ctx): void {
  * Drop the loose Claude Code wiring (installer-shaped entries only); keep
  * the skill. Shared by `setup --yes` (`remove-loose`) and `install` when
  * the plugin is enabled (#62). Refuses, before removing anything, when one
- * of the files cannot be read or replaced.
+ * of the files cannot be read or replaced; a broken one that names no entry of
+ * ours is left as it is. What the user has to do goes to `manual`.
  */
-export function removeClaudeLoose(c: Ctx): string[] {
+export function removeClaudeLoose(c: Ctx, manual: string[]): string[] {
   refuseUneditableLoose(c);
-  return [...looseParts(c).flatMap((p) => p.remove()), ...removeProjectHooks(claudeCode, c)];
+  const unreadable = unreadableConfigs(claudeCode, c);
+  const readable = looseParts(c).filter((p) => !p.configs.some((file) => unreadable.some((u) => u.file === file)));
+  return [...unreadable.map((u) => `left ${u.file} as it is: it ${u.reason}, and names no load-lock entry`), ...readable.flatMap((p) => p.remove(manual)), ...removeProjectHooks(claudeCode, c)];
 }
 
 /** Remove the installer's hooks from the project files `install` does not write to. */

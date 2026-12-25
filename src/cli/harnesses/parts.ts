@@ -257,8 +257,8 @@ export function sectionPart(p: Place & { note?: string }): Part {
         return [];
       };
     },
-    remove() {
-      const done = describeMdRemoval(p.file, `removed the load-lock section from ${p.file}`);
+    remove(manual) {
+      const done = describeMdRemoval(p.file, `removed the load-lock section from ${p.file}`, manual);
       if (done.length && !fs.existsSync(p.file)) pruneEmptyDirs(path.dirname(p.file), p.root);
       return done;
     },

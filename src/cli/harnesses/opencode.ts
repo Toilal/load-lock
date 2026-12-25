@@ -16,9 +16,7 @@ import { checkReplaceable, readJsonConfig } from "../md-section.js";
 import { isObject, mcpServersIn, readJson, sameFile, skillsIn } from "./entries.js";
 import { inPrunableCache, type Package } from "./package.js";
 import { arrayAt, prepareJson, removeOwn, writeJsonWithout } from "./parts.js";
-import { configHome, type Ctx, type HarnessDescriptor, type HarnessOptions, type Integration, type Owner, type Part } from "./types.js";
-
-export type OpenCodePin = "path" | "version" | "none";
+import { configHome, type Ctx, type HarnessDescriptor, type HarnessOptions, type Integration, type OpenCodePin, type Owner, type Part } from "./types.js";
 
 /**
  * The `plugins` entry for this copy (#110):
@@ -42,9 +40,7 @@ export function openCodeEntry(pin: OpenCodePin, root: string): string {
 }
 
 function pinOf(pkg: Package, opts: HarnessOptions): OpenCodePin {
-  if (opts.pin === undefined || opts.pin === "") return inPrunableCache(pkg.root) ? "version" : "path";
-  if (opts.pin === "path" || opts.pin === "version" || opts.pin === "none") return opts.pin;
-  throw new Error(`install: --pin must be path, version or none (got "${opts.pin}")`);
+  return opts.pin ?? (inPrunableCache(pkg.root) ? "version" : "path");
 }
 
 /** `@aron98/load-lock@<exact version>`; group 1 is the version. */
