@@ -52,7 +52,7 @@ TOOLSET = "load-lock"
 # ---------------------------------------------------------------------------
 
 
-_FIRST_ID: Dict[str, str] = {}  # agent id of a session that a compaction made -> the one its conversation began with
+_FIRST_ID: Dict[str, str] = {}  # agent id of a session -> the one its conversation began with, settled at its first use
 
 HERMES: Any = None  # the context Hermes registered this plugin with
 
@@ -83,10 +83,7 @@ def agent_id(kwargs: Dict[str, Any]) -> str:
         if isinstance(value, str) and value.strip():
             agent = "hermes:" + value.strip()
             if agent not in _FIRST_ID:
-                first = "hermes:" + _first_session(value.strip())
-                if first == agent:
-                    return agent
-                _FIRST_ID[agent] = first
+                _FIRST_ID[agent] = "hermes:" + _first_session(value.strip())
             return _FIRST_ID[agent]
     return "hermes:pid-" + str(os.getpid())
 

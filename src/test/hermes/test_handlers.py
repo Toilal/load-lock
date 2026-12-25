@@ -686,10 +686,14 @@ class Identity(FakeCli):
         ids = [tools.agent_id({"session_id": s}) for s in ("D", "branch", "unknown")]
         self.assertEqual(ids, ["hermes:A", "hermes:branch", "hermes:unknown"])
 
-    def test_the_identity_lasts_when_hermes_no_longer_answers(self):
-        lineage = mock.Mock(side_effect=[["A", "B"], RuntimeError("store")])
-        self.register(sessions=types.SimpleNamespace(lineage=lineage))
-        self.assertEqual([tools.agent_id({"session_id": s}) for s in "BBC"], ["hermes:A", "hermes:A", "hermes:C"])
+    def test_an_identity_does_not_change_with_the_answers_of_hermes(self):
+        broken = RuntimeError("store")
+        for answers, identity in (([["A", "B"], broken], "hermes:A"), ([broken, ["A", "B"]], "hermes:B"), ([[], ["A", "B"]], "hermes:B")):
+            with self.subTest(answers), mock.patch.dict(tools._FIRST_ID, clear=True):
+                self.register(sessions=types.SimpleNamespace(lineage=mock.Mock(side_effect=answers)))
+                self.assertEqual([tools.agent_id({"session_id": "B"}) for _ in range(2)], [identity] * 2)
+                self.compact("B", "C")
+                self.assertEqual(tools.agent_id({"session_id": "C"}), identity)
 
     def test_without_a_lineage_only_the_compactions_of_this_process_are_known(self):
         for context in ({}, {"sessions": types.SimpleNamespace()}):
