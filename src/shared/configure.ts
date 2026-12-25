@@ -3,6 +3,7 @@
  * the daemon's config uses its own.
  */
 import type { InputSchema } from "./input-schema.js";
+import { POOL_NAME_FORM } from "./pool-names.js";
 import { ProtocolError } from "./protocol.js";
 import { isJsonObject } from "./validate.js";
 
@@ -22,7 +23,7 @@ export const CONFIGURE_CHANGES_SCHEMA = {
   properties: {
     pools: {
       type: "object",
-      description: "By pool name: its new capacity, with create: true for a pool that does not exist yet, or remove: true alone",
+      description: "By pool name: its new capacity, with create: true for a pool that does not exist yet (its name: " + POOL_NAME_FORM + "), or remove: true alone",
       additionalProperties: {
         type: "object",
         properties: { capacity: { type: "integer" }, create: { type: "boolean" }, remove: { type: "boolean" } },

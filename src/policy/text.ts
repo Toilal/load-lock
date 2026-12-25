@@ -21,6 +21,7 @@
  * in docs/AGENT_GUIDE.md, served by the agent_guide tool, the skill and
  * `load-lock agent-guide`.
  */
+import { poolsBrief } from "../shared/pool-names.js";
 
 /** The tools of the adapters (src/tools/table.ts). */
 export const AGENT_TOOLS = [
@@ -133,12 +134,5 @@ export function statusLine(st: {
   pools: { pool: string; capacity: number; used: number; holders: { agentLabel?: string; reason: string }[]; queue: unknown[] }[];
   cpu?: { effectiveCores?: number };
 }): string {
-  const parts: string[] = [];
-  for (const p of st.pools) {
-    const who = p.holders.map((h) => h.agentLabel || h.reason).join(", ");
-    parts.push(
-      `pool "${p.pool}": ${p.used}/${p.capacity} in use (held+offers)${p.queue.length ? `, ${p.queue.length} queued` : ""}${who ? `, held by: ${who}` : ""}`,
-    );
-  }
-  return `load-lock status: ${parts.join("; ")}`;
+  return poolsBrief(st.pools);
 }
