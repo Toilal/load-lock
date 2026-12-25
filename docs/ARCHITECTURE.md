@@ -337,7 +337,8 @@ mechanisms, and labels exactly which apply per harness:
 2. **Bounded blocking wait.** `acquire(wait_ms)` blocks briefly (default
    0, capped at `maxWaitMs`) inside the tool call and auto-claims if capacity frees during the
    wait. A client that disconnects meanwhile ends its wait, not its
-   request, which stays queued; a call that the harness cancels, or that
+   request, which stays queued (one that nobody can name again, as that of a
+   `run` without `--op-key`, is cancelled); a call that the harness cancels, or that
    times out, gives back what it made or was granted, unless another call
    relies on it. For longer sleeps there is one shared client-side
    implementation, `waitForTurn` (`src/shared/wait-turn.ts`), surfaced as
@@ -460,7 +461,7 @@ open: no session id, no daemon running, a daemon without `hook_once`
 | Failure | Behavior |
 | --- | --- |
 | Agent disconnects mid-heavy-work | Permit retained; tracked job keeps capacity until the real process finishes; untracked job's lease survives until heartbeats stop |
-| Client gone when its `acquire` is answered | The permit of a request that the call made is released at once; a queued request keeps its place, and a request made earlier is left as it is |
+| Client gone when its `acquire` is answered | The permit of a request that the call made is released at once; a queued request keeps its place, unless nobody can name it again (a `run` without `--op-key`): it is then cancelled. A request made earlier is left as it is |
 | `acquire`, `claim` or `wait_for_turn` cancelled by the harness, or `acquire` timed out | A permit granted to nobody else is released, or offered again when the request is still wanted; a request that no other call relies on is cancelled, except by `wait_for_turn`, which leaves it in its place |
 | Agent process crashes | Tracked permit auto-releases on confirmed process death; untracked reclaims after lease expiry |
 | Harness gone without stopping its MCP server | The server exits when its stdin ends. With a `run_with_permit` job still running, it stops its heartbeats and its waits at once, and exits once the command of the job has exited and its permit is released, or left to the daemon with the background processes that hold it (when the output goes through pipes, once nothing writes to them any more). Killed before that, it leaves the job running, and the daemon releases the permit when the job ends. Untracked permits end with their lease, queued requests keep their place until they expire, and the server gives back a permit obtained by a call still under way when its stdin ended |

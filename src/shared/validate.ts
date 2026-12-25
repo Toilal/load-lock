@@ -53,6 +53,7 @@ export const RPC_PARAMS: { [M in RpcMethod]: SpecOf<RpcParams<M>> } = {
       subscribeIfBusy: flag,
       waitMs: finite,
       session: nonEmptyText,
+      unnamed: flag,
     },
   },
   end_wait: { required: { callId: finite } },
