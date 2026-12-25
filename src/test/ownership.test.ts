@@ -490,6 +490,18 @@ test("goose: a load-lock extension that runs something else, or cannot be read w
   assert.equal(read(GOOSE), nested);
 });
 
+test("goose: setup refreshes our marked entry when its copy is gone, whatever was added to it (#89)", async (t) => {
+  const { ok, write, read } = sandbox(t);
+  await ok(["install", "--harness", "goose"]);
+  const stale = read(GOOSE).replace(/args: .*/, `args: ["${MCP}"]`);
+  for (const added of ["", '    description: "build &test"\n', "    envs: &envs {}\n", "    <<: *defaults\n", "    timeout: 1\n    timeout: 2\n"]) {
+    write(GOOSE, stale.replace("    type: stdio\n", (line) => line + added));
+    assert.ok(read(GOOSE).includes(added));
+    const { plan } = JSON.parse(await ok(["setup", "--json"]));
+    assert.ok(plan.steps.some((s: any) => s.harness === "goose" && s.action === "install"), added);
+  }
+});
+
 const PROFILE = ".config/omac/sandbox-profiles/default.json";
 
 test("omac: the read grant of an earlier copy goes with install and uninstall, those of the user stay (#89)", async (t) => {

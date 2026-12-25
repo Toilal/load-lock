@@ -56,6 +56,7 @@ const SCALAR = new RegExp(String.raw`^(${STRING}|${PLAIN_START}(?:[^:#]|:(?=\S)|
 const FLOW_ITEM = String.raw`(?:${STRING}|${PLAIN_START}(?:[^:#,\[\]{}]|:(?=[^\s,\[\]{}])|(?<=\S)#)*)`;
 const FLOW_LIST = new RegExp(String.raw`^\[[ \t]*(${FLOW_ITEM}(?:,[ \t]*${FLOW_ITEM})*)[ \t]*,?[ \t]*\]${COMMENT}$`);
 const FIELD = /^(["']?)([\w-]+)\1[ \t]*:(?:[ \t]+(.*))?$/;
+const QUOTED = new RegExp(STRING, "g");
 const ANCHOR = /(?:^|[\s,[{])&\S/;
 
 /** A YAML string on one line; undefined when it is anything else. */
@@ -88,34 +89,51 @@ function gooseEntryEnd(lines: string[], start: number): number {
   return end;
 }
 
-/** What the entry whose name is on line `start` runs; undefined when that cannot be read with certainty. */
-function gooseCommand(lines: string[], start: number): { command: string; args: string[] } | undefined {
+interface GooseCommand {
+  command?: string;
+  args?: string[];
+  /** Nothing in the entry is of a form that this reader does not know. */
+  certain: boolean;
+}
+
+/** What the entry whose name is on line `start` runs, as far as it can be read. */
+function gooseCommand(lines: string[], start: number): GooseCommand {
   const name = FIELD.exec(lines[start].trim());
-  if (!name || (name[3] ?? "").replace(/^#.*/, "") !== "") return undefined;
   const body = lines.slice(start + 1, gooseEntryEnd(lines, start)).filter(isContent);
-  if (!body.length || body.some((l) => /^ *\t/.test(l) || ANCHOR.test(l))) return undefined;
+  if (!name || (name[3] ?? "").replace(/^#.*/, "") !== "" || !body.length) return { certain: false };
+  let certain = !body.some((l) => /^ *\t/.test(l) || ANCHOR.test(l.replace(QUOTED, '""')));
   const indent = indentOf(body[0]);
   const values = new Map<string, { value: string; below: string[] }>();
   let last: { value: string; below: string[] } | undefined;
   for (const line of body) {
     const text = line.trim();
     if (indentOf(line) > indent || (indentOf(line) === indent && /^-\s/.test(text))) {
-      if (!last) return undefined;
-      last.below.push(text);
+      if (last) last.below.push(text);
+      else certain = false;
       continue;
     }
     const field = FIELD.exec(text);
-    if (indentOf(line) < indent || !field || values.has(field[2])) return undefined;
+    if (indentOf(line) < indent || !field || values.has(field[2])) {
+      certain = false;
+      last = undefined;
+      continue;
+    }
     last = { value: (field[3] ?? "").replace(/^#.*/, ""), below: [] };
     values.set(field[2], last);
   }
-  const cmd = values.get("cmd");
+  const command = values.get("cmd");
   const list = values.get("args");
-  if (!cmd || cmd.below.length || !list || (list.value !== "" && list.below.length)) return undefined;
-  const command = scalarOf(cmd.value);
-  const args = list.value === "" ? list.below.map((l) => (/^-\s/.test(l) ? scalarOf(l.slice(1).trim()) : undefined)) : flowListOf(list.value);
-  if (command === undefined || !args?.every((a) => a !== undefined)) return undefined;
-  return { command, args };
+  const args =
+    list?.value === ""
+      ? list.below.map((l) => (/^-\s/.test(l) ? scalarOf(l.slice(1).trim()) : undefined))
+      : list && !list.below.length
+        ? flowListOf(list.value)
+        : undefined;
+  return {
+    command: command && !command.below.length ? scalarOf(command.value) : undefined,
+    args: args?.every((a) => a !== undefined) ? args : undefined,
+    certain,
+  };
 }
 
 const entryOwner = (lines: string[], start: number): EntryOwner => mcpEntry("load-lock", gooseCommand(lines, start)) ?? { owner: "other" };
@@ -141,7 +159,7 @@ function gooseNamed(lines: string[]): { header: number; named: number[] } | unde
 function gooseUnmarked(lines: string[]): { header: number; start: number; end: number } | undefined {
   const found = gooseNamed(lines);
   const [start, ...others] = found?.named.filter((i) => !isMarked(lines, i)) ?? [];
-  if (!found || start === undefined || others.length || entryOwner(lines, start).owner !== "installer") return undefined;
+  if (!found || start === undefined || others.length || !gooseCommand(lines, start).certain || entryOwner(lines, start).owner !== "installer") return undefined;
   return { header: found.header, start, end: gooseEntryEnd(lines, start) };
 }
 
