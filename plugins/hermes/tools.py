@@ -9,7 +9,7 @@ JSON envelope that the model can rely on:
 The CLI's exit-code convention carries queue semantics through the envelope:
 0 ok; 64 usage; 65 protocol; 68 not granted / still running (JSON still printed,
 and ok stays true — a queue position is not a failure);
-69 offer, permit or wait resolution (e.g. expired, paused, cancelled), or an acquire
+69 offer, permit or wait resolution (e.g. expired, paused, cancelled), or an acquire or a wait
 whose work already runs (ok stays true); 70 internal;
 of run, 127 the command cannot start. Handlers
 never raise — every failure path is a JSON result.

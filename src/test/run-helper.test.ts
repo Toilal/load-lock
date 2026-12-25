@@ -521,6 +521,118 @@ test("run: a connection lost while asking cancels a generated request, and keeps
   assert.ok(named.stderr.includes(`load-lock wait --id ${queue[0].requestId}`), named.stderr);
 });
 
+/** Shortens the 20 s that a run waits for the answer of its `acquire`, its first call. */
+const IMPATIENT = `--import=data:text/javascript,${encodeURIComponent("const wait = globalThis.setTimeout; globalThis.setTimeout = (fn, ms, ...args) => { if (ms === 20000) { globalThis.setTimeout = wait; ms = 500; } return wait(fn, ms, ...args); };")}`;
+
+/** A daemon whose answer to `acquire` comes with the next one once `lateMs` have passed, or alone then. */
+async function lateToAcquire(t: CleanupScope, d: DaemonHandle, lateMs: number, onAcquire = () => {}): Promise<Pick<DaemonHandle, "env">> {
+  const path = join(d.dir, "late.sock");
+  const proxy = createServer((from) => {
+    const to = connect(d.sock);
+    const held: Buffer[] = [];
+    let late = false;
+    from.on("data", (data) => {
+      to.write(data);
+      if (!String(data).includes('"method":"acquire"')) return;
+      onAcquire();
+      setTimeout(() => {
+        late = true;
+        if (held.length) from.write(Buffer.concat(held));
+      }, lateMs).unref();
+    });
+    to.on("data", (data) => (late ? from.write(data) : held.push(data)));
+    from.on("close", () => to.destroy());
+    for (const s of [from, to]) s.on("error", () => {});
+  });
+  onCleanup(t, () => proxy.close());
+  await once(proxy.listen(path), "listening");
+  return { env: { ...d.env, LOAD_LOCK_SOCKET: path, NODE_OPTIONS: IMPATIENT } };
+}
+
+test("run: an acquire answered too late names only a request that stays in the queue (#104)", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  await fill(c);
+  const late = await lateToAcquire(t, d, 1_500);
+  const file = join(d.dir, "status.json");
+  const run = () => runCli(late, ["run", "--agent", "me", "--op-key", "K", "--wait-ms", "0", "--status-file", file, "--", "true"]);
+
+  const alone = await run();
+  assert.equal(alone.code, 70, alone.stderr);
+  assert.match(alone.stderr, /timeout waiting for daemon response to acquire\n.*not started.*nothing is left .*run it again/);
+  assert.doesNotMatch(alone.stderr, /load-lock wait/);
+  assert.deepEqual((await poolOf(c)).queue, []);
+  const { message, ...status } = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(status, { started: false, code: "unavailable" });
+  assert.match(message, /nothing is left/);
+
+  const { entry } = await c.request("acquire", { agentId: "me", opKey: "K", reason: "asked earlier" });
+  const shared = await run();
+  assert.equal(shared.code, 70, shared.stderr);
+  assert.ok(shared.stderr.includes(`load-lock wait --id ${entry.requestId}`), shared.stderr);
+  assert.deepEqual((await poolOf(c)).queue.map((e) => e.requestId), [entry.requestId]);
+});
+
+test("run: an acquire answered too late tells of the permit already held for its --op-key (#104)", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const late = await lateToAcquire(t, d, 1_500);
+  const run = () => runCli(late, ["run", "--agent", "me", "--op-key", "K", "--wait-ms", "0", "--", "true"]);
+  const { entry } = await c.request("acquire", { agentId: "me", opKey: "K", reason: "taken earlier" });
+
+  const claimed = await run();
+  assert.equal(claimed.code, 70, claimed.stderr);
+  assert.ok(claimed.stderr.includes(`permit already held for its --op-key (request ${entry.requestId}) stays: run it again`), claimed.stderr);
+
+  await c.request("start_job", { permitToken: entry.permitToken, pid: process.pid });
+  const running = await run();
+  assert.equal(running.code, 70, running.stderr);
+  assert.ok(running.stderr.includes(`do not start it again; sleep until it finishes: load-lock wait --job ${entry.requestId}`), running.stderr);
+  assert.doesNotMatch(running.stderr, /nothing is left|run it again/);
+  assert.deepEqual((await poolOf(c)).holders.map((h) => h.requestId), [entry.requestId]);
+});
+
+test("run: an acquire that is never answered leaves a request whose state is told unknown (#104)", async (t) => {
+  const d = await startDaemon(t);
+  await fill(await connected(t, d));
+  const res = await runCli(await lateToAcquire(t, d, 60_000), ["run", "--agent", "me", "--op-key", "K", "--wait-ms", "0", "--", "true"]);
+  assert.equal(res.code, 70, res.stderr);
+  assert.match(res.stderr, /state of its request is unknown.*load-lock pending --agent 'me'/);
+  assert.doesNotMatch(res.stderr, /load-lock wait/);
+});
+
+test("run: a signal during a call that is never answered tells that the state of the request is unknown (#104)", posix, async (t) => {
+  const d = await startDaemon(t);
+  await fill(await connected(t, d));
+  const file = join(d.dir, "status.json");
+  let run: ReturnType<typeof spawn>;
+  const { env } = await lateToAcquire(t, d, 60_000, () => run.kill("SIGTERM"));
+  run = trackChild(spawn(process.execPath, [cliMainPath, "run", "--agent", "me", "--op-key", "K", "--status-file", file, "--", "true"], { env, stdio: ["ignore", "ignore", "pipe"] }), t);
+  let stderr = "";
+  run.stderr!.setEncoding("utf8").on("data", (s) => (stderr += s));
+  const [code] = await once(run, "close");
+  assert.equal(code, 143, stderr);
+  assert.match(stderr, /state of its request is unknown.*load-lock pending --agent 'me'/);
+  const { message, ...status } = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(status, { started: false, code: "interrupted" });
+  assert.match(message, /is unknown/);
+});
+
+test("run: a signal just before the acquire times out names no request that is then cancelled (#104)", posix, async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  await fill(c);
+  let run: ReturnType<typeof spawn>;
+  const { env } = await lateToAcquire(t, d, 1_500, () => run.kill("SIGTERM"));
+  run = trackChild(spawn(process.execPath, [cliMainPath, "run", "--agent", "me", "--op-key", "K", "--wait-ms", "0", "--", "true"], { env, stdio: ["ignore", "ignore", "pipe"] }), t);
+  let stderr = "";
+  run.stderr!.setEncoding("utf8").on("data", (s) => (stderr += s));
+  const [code] = await once(run, "close");
+  assert.equal(code, 143, stderr);
+  assert.doesNotMatch(stderr, /load-lock wait/);
+  assert.deepEqual((await poolOf(c)).queue, []);
+});
+
 test("run: a lost association gives back a permit granted to the run, not one taken before it", async (t) => {
   const d = await startDaemon(t);
   const c = await connected(t, d);

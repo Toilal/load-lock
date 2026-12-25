@@ -152,6 +152,11 @@ export class LLClient {
     await Promise.all(this.givenUp);
   }
 
+  /** Whether the answer of a call given up is awaited, or what it obtained is being given back. */
+  givingBack(): boolean {
+    return this.givenUp.size > 0;
+  }
+
   /** Connect. `spawn` false never starts a daemon, but joins an attempt that may. */
   private async reach(spawn: boolean): Promise<void> {
     const closes = this.closes;
