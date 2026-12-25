@@ -575,6 +575,7 @@ for (const [what, damage, says] of [
       assert.match(out, says, cmd[0]);
       assert.ok(out.includes(file) && out.includes("the file was left unchanged"), out);
       if (cmd[0] !== "uninstall") assert.match(out, /by hand:\n[^]*load-lock:\n/, "with the entry to add");
+      assert.doesNotMatch(out, /not written by load-lock install/);
       assert.ok(!existsSync(hints), "uninstall removes the hints, a refused install writes none");
     }
   });

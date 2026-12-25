@@ -66,18 +66,20 @@ export async function uninstallCommand(opts: UninstallOptions): Promise<boolean>
   const c = ctxOf(opts);
   const actions: string[] = [];
   const left: string[] = [];
+  const leftFiles = new Set<string>();
   for (const part of d.parts(c)) {
     try {
       actions.push(...part.remove());
     } catch (e) {
       if (!(e instanceof ConfigFileError)) throw e;
+      leftFiles.add(e.file);
       left.push(`${e.message}. Fix it and run this again, or remove any load-lock entry from it by hand`);
     }
   }
   if (actions.length === 0 && left.length === 0) actions.push("nothing to remove");
   const configs = configsOf(d, c);
   for (const i of integrationsOf(d, c)) {
-    if (i.owner === "other" && configs.includes(i.file)) actions.push(`kept ${i.detail} in ${i.file}: not written by load-lock install, remove it by hand if you want to`);
+    if (i.owner === "other" && configs.includes(i.file) && !leftFiles.has(i.file)) actions.push(`kept ${i.detail} in ${i.file}: not written by load-lock install, remove it by hand if you want to`);
   }
   actions.push(...(d.uninstallNotes?.(c) ?? []));
   process.stdout.write(left.length ? `\nload-lock uninstall for ${opts.harness} is incomplete:\n` : `\nload-lock uninstalled for ${opts.harness}:\n`);
