@@ -17,6 +17,7 @@ import { join, dirname } from "node:path";
 import { connect, createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { LLClient } from "../shared/client.js";
+import { hasExited, procStat } from "../shared/proc-stat.js";
 import { packageRoot } from "../shared/version.js";
 
 const DIST = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -155,7 +156,9 @@ export function isRunning(pid: number): boolean {
   } catch {
     return false;
   }
-  return process.platform !== "linux" || !/^\d+ \(.*\) [ZX] /s.test(readProcFile(pid, "stat"));
+  if (process.platform !== "linux") return true;
+  const stat = procStat(pid);
+  return stat !== null && !hasExited(stat);
 }
 
 /** Ends `child` with `signal` when the scope ends, if it still runs. */
