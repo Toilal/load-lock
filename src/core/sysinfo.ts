@@ -7,7 +7,7 @@
  * is advisory only — nothing here configures the lock automatically.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { CpuInfo, InspectResult, MemInfo, MachineConfig, PoolConfig } from "../shared/protocol.js";
@@ -18,8 +18,8 @@ export interface MachineSources {
   root?: string;
   /** The file that gives the cgroup of the process. */
   procCgroup?: string;
-  /** The file that lists the mounts of the process. */
-  mountInfo?: string;
+  /** The NUMA nodes, where the kernel tells the memory of the host, in a container too. */
+  memoryNodes?: string;
   os?: Pick<typeof os, "cpus" | "availableParallelism" | "loadavg" | "totalmem" | "freemem">;
   platform?: NodeJS.Platform;
   /** The output of `vm_stat`, asked on macOS only. */
@@ -133,11 +133,6 @@ function cpuTimes(stat: string): Map<number, { busy: number; total: number }> {
   return times;
 }
 
-/** Whether lxcfs, or a file system like it, stands in for a file of `/proc`. */
-function procReplaced(mountInfo: string, file: "stat" | "meminfo"): boolean {
-  return new RegExp(`^(\\S+ ){4}/proc/${file} .* - fuse(\\.\\S+)? `, "m").test(readIfExists(mountInfo) ?? "");
-}
-
 const MINUTE_MS = 60_000;
 /** The kernel counts in ticks of 10 ms: a shorter time says little. */
 const MIN_SPAN_MS = 1_000;
@@ -161,6 +156,7 @@ export interface CpuUseSources {
 export class CpuUse {
   private samples: { at: number; view: string; times: ReturnType<typeof cpuTimes> }[] = [];
   private readonly sources: Required<CpuUseSources>;
+  /** lxcfs, or a file system like it, stands in for `/proc/stat`. */
   private readonly statReplaced: boolean;
 
   constructor(sources: CpuUseSources = {}) {
@@ -174,7 +170,7 @@ export class CpuUse {
       now: () => performance.now(),
       ...sources,
     };
-    this.statReplaced = procReplaced(this.sources.mountInfo, "stat");
+    this.statReplaced = /^(\S+ ){4}\/proc\/stat .* - fuse(\.\S+)? /m.test(readIfExists(this.sources.mountInfo) ?? "");
   }
 
   /** The CPUs of the machine that are online, those of the host in a container. */
@@ -267,6 +263,17 @@ function cgroupMemoryLimit(root: string, procCgroup: string | undefined): { limi
   return { limit, usage: memoryUsage(dir, "memory.usage_in_bytes", "total_inactive_file") };
 }
 
+/** The memory of the host, whatever `/proc/meminfo` shows; 0 or `NaN` when the kernel does not tell. */
+function hostMemory(nodes: string): number {
+  let names: string[];
+  try {
+    names = readdirSync(nodes);
+  } catch {
+    return 0;
+  }
+  return names.filter((name) => /^node\d+$/.test(name)).reduce((sum, name) => sum + Number(/MemTotal: +(\d+) kB/.exec(readIfExists(join(nodes, name, "meminfo")) ?? "")?.[1]) * 1024, 0);
+}
+
 function runVmStat(): string | undefined {
   const r = spawnSync("/usr/bin/vm_stat", [], { encoding: "utf8", timeout: 2000 });
   return r.status === 0 ? r.stdout : undefined;
@@ -299,7 +306,7 @@ function suggestCapacity(effectiveCores: number, memReported: number, memLimit: 
 
 export function inspectMachine(
   config?: MachineConfig,
-  { root = "/sys/fs/cgroup", procCgroup = "/proc/self/cgroup", mountInfo = "/proc/self/mountinfo", os: system = os, platform = process.platform, vmStat = runVmStat, cpuUse }: MachineSources = {},
+  { root = "/sys/fs/cgroup", procCgroup = "/proc/self/cgroup", memoryNodes = "/sys/devices/system/node", os: system = os, platform = process.platform, vmStat = runVmStat, cpuUse }: MachineSources = {},
 ): InspectResult {
   const cpus = system.cpus();
   const ownCgroups = readIfExists(procCgroup);
@@ -336,8 +343,8 @@ export function inspectMachine(
 
   const pools: Record<string, PoolConfig> = config?.pools ?? { heavy: { capacity: 1 } };
   const capacities = Object.entries(pools).map(([name, { capacity }]) => `${name} ${capacity}`);
-  // The total that lxcfs shows is the limit of its container.
-  const memLimit = Math.min(cgMemLimit ?? Infinity, procReplaced(mountInfo, "meminfo") ? memTotal : Infinity);
+  // lxcfs shows a container its limit as the total memory.
+  const memLimit = Math.min(cgMemLimit ?? Infinity, memTotal < hostMemory(memoryNodes) ? memTotal : Infinity);
   const suggestedCapacity = suggestCapacity(effectiveCores, memTotal, memLimit);
   // Capacity 0 pauses the pool on purpose.
   const ruleOfThumb = pools.heavy?.capacity

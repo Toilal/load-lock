@@ -24,16 +24,19 @@ interface Planted {
   own?: string;
   platform?: NodeJS.Platform;
   vmStat?: string;
-  /** The content of `/proc/self/mountinfo`; no such file without it. */
-  mounts?: string;
+  /** The GiB of each NUMA node of the host, `undefined` for one that does not tell; no node without it. */
+  nodes?: (number | undefined)[];
 }
 
 /** Inspects a machine, of 32 GiB with 24 of them available by default, whose cgroup file system holds `files`. */
-function inspect(t: TestContext, files: Record<string, string>, { cores = 8, usable = cores, cpuUse, load = 0, total = 32 * GIB, free = 24 * GIB, config, own, platform = "linux", vmStat, mounts }: Planted = {}) {
+function inspect(t: TestContext, files: Record<string, string>, { cores = 8, usable = cores, cpuUse, load = 0, total = 32 * GIB, free = 24 * GIB, config, own, platform = "linux", vmStat, nodes = [] }: Planted = {}) {
   const root = tempDir("ll-cgroup-", t);
-  const proc = tempDir("ll-proc-", t);
-  const [procCgroup, mountInfo] = [join(proc, "cgroup"), join(proc, "mountinfo")];
-  if (mounts !== undefined) writeFileSync(mountInfo, mounts + "\n");
+  const procCgroup = join(tempDir("ll-proc-", t), "cgroup");
+  const memoryNodes = tempDir("ll-nodes-", t);
+  nodes.forEach((gib, i) => {
+    mkdirSync(join(memoryNodes, `node${i}`));
+    if (gib !== undefined) writeFileSync(join(memoryNodes, `node${i}`, "meminfo"), `Node ${i} MemTotal:       ${gib * 1024 ** 2} kB\nNode ${i} MemFree:        1024 kB\n`);
+  });
   if (own !== undefined) writeFileSync(procCgroup, own + "\n");
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
@@ -41,7 +44,7 @@ function inspect(t: TestContext, files: Record<string, string>, { cores = 8, usa
   }
   const cpu = { model: " Test CPU " } as os.CpuInfo;
   const system: MachineSources["os"] = { cpus: () => Array(cores).fill(cpu), availableParallelism: () => usable, loadavg: () => [load, 0, 0], totalmem: () => total, freemem: () => free };
-  return inspectMachine(config, { root, procCgroup, mountInfo, os: system, platform, vmStat: () => vmStat, cpuUse });
+  return inspectMachine(config, { root, procCgroup, memoryNodes, os: system, platform, vmStat: () => vmStat, cpuUse });
 }
 
 const v2 = (cpuMax: string, memoryMax = "max", memoryCurrent = "0") => ({
@@ -158,13 +161,13 @@ test("inspect: the suggested capacity rounds a large memory up to the next multi
   assert.deepEqual([64, 62, 94, 96].map(suggested), [8, 8, 12, 12]);
 });
 
-test("inspect: the suggested capacity takes the total memory of a container of lxcfs for its limit, which is exact", (t) => {
-  const mount = (path: string, type: string) => `26 1 0:24 / /proc rw,nosuid shared:5 - proc proc rw\n700 26 0:50 ${path} ${path} rw,nosuid - ${type} lxcfs rw`;
-  const suggested = (gib: number, mounts?: string, files = v2("max 100000")) => inspect(t, files, { cores: 16, total: gib * GIB, free: GIB, mounts }).loadLock.suggestedCapacity;
-  const lxcfs = mount("/proc/meminfo", "fuse.lxcfs");
-  assert.deepEqual([15, 15.5, 16].map((gib) => suggested(gib, lxcfs)), [1, 1, 2]);
-  assert.equal(suggested(16, lxcfs, v2("max 100000", String(15 * GIB))), 1, "a limit that is seen too");
-  assert.deepEqual([suggested(15), suggested(15, mount("/proc/stat", "fuse.lxcfs")), suggested(15, mount("/proc/meminfo", "proc"))], [2, 2, 2], "the memory of a machine");
+test("inspect: a total memory below that of the host is the limit of a container, which is exact", (t) => {
+  const suggested = (gib: number, nodes?: (number | undefined)[], files = v2("max 100000")) => inspect(t, files, { cores: 16, total: gib * GIB, free: GIB, nodes }).loadLock.suggestedCapacity;
+  assert.deepEqual([15, 15.5, 16].map((gib) => suggested(gib, [64])), [1, 1, 2]);
+  assert.equal(suggested(15, [8, 8, 0]), 1, "a host of several nodes");
+  assert.equal(suggested(16, [64], v2("max 100000", String(15 * GIB))), 1, "a limit that is seen too");
+  assert.deepEqual([suggested(15.5, [15.5]), suggested(15.5, [8, 7.5])], [2, 2], "the whole memory of the host, in a container without a limit or on the host");
+  assert.deepEqual([suggested(15.5), suggested(15.5, [64, undefined])], [2, 2], "a host whose memory is not known");
 });
 
 test("inspect: another suggestion leaves the configured capacity as it is", (t) => {

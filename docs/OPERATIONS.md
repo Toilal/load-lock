@@ -859,7 +859,8 @@ suggestion. Agents are expected to consult it before proposing capacity.
   rounded down, at least 1. 16 cores and 27 GiB give 2. The memory installed is
   what counts: the system reports a little less, so up to 7% short of the next
   multiple of 8 GiB counts as that multiple (15.3 GiB as 16). A cgroup memory
-  limit is exact, the total that lxcfs shows in its container too: 15 GiB give 1.
+  limit is exact, and so is a total memory below that of the host, which is how
+  lxcfs shows the limit of a container: 15 GiB give 1.
   It is a rule of thumb for the default pool, `heavy`, from the size of the
   machine and not its load of the moment. Nothing applies it: the capacity
   changes through `configure` only.
