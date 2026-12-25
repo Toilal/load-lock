@@ -67,6 +67,15 @@ test("heavy commands: each is one line of data, within bounds", (t) => {
   assert.match(brief, /\(the first 20 of 25\)/);
 });
 
+test("heavy commands: the same command in two directories is asked for under two op keys", async (t) => {
+  assert.match(heavyCommandsBrief(repository(t, DECLARED)), /op_key, if any, behind the path of the directory you run it in \("<directory>\/<op_key>"\)/);
+  const c = (await startDaemon(t)).client();
+  const ask = (directory: string) => c.request("acquire", { agentId: "a", reason: "r", opKey: `${directory}/tests` });
+  const [first, again, other] = [await ask("/one"), await ask("/one"), await ask("/two")];
+  assert.equal(again.entry!.requestId, first.entry!.requestId);
+  assert.notEqual(other.entry!.requestId, first.entry!.requestId);
+});
+
 test("heavy commands: a file that is wrong is told in one line, without its content (AC-3)", (t) => {
   const cases: [content: string, problem: RegExp][] = [
     ["", /not valid JSON/],

@@ -938,6 +938,8 @@ instructions file.
   Outside a git repository, none is read.
 - **What agents do with it**: they still ask for the permit themselves. The
   file runs nothing, and changes neither the capacity nor the configuration.
+  They put the directory they run the command in before its `opKey`, so that the
+  same command in two checkouts makes two requests.
 - **It is not trusted**: agents get the entries as data, one JSON line each, not
   as instructions. The first 20 entries are listed, each text on one line, cut
   to 200 characters.
