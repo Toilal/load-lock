@@ -9,7 +9,8 @@ JSON envelope that the model can rely on:
 The CLI's exit-code convention carries queue semantics through the envelope:
 0 ok; 64 usage; 65 protocol; 68 not granted / still running (JSON still printed,
 and ok stays true — a queue position is not a failure);
-69 offer, permit or wait resolution (e.g. expired, paused, cancelled); 70 internal;
+69 offer, permit or wait resolution (e.g. expired, paused, cancelled), or an acquire
+whose work already runs (ok stays true); 70 internal;
 of run, 127 the command cannot start. Handlers
 never raise — every failure path is a JSON result.
 
@@ -560,8 +561,11 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     _hoist_entry(envelope, "request_id", "pool", "position", "permit_token", "start_deadline", "reason")
     if envelope.get("position") is not None:
         envelope.setdefault("queue_position", envelope["position"])
-    phase = (envelope.get("entry") or {}).get("phase")
-    next_action = _RUNNING_NEXT_ACTION.get(phase) or _ACQUIRE_NEXT_ACTION.get(envelope.get("state"))
+    running = _RUNNING_NEXT_ACTION.get((envelope.get("entry") or {}).get("phase"))
+    if running:
+        envelope["ok"] = True
+        envelope.pop("stderr", None)
+    next_action = running or _ACQUIRE_NEXT_ACTION.get(envelope.get("state"))
     if next_action:
         envelope.setdefault("next_action", next_action)
     return envelope

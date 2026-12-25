@@ -113,7 +113,8 @@ What it registers:
   `--agent hermes:<session_id>` derived from handler kwargs. CLI exit codes
   (68 not granted / 69 wait-resolution) map into structured JSON results — tools
   never raise. `ok` is false only for a call that failed: a wait that resolves
-  as `paused` or `still_running` is an answer.
+  as `paused` or `still_running` is an answer, and so is an `acquire` whose work
+  already runs (69, `granted`).
 - A local Python job registry for `run_with_permit` mirroring the MCP
   server's semantics: spawn via `load-lock run --permit ... -- <cmd>`,
   output ring buffer, watcher/reaper threads, auto-release on exit,
