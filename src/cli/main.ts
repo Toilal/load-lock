@@ -47,12 +47,13 @@ type RunRefusal = ErrorCode | "usage" | "busy" | "queued" | "paused" | "cannot_s
 
 let statusFile = cmd === "run" && S("status-file") ? resolve(S("status-file")) : undefined;
 let commandStarted = false;
+let commandExitCode: number | undefined;
 
 /** Tells the caller of `run` what became of the command, apart from the output and the exit code, which may be the command's own. */
 function reportRun(refusal?: { code: RunRefusal; message: string }): void {
   if (statusFile === undefined) return;
   try {
-    writeFileSync(statusFile, printableJson({ started: commandStarted, ...refusal }) + "\n", { mode: 0o600 });
+    writeFileSync(statusFile, printableJson({ started: commandStarted, ...(refusal ?? { exitCode: commandExitCode }) }) + "\n", { mode: 0o600 });
   } catch (err) {
     process.stderr.write(`load-lock: warning: cannot write the status file: ${(err as Error).message}\n`);
   }
@@ -116,6 +117,9 @@ function caller(): { agentId: string; harness?: string } {
   const named = args.values.agent as string | undefined;
   return named === undefined ? { agentId: defaultAgent(), harness: sessionId().harness } : { agentId: named };
 }
+
+/** The session an adapter runs this command for; older copies ignore the variable. */
+const callingSession = (): string | undefined => process.env.LOAD_LOCK_SESSION?.trim() || undefined;
 
 /** Readable holder label for a session-derived id (explicit ids label themselves). */
 function defaultLabel(): string | undefined {
@@ -314,12 +318,15 @@ async function main(): Promise<void> {
       const r = await withClient((c) =>
         c.request<AcquireResult>(
           "acquire",
-          acquireParams({
-            agentLabel: S("label") || defaultLabel(),
-            opKey: S("op-key") || fail("acquire: --op-key is required"),
-            reason: S("reason") || fail("acquire: --reason is required"),
-            waitMs: N("wait-ms") ?? 0,
-          }),
+          {
+            ...acquireParams({
+              agentLabel: S("label") || defaultLabel(),
+              opKey: S("op-key") || fail("acquire: --op-key is required"),
+              reason: S("reason") || fail("acquire: --reason is required"),
+              waitMs: N("wait-ms") ?? 0,
+            }),
+            session: callingSession(),
+          },
         ),
       );
       out(r);
@@ -344,7 +351,9 @@ async function main(): Promise<void> {
 
     case "cancel": {
       const id = S("id") || fail("cancel: --id <request-id> required");
-      const r = await withClient((c) => c.request("cancel", { requestId: id, ...caller(), admin: B("admin") }));
+      const endedSession = args.values["ended-session"] as string | undefined;
+      if (endedSession?.trim() === "") fail("cancel: --ended-session is empty");
+      const r = await withClient((c) => c.request("cancel", { requestId: id, ...caller(), admin: B("admin"), endedSession }));
       out(r);
       return;
     }
@@ -360,7 +369,7 @@ async function main(): Promise<void> {
 
     case "rejoin": {
       const id = S("id") || fail("rejoin: --id <request-id> required");
-      out(await withClient((c) => c.request("rejoin", { requestId: id, ...caller() })));
+      out(await withClient((c) => c.request("rejoin", { requestId: id, ...caller(), session: callingSession() })));
       return;
     }
 
@@ -724,6 +733,10 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
             reportRun();
             if (stopping) killProcessGroup(started, "SIGKILL");
           },
+          onExit: (code) => {
+            commandExitCode = code;
+            reportRun();
+          },
         }),
       );
     } catch (err) {
@@ -731,8 +744,8 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       if (err instanceof JobStartError) fail(err.message, err.code === "cannot_start" ? 127 : 69, err.code);
       throw err;
     }
-    statusFile = undefined;
     const code = await job.exitPromise;
+    statusFile = undefined;
     await job.releasePromise;
     if (job.signal) process.stderr.write(`load-lock: command killed by ${job.signal}\n`);
     if (job.heldByBackground) {

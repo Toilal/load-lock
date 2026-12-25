@@ -41,7 +41,9 @@ adapters of this repository. Elsewhere, follow what it does through
    the harness tells. Never start a daemon for a heartbeat: skip it when none
    runs (`spawnDaemon: false`, or `load-lock heartbeat`, with
    `LOAD_LOCK_NO_SPAWN=1` for older CLIs). A daemon that starts gives the
-   untracked permits a fresh lease.
+   untracked permits a fresh lease. The same goes for a status shown at each
+   model call, the cleanup at the end of a session and a dashboard: a daemon
+   stopped on purpose stays so until a tool call or a command.
 
 Pick the tier your harness allows:
 
@@ -71,7 +73,10 @@ the Python copy of the Hermes plugin to the same names and parameters.
   send it again on each new one, then pull `events` from your cursor and epoch.
 - Inject `POLICY_BRIEF` on session start and after every compaction.
 - When the harness tells that a session is over, cancel what it still waits
-  for: `cancelWaiting` (`src/shared/cancel-waiting.ts`).
+  for: `cancelWaiting` (`src/shared/cancel-waiting.ts`). A request it made under
+  another agent id may be shared: name the `session` in its `acquire` and
+  `rejoin`, then send `cancel` with `endedSession`, which `cancelWaiting` does
+  for the requests it is given.
 - For heavy work, implement a `run_with_permit` helper following the
   lifecycle contract below — or teach agents to use the CLI
   (`load-lock run --permit ... -- <cmd>`), which already implements it.
@@ -130,13 +135,18 @@ What it registers:
   output ring buffer, watcher/reaper threads, auto-release on exit,
   `job_status` / `job_stop` / `wait_for_completion(job_id)`. A command that was
   refused is told from one that ran by the `--status-file` of `load-lock run`,
-  or by the text of the refusal when the CLI has no such flag. `job_stop` kills
-  after 5 s the process group the daemon tracks for the permit.
+  or by the text of the refusal when the CLI has no such flag, and the three
+  tools answer it alike, `state: failed`. `job_stop` kills
+  after 5 s the process group the daemon tracks for the permit. A run stopped
+  before its command started leaves its permit, which the plugin then releases;
+  `wait_for_completion(job_id)` waits, within its own timeout, until the daemon
+  has seen the end of the processes of a job.
 - `pre_llm_call` hook injecting `POLICY_BRIEF` on the first turn and
   re-injecting after compaction (the `post_compaction` hook on 0.23+,
   with a shrinking-history heuristic as the fallback for older builds),
   plus a best-effort machine status line.
-- `on_session_finalize` cancelling the session's waiting requests, and a
+- `on_session_finalize` cancelling the session's waiting requests (those it
+  made under another `agent_id` with `load-lock cancel --ended-session`), and a
   background heartbeat thread (every 15 s) so the untracked permits of an
   open session aren't reclaimed. Hermes finalizes no cron run, and not every
   subagent: a permit is renewed for 4 hours at most after the last load-lock
@@ -146,7 +156,8 @@ What it registers:
   dangerous-command gate: a command Hermes's detector flags is escalated
   to the human-approval gate via the `approve` directive.
 - A read-only dashboard tab (`dashboard/`): API routes shell out to
-  `status` / `inspect` / `events --since`, the frontend polls them.
+  `status` / `inspect` / `events --since`, the frontend polls them. They start
+  no daemon: the tab and the pane say that it is not running.
 - A desktop half (`desktop/plugin.js`, Hermes Desktop 0.23+): a Load Lock
   tiling pane on the workspace's right edge, an `LL used/total` status-bar
   chip (red when a pool is over its capacity, `LL offline` on a failure), and a command-palette row — all fed by the
@@ -176,11 +187,11 @@ normally touches:
 
 | Method | Purpose |
 | --- | --- |
-| `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity or others wait for it (idempotent per agent+opKey, and `invalid` when the live request is in another pool; `counted: true` when the daemon takes `givenUp`, see below). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client). Free text is stored bounded and cleaned: compare requests by `requestId`, not by the `opKey` sent |
+| `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?, session?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity or others wait for it (idempotent per agent+opKey, and `invalid` when the live request is in another pool; `counted: true` when the daemon takes `givenUp`, see below). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client). Free text is stored bounded and cleaned: compare requests by `requestId`, not by the `opKey` sent |
 | `end_wait {callId}` | ends the wait of the `acquire` sent on this connection in the message of that `id`: it is answered at once, `queued`. Unknown to daemons up to 1.7.4 |
 | `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work). For an offer that ended: `offer_expired` when it expired or was declined, `wrong_state` when the request was cancelled, and `details.cause` says which (`expired`, `declined`, `cancelled`); send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
-| `release {permitToken, outcome?, reason?, givenUp?}` | `outcome` (`success` or `failure`, any text is accepted) and `reason` are the `outcome` and the `detail` of the `released` event, cleaned and bounded; daemons up to 1.7.4 ignore them. Idempotent: `releasedNow` is false for a permit that had already ended, and `entry.endCause` says how (`released`, `job_ended`, `start_deadline`, `lease_expired`, `admin`) |
-| `cancel {requestId, agentId?, harness?, admin?, givenUp?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
+| `release {permitToken, outcome?, reason?, givenUp?, session?}` | `outcome` (`success` or `failure`, any text is accepted) and `reason` are the `outcome` and the `detail` of the `released` event, cleaned and bounded; daemons up to 1.7.4 ignore them. Idempotent: `releasedNow` is false for a permit that had already ended, and `entry.endCause` says how (`released`, `job_ended`, `start_deadline`, `lease_expired`, `admin`) |
+| `cancel {requestId, agentId?, harness?, admin?, givenUp?, session?, endedSession?}` / `rejoin {requestId, agentId?, harness?, session?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
 | `pending {agentId, harness?}` | the caller's offers/queue/holds (attach to every tool result) |
 | `status {pool?}` / `inspect` / `get_config` / `configure {expectedVersion, changes, reason, author}` | state + versioned CAS config. In `changes.pools`, `{capacity, create: true}` makes a pool, named with letters, digits, `.`, `_` and `-`, 64 characters at most, `{remove: true}` removes one, and an unknown name without `create` is `invalid` |
 | `permit_info {permitToken}` | read-only `{held, startable, requestId?, phase?}`: whether `start_job` would accept the permit |
@@ -203,7 +214,14 @@ was told of stays held, one that nobody has any more is released, or offered
 again when the request is still wanted; a request is cancelled only when no
 other call relies on it. Send it once per call given up, and for an `acquire`
 only when its answer has `counted`: older daemons would release or cancel
-whoever else uses it.
+whoever else uses it. When the `acquire` named a `session`, name it again.
+
+`cancel` with `endedSession` takes back all the calls that `acquire` and
+`rejoin` made for that session, and cancels the request when no other call
+relies on it; a permit is left as it is. The same rule holds: only after an
+answer that has `counted`. `load-lock acquire` and `rejoin` read the session
+from `LOAD_LOCK_SESSION`, which older copies ignore; `load-lock help cancel`
+names `--ended-session` in those that take it.
 
 To get the `pending` of the agent asking in any result, name that agent beside
 `params`: `{id, method, params, agentId}`, the `agentId` option

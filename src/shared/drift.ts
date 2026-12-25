@@ -21,7 +21,7 @@
  * Pure and synchronous (PATH scan + package.json reads only) so both the
  * OpenCode plugin setup and the MCP server startup can call it inline.
  */
-import { packageOfBin, pathBinCandidates } from "./installs.js";
+import { installOf, pathBinCandidates } from "./installs.js";
 import { within } from "./paths.js";
 import { npxCacheRoot, PKG_NAME } from "./pkginfo.js";
 import { compareVersions, ownPackage } from "./version.js";
@@ -69,7 +69,7 @@ export function detectCliDrift(
     const ownSource: CliDrift["ownSource"] = ownPath && npxRoot && within(ownPath, npxRoot) ? "npx-cache" : "adapter";
     // The first PATH hit is the CLI, whether or not its copy can be told.
     const [binPath] = pathBinCandidates(platform, env);
-    const found = binPath === undefined ? null : packageOfBin(binPath);
+    const found = binPath === undefined ? null : installOf(binPath, platform);
     if (!found || found.version === null || compareVersions(found.version, ownVersion) >= 0) return null;
     return {
       ownVersion,

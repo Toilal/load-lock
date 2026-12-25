@@ -153,9 +153,10 @@ dashboard tab) cover the same jobs.
 ## Security & disclosures (catalog rule 13)
 
 - **Shell commands**: tools and dashboard routes shell out to the local
-  `load-lock` CLI (`--json` mode). The CLI auto-spawns a small local
-  daemon (Unix socket under `~/.local/state/load-lock`) that tracks
-  permits and heartbeats. `load_lock_run_with_permit` spawns exactly the
+  `load-lock` CLI (`--json` mode). For a tool or the status of the injected
+  brief, the CLI auto-spawns a small local daemon (Unix socket under
+  `~/.local/state/load-lock`) that tracks permits and heartbeats. The
+  dashboard never starts it, and shows it as down. `load_lock_run_with_permit` spawns exactly the
   command the agent supplies, as a detached process in its own process
   group, and releases the permit when it exits.
 - **Network**: none, except the optional pinned `npx` fallback
@@ -165,7 +166,9 @@ dashboard tab) cover the same jobs.
 - **Reads outside own data**: the CLI reads its own state dir
   (`~/.local/state/load-lock`) and, for `load_lock_inspect_machine`,
   system facts (core count, memory, load average, cgroup limits) to
-  summarize machine pressure.
+  summarize machine pressure. On Hermes 1.1.0+, the plugin asks Hermes which
+  session a compacted one started from, to find its requests and permits
+  again after a restart.
 - **Background processes**: the local `load-lock` daemon (auto-managed,
   `load-lock service stop` to stop); a heartbeat thread and a job
   registry inside the Hermes plugin process; on builds with plugin

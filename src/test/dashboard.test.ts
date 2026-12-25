@@ -13,7 +13,7 @@
  *  - `load-lock top --once` smoke test (read-only, never acquires; `top`
  *    is the compat alias of the same `dashboard` command)
  */
-import { cliMainPath, homeEnv, runCli, startDaemon, tempDir, terminate, trackChild, until } from "./testutil.js";
+import { cliMainPath, daemonEnv, daemonsIn, delay, homeEnv, runCli, startDaemon, tempDir, terminate, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -569,6 +569,33 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 `;
 const noPty = process.platform === "win32" || spawnSync("python3", ["-c", "import pty"]).status !== 0;
 
+test("load-lock top starts no daemon: it says so, goes live once one runs, and shows it down once stopped (#126)", { skip: noPty }, async (t) => {
+  const dir = tempDir("ll-top-none-", t);
+  const env = { ...daemonEnv(dir), LOAD_LOCK_NO_SPAWN: "0" };
+  const once = await runCli({ env }, ["top", "--once"]);
+  assert.equal(once.code, 70);
+  assert.match(once.stderr, /daemon is not running .*next load-lock tool call.*load-lock service start/);
+
+  const child = trackChild(spawn("python3", ["-c", PTY_DRIVER, process.execPath, cliMainPath, "top"], { env: { ...env, TERM: "xterm" } }), t);
+  let out = "";
+  child.stdout!.on("data", (data) => (out += data));
+  await until("it is down", () => out.includes("DAEMON DOWN"));
+  assert.match(out, /load-lock service start/);
+  await delay(1_500);
+  assert.deepEqual(daemonsIn([dir]), []);
+
+  assert.equal((await runCli({ env }, ["status"])).code, 0);
+  await until("it is live", () => out.includes("daemon pid"));
+  out = "";
+  assert.equal((await runCli({ env }, ["service", "stop"])).code, 0);
+  await until("it is down again", () => out.includes("DAEMON DOWN"));
+  await delay(1_500);
+  assert.deepEqual(daemonsIn([dir]), []);
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  child.stdin!.write("q");
+  assert.equal(await exited, 0);
+});
+
 test("the live dashboard stays open without a daemon, says so, and never clears the screen", { skip: noPty }, async (t) => {
   const dir = tempDir("ll-top-", t);
   const env = { ...homeEnv(dir), LOAD_LOCK_STATE_DIR: dir, LOAD_LOCK_NO_SPAWN: "1", TERM: "xterm" };
@@ -583,4 +610,15 @@ test("the live dashboard stays open without a daemon, says so, and never clears 
   assert.equal(await exited, 0);
   assert.ok(!out.includes("\x1b[2J"), "no full clear");
   assert.ok(out.includes("\x1b[?7h"), "wrapping is back");
+});
+
+test("the memory available on the frame is what the cgroup limit leaves, no more than the machine has", () => {
+  const available = (memory: Partial<P.MemInfo>) => {
+    const inspect = inspectFixture();
+    Object.assign(inspect.memory, { availableBytes: 8 * 1024 ** 3 }, memory);
+    return buildDashboardView(inputs({ inspect })).machine!.memAvailableBytes / 1024 ** 3;
+  };
+  const gib = (limit: number, usage: number) => ({ cgroupMemoryLimitBytes: limit * 1024 ** 3, cgroupMemoryUsageBytes: usage * 1024 ** 3 });
+  assert.deepEqual([available(gib(2, 1.5)), available(gib(16, 1)), available(gib(2, 3))], [0.5, 8, 0]);
+  assert.deepEqual([available({}), available({ cgroupMemoryLimitBytes: null, cgroupMemoryUsageBytes: 5 })], [8, 8]);
 });

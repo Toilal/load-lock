@@ -309,6 +309,11 @@ function cgroupCpus({ cgroupCpuQuota: quota, cgroupCpuPeriod: period }: P.CpuInf
   return quota ? quota / (period || 100_000) : undefined;
 }
 
+/** What is left under the memory limit of the cgroup, no more than the machine has. */
+function memAvailable({ availableBytes, cgroupMemoryLimitBytes: limit, cgroupMemoryUsageBytes: usage }: P.MemInfo): number {
+  return limit != null && usage != null ? Math.min(availableBytes, Math.max(0, limit - usage)) : availableBytes;
+}
+
 export function buildDashboardView(inps: DashboardInputs): DashboardView {
   const stale = inps.status !== null && (inps.state === "reconnecting" || inps.state === "down");
   const now = stale ? inps.lastSyncAt : inps.now;
@@ -369,7 +374,7 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
         loadavg: inps.inspect.cpu.loadavg,
         loadPerEffectiveCore: inps.inspect.cpu.loadPerEffectiveCore,
         memTotalBytes: inps.inspect.memory.totalBytes,
-        memAvailableBytes: inps.inspect.memory.availableBytes,
+        memAvailableBytes: memAvailable(inps.inspect.memory),
         memEffectiveLimitBytes: inps.inspect.memory.effectiveLimitBytes,
         loadPressure: inps.inspect.pressure.loadPressure,
         memPressure: inps.inspect.pressure.memPressure,

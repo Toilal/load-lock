@@ -38,6 +38,8 @@ export interface StartJobOpts {
   stdio?: "capture" | "inherit";
   /** Called as soon as the command runs, before its permit is associated. */
   onSpawn?: (pid: number) => void;
+  /** Called as soon as the command has ended, whatever its background processes and its permit become. */
+  onExit?: (exitCode: number) => void;
 }
 
 /** The command does not run under the permit; the message says why and what to do next. */
@@ -112,9 +114,10 @@ export async function startJobUnderPermit(
     child.on("exit", (code, signal) => {
       job.exited = true;
       job.exitedAt = Date.now();
-      job.exitCode = exitCodeOf(code, signal);
+      const exitCode = (job.exitCode = exitCodeOf(code, signal));
       if (signal) job.signal = signal;
       output?.exited();
+      opts.onExit?.(exitCode);
       job.releasePromise = association.then((ok) => (ok ? settlePermit(client, job) : undefined));
       resolve(job.exitCode);
     });

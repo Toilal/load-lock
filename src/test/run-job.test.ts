@@ -6,7 +6,7 @@ import { type CleanupScope, cliMainPath, type DaemonHandle, delay, isRunning, on
 import { connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { connect, createServer } from "node:net";
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -46,7 +46,7 @@ async function acquire(c: LLClient, opKey: string): Promise<string> {
 const holders = async (c: LLClient): Promise<any[]> => (await c.request("status")).pools[0].holders;
 
 /** A command whose shell exits at once, leaving a process that runs until killed. */
-function backgrounding(t: CleanupScope): { command: string; pid: () => number } {
+function backgrounding(t: CleanupScope, left = "sleep 60"): { command: string; pid: () => number } {
   const file = join(tempDir("ll-bg-", t), "pid");
   const pid = () => Number(readFileSync(file, "utf8"));
   onCleanup(t, () => {
@@ -56,7 +56,7 @@ function backgrounding(t: CleanupScope): { command: string; pid: () => number } 
       /* reaped since the check */
     }
   });
-  return { command: `sleep 60 >/dev/null 2>&1 & echo $! > '${file}'`, pid };
+  return { command: `${left} >/dev/null 2>&1 & echo $! > '${file}'`, pid };
 }
 
 /** The same daemon, as one that does not know permit_info. */
@@ -291,6 +291,42 @@ test("run: a signal's death exits 128 + its number, and background processes kee
   assert.equal((await holders(c)).length, 1);
   process.kill(bg.pid(), "SIGKILL");
   await until("the sweep releases the permit", async () => (await holders(c)).length === 0);
+});
+
+const linux = { skip: process.platform !== "linux" && "reads /proc" };
+
+test("run-job: a process that lost its main thread holds the permit until its other threads end (#137)", { skip: linux.skip || (spawnSync("python3", ["-V"]).status !== 0 && "needs python3") }, async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const script = "import ctypes, threading, time; threading.Thread(target=time.sleep, args=(60,)).start(); ctypes.CDLL(None).pthread_exit(None)";
+  const bg = backgrounding(t, `python3 -c '${script}'`);
+  const job = await startJobUnderPermit(c, await acquire(c, "threads"), `${bg.command}; until grep -q ' Z ' /proc/$!/stat; do sleep 0.02; done`);
+  await job.exitPromise;
+  await job.releasePromise;
+  assert.equal(job.heldByBackground, true);
+  await delay(600);
+  assert.equal((await holders(c)).length, 1, "held across sweeps");
+  process.kill(bg.pid(), "SIGKILL");
+  await until("the sweep releases the permit", async () => (await holders(c)).length === 0);
+});
+
+test("run-job: exited processes that nobody reaped do not hold the permit (#137)", linux, async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  // The sleep leaves the job's group, where its child stays, never reaped.
+  const parent = backgrounding(t, "sh -c 'sleep 0 & echo $! >&3; exec setsid sleep 60'");
+  const child = join(tempDir("ll-zombie-", t), "pid");
+  const job = await startJobUnderPermit(
+    c,
+    await acquire(c, "zombie"),
+    `exec 3>'${child}'; ${parent.command}; until grep -q '(sleep) S' /proc/$!/stat && grep -q ' Z ' /proc/$(cat '${child}')/stat; do sleep 0.02; done`,
+  );
+  await job.exitPromise;
+  await job.releasePromise;
+  const [state, , pgid] = readFileSync(`/proc/${readFileSync(child, "utf8").trim()}/stat`, "utf8").split(") ")[1].split(" ");
+  assert.deepEqual([state, Number(pgid)], ["Z", job.pid]);
+  assert.equal(job.permitReleased, true);
+  assert.deepEqual(await holders(c), []);
 });
 
 test("run-job: a daemon without permit_info keeps the order spawn, then start_job", async (t) => {

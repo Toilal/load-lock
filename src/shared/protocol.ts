@@ -421,6 +421,8 @@ export interface AcquireParams {
    */
   labelPrefix?: string;
   cwd?: string;
+  /** The session the call is made for, when `agentId` is one that others may act under too. Daemons up to 1.7.4 ignore it. */
+  session?: string;
   opKey: string; // idempotency key: identifies the pending operation
   reason: string;
   weight?: number; // default 1; at most the pool's capacity, or 1 in a pool of capacity 0
@@ -465,6 +467,8 @@ export interface ReleaseParams {
    * is still wanted. Daemons up to 1.7.4 release it.
    */
   givenUp?: boolean;
+  /** The `session` of the `acquire` given up. */
+  session?: string;
 }
 export interface ReleaseResult {
   entry: EntrySnapshot;
@@ -479,8 +483,14 @@ export interface CancelParams {
   harness?: string;
   /** Skips the owner check and force-releases a held permit. Declared by the caller, not a protection. */
   admin?: boolean;
-  /** The `acquire` that asked was given up. Ignored when another call relies on the request. */
+  /** The `acquire` that asked, made for `session` if any, was given up. Ignored when another call relies on the request. */
   givenUp?: boolean;
+  session?: string;
+  /**
+   * This session, which acquired or rejoined the request, has ended. Ignored for a permit, or when another call relies
+   * on the request. Only for a daemon that answered `counted`: the others cancel the request.
+   */
+  endedSession?: string;
 }
 export interface CancelResult {
   entry: EntrySnapshot;
@@ -506,10 +516,14 @@ export interface RejoinParams {
   /** See ClaimParams.agentId. */
   agentId?: string;
   harness?: string;
+  /** See AcquireParams.session. */
+  session?: string;
 }
 export interface RejoinResult {
   state: EntryState;
   entry: OwnerEntrySnapshot;
+  /** See AcquireResult. */
+  counted?: true;
 }
 
 /** Start job: associate a claimed permit with a real process. Atomic wrt reclamation. */

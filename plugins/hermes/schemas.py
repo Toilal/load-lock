@@ -55,7 +55,7 @@ Set wait to true to sleep through execution in this one call (bounded by wait_ti
 
 JOB_STATUS_DESC = "Quick check of a job started with load_lock_run_with_permit (to wait for its end, use load_lock_wait_for_completion): running/exited, exit code, recent output. The permit auto-releases when the job and its background processes have ended."
 
-JOB_STOP_DESC = "Terminate a job started with load_lock_run_with_permit (SIGTERM to its process group, SIGKILL after 5 s to what is left of it), or the background processes a finished one left. The permit auto-releases once it exits: load_lock_wait_for_completion(job_id) then says stopped_by_request and permit_released."
+JOB_STOP_DESC = "Terminate a job started with load_lock_run_with_permit (SIGTERM to its process group, SIGKILL after 5 s to what is left of it), or the background processes a finished one left. The permit auto-releases once it exits: load_lock_wait_for_completion(job_id) then says permit_released, and stopped_by_request, or finished when the command had already ended by itself."
 
 WAIT_FOR_COMPLETION_DESC = """Bounded blocking sleep for the EXECUTION phase — "sleep honestly until my heavy job finishes", replacing sleep-and-poll cycles. Two mechanisms, selected by identifier:
 - job_id of a load_lock_run_with_permit job: resolves on the job's exact exit event — prompt wake, exact exit code + output tail;

@@ -297,6 +297,16 @@ test("rawStatus: a character whose bytes come in two chunks is returned as sent 
   assert.deepEqual(await rawStatus(join(dir, "daemon.sock")), { cwd: "/tmp/été 🔒" });
 });
 
+for (const [when, close] of [
+  ["without an answer", (s: Socket) => s.once("data", () => s.end())],
+  ["in the middle of its answer", (s: Socket) => s.once("data", () => s.end('{"id":1,'))],
+] as const) {
+  test(`rawStatus: a daemon that closes the connection ${when} is not waited for (#120)`, async (t) => {
+    const { dir } = await fakeDaemon(t, (s) => void close(s));
+    assert.equal(await Promise.race([rawStatus(join(dir, "daemon.sock"), 10_000), delay(3_000).then(() => "still waiting")]), null);
+  });
+}
+
 test("client: onDisconnect fires once for a socket that closes after an error", async (t) => {
   const { client } = await fakeDaemon(t, () => {});
   let fired = 0;

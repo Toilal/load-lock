@@ -458,8 +458,10 @@ counting it as an active plugin.
   [share the daemon with a group](#sharing-the-daemon-with-a-group). Any other
   value counts as `0600`, with a warning in `status`. It applies to the
   sandbox socket only.
-- **Auto-spawns** on first client connection, heartbeats excepted; no service
-  unit needed. Set
+- **Auto-spawns** on the first tool call, command or session start that needs
+  it (a compaction counts as one); no service unit needed. A daemon that is stopped or has crashed stays so
+  until then: heartbeats, the status added to an OpenCode model call, the
+  cleanup at the end of a session and the dashboards never start one. Set
   `LOAD_LOCK_NO_SPAWN` to any non-empty value except `0` to forbid
   spawning (client-only mode for sandboxes — see
   [Sandboxes](#sandboxes)).
@@ -470,6 +472,8 @@ counting it as an active plugin.
   client spawns in place of the one of its own copy. Meant for tests.
 - Also honored by the shared client: `LOAD_LOCK_LABEL_PREFIX` (prefix for
   holder labels; see Sandboxes).
+- `LOAD_LOCK_SESSION`: the session an adapter runs `acquire` or `rejoin` for,
+  to name again in `cancel --ended-session`. Set by the Hermes plugin.
 - Files: `config.json` (settings + history), `journal.json` (held permits +
   queued requests), `daemon.json` (pid, plus since #52 the daemon's
   `packageRoot` and `version`), `runtimes.json` (known runtime copies, see
@@ -817,6 +821,33 @@ limits (containers respected — we never assume 2 cores means 2 jobs),
 available memory, current load/memory pressure and the capacity of each pool, with an advisory
 suggestion. Agents are expected to consult it before proposing capacity.
 
+- **Limits.** Every cgroup from that of the daemon (`/proc/self/cgroup`) up to
+  the root is looked at, so the limits of a systemd unit, scope or slice count:
+  the tightest one wins, for the CPU and for the memory each. When that path is
+  not under `/sys/fs/cgroup`, as in some containers, the figures of the root are used.
+  Not looked at: `memory.high` (`MemoryHigh=`), which slows a cgroup down and does
+  not cap its memory, and the CPUs that the daemon may run on (`AllowedCPUs=`,
+  `--cpuset-cpus`, `taskset`).
+- **Whose limits.** Those of the daemon, which runs in the cgroup of the client
+  that started it. An agent under a tighter limit of its own is not covered: it
+  reads the figures of the daemon. The other way round, a daemon started from a
+  limited unit reports the limits of that unit to every agent, until it restarts
+  from elsewhere.
+- **CPU pressure.** The load average is that of the whole machine. Under a CPU
+  quota, the pressure is the higher of the load per logical core and of the share
+  of the last minute in which work under the quota waited for a CPU (`cpu.pressure` of cgroup v2: above 2% is moderate, above 10%
+  high). Work that just fills the quota does not wait, and reads as low. Only the
+  cgroup with the tightest quota is looked at: work in it that waits for a quota of
+  its own counts, and a wider quota above it that is used up does not. Where
+  that file cannot be read, as with cgroup v1, the load per effective core is
+  used, and work outside the cgroup counts.
+- **Memory in use.** Under a memory limit, the usage of the cgroup that has it,
+  less its inactive file cache (`inactive_file` of `memory.stat`), which the
+  kernel takes back when it needs memory. The memory pressure is that of the
+  fuller of this cgroup and the machine, whose available memory is `MemAvailable`
+  on Linux and, on macOS, the free, speculative, inactive and purgeable pages of
+  `vm_stat`, or the free ones alone when it cannot be read.
+
 ## Dashboard: watching the budget live
 
 Two read-only viewers surface the machine-wide state in real time. Both use
@@ -851,10 +882,12 @@ ids start again at 1 in each daemon, which its `epoch` tells apart).
 Both dashboards say in words when they have no live data:
 
 - `CONNECTING`, then `RECONNECTING` while a lost or failed connection is
-  retried. After 3 failed attempts in a row, or the first one where the client
-  may not start a daemon (`LOAD_LOCK_NO_SPAWN`, sandboxes), `DAEMON DOWN` with
-  the reason. The dashboard keeps retrying, and goes live by itself; `r`
+  retried. After 3 failed attempts in a row, in about a second, `DAEMON DOWN`
+  with the reason. The dashboard keeps retrying, and goes live by itself; `r`
   retries at once.
+- A dashboard never starts a daemon, `load-lock dashboard` included: where none
+  runs, it is down until a load-lock tool call, or `load-lock service start`,
+  starts one. A force-release from the OpenCode panel does start one.
 - The last figures stay on screen under their age (`last update 40s ago`),
   with their durations stopped. Before a first answer, no pool is shown.
 
@@ -1002,7 +1035,8 @@ Recovery policy summary:
   unknown, with the `load-lock pending` command that shows it.
 - The command may exit with these codes too. A script that must tell them apart
   passes `--status-file <file>`: `load-lock run` writes there, in JSON,
-  `{"started": true}` once the command runs, and when it refuses the command
+  `{"started": true}` once the command runs, with its `exitCode` as soon as it has
+  ended, its background processes still running or not, and when it refuses the command
   `{"started": false, "code": "...", "message": "..."}`, the message being the
   one on stderr, where a signal may print none. `started` is `true` beside a `code` when the command had started
   and was killed. The codes are `usage`, `cannot_start`, `busy` (nothing is left
@@ -1027,7 +1061,10 @@ Recovery policy summary:
   requests that a session waits for are cancelled earlier when it ends, where
   the harness tells: Claude Code (`SessionEnd` hook), OpenCode (session
   deleted), Hermes (`on_session_finalize`, which cron runs and some subagents
-  never get). Held permits are left to the rules above.
+  never get). In OpenCode and Hermes, that includes those it made under another
+  `agent_id`, unless another session acquired or rejoined them too. Nothing is
+  known of what was acquired before a restart of the daemon or of the harness:
+  such a request stays, as those of the other harnesses. Held permits are left to the rules above.
 
 ## Troubleshooting
 
@@ -1105,8 +1142,8 @@ events.
 Limitations observed (all inherent to containers, not load-lock bugs):
 
 - `/proc/loadavg` and CPU inventory are not namespaced: `loadPerEffectiveCore`
-  reflects host load, so a quiet container on a busy host can still show
-  "high" load pressure, and `nproc` shows the host CPU set. The cgroup quota
+  reflects host load (the CPU pressure does not, where `cpu.pressure` can be
+  read), and `nproc` shows the host CPU set. The cgroup quota
   (`effectiveCores`) is the honest number to reason with.
 - State dir is per-container: with `docker run --rm` the daemon, config
   history and journal vanish with the container; the next use just
@@ -1315,8 +1352,7 @@ pid you do (host-run jobs, or containers started with `--pid=host`).
    heartbeat — for a CLI-held
    untracked permit the lease is a hard ceiling, so finish within
    `untrackedLeaseMs` or release promptly. A heartbeat never starts a daemon,
-   `load-lock heartbeat` included. Tool calls, the other commands, session
-   hooks and open dashboards still start one.
+   `load-lock heartbeat` included.
 4. `release` → capacity freed immediately, whatever remains on the lease.
 5. **Lease expiry:** if no heartbeat arrives before the deadline, the
    daemon reclaims the permit and admits queued waiters, journaling

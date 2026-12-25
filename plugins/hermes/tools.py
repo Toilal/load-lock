@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import policy, runtime
-from .runtime import EXIT_CANNOT_START, EXIT_INTERNAL, EXIT_PROTOCOL, EXIT_USAGE, EXIT_WAIT_FAIL, RuntimeNotFound
+from .runtime import EXIT_CANNOT_START, EXIT_INTERNAL, EXIT_PROTOCOL, EXIT_USAGE, EXIT_WAIT_FAIL, RuntimeNotFound, flag
 
 TOOLSET = "load-lock"
 
@@ -52,7 +52,21 @@ TOOLSET = "load-lock"
 # ---------------------------------------------------------------------------
 
 
-_FIRST_ID: Dict[str, str] = {}  # agent id of a session that a compaction made -> the one its conversation began with
+_FIRST_ID: Dict[str, str] = {}  # agent id of a session -> the one its conversation began with, settled at its first use
+
+HERMES: Any = None  # the context Hermes registered this plugin with
+
+
+def _first_session(session_id: str) -> str:
+    """The session that the compactions leading to this one started from, itself when Hermes cannot tell.
+
+    Hermes 1.1.0+ lists them oldest first, and gives a branch, a reset or a
+    subagent a list of its own.
+    """
+    try:
+        return HERMES.sessions.lineage(session_id)[0]
+    except Exception:
+        return session_id
 
 
 def agent_id(kwargs: Dict[str, Any]) -> str:
@@ -68,8 +82,55 @@ def agent_id(kwargs: Dict[str, Any]) -> str:
         value = kwargs.get(key)
         if isinstance(value, str) and value.strip():
             agent = "hermes:" + value.strip()
-            return _FIRST_ID.get(agent, agent)
+            if agent not in _FIRST_ID:
+                _FIRST_ID[agent] = "hermes:" + _first_session(value.strip())
+            return _FIRST_ID[agent]
     return "hermes:pid-" + str(os.getpid())
+
+
+class RequestsAs:
+    """The requests that the sessions of this process acquired or rejoined under another agent id."""
+
+    def __init__(self, limit: int = 1024):
+        self._limit = limit
+        self._lock = threading.Lock()
+        self._sessions: Dict[str, Tuple[str, set]] = {}  # request id -> (agent id, sessions)
+        self._ended: Dict[str, float] = {}  # session -> when it was last finalized
+
+    def note(self, request_id: str, owner: str, session: str, asked_at: float) -> bool:
+        """False, noting nothing, when the session has ended since it asked."""
+        with self._lock:
+            if self._ended.get(session, -1.0) >= asked_at:
+                return False
+            known = self._sessions.pop(request_id, (owner, set()))
+            known[1].add(session)
+            self._sessions[request_id] = known
+            self._bound(self._sessions)
+            return True
+
+    def forget(self, request_id: Any) -> None:
+        with self._lock:
+            self._sessions.pop(request_id, None)
+
+    def end_session(self, session: str) -> Dict[str, set]:
+        """The requests of the session, by agent id."""
+        made: Dict[str, set] = {}
+        with self._lock:
+            self._ended.pop(session, None)
+            self._ended[session] = time.monotonic()
+            self._bound(self._ended)
+            for request_id, (owner, sessions) in list(self._sessions.items()):
+                if session not in sessions:
+                    continue
+                made.setdefault(owner, set()).add(request_id)
+                sessions.remove(session)
+                if not sessions:
+                    del self._sessions[request_id]
+        return made
+
+    def _bound(self, entries: Dict[str, Any]) -> None:
+        if len(entries) > self._limit:
+            del entries[next(iter(entries))]
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +213,7 @@ class Heartbeat:
             try:
                 for agent in self.renewed():
                     runtime.run_cli(
-                        ["heartbeat", "--agent", agent], timeout_s=15.0,
+                        ["heartbeat", flag("agent", agent)], timeout_s=15.0,
                         env={"LOAD_LOCK_NO_SPAWN": "1"},
                     )
             except Exception:
@@ -187,8 +248,8 @@ _SETTLE_S = 5.0
 class Job:
     __slots__ = (
         "id", "proc", "command", "permit_token", "agent", "spawned_ms", "ended_ms", "started_at",
-        "exited_at", "exit_code", "output", "lock", "done", "stop_requested",
-        "permit_held", "status_dir", "status",
+        "exited_at", "exit_code", "output", "lock", "done", "stop_sent", "stop_requested",
+        "permit_held", "unseen_end_of", "status_dir", "status",
     )
 
     def __init__(self, proc, command: str, permit_token: str, agent: str, spawned_ms: float, status_dir: str = ""):
@@ -205,9 +266,12 @@ class Job:
         self.output: List[str] = []
         self.lock = threading.Lock()
         self.done = threading.Event()
-        self.stop_requested = False
+        self.stop_sent = False  # to the CLI, to end what the job runs
+        self.stop_requested = False  # while its command ran
         # Who still holds the permit once the CLI has exited, in words; "" when nobody does.
         self.permit_held = ""
+        # The request that holds it for processes that have all ended, until the daemon sees it.
+        self.unseen_end_of = ""
         self.status_dir = status_dir
         # What the CLI wrote to its --status-file; None when it has none or wrote nothing.
         self.status: Optional[Dict[str, Any]] = None
@@ -237,21 +301,36 @@ class Job:
         """Whether job_stop ended it, before its command started included."""
         return self.stop_requested and (not self.refusal or (self.status or {}).get("code") == "interrupted")
 
+    @property
+    def command_ended(self) -> bool:
+        """Whether the CLI, which may still wait for background processes, said that the command has ended."""
+        self.read_status()
+        return "exit_code" in (self.status or {})
+
     def read_status(self) -> None:
-        """Take what the CLI, now over, wrote to its --status-file, and remove the file."""
+        """Take what the CLI has written to its --status-file so far."""
         if not self.status_dir:
             return
         try:
             status = json.loads((Path(self.status_dir) / _STATUS_FILE).read_text(encoding="utf-8"))
-            self.status = status if isinstance(status, dict) else None
+            if isinstance(status, dict):
+                self.status = runtime.snake_keys(status)
         except (OSError, ValueError):
             pass
-        shutil.rmtree(self.status_dir, ignore_errors=True)
 
     def refresh_permit(self) -> None:
         """Ask again about a permit that was still held at the last answer."""
         if self.done.is_set() and self.permit_held:
-            self.permit_held = _permit_holder(self.permit_token)
+            self.permit_held, self.unseen_end_of = _permit_holder(self.permit_token)
+
+    def settle_permit(self, timeout_s: float) -> None:
+        """The same, waiting for the daemon when all that is left is for it to see that the processes have ended."""
+        self.refresh_permit()
+        if self.unseen_end_of and timeout_s > 0:
+            runtime.call_cli(
+                ["wait", "--job", self.unseen_end_of, "--timeout", str(int(timeout_s * 1000))], timeout_s=timeout_s + 60.0
+            )
+            self.refresh_permit()
 
     def append(self, text: str) -> None:
         with self.lock:
@@ -268,7 +347,7 @@ class Job:
             "job_id": self.id,
             "command": self.command,
             "running": self.running,
-            "exit_code": self.exit_code,
+            "exit_code": None if self.running else self.exit_code,
             "output_tail": self.tail(),
         }
 
@@ -280,7 +359,7 @@ def _held_entry(token: str) -> Optional[Dict[str, Any]]:
     been acquired by another session, so each current holder is asked.
     """
     holders = {h["agent_id"] for pool in _ask(["status"])["pools"] for h in pool["holders"]}
-    held = [e for agent in sorted(holders) for e in _ask(["pending", "--agent", agent])["held"]]
+    held = [e for agent in sorted(holders) for e in _ask(["pending", flag("agent", agent)])["held"]]
     return next((e for e in held if e["permit_token"] == token), None)
 
 
@@ -291,21 +370,47 @@ def _signal_group(pgid: int, signum: int) -> None:
         pass  # ended meanwhile
 
 
-def _permit_holder(token: str) -> str:
-    """Who still holds the permit and what to do about it, as the daemon says; "" when nobody does."""
+def _group_alive(pgid: int) -> bool:
+    """Whether a process of the group runs; one that has ended and waits for its parent does not."""
+    if not hasattr(os, "killpg"):
+        return True
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    stats = list(Path("/proc").glob("[0-9]*/stat"))
+    for path in stats:
+        try:
+            state, _ppid, pgrp = path.read_text(errors="replace").rpartition(")")[2].split()[:3]
+        except (OSError, ValueError):
+            continue  # ended meanwhile
+        if int(pgrp) == pgid and state not in ("Z", "X"):
+            return True
+    return not stats
+
+
+def _permit_holder(token: str) -> Tuple[str, str]:
+    """Who still holds the permit and what to do about it, as the daemon says; "" when nobody does.
+
+    Then the request that holds it, when it does so for processes that have all ended.
+    """
     try:
         entry = _held_entry(token)
         if entry is None:
-            return ""
+            return "", ""
         request = f"request {entry['request_id']}"
+        if entry.get("pgid") and not _group_alive(entry["pgid"]):
+            return f"its processes have ended, and the daemon releases it by itself once it sees it ({request})", entry["request_id"]
         if entry.get("pgid"):
             return (
                 f"processes still run under it ({request}, process group {entry['pgid']}); sleep until they end "
                 "with load_lock_wait_for_completion(request_id), or end them"
-            )
-        return f"{request} has it in phase {entry.get('phase')}; release it if nothing runs under it"
+            ), ""
+        return f"{request} has it in phase {entry.get('phase')}; release it if nothing runs under it", ""
     except Exception as exc:
-        return f"the daemon could not be asked ({exc}); check load_lock_status"
+        return f"the daemon could not be asked ({exc}); check load_lock_status", ""
 
 
 def _ask(args: List[str]) -> Dict[str, Any]:
@@ -343,9 +448,9 @@ class JobManager:
         if "LOAD_LOCK_PERMIT" in run_help:
             env["LOAD_LOCK_PERMIT"] = permit_token
         else:
-            argv += ["--permit", permit_token]
+            argv.append(flag("permit", permit_token))
         if cwd:
-            argv += ["--cwd", cwd]
+            argv.append(flag("cwd", cwd))
         status_dir = ""
         if "--status-file" in run_help:
             try:
@@ -405,17 +510,36 @@ class JobManager:
             except Exception:
                 pass
 
-    @staticmethod
-    def _reap(proc: subprocess.Popen, job: Job, err_pump: threading.Thread) -> None:
+    def _reap(self, proc: subprocess.Popen, job: Job, err_pump: threading.Thread) -> None:
         code = proc.wait()  # the CLI run exits with the job's exit code
         job.exited_at = time.monotonic()
         job.ended_ms = time.time() * 1000
         # Background processes keep the pipe open, so its end may never come.
         err_pump.join(0.2)
         job.read_status()
-        job.permit_held = _permit_holder(job.permit_token)
+        if job.status_dir:
+            shutil.rmtree(job.status_dir, ignore_errors=True)
         job.exit_code = code
+        self._give_back(job)
+        job.permit_held, job.unseen_end_of = _permit_holder(job.permit_token)
         job.done.set()
+
+    def _give_back(self, job: Job) -> None:
+        """Release the permit of a run stopped before its command started: it leaves it as it was.
+
+        A run that SIGKILL ended could not say whether its command started.
+        """
+        if not job.stopped or job.exit_code == -getattr(signal, "SIGKILL", 9):
+            return
+        with self._lock:
+            if any(j is not job and j.exited_at is None and j.permit_token == job.permit_token for j in self._jobs.values()):
+                return
+        try:
+            entry = _held_entry(job.permit_token)
+            if entry and entry.get("phase") == "claimed":
+                runtime.call_with_permit("release", job.permit_token, ["--reason=stopped before its command started"])
+        except Exception:
+            pass  # the permit is then told as held
 
     def get(self, job_id: str) -> Optional[Job]:
         with self._lock:
@@ -448,9 +572,10 @@ class JobManager:
         """SIGTERM what the job runs, then SIGKILL after _KILL_AFTER_S what is
         left of it. False when there is nothing new to stop."""
         if job.proc.poll() is None:
-            if job.stop_requested:
+            if job.stop_sent:
                 return False
-            job.stop_requested = True
+            job.stop_sent = True
+            job.stop_requested = not job.command_ended
             try:
                 job.proc.terminate()  # the CLI run forwards it to the job's process group
             except OSError:
@@ -500,6 +625,7 @@ class JobManager:
 # ---------------------------------------------------------------------------
 
 HEARTBEAT = Heartbeat()
+REQUESTS_AS = RequestsAs()
 JOBS = JobManager()
 
 
@@ -583,6 +709,34 @@ def _wait_answer(envelope: Dict[str, Any]) -> Dict[str, Any]:
     return envelope
 
 
+def _takes_ended_session() -> bool:
+    """Whether the CLI can end the part of one session in a request; another would cancel it for all."""
+    try:
+        return "--ended-session" in runtime.command_help("cancel")
+    except RuntimeNotFound:
+        return False
+
+
+def _end_request(request_id: str, owner: str, session: str) -> bool:
+    """Tell the daemon that a session which relied on a request has ended; whether that cancelled it. Starts no daemon."""
+    ended = runtime.call_cli(
+        ["cancel", flag("id", request_id), flag("agent", owner), flag("ended-session", session)], timeout_s=20.0, env=runtime.NO_SPAWN
+    )
+    return (ended.get("entry") or {}).get("state") == "cancelled"
+
+
+def _request_envelope(cli: List[str], args: Dict[str, Any], kwargs: Dict[str, Any], timeout_s: float) -> Dict[str, Any]:
+    """The same as _envelope for a call that makes the session rely on a request."""
+    session, owner, asked_at = agent_id(kwargs), _caller(args, kwargs), time.monotonic()
+    HEARTBEAT.touch(session)
+    envelope = runtime.call_cli(cli, timeout_s=timeout_s, env={"LOAD_LOCK_SESSION": session})
+    request_id = (envelope.get("entry") or {}).get("request_id")
+    if request_id and owner != session and envelope.get("counted"):
+        if not REQUESTS_AS.note(request_id, owner, session, asked_at) and _takes_ended_session():
+            _end_request(request_id, owner, session)
+    return envelope
+
+
 def _caller(args: Dict[str, Any], kwargs: Dict[str, Any]) -> str:
     return _as_str(args.get("agent_id")) or agent_id(kwargs)
 
@@ -597,21 +751,20 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     op_key = _as_str(args.get("op_key"))
     if not reason or not op_key:
         return {"ok": False, "error": "acquire requires 'reason' and 'op_key'"}
-    cli = ["acquire", "--reason", reason, "--op-key", op_key,
-           "--agent", _caller(args, kwargs)]
+    cli = ["acquire", flag("reason", reason), flag("op-key", op_key), flag("agent", _caller(args, kwargs))]
     pool = _as_str(args.get("pool")) or _as_str(runtime.get_settings().get("pool"))
     if pool:
-        cli += ["--pool", pool]
+        cli.append(flag("pool", pool))
     prefix = _as_str(args.get("label_prefix"))
     if prefix:
-        cli += ["--label-prefix", prefix]
+        cli.append(flag("label-prefix", prefix))
     wait_ms = _as_int(args.get("wait_ms"))
     if wait_ms is not None:
         cli += ["--wait-ms", str(wait_ms)]
     if args.get("subscribe_if_busy") is False:
         cli += ["--no-queue"]
     timeout = 60.0 if wait_ms is None else max(wait_ms / 1000.0 + 30.0, 30.0)
-    envelope = _envelope(cli, kwargs, timeout)
+    envelope = _request_envelope(cli, args, kwargs, timeout)
     _hoist_entry(envelope, "request_id", "pool", "position", "permit_token", "start_deadline", "reason")
     if envelope.get("position") is not None:
         envelope.setdefault("queue_position", envelope["position"])
@@ -629,7 +782,7 @@ def h_claim(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     token = _as_str(args.get("offer_token"))
     if not token:
         return {"ok": False, "error": "claim requires 'offer_token'"}
-    envelope = _envelope(["claim", "--offer", token, "--agent", _caller(args, kwargs)], kwargs, 60.0)
+    envelope = _envelope(["claim", flag("offer", token), flag("agent", _caller(args, kwargs))], kwargs, 60.0)
     _hoist_entry(envelope, "request_id", "permit_token", "phase", "start_deadline")
     if envelope.get("permit_token"):
         envelope.setdefault("state", "granted")
@@ -645,10 +798,11 @@ def h_release(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     for name in ("outcome", "reason"):
         value = _as_str(args.get(name))
         if value:
-            cli.append(f"--{name}={value}")
+            cli.append(flag(name, value))
     envelope = _permit_envelope("release", token, kwargs, cli)
     if envelope.get("ok"):
         HEARTBEAT.release(token)
+        REQUESTS_AS.forget((envelope.get("entry") or {}).get("request_id"))
     if isinstance(envelope.get("note"), str):
         envelope["note"] = _hermes_names(envelope["note"])
     return envelope
@@ -658,21 +812,24 @@ def h_cancel(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     request_id = _as_str(args.get("request_id"))
     if not request_id:
         return {"ok": False, "error": "cancel requires 'request_id'"}
-    return _envelope(["cancel", "--id", request_id, "--agent", _caller(args, kwargs)], kwargs, 60.0)
+    envelope = _envelope(["cancel", flag("id", request_id), flag("agent", _caller(args, kwargs))], kwargs, 60.0)
+    if envelope.get("ok"):
+        REQUESTS_AS.forget(request_id)
+    return envelope
 
 
 def h_decline(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     token = _as_str(args.get("offer_token"))
     if not token:
         return {"ok": False, "error": "decline requires 'offer_token'"}
-    return _envelope(["decline", "--offer", token], kwargs, 60.0)
+    return _envelope(["decline", flag("offer", token)], kwargs, 60.0)
 
 
 def h_rejoin(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     request_id = _as_str(args.get("request_id"))
     if not request_id:
         return {"ok": False, "error": "rejoin requires 'request_id'"}
-    envelope = _envelope(["rejoin", "--id", request_id, "--agent", _caller(args, kwargs)], kwargs, 60.0)
+    envelope = _request_envelope(["rejoin", flag("id", request_id), flag("agent", _caller(args, kwargs))], args, kwargs, 60.0)
     _hoist_entry(envelope, "request_id", "position", "offer_token")
     if envelope.get("position") is not None:
         envelope.setdefault("queue_position", envelope["position"])
@@ -706,7 +863,7 @@ def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     agent = _caller(args, kwargs)
     request_id = _as_str(args.get("request_id"))
     if not request_id:
-        probe = runtime.call_cli(["pending", "--agent", agent], timeout_s=30.0)
+        probe = runtime.call_cli(["pending", flag("agent", agent)], timeout_s=30.0)
         if not probe["ok"]:
             return probe
         request_id = _pick_request(probe)
@@ -719,7 +876,7 @@ def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     timeout_ms = _as_int(args.get("timeout_ms"))
     timeout_ms = 600_000 if timeout_ms is None else timeout_ms
     envelope = _envelope(
-        ["wait", "--id", request_id, "--agent", agent, "--timeout", str(timeout_ms)],
+        ["wait", flag("id", request_id), flag("agent", agent), "--timeout", str(timeout_ms)],
         kwargs,
         timeout_ms / 1000.0 + 60.0,
     )
@@ -728,14 +885,14 @@ def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
 
 def h_pending(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     agent = _caller(args, kwargs)
-    return _envelope(["pending", "--agent", agent], kwargs, 60.0)
+    return _envelope(["pending", flag("agent", agent)], kwargs, 60.0)
 
 
 def h_status(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     cli = ["status"]
     pool = _as_str(args.get("pool"))
     if pool:
-        cli += ["--pool", pool]
+        cli.append(flag("pool", pool))
     return _envelope(cli, kwargs, 60.0)
 
 
@@ -756,8 +913,7 @@ def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
             "ok": False,
             "error": "configure requires 'expected_version' (the version load_lock_get_config shows), 'reason' and 'author'",
         }
-    cli = ["configure", "--reason", reason, "--author", author,
-           "--expected-version", str(expected)]
+    cli = ["configure", flag("reason", reason), flag("author", author), "--expected-version", str(expected)]
     changes = args.get("changes") or {}
     if not isinstance(changes, dict):
         return {"ok": False, "error": "configure 'changes' must be an object"}
@@ -775,11 +931,11 @@ def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         remove = spec.get("remove") is True
         if capacity is None and (not remove or spec.get("capacity") is not None):
             return {"ok": False, "error": "pool capacity must be an integer"}
-        cli += ["--pool", str(name)]
+        cli.append(flag("pool", str(name)))
         if capacity is not None:
             cli += ["--capacity", str(capacity)]
-        cli += [flag for flag, given in (("--create", spec.get("create") is True), ("--remove", remove)) if given]
-    for key, flag in (
+        cli += [switch for switch, given in (("--create", spec.get("create") is True), ("--remove", remove)) if given]
+    for key, option in (
         ("offer_timeout_ms", "--offer-timeout-ms"),
         ("max_wait_ms", "--max-wait-ms"),
         ("max_turn_wait_ms", "--max-turn-wait-ms"),
@@ -788,12 +944,12 @@ def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     ):
         value = _as_int(changes.get(key))
         if value is not None:
-            cli += [flag, str(value)]
+            cli += [option, str(value)]
     guidance = changes.get("guidance") or {}
     if isinstance(guidance, dict):
         heuristic = _as_str(guidance.get("heavy_work_heuristic"))
         if heuristic:
-            cli += ["--heavy-work-heuristic", heuristic]
+            cli.append(flag("heavy-work-heuristic", heuristic))
         if guidance.get("notes") or guidance.get("agent"):
             unsupported.append("guidance.notes/guidance.agent")
     envelope = _envelope(cli, kwargs, 60.0)
@@ -878,25 +1034,33 @@ def h_run_with_permit(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     return wait_local_job(job, wait_ms if wait_ms is not None else 600_000)
 
 
+def _refusal_answer(job: Job) -> Optional[Dict[str, Any]]:
+    """The answer about a job whose command load-lock refused to start, None for any other."""
+    if job.running or not job.refusal or job.stopped:
+        return None
+    return {
+        **job.snapshot(),
+        "state": "failed",
+        "ok": False,
+        "error": job.refusal,
+        "permit_released": job.permit_released,
+        "next_action": (
+            "The command does not run and the permit is gone. Acquire again."
+            if job.permit_released
+            else f"The command does not run, but the permit is not released: {job.permit_held}. "
+            "'error' says what to do."
+        ),
+    }
+
+
 def wait_local_job(job: Job, timeout_ms: int) -> Dict[str, Any]:
     """Bounded sleep over a local job; mirrors waitForLocalJob semantics."""
+    deadline = time.monotonic() + max(timeout_ms, 0) / 1000.0
     if job.done.wait(max(timeout_ms, 0) / 1000.0):
-        job.refresh_permit()
-        if job.refusal and not job.stopped:
-            envelope = job.snapshot()
-            envelope.update({
-                "state": "failed",
-                "ok": False,
-                "error": job.refusal,
-                "permit_released": job.permit_released,
-                "next_action": (
-                    "The command does not run and the permit is gone. Acquire again."
-                    if job.permit_released
-                    else f"The command does not run, but the permit is not released: {job.permit_held}. "
-                    "'error' says what to do."
-                ),
-            })
-            return envelope
+        job.settle_permit(deadline - time.monotonic())
+        refused = _refusal_answer(job)
+        if refused:
+            return refused
         duration_ms = int((job.exited_at - job.started_at) * 1000) if job.exited_at else None
         return {
             "state": "stopped_by_request" if job.stop_requested else "finished",
@@ -938,9 +1102,9 @@ def h_job_status(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
             "ok": False,
             "error": "unknown job_id (jobs live in this Hermes agent process; it restarted if missing)",
         }
-    envelope = job.snapshot()
-    envelope["ok"] = True
-    return envelope
+    if job.refusal:
+        job.refresh_permit()
+    return _refusal_answer(job) or {**job.snapshot(), "ok": True}
 
 
 def h_job_stop(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
@@ -949,10 +1113,12 @@ def h_job_stop(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     if job is None:
         return {"ok": False, "error": "unknown job_id"}
     stopping = JOBS.stop(job)
-    envelope = job.snapshot()
-    envelope.update({"ok": True, "stopping": stopping or (job.stop_requested and job.running)})
-    if not envelope["stopping"]:
+    still_stopping = stopping or (job.stop_sent and job.running)
+    if not still_stopping:
         job.refresh_permit()
+    envelope = _refusal_answer(job) or {**job.snapshot(), "ok": True}
+    envelope["stopping"] = still_stopping
+    if not still_stopping:
         envelope["permit_released"] = job.permit_released
         envelope["note"] = "The job had already exited." + (f" Its permit is not released: {job.permit_held}." if job.permit_held else "")
     return envelope
@@ -966,7 +1132,7 @@ def h_wait_for_completion(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
             "next_action": "Pass job_id (a load_lock_run_with_permit job) or request_id (a daemon-tracked permit).",
         }
     envelope = _wait_for_completion(args, kwargs)
-    offers = runtime.call_cli(["pending", "--agent", _caller(args, kwargs)], timeout_s=5.0).get("offers")
+    offers = runtime.call_cli(["pending", flag("agent", _caller(args, kwargs))], timeout_s=5.0).get("offers")
     if offers:
         envelope["offers"] = offers
     return envelope
@@ -986,7 +1152,7 @@ def _wait_for_completion(args: Dict[str, Any], kwargs: Dict[str, Any]) -> Dict[s
         # from a previous agent process can still be waited on by id.
         request_id = request_id or job_id
     envelope = _envelope(
-        ["wait", "--job", request_id, "--timeout", str(timeout_ms)],
+        ["wait", flag("job", request_id), "--timeout", str(timeout_ms)],
         kwargs,
         timeout_ms / 1000.0 + 60.0,
     )
@@ -1152,23 +1318,37 @@ def pre_tool_call(tool_name: str = "", args: Optional[Dict[str, Any]] = None, ta
 
 def on_session_finalize(**kwargs):
     """Best-effort cleanup: cancel this session's queued/offered/paused
-    requests so a finished conversation does not hold queue slots. Held
+    requests so a finished conversation does not hold queue slots, those it
+    made under another agent id included unless another session relies on them. Held
     permits are left to their normal lifecycle (tracked jobs release on
-    exit; the lease of untracked permits is no longer renewed)."""
+    exit; the lease of untracked permits is no longer renewed). Starts no
+    daemon: without one, the requests stay in the journal."""
     try:
         if not kwargs.get("session_id"):  # Hermes had no active session
             return None
         agent = agent_id(kwargs)
         HEARTBEAT.end_session(agent)
-        probe = runtime.call_cli(["pending", "--agent", agent], timeout_s=20.0)
+        made = REQUESTS_AS.end_session(agent)
+        if made and not _takes_ended_session():
+            made = {}
+        waiting, offered = [], []
+        for owner in (agent, *made):
+            probe = runtime.call_cli(["pending", flag("agent", owner)], timeout_s=20.0, env=runtime.NO_SPAWN)
+            for key, found in (("queue", waiting), ("paused", waiting), ("offers", offered)):
+                entries = probe.get(key)
+                for entry in entries if isinstance(entries, list) else []:
+                    request_id = entry.get("request_id") if isinstance(entry, dict) else None
+                    if request_id and (owner == agent or request_id in made[owner]):
+                        found.append((owner, request_id))
         cancelled = []
-        for key in ("offers", "queue", "paused"):
-            entries = probe.get(key)
-            for entry in entries if isinstance(entries, list) else []:
-                request_id = entry.get("request_id") if isinstance(entry, dict) else None
-                if request_id:
-                    runtime.call_cli(["cancel", "--id", request_id, "--agent", agent], timeout_s=20.0)
-                    cancelled.append(request_id)
+        # Offers last: the capacity one frees goes to the head of the queue, which must not be of this session.
+        for owner, request_id in waiting + offered:
+            if owner != agent:
+                if not _end_request(request_id, owner, agent):
+                    continue
+            else:
+                runtime.call_cli(["cancel", flag("id", request_id), flag("agent", agent)], timeout_s=20.0, env=runtime.NO_SPAWN)
+            cancelled.append(request_id)
         with _INJECT_LOCK:
             _INJECT_STATE.pop(str(kwargs["session_id"]), None)
         return {"cancelled": cancelled} if cancelled else None
