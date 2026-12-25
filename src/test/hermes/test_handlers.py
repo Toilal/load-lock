@@ -245,6 +245,25 @@ class Jobs(FakeCli):
                 self.assertEqual(self.released(job_id)["state"], "finished")
                 self.assertFalse(tools.h_job_stop({"job_id": job_id})["stopping"])
 
+    def stop_at_exit(self, command):
+        """The job, and the answer of a stop called as soon as its run has exited, before the daemon is asked about it."""
+        ask = tools._permit_holder
+        with mock.patch.object(tools, "_permit_holder", lambda token: time.sleep(0.5) or ask(token)):
+            job_id = self.start(command)
+            job = tools.JOBS.get(job_id)
+            job.proc.wait()
+            self.assertTrue(job.running)
+            return job_id, tools.h_job_stop({"job_id": job_id})
+
+    def test_stop_at_the_exit_of_a_command_ends_what_it_left(self):
+        job_id, answer = self.stop_at_exit("sleep 60 >/dev/null 2>&1 & sleep 0.5")
+        self.assertTrue(answer["stopping"], answer)
+        self.assertEqual(self.released(job_id)["state"], "finished")
+
+    def test_stop_at_the_exit_of_a_command_that_left_nothing(self):
+        _, answer = self.stop_at_exit("sleep 0.5")
+        self.assertEqual((answer["stopping"], answer["permit_released"], answer["note"]), (False, True, "The job had already exited."))
+
     def test_stop_ends_the_command_of_a_killed_run(self):
         job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
         self.wait_for("ready")
