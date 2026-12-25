@@ -449,21 +449,23 @@ test("acquire: a request given up is not cancelled while another client waits fo
   assert.deepEqual(await eventsOf(c, "late"), ["queued", "offered", "claimed"]);
 });
 
-test("claim: a permit claimed after the client timed out is offered again", async (t) => {
+for (const how of ["timed out", "was aborted"]) test(`claim: a permit claimed after the call ${how} is ${how === "timed out" ? "kept" : "offered again"}`, async (t) => {
   const d = await startDaemon(t);
   const c = clientOf(d, t);
   await (await queueBehindHolder(c, "waiter"))();
   const { offerToken } = (await c.request("pending", { agentId: "waiter" })).offers[0];
   d.child.kill("SIGSTOP");
   try {
-    await assert.rejects(c.request("claim", { offerToken }, { timeoutMs: 100 }), /timeout/);
+    const abandoned = c.request("claim", { offerToken }, how === "timed out" ? { timeoutMs: 100 } : { signal: AbortSignal.timeout(100) });
+    await assert.rejects(abandoned, /timeout/);
   } finally {
     d.child.kill("SIGCONT");
   }
   await c.request("hello");
   await c.request("hello");
-  assert.deepEqual(await eventsOf(c, "waiter"), ["queued", "offered", "claimed", "offered"]);
   const { offers, held } = await c.request("pending", { agentId: "waiter" });
+  if (how === "timed out") return assert.deepEqual([offers.length, held.length], [0, 1]);
+  assert.deepEqual(await eventsOf(c, "waiter"), ["queued", "offered", "claimed", "offered"]);
   assert.deepEqual([offers.length, held.length], [1, 0]);
   assert.equal((await c.request("claim", { offerToken: offers[0].offerToken })).state, "granted");
 });

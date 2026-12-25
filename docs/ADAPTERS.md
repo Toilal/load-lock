@@ -179,9 +179,9 @@ normally touches:
 | `offers_for_cwd {cwd}` | the offers of any agent whose request has this cwd, for hook scripts without session identity |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
 
-A call that its caller gave up (timeout, or the `signal` option of
-`LLClient.request`) may still be answered. The client then sends back what the
-late answer brought, with `givenUp: true`: `release` for the permit of an
+An `acquire` that its caller gave up (timeout, or the `signal` option of
+`LLClient.request`), or a `claim` that was aborted, may still be answered. The
+client then sends back what the late answer brought, with `givenUp: true`: `release` for the permit of an
 `acquire` or a `claim`, `cancel` for a request that `acquire` left waiting. The
 daemon counts the calls told of each request and decides: a permit another call
 was told of stays held, one that nobody has any more is released, or offered

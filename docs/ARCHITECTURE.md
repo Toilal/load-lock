@@ -439,7 +439,7 @@ any error means the hook acts exactly as before.
 | --- | --- |
 | Agent disconnects mid-heavy-work | Permit retained; tracked job keeps capacity until the real process finishes; untracked job's lease survives until heartbeats stop |
 | Client gone when its `acquire` is answered | The permit of a request that the call made is released at once; a queued request keeps its place, and a request made earlier is left as it is |
-| `acquire`, `claim` or `wait_for_turn` cancelled by the harness, or timed out | A permit granted to nobody else is released, or offered again when the request is still wanted; a request that no other call relies on is cancelled, except by `wait_for_turn`, which leaves it in its place |
+| `acquire`, `claim` or `wait_for_turn` cancelled by the harness, or `acquire` timed out | A permit granted to nobody else is released, or offered again when the request is still wanted; a request that no other call relies on is cancelled, except by `wait_for_turn`, which leaves it in its place |
 | Agent process crashes | Tracked permit auto-releases on confirmed process death; untracked reclaims after lease expiry |
 | Background job outlives the tool call | pgid tracking retains the permit until the whole group exits |
 | Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens; paused ones stay paused |

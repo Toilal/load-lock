@@ -463,6 +463,21 @@ for (const shared of [false, true]) {
   });
 }
 
+test("wait_for_turn: a permit whose claim timed out is granted with a token that stays valid", async (t) => {
+  const { d, cA, cB, permitToken, requestId } = await heldAndQueued(t);
+  await offerToB(cA, permitToken);
+  const client = Object.create(cB) as LLClient;
+  client.request = async (method, params, opts) => {
+    if (method !== "claim") return cB.request(method, params, opts);
+    d.child.kill("SIGSTOP");
+    return cB.request(method, params, { ...opts, timeoutMs: 100 }).finally(() => setTimeout(() => d.child.kill("SIGCONT"), 100));
+  };
+  const r = await waitForTurn({ client, agentId: "waitB", requestId, timeoutMs: 5_000 });
+  assert.equal(r.state, "granted");
+  await cB.request("hello");
+  await cB.request("start_job", { permitToken: r.entry!.permitToken, pid: process.pid });
+});
+
 test("wait_for_turn: a permit claimed is offered again when the call is cancelled before its result is given", async (t) => {
   const { cA, cB, permitToken, requestId } = await heldAndQueued(t);
   await offerToB(cA, permitToken);

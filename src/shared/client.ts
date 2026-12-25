@@ -59,7 +59,7 @@ export interface RequestOptions {
   timeoutMs?: number;
   /** The agent asking: the answer has its `pending`. */
   agentId?: string;
-  /** Gives the call up, as its timeout does. */
+  /** Gives the call up. */
   signal?: AbortSignal;
 }
 
@@ -291,7 +291,9 @@ export class LLClient {
 
   /**
    * Issue one RPC. Reconnects once if the connection was lost. What an
-   * `acquire` or a `claim` given up obtains is given back once answered.
+   * `acquire` given up obtains is given back once answered, as is the permit of
+   * a `claim` that was aborted. One that timed out keeps it: its caller, still
+   * there, finds the permit by asking again.
    */
   async request<T = any>(method: string, params: Record<string, unknown> = {}, opts: RequestOptions = {}): Promise<T> {
     const { timeoutMs = answerTimeoutMs(method, params), agentId, signal } = opts;
@@ -317,7 +319,7 @@ export class LLClient {
     return new Promise<T>((resolve, reject) => {
       const giveUp = (err: unknown): void => {
         settled();
-        if (method === "acquire" || method === "claim") {
+        if (method === "acquire" || (method === "claim" && signal?.aborted)) {
           this.pending.set(id, { resolve: (late: AcquireResult | ClaimResult) => this.giveBack(method, late), reject: () => {} });
         } else this.pending.delete(id);
         reject(err);
