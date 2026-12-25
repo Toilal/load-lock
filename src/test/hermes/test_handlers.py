@@ -679,7 +679,7 @@ class Identity(FakeCli):
         handlers["load_lock_pending"]({}, session_id="C")
         handlers["load_lock_claim"]({"offer_token": "ofr"}, session_id="C")
         handlers["load_lock_cancel"]({"request_id": "req"}, session_id="C")
-        self.assertEqual([call[call.index("--agent") + 1] for call in self.calls()], ["hermes:A"] * 3)
+        self.assertEqual(["--agent=hermes:A" in call for call in self.calls()], [True] * 3)
         handlers["load_lock_mark_started"]({"permit_token": "prm"}, session_id="C")
         self.assertEqual(tools.HEARTBEAT.renewed(), ["hermes:A"])
         self.compact("C", "D")
