@@ -24,12 +24,19 @@ interface Planted {
   own?: string;
   platform?: NodeJS.Platform;
   vmStat?: string;
+  /** The GiB of each NUMA node of the host, `undefined` for one that does not tell; no node without it. */
+  nodes?: (number | undefined)[];
 }
 
 /** Inspects a machine, of 32 GiB with 24 of them available by default, whose cgroup file system holds `files`. */
-function inspect(t: TestContext, files: Record<string, string>, { cores = 8, usable = cores, cpuUse, load = 0, total = 32 * GIB, free = 24 * GIB, config, own, platform = "linux", vmStat }: Planted = {}) {
+function inspect(t: TestContext, files: Record<string, string>, { cores = 8, usable = cores, cpuUse, load = 0, total = 32 * GIB, free = 24 * GIB, config, own, platform = "linux", vmStat, nodes = [] }: Planted = {}) {
   const root = tempDir("ll-cgroup-", t);
   const procCgroup = join(tempDir("ll-proc-", t), "cgroup");
+  const memoryNodes = tempDir("ll-nodes-", t);
+  nodes.forEach((gib, i) => {
+    mkdirSync(join(memoryNodes, `node${i}`));
+    if (gib !== undefined) writeFileSync(join(memoryNodes, `node${i}`, "meminfo"), `Node ${i} MemTotal:       ${gib * 1024 ** 2} kB\nNode ${i} MemFree:        1024 kB\n`);
+  });
   if (own !== undefined) writeFileSync(procCgroup, own + "\n");
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
@@ -37,7 +44,7 @@ function inspect(t: TestContext, files: Record<string, string>, { cores = 8, usa
   }
   const cpu = { model: " Test CPU " } as os.CpuInfo;
   const system: MachineSources["os"] = { cpus: () => Array(cores).fill(cpu), availableParallelism: () => usable, loadavg: () => [load, 0, 0], totalmem: () => total, freemem: () => free };
-  return inspectMachine(config, { root, procCgroup, os: system, platform, vmStat: () => vmStat, cpuUse });
+  return inspectMachine(config, { root, procCgroup, memoryNodes, os: system, platform, vmStat: () => vmStat, cpuUse });
 }
 
 const v2 = (cpuMax: string, memoryMax = "max", memoryCurrent = "0") => ({
@@ -115,11 +122,22 @@ test("inspect: the effective cores are no more than the CPUs that the process ma
 test("inspect: the suggested capacity is a unit for each 8 cores and 8 GiB, the scarcer deciding", (t) => {
   const suggested = (cores: number, gib: number, planted: Planted = {}) => inspect(t, {}, { cores, total: gib * GIB, free: gib * GIB, ...planted }).loadLock;
   const sizes: [cores: number, gib: number, capacity: number][] = [
-    [16, 27, 2], [16, 128, 2], [64, 27, 3], [15, 64, 1], [64, 15.9, 1], [32, 32, 4], [1, 64, 1], [64, 1, 1], [1, 0.5, 1],
+    [16, 27, 2], [16, 128, 2], [64, 27, 3], [15, 64, 1], [32, 32, 4], [1, 64, 1], [64, 1, 1], [1, 0.5, 1],
   ];
   for (const [cores, gib, capacity] of sizes) assert.equal(suggested(cores, gib).suggestedCapacity, capacity, `${cores} cores, ${gib} GiB`);
   assert.equal(suggested(16, 27, { load: 100, free: GIB }).suggestedCapacity, 2, "whatever the load of the moment");
-  assert.match(suggested(16, 27).suggestion, /As a rule of thumb, a capacity of 2 suits the heavy pool .* 8 cores and 8 GiB, at least 1\./);
+  assert.match(suggested(16, 27).suggestion, /As a rule of thumb, a capacity of 2 suits the heavy pool .* 8 cores and 8 GiB of memory, the memory installed or a cgroup limit below it, at least 1\./);
+});
+
+test("inspect: the suggested capacity counts the memory installed, of which the system reports a little less (#190)", (t) => {
+  const suggested = (cores: number, gib: number, files = {}) => inspect(t, files, { cores, total: Math.ceil(gib * GIB), free: GIB }).loadLock.suggestedCapacity;
+  assert.deepEqual([suggested(16, 15.3), suggested(32, 31), suggested(16, 7.5)], [2, 4, 1]);
+  assert.deepEqual([suggested(16, 14.88), suggested(16, 14.87), suggested(16, 12)], [2, 1, 1], "up to 7% short");
+  assert.equal(suggested(15, 15.3), 1, "the cores have no tolerance");
+  for (const limited of [(gib: number) => v2("max 100000", String(gib * GIB)), (gib: number) => v1("-1", String(gib * GIB))]) {
+    assert.deepEqual([suggested(16, 64, limited(15)), suggested(16, 64, limited(16))], [1, 2], "a limit is exact");
+    assert.deepEqual([suggested(16, 15.3, limited(15)), suggested(16, 15.3, limited(15.5)), suggested(16, 15.3, limited(16))], [1, 1, 2], "a limit close to the memory reported");
+  }
 });
 
 test("inspect: the sentence advises no capacity for a heavy pool that is paused or gone", (t) => {
@@ -135,6 +153,21 @@ test("inspect: in a container, the suggested capacity follows its limits, not th
     assert.deepEqual([suggested(limits(24, 64)), suggested(limits(48, 16)), suggested(limits(2, 4))], [3, 2, 1]);
   }
   assert.equal(suggested({}, 16), 2, "the CPUs left by a cpuset");
+});
+
+test("inspect: the suggested capacity rounds a large memory up to the next multiple of 8 GiB at most", (t) => {
+  const suggested = (gib: number) => inspect(t, {}, { cores: 384, total: gib * GIB, free: GIB }).loadLock.suggestedCapacity;
+  assert.deepEqual([120, 125, 128, 251.6, 256, 1007, 1024].map(suggested), [15, 16, 16, 32, 32, 48, 48]);
+  assert.deepEqual([64, 62, 94, 96].map(suggested), [8, 8, 12, 12]);
+});
+
+test("inspect: a total memory below that of the host is the limit of a container, which is exact", (t) => {
+  const suggested = (gib: number, nodes?: (number | undefined)[], files = v2("max 100000")) => inspect(t, files, { cores: 16, total: gib * GIB, free: GIB, nodes }).loadLock.suggestedCapacity;
+  assert.deepEqual([15, 15.5, 16].map((gib) => suggested(gib, [64])), [1, 1, 2]);
+  assert.equal(suggested(15, [8, 8, 0]), 1, "a host of several nodes");
+  assert.equal(suggested(16, [64], v2("max 100000", String(15 * GIB))), 1, "a limit that is seen too");
+  assert.deepEqual([suggested(15.5, [15.5]), suggested(15.5, [8, 7.5])], [2, 2], "the whole memory of the host, in a container without a limit or on the host");
+  assert.deepEqual([suggested(15.5), suggested(15.5, [64, undefined])], [2, 2], "a host whose memory is not known");
 });
 
 test("inspect: another suggestion leaves the configured capacity as it is", (t) => {

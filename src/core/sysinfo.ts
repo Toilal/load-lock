@@ -7,7 +7,7 @@
  * is advisory only — nothing here configures the lock automatically.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { CpuInfo, InspectResult, MemInfo, MachineConfig, PoolConfig } from "../shared/protocol.js";
@@ -18,6 +18,8 @@ export interface MachineSources {
   root?: string;
   /** The file that gives the cgroup of the process. */
   procCgroup?: string;
+  /** The NUMA nodes, where the kernel tells the memory of the host, in a container too. */
+  memoryNodes?: string;
   os?: Pick<typeof os, "cpus" | "availableParallelism" | "loadavg" | "totalmem" | "freemem">;
   platform?: NodeJS.Platform;
   /** The output of `vm_stat`, asked on macOS only. */
@@ -261,6 +263,17 @@ function cgroupMemoryLimit(root: string, procCgroup: string | undefined): { limi
   return { limit, usage: memoryUsage(dir, "memory.usage_in_bytes", "total_inactive_file") };
 }
 
+/** The memory of the host, whatever `/proc/meminfo` shows; 0 or `NaN` when the kernel does not tell. */
+function hostMemory(nodes: string): number {
+  let names: string[];
+  try {
+    names = readdirSync(nodes);
+  } catch {
+    return 0;
+  }
+  return names.filter((name) => /^node\d+$/.test(name)).reduce((sum, name) => sum + Number(/MemTotal: +(\d+) kB/.exec(readIfExists(join(nodes, name, "meminfo")) ?? "")?.[1]) * 1024, 0);
+}
+
 function runVmStat(): string | undefined {
   const r = spawnSync("/usr/bin/vm_stat", [], { encoding: "utf8", timeout: 2000 });
   return r.status === 0 ? r.stdout : undefined;
@@ -280,15 +293,20 @@ function macAvailableMemory(vmStat: string | undefined): number | undefined {
 
 const CORES_PER_UNIT = 8;
 const BYTES_PER_UNIT = 8 * 1024 ** 3;
+/** The firmware, the kernel and an integrated GPU keep some of the memory installed: the system reports up to this share less. */
+const MEMORY_KEPT = 0.07;
 
-/** A rule of thumb from the size of the machine: a unit of capacity takes these cores and this memory. */
-function suggestCapacity(effectiveCores: number, effectiveLimitBytes: number): number {
-  return Math.max(1, Math.floor(Math.min(effectiveCores / CORES_PER_UNIT, effectiveLimitBytes / BYTES_PER_UNIT)));
+/** A rule of thumb from the size of the machine: a unit of capacity takes these cores and this memory. A limit is exact. */
+function suggestCapacity(effectiveCores: number, memReported: number, memLimit: number): number {
+  const reported = memReported / BYTES_PER_UNIT;
+  const next = Math.ceil(reported);
+  const installed = reported >= next * (1 - MEMORY_KEPT) ? next : reported;
+  return Math.max(1, Math.floor(Math.min(effectiveCores / CORES_PER_UNIT, installed, memLimit / BYTES_PER_UNIT)));
 }
 
 export function inspectMachine(
   config?: MachineConfig,
-  { root = "/sys/fs/cgroup", procCgroup = "/proc/self/cgroup", os: system = os, platform = process.platform, vmStat = runVmStat, cpuUse }: MachineSources = {},
+  { root = "/sys/fs/cgroup", procCgroup = "/proc/self/cgroup", memoryNodes = "/sys/devices/system/node", os: system = os, platform = process.platform, vmStat = runVmStat, cpuUse }: MachineSources = {},
 ): InspectResult {
   const cpus = system.cpus();
   const ownCgroups = readIfExists(procCgroup);
@@ -325,11 +343,13 @@ export function inspectMachine(
 
   const pools: Record<string, PoolConfig> = config?.pools ?? { heavy: { capacity: 1 } };
   const capacities = Object.entries(pools).map(([name, { capacity }]) => `${name} ${capacity}`);
-  const suggestedCapacity = suggestCapacity(effectiveCores, effectiveLimitBytes);
+  // lxcfs shows a container its limit as the total memory.
+  const memLimit = Math.min(cgMemLimit ?? Infinity, memTotal < hostMemory(memoryNodes) ? memTotal : Infinity);
+  const suggestedCapacity = suggestCapacity(effectiveCores, memTotal, memLimit);
   // Capacity 0 pauses the pool on purpose.
   const ruleOfThumb = pools.heavy?.capacity
     ? `As a rule of thumb, a capacity of ${suggestedCapacity} suits the heavy pool for these cores and this memory: one unit for each ` +
-      `${CORES_PER_UNIT} cores and ${BYTES_PER_UNIT / 1024 ** 3} GiB, at least 1. `
+      `${CORES_PER_UNIT} cores and ${BYTES_PER_UNIT / 1024 ** 3} GiB of memory, the memory installed or a cgroup limit below it, at least 1. `
     : "";
   const suggestion =
     `Machines vary: this one exposes ~${effectiveCores} effective core(s) and ~` +
