@@ -250,5 +250,5 @@ export const codex: HarnessDescriptor = {
 };
 
 function codexHome(c: Ctx): string {
-  return c.env.CODEX_HOME ?? path.join(c.home, ".codex");
+  return c.env.CODEX_HOME || path.join(c.home, ".codex");
 }
