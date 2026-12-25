@@ -458,7 +458,7 @@ counting it as an active plugin.
   value counts as `0600`, with a warning in `status`. It applies to the
   sandbox socket only.
 - **Auto-spawns** on the first tool call, command or session start that needs
-  it; no service unit needed. A daemon that is stopped or has crashed stays so
+  it (a compaction counts as one); no service unit needed. A daemon that is stopped or has crashed stays so
   until then: heartbeats, the status added to an OpenCode model call, the
   cleanup at the end of a session and the dashboards never start one. Set
   `LOAD_LOCK_NO_SPAWN` to any non-empty value except `0` to forbid
