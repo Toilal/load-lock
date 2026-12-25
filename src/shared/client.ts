@@ -61,6 +61,8 @@ export interface RequestOptions {
   agentId?: string;
   /** Gives the call up. */
   signal?: AbortSignal;
+  /** False for a call that must not start a daemon: it fails when none runs. Default: what the client allows. */
+  spawnDaemon?: boolean;
 }
 
 type EventCallback = (ev: Record<string, unknown>) => void;
@@ -310,7 +312,7 @@ export class LLClient {
    * there, finds the permit by asking again.
    */
   async request<T = any>(method: string, params: Record<string, unknown> = {}, opts: RequestOptions = {}): Promise<T> {
-    const { timeoutMs = answerTimeoutMs(method, params), agentId, signal } = opts;
+    const { timeoutMs = answerTimeoutMs(method, params), agentId, signal, spawnDaemon = true } = opts;
     if (method === "acquire" && params.labelPrefix === undefined) {
       // Sandbox wrapper tagging (LOAD_LOCK_LABEL_PREFIX): applied by the
       // shared client so every adapter (CLI, MCP, plugin, hooks) gets it.
@@ -327,7 +329,7 @@ export class LLClient {
       throw new ProtocolError("invalid", `${method}: the request is longer than ${MAX_LINE_BYTES} bytes`);
     }
     signal?.throwIfAborted();
-    if (!this.sock || this.sock.destroyed) await this.connect();
+    if (!this.sock || this.sock.destroyed) await this.reach(spawnDaemon);
     signal?.throwIfAborted();
     const sock = this.ensureSock();
     return new Promise<T>((resolve, reject) => {

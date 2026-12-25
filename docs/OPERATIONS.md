@@ -440,7 +440,8 @@ counting it as an active plugin.
   [share the daemon with a group](#sharing-the-daemon-with-a-group). Any other
   value counts as `0600`, with a warning in `status`. It applies to the
   sandbox socket only.
-- **Auto-spawns** on first client connection; no service unit needed. Set
+- **Auto-spawns** on first client connection, heartbeats excepted; no service
+  unit needed. Set
   `LOAD_LOCK_NO_SPAWN` to any non-empty value except `0` to forbid
   spawning (client-only mode for sandboxes — see
   [Sandboxes](#sandboxes)).
@@ -1274,7 +1275,9 @@ pid you do (host-run jobs, or containers started with `--pid=host`).
    it, until the permit's release: up to the end of the turn (Hermes's
    `on_session_end`), then as long as its session. The CLI has **no** automatic heartbeat — for a CLI-held
    untracked permit the lease is a hard ceiling, so finish within
-   `untrackedLeaseMs` or release promptly.
+   `untrackedLeaseMs` or release promptly. A heartbeat never starts a daemon,
+   `load-lock heartbeat` included: one stopped on purpose stays stopped until a
+   tool call or another command needs it.
 4. `release` → capacity freed immediately, whatever remains on the lease.
 5. **Lease expiry:** if no heartbeat arrives before the deadline, the
    daemon reclaims the permit and admits queued waiters, journaling

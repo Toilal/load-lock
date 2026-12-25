@@ -154,7 +154,7 @@ const plugin: Plugin.Plugin = {
     // -------------------------------------------- automatic heartbeats
     const hb = setInterval(() => {
       for (const agentId of new Set([...renewedBy.values()].flatMap((agents) => [...agents]))) {
-        void client.request("heartbeat", { agentId }).catch(() => {});
+        void client.request("heartbeat", { agentId }, { spawnDaemon: false }).catch(() => {});
       }
     }, 30_000);
     hb.unref?.();

@@ -350,8 +350,9 @@ async function main(): Promise<void> {
     // automatic heartbeats. Long-lived adapters (e.g. the Hermes plugin)
     // call this periodically so their sessions' mark_started permits
     // survive; a dead adapter lets the lease lapse and the daemon reclaims.
+    // It starts no daemon: one that starts gives the leases afresh.
     case "heartbeat": {
-      out(await withClient((c) => c.request("heartbeat", caller())));
+      out(await withClient((c) => c.request("heartbeat", caller()), { spawnDaemon: false }));
       return;
     }
 

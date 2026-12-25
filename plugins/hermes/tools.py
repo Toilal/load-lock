@@ -150,7 +150,8 @@ class Heartbeat:
             try:
                 for agent in self.renewed():
                     runtime.run_cli(
-                        ["heartbeat", "--agent", agent], timeout_s=15.0
+                        ["heartbeat", "--agent", agent], timeout_s=15.0,
+                        env={"LOAD_LOCK_NO_SPAWN": "1"},
                     )
             except Exception:
                 # daemon unreachable / runtime missing: the next tool call

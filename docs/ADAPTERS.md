@@ -32,7 +32,10 @@ import { buildServer } from "@aron98/load-lock/mcp/server";
    `mark_started` (untracked) permits aren't reclaimed while the agent is
    merely quiet. Renew every agent id the adapter took a permit as, not only
    its default one, and stop when the harness is gone, or the session where
-   the harness tells.
+   the harness tells. Never start a daemon for a heartbeat: skip it when none
+   runs (`spawnDaemon: false`, or `load-lock heartbeat`, with
+   `LOAD_LOCK_NO_SPAWN=1` for older CLIs). A daemon that starts gives the
+   untracked permits a fresh lease.
 
 Pick the tier your harness allows:
 
