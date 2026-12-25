@@ -527,6 +527,9 @@ def _wait_answer(envelope: Dict[str, Any]) -> Dict[str, Any]:
         if envelope.get("detail") == advice:
             del envelope["detail"]
         envelope["next_action"] = _hermes_names(advice)
+    owner = envelope.get("owner_agent_id")
+    if owner:
+        envelope["next_action"] = f"This request is live under another agent id than yours. If it is yours, wait for it with agent_id {json.dumps(owner)}."
     return envelope
 
 
