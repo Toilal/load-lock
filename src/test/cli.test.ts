@@ -8,7 +8,7 @@
  * real CLI against a real daemon (piped stdout, so `--once` behavior is
  * exercised both explicitly and via the non-TTY auto-once fallback).
  */
-import { type CleanupScope, daemonEnv, type DaemonHandle, daemonsIn, onCleanup, runCli, startDaemon, tempDir, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, daemonsIn, onCleanup, runCli, startDaemon, tempDir, until } from "./testutil.js";
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
@@ -392,6 +392,62 @@ test("status says which queued request the capacity no longer lets in", async (t
   c.close();
   const { stdout } = await runCli(own, ["status"]);
   assert.match(stdout, /queued #1: .*big.*\(weight 2: not admitted before the capacity is raised\) \[req_\w+\]\n  queued #2: .*small[^(\n]*(\n|$)/);
+});
+
+const setCapacity = async (own: DaemonHandle, capacity: number) => {
+  const set = await runCli(own, ["configure", "--capacity", String(capacity), "--reason", "r"]);
+  assert.equal(set.code, 0, set.stderr);
+};
+
+test("acquire --weight: a request takes its share of the capacity, 1 by default (#40)", async (t) => {
+  const own = await startDaemon(t);
+  await setCapacity(own, 4);
+  const acquire = async (key: string, ...more: string[]) => {
+    const { code, stdout, stderr } = await runCli(own, ["acquire", "--agent", key, "--op-key", key, "--reason", key, ...more]);
+    return { code, stderr, ...(stdout ? JSON.parse(stdout) : {}) };
+  };
+  const shown = ({ code, state, entry }: any) => [code, state, entry?.weight];
+  assert.deepEqual(shown(await acquire("a", "--weight", "2")), [0, "granted", 2]);
+  assert.deepEqual(shown(await acquire("b", "--weight", "2")), [0, "granted", 2]);
+  assert.deepEqual(shown(await acquire("c", "--weight", "2")), [68, "queued", 2]);
+  assert.deepEqual(shown(await acquire("d")), [68, "queued", 1]);
+  assert.deepEqual(shown(await acquire("c", "--weight", "3")), [68, "queued", 2], "a request that exists keeps its weight");
+
+  const refused = await acquire("e", "--weight", "5");
+  assert.deepEqual([refused.code, refused.state], [65, undefined]);
+  assert.match(refused.stderr, /pool "heavy" has a capacity of 4; ask for a weight of 4 at most/);
+  for (const bad of ["0", "1.5"]) assert.equal((await acquire("e", "--weight", bad)).code, 65, bad);
+
+  const { stdout } = await runCli(own, ["status"]);
+  assert.match(stdout, /4\/4 in use/);
+  assert.match(stdout, /held: a — a \(\d+s\) \(weight 2\)/);
+  assert.match(stdout, /queued #1: c — c \(weight 2\) \[/);
+  assert.match(stdout, /queued #2: d — d \[/);
+});
+
+test("run --weight: the permit it asks for has that weight, one it is given has its own (#40)", async (t) => {
+  const own = await startDaemon(t);
+  await setCapacity(own, 2);
+  const run = (...args: string[]) => runCli(own, ["run", ...args, "--", process.execPath, cliMainPath, "status"]);
+  const heavy = await run("--weight", "2");
+  assert.equal(heavy.code, 0, heavy.stderr);
+  assert.match(heavy.stdout, /2\/2 in use[^]*\(weight 2\)/);
+  const tooHeavy = await run("--weight", "3");
+  assert.equal(tooHeavy.code, 65);
+  assert.match(tooHeavy.stderr, /has a capacity of 2/);
+
+  const { entry } = JSON.parse((await runCli(own, ["acquire", "--op-key", "k", "--reason", "r", "--agent", "a"])).stdout);
+  const given = await run("--permit", entry.permitToken, "--weight", "2");
+  assert.deepEqual([given.code, given.stdout], [64, ""]);
+  assert.match(given.stderr, /--permit has its weight already/);
+  const fromEnv = await runCli({ env: { ...own.env, LOAD_LOCK_PERMIT: entry.permitToken } }, ["run", "--weight", "2", "--", "true"]);
+  assert.equal(fromEnv.code, 64);
+  assert.match(fromEnv.stderr, /LOAD_LOCK_PERMIT has its weight already/);
+
+  const kept = await run("--op-key", "k", "--agent", "a", "--weight", "2");
+  assert.equal(kept.code, 0, kept.stderr);
+  assert.match(kept.stderr, /keeps its weight of 1, --weight 2 does not change it/);
+  assert.match(kept.stdout, /1\/2 in use/);
 });
 
 /** A daemon that gives these answers and nothing else. */

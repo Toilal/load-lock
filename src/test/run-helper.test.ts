@@ -513,6 +513,28 @@ test("run: a signal received while waiting leaves a request named by --op-key in
   assert.equal((await poolOf(c)).queue[0].requestId, entry.requestId);
 });
 
+test("run: a signal received before the request of a heavy permit is sent leaves nothing behind (#40)", posix, async (t) => {
+  for (const flags of [[], ["--op-key", "K"]]) {
+    const d = await startDaemon(t);
+    const c = await connected(t, d);
+    await c.request("configure", { expectedVersion: 1, changes: { pools: { heavy: { capacity: 2 } } }, reason: "r", author: "t" });
+    let run: ReturnType<typeof spawn>;
+    // The answers of a suspended daemon come all at once.
+    const { env } = await proxied(t, d, (method) => {
+      if (method !== "hello") return undefined;
+      d.child.kill("SIGSTOP");
+      run.kill("SIGTERM");
+      setTimeout(() => d.child.kill("SIGCONT"), 500);
+      return undefined;
+    });
+    run = trackChild(spawn(process.execPath, [cliMainPath, "run", "--weight", "2", ...flags, "--", "true"], { env, stdio: "ignore" }), t);
+    const [code] = await once(run, "close");
+    assert.equal(code, 143);
+    const { used, queue } = await poolOf(c);
+    assert.deepEqual([used, queue], [0, []], flags.join(" "));
+  }
+});
+
 test("run: a connection lost while asking cancels a generated request, and keeps a named one", async (t) => {
   const d = await startDaemon(t);
   const c = await connected(t, d);

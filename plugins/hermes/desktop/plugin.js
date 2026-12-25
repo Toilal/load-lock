@@ -266,6 +266,10 @@ function useNow() {
  * rows                                                                *
  * ------------------------------------------------------------------ */
 
+/** Nothing for the weight of an ordinary request. */
+const weightBadge = e =>
+  e.weight > 1 ? h('span', { className: 'hermes-ll-badge hermes-ll-tone-muted' }, 'weight ' + e.weight) : null
+
 function HolderRow({ entry: e, now }) {
   const phase = PHASE_LABEL[e.phase] ? e.phase : 'claimed'
   const running = phase !== 'claimed'
@@ -283,6 +287,7 @@ function HolderRow({ entry: e, now }) {
       h('span', { className: 'hermes-ll-dot', 'data-run': running, 'data-hold': !running, 'aria-hidden': true }),
       h('span', { className: 'hermes-ll-agent' }, agentName(e)),
       h('span', { className: 'hermes-ll-reason' }, e.reason || e.opKey || ''),
+      weightBadge(e),
       h('span', { className: 'hermes-ll-badge hermes-ll-tone-' + (running ? 'good' : 'warn') }, PHASE_LABEL[phase]),
       h('span', { className: 'hermes-ll-age' }, fmtAge(e.heldFor != null ? e.heldFor : now - (e.since || now)))
     ]
@@ -298,6 +303,7 @@ function OfferRow({ entry: e, now }) {
       h('span', { className: 'hermes-ll-dot', 'data-info': true, 'aria-hidden': true }),
       h('span', { className: 'hermes-ll-agent' }, agentName(e)),
       h('span', { className: 'hermes-ll-reason' }, e.reason || 'offered — claim it (offers expire)'),
+      weightBadge(e),
       h('span', { className: 'hermes-ll-badge hermes-ll-tone-info' }, expires ? 'expires in ' + fmtAge(expires - now) : 'offered')
     ]
   })
@@ -310,7 +316,8 @@ function QueueRow({ entry: e, position }) {
     children: [
       h('span', { className: 'hermes-ll-badge hermes-ll-tone-muted' }, '#' + position),
       h('span', { className: 'hermes-ll-agent' }, agentName(e)),
-      h('span', { className: 'hermes-ll-reason' }, e.reason || '')
+      h('span', { className: 'hermes-ll-reason' }, e.reason || ''),
+      weightBadge(e)
     ]
   })
 }
@@ -322,6 +329,7 @@ function PausedRow({ entry: e }) {
     children: [
       h('span', { className: 'hermes-ll-agent' }, agentName(e)),
       h('span', { className: 'hermes-ll-reason' }, e.reason || ''),
+      weightBadge(e),
       h('span', { className: 'hermes-ll-badge hermes-ll-tone-warn' }, 'paused, rejoin required')
     ]
   })

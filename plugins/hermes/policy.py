@@ -24,7 +24,9 @@ Rules:
    of the machine and its current pressure.
 2. Immediately before starting heavy work, get a permit with
    `load_lock_acquire`. Pass a short reason and a stable op_key for the
-   pending operation.
+   pending operation. Leave the weight at 1, or give 2 to work clearly heavier
+   than an ordinary build, such as a full test suite; never more than the
+   capacity of the pool: with a capacity of 1, everything weighs 1.
 3. If you are queued: keep working on light tasks. Offers reach you in the
    "pending" of a result; call `load_lock_pending` between light tasks, since
    not every tool shows it. Claim an offer promptly with `load_lock_claim`: it

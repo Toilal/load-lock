@@ -879,9 +879,29 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         cli += ["--wait-ms", str(wait_ms)]
     if args.get("subscribe_if_busy") is False:
         cli += ["--no-queue"]
+    weight = args.get("weight")
+    weighs = weight is not None and weight != 1
+    passed = False
+    if weighs:
+        # A CLI up to 1.7.4 has no --weight and would ignore it.
+        try:
+            code, described, stderr = runtime.run_cli(["help", "acquire"], json_output=False, timeout_s=30.0)
+        except RuntimeNotFound as exc:
+            return {"ok": False, "exit_code": runtime.EXIT_INTERNAL, "error": str(exc)}
+        if code != 0:
+            return {
+                "ok": False,
+                "exit_code": runtime.EXIT_INTERNAL,
+                "error": f"nothing was acquired, the load-lock CLI did not say whether it takes a weight: {stderr.strip() or f'exit {code}'}",
+            }
+        passed = "--weight" in described
+    if passed:
+        cli.append(flag("weight", str(weight)))
     timeout = 60.0 if wait_ms is None else max(wait_ms / 1000.0 + 30.0, 30.0)
     envelope = _request_envelope(cli, args, kwargs, timeout)
-    _hoist_entry(envelope, "request_id", "pool", "position", "permit_token", "start_deadline", "reason")
+    _hoist_entry(envelope, "request_id", "pool", "weight", "position", "permit_token", "start_deadline", "reason")
+    if weighs and not passed and envelope.get("state"):
+        envelope["weight_note"] = f"The load-lock CLI in use has no --weight: the weight of {weight} was not passed, and a new request weighs 1. A newer load-lock takes it."
     if envelope.get("position") is not None:
         envelope.setdefault("queue_position", envelope["position"])
     running = _RUNNING_NEXT_ACTION.get((envelope.get("entry") or {}).get("phase"))

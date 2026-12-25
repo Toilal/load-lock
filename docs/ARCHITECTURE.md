@@ -572,8 +572,8 @@ compares this list with `package.json` and with what is packed.
 
 ## Extension points
 
-The protocol already carries weights (a request may ask for >1 units of
-capacity; admission is FIFO with head-of-line blocking; a weight above the
+The protocol carries weights (a request may ask for >1 units of capacity, with
+`--weight` or the `weight` of the `acquire` tool; admission is FIFO with head-of-line blocking; a weight above the
 pool's capacity is refused, except 1 in a pool of capacity 0, which queues) and
 multiple pools, each a budget of its own; the machine uses one pool by default.
 Adding a second budget (e.g. `network`) is configuration, not code: `configure`

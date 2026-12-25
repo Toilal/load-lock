@@ -17,6 +17,7 @@ import { MAX_REASON, boundedOpKey, printable, printableJson, printableLines } fr
 import { waitForTurn, waitForTurnAnswer } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
+import { refuseTooHeavy, requestPermit } from "../shared/weight.js";
 import { killProcessGroup } from "../shared/transport.js";
 import { packageVersion, compareVersions, protocolNote, skewHint } from "../shared/version.js";
 import { type BooleanFlag, COMMAND_GROUPS, type Command, EXIT_CODES, type NumberFlag, RUN_EXIT_CODES, type StringFlag, UsageError, describe, findCommand, parseArgs } from "./args.js";
@@ -112,6 +113,9 @@ const requirePermit = (): string => takePermit() ?? fail(`${cmd}: --permit <toke
 /** A held permit, for whoever is about to take it back. */
 const holderDiagText = ({ entry, diagnostics }: HolderDiag) => `  ${entry.requestId} [${entry.phase}] ${holderText(entry)}\n    ${diagnostics.note}`;
 
+/** Nothing for the weight of an ordinary request. */
+const weightText = (e: { weight: number }) => (e.weight > 1 ? ` (weight ${e.weight})` : "");
+
 const idText = (e: { requestId: string }) => ` [${e.requestId}]`;
 
 /** Who acts: the agent of `--agent`, else the session. */
@@ -134,6 +138,7 @@ function defaultLabel(): string | undefined {
 function acquireParams(own: { agentLabel?: string; opKey: string; reason: string; waitMs: number }) {
   return {
     pool: S("pool", "heavy"),
+    weight: N("weight"),
     ...caller(),
     labelPrefix: S("label-prefix") || undefined,
     cwd: resolve(S("cwd")),
@@ -203,15 +208,15 @@ async function main(): Promise<void> {
           for (const h of p.holders) {
             const phase = h.phase === "running_tracked" ? ` [tracked pid ${h.pid ?? "?"}${h.pgid ? "/pgid " + h.pgid : ""}]` : h.phase === "claimed" ? " [claimed, awaiting start]" : h.phase === "running_untracked" ? " [untracked, leased]" : "";
             lines.push(
-              `  held: ${holderText(h)} (${Math.round((h.heldFor ?? 0) / 1000)}s)${phase}${idText(h)}`,
+              `  held: ${holderText(h)} (${Math.round((h.heldFor ?? 0) / 1000)}s)${weightText(h)}${phase}${idText(h)}`,
             );
           }
-          for (const o of p.offers) lines.push(`  offer: ${holderText(o)} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)${idText(o)}`);
+          for (const o of p.offers) lines.push(`  offer: ${holderText(o)} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)${weightText(o)}${idText(o)}`);
           p.queue.forEach((q: any, i: number) => {
-            const tooHeavy = q.weight > Math.max(1, p.capacity) ? ` (weight ${q.weight}: not admitted before the capacity is raised)` : "";
+            const tooHeavy = q.weight > Math.max(1, p.capacity) ? ` (weight ${q.weight}: not admitted before the capacity is raised)` : weightText(q);
             lines.push(`  queued #${i + 1}: ${holderText(q)}${tooHeavy}${idText(q)}`);
           });
-          for (const w of p.paused) lines.push(`  paused: ${holderText(w)} (offer missed or declined; rejoin or cancel it)${idText(w)}`);
+          for (const w of p.paused) lines.push(`  paused: ${holderText(w)} (offer missed or declined; rejoin or cancel it)${weightText(w)}${idText(w)}`);
         }
         for (const w of (r as StatusResult).warnings ?? []) lines.push(`warning: ${w}`);
         const dv = (r as any).daemon?.daemonVersion;
@@ -318,8 +323,8 @@ async function main(): Promise<void> {
     // ------------------------------------------------------ permit operations
     case "acquire": {
       const r = await withClient((c) =>
-        c.request<AcquireResult>(
-          "acquire",
+        requestPermit(
+          c,
           {
             ...acquireParams({
               agentLabel: S("label") || defaultLabel(),
@@ -462,7 +467,11 @@ async function main(): Promise<void> {
         }
       }
       if (B("capture") && statusFile === undefined) fail("run: --capture needs --status-file <file>, which names the file of the output");
-      await runWithPermit(rest, takePermit());
+      const permit = takePermit();
+      if (permit !== undefined && N("weight") !== undefined) {
+        fail(`run: --weight goes with the request of a permit, and the one of ${args.values.permit === undefined ? "LOAD_LOCK_PERMIT" : "--permit"} has its weight already`);
+      }
+      await runWithPermit(rest, permit);
       return;
     }
 
@@ -703,6 +712,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
         session: `run/${randomUUID()}`,
         unnamed: !named,
       };
+      await step(refuseTooHeavy(client, request));
       asked = { ...request, at: Date.now() };
       let acquired: AcquireResult;
       try {
@@ -714,6 +724,9 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       }
       if (acquired.state === "denied") fail(`run: pool "${request.pool}" is busy and --no-queue was given; the command was not started`, 68, "busy");
       const { entry } = acquired;
+      if (request.weight !== undefined && entry.weight !== request.weight) {
+        process.stderr.write(`load-lock: run: request ${entry.requestId} of this --op-key keeps its weight of ${entry.weight}, --weight ${request.weight} does not change it\n`);
+      }
       if (acquired.state !== "granted") {
         const waiting = entry.state === "paused" ? "paused" : "queued";
         if (!asked.unnamed) fail(notGranted(entry), 68, waiting);

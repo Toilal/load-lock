@@ -535,6 +535,30 @@ test("mcp and opencode: cancel, claim and rejoin for a named agent answer with t
   }
 });
 
+test("mcp and opencode: the weight of an acquire is a share of the capacity, 1 by default (#40)", async (t) => {
+  for (const surface of ["mcp", "opencode"]) {
+    const d = await startDaemon(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    await c.request("configure", { expectedVersion: 1, changes: { pools: { heavy: { capacity: 4 } } }, reason: "test", author: "test" });
+    const mcp = surface === "mcp" ? await connectMcp(t, d) : undefined;
+    const call = mcp ? (name: string, args: Record<string, unknown>) => callJson(mcp, name, args) : await openCodeTools(t, d);
+    const acquire = async (op_key: string, more = {}) => {
+      const { state, weight } = await call("acquire", { op_key, reason: "test", ...more });
+      return [state, weight];
+    };
+    assert.deepEqual(await acquire("a", { weight: 2 }), ["granted", 2], surface);
+    assert.deepEqual(await acquire("b", { weight: 2 }), ["granted", 2], surface);
+    assert.deepEqual(await acquire("c", { weight: 2 }), ["queued", 2], surface);
+    assert.deepEqual(await acquire("d"), ["queued", 1], surface);
+    assert.deepEqual(await acquire("d", { weight: 2 }), ["queued", 1], `${surface}: a request that exists keeps its weight`);
+    const tooHeavy = mcp
+      ? JSON.stringify(await mcp.callTool({ name: "acquire", arguments: { op_key: "e", reason: "test", weight: 5 } }))
+      : await acquire("e", { weight: 5 }).then(String, String);
+    assert.match(tooHeavy, /has a capacity of 4; ask for a weight of 4 at most/, surface);
+  }
+});
+
 /** Node arguments of an MCP server that heartbeats every `heartbeatMs`. */
 const beatingEvery = (heartbeatMs: number, agentId?: string): string[] => {
   const server = pathToFileURL(join(dirname(mcpMainPath), "server.js")).href;
