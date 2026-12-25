@@ -624,7 +624,7 @@ for (const [name, min, max] of [
   ["maxWaitMs", 0, 600_000],
   ["maxTurnWaitMs", 1_000, 3_600_000],
   ["startTimeoutMs", 1_000, 3_600_000],
-  ["untrackedLeaseMs", 10_000, 86_400_000],
+  ["untrackedLeaseMs", 60_000, 86_400_000],
 ] as const) {
   test(`configure: ${name} goes from ${min} to ${max}`, () => {
     const { m } = mk();
