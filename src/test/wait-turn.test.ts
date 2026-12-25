@@ -12,6 +12,7 @@ import { connectMcp, openCodeTools } from "./surfaces.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { LLClient } from "../shared/client.js";
+import { GiveBackWindow } from "../shared/give-back.js";
 import { WaitAbortedError } from "../shared/wait-start.js";
 import { waitForTurn } from "../shared/wait-turn.js";
 import { TOOLS } from "../tools/table.js";
@@ -517,6 +518,35 @@ test("wait_for_turn: a permit that another call keeps is granted, by the end of 
   granted(await wait(500), 2_000);
   await cA.request("mark_started", { permitToken });
   granted(await wait(15_000), 1_000);
+});
+
+test("wait_for_turn: a permit that another call keeps is granted while there is time left to start its work (#170)", async (t) => {
+  const { cA, cB, requestId, free } = await grantedToBlocked(t);
+  await cA.request("configure", { expectedVersion: 3, changes: { startTimeoutMs: 2_000 }, reason: "test timings", author: "test" });
+  const wait = waitForTurn({ client: cB, agentId: "waitB", requestId, timeoutMs: 15_000 });
+  const permitToken = await free();
+  const r = await wait;
+  assert.deepEqual([r.state, r.entry?.permitToken], ["granted", permitToken]);
+  assert.ok(r.entry!.startDeadline! - Date.now() > 300, "with time to start the work");
+  assert.equal((await cA.request("permit_info", { permitToken })).startable, true);
+});
+
+test("the look again at a claimed permit takes 3 s at most, and at most half of the time left to start (#170)", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const looksFor = (left?: number) => {
+    const window = new GiveBackWindow();
+    const from = Date.now();
+    const deadline = left === undefined ? undefined : from + left;
+    while (window.lookAgain(true, deadline)) t.mock.timers.setTime(Date.now() + 10);
+    return Date.now() - from;
+  };
+  assert.deepEqual([undefined, 120_000, 6_000, 2_000, 0, -50].map(looksFor), [3_000, 3_000, 3_000, 1_000, 0, 0]);
+  const window = new GiveBackWindow();
+  assert.equal(window.lookAgain(true), true);
+  t.mock.timers.setTime(Date.now() + 3_000);
+  assert.equal(window.lookAgain(true), false);
+  assert.equal(window.lookAgain(false), false);
+  assert.equal(window.lookAgain(true), true, "a permit claimed anew has a window of its own");
 });
 
 test("wait_for_turn: a permit whose claim timed out is granted with a token that stays valid", async (t) => {

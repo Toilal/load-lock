@@ -608,7 +608,7 @@ When two calls of one agent rely on the same request, `wait_for_turn` (or
 `load-lock wait`) may find the permit claimed by the other call, with no work
 started under it. If that call is given up, the permit is offered again and its
 token is refused. The wait therefore looks again for up to 3 s, never past its
-own `timeout_ms`, and claims the permit if it is offered again. It answers at
+own `timeout_ms` nor half of the time left to start the work, and claims the permit if it is offered again. It answers at
 once when it claimed the permit itself or when work has started.
 
 A token can still be refused (`stale_token`) when the other call is given up

@@ -241,7 +241,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     try {
       const resolved = await resolvedByState();
       const claimedByAnother = resolved?.autoClaimed === false && resolved.entry?.phase === "claimed";
-      if (!giveBack.lookAgain(claimedByAnother) && resolved) return resolved;
+      if (!giveBack.lookAgain(claimedByAnother, resolved?.entry?.startDeadline) && resolved) return resolved;
       unsettled = resolved;
       failure = undefined;
     } catch (err) {
