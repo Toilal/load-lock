@@ -282,8 +282,8 @@ def _path_copy() -> Optional[str]:
     # bun shim): ask it directly; slow path only, cached by the caller.
     try:
         proc = subprocess.run(
-            [str(exe), "--version"], capture_output=True, text=True, timeout=10,
-            env=child_env(),
+            [str(exe), "--version"], capture_output=True, encoding="utf-8", errors="replace",
+            timeout=10, env=child_env(),
         )
         if proc.returncode == 0:
             return proc.stdout.strip().splitlines()[-1].strip() or None
@@ -433,7 +433,7 @@ def run_cli(
         merged_env.update(env)
     try:
         proc = subprocess.run(
-            argv, capture_output=True, text=True, errors="replace",
+            argv, capture_output=True, encoding="utf-8", errors="replace",
             timeout=max(timeout_s, 1.0), env=merged_env,
         )
         return proc.returncode, proc.stdout, proc.stderr

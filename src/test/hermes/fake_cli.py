@@ -68,11 +68,11 @@ if ARGS[0] in answers:
     if ARGS[0] == "run" and "exit" not in answer:
         run()
     if "stdout" in answer:
-        print(json.dumps(answer["stdout"]))
+        sys.stdout.buffer.write(json.dumps(answer["stdout"], ensure_ascii=False).encode() + b"\n")
     if "status" in answer:
         Path(ARGS[ARGS.index("--status-file") + 1]).write_text(json.dumps(answer["status"]))
     if "stderr" in answer:
-        print(answer["stderr"], file=sys.stderr)
+        sys.stderr.buffer.write(answer["stderr"].encode() + b"\n")
     sys.exit(answer.get("exit", 0))
 elif ARGS[0] == "run":
     run()

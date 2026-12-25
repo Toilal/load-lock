@@ -159,7 +159,8 @@ def _start_tail() -> subprocess.Popen:
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         bufsize=1,
         env=_runtime().child_env(),
     )
