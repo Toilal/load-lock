@@ -4,7 +4,7 @@
  * ~/.config/goose/.goosehints. MCP-fallback tier: no hooks.
  */
 import path from "node:path";
-import { ConfigFileError, ForeignEntryError, checkReplaceable, readConfigText, writeFileAtomic } from "../md-section.js";
+import { ConfigFileError, UneditableConfigError, checkReplaceable, readConfigText, writeFileAtomic } from "../md-section.js";
 import { mcpEntry, readText, type EntryOwner } from "./entries.js";
 import type { Package } from "./package.js";
 import { FALLBACK_TIER, NO_WAKEUP_NOTE, readForInstall, sectionPart, writeWithout } from "./parts.js";
@@ -181,12 +181,12 @@ const isIn = (spans: Span[], line: number) => spans.some(([start, end]) => line 
 const blanked = (lines: string[], spans: Span[]) => lines.map((l, i) => (isIn(spans, i) ? "" : l));
 
 /** The lines without `spans`; throws a ConfigFileError when one of them defines an anchor that the rest uses. */
-function gooseCut(file: string, lines: string[], spans: Span[], Refusal = ConfigFileError): string[] {
+function gooseCut(file: string, lines: string[], spans: Span[]): string[] {
   const anchors = new Map(lines.flatMap((l, i) => (isIn(spans, i) ? marksIn(l, "&").map((name): [string, number] => [name, i]) : [])));
   for (const [i, line] of lines.entries()) {
     const used = isIn(spans, i) ? undefined : marksIn(line, "*").find((name) => anchors.has(name));
     if (used !== undefined) {
-      throw new Refusal(file, `has an alias, *${used} on line ${i + 1}, of an anchor on line ${anchors.get(used)! + 1} that is in the load-lock extension`);
+      throw new UneditableConfigError(file, `has an alias, *${used} on line ${i + 1}, of an anchor on line ${anchors.get(used)! + 1} that is in the load-lock extension`);
     }
   }
   return lines.filter((_, i) => !isIn(spans, i));
@@ -234,9 +234,9 @@ function gooseRemoveOurs(file: string, text: string): string[] {
 
 /** Throws a ConfigFileError when a line at the top level, or right under `extensions`, is not one an edit can be made around. */
 function checkGooseLayout(file: string, lines: string[]): void {
-  const refused = (line: number, what: string) => new ConfigFileError(file, `has ${what} on line ${line + 1}`);
+  const refused = (line: number, what: string, Refusal = UneditableConfigError) => new Refusal(file, `has ${what} on line ${line + 1}`);
   const { outline, headers, children } = gooseExtensions(lines);
-  if (outline.unclosed !== undefined) throw refused(outline.unclosed, "a quote or bracket that is never closed");
+  if (outline.unclosed !== undefined) throw refused(outline.unclosed, "a quote or bracket that is never closed", ConfigFileError);
   const loneReturn = lines.findIndex((l) => /\r(?!$)/.test(l));
   if (loneReturn !== -1) throw refused(loneReturn, "a carriage return that does not end the line");
 
@@ -250,7 +250,7 @@ function checkGooseLayout(file: string, lines: string[]): void {
     started ||= !text.startsWith("%");
   }
 
-  if (headers.length > 1) throw refused(headers[1].line, "a second `extensions` key");
+  if (headers.length > 1) throw refused(headers[1].line, "a second `extensions` key", ConfigFileError);
   const [header] = headers;
   if (!header) {
     const merge = outline.nodes.find((n) => n.indent === 0 && n.key?.name === "<<");
@@ -265,12 +265,12 @@ function checkGooseLayout(file: string, lines: string[]): void {
   }
 }
 
-/** The entry of the user's that install replaces; throws a ForeignEntryError when it is not a plain `load-lock:` with its keys below. */
+/** The entry of the user's that install replaces; throws an UneditableConfigError when it is not a plain `load-lock:` with its keys below. */
 function gooseColliding(file: string, lines: string[]): Span | undefined {
   const { named } = gooseExtensions(lines);
   const refused = named.find((n) => n.key?.raw !== "load-lock" || n.key.value !== "") ?? named[1];
   if (refused) {
-    throw new ForeignEntryError(file, `has a \`load-lock\` extension on line ${refused.line + 1} that load-lock cannot replace (in flow style, quoted, under an anchor, or a second one)`);
+    throw new UneditableConfigError(file, `has a \`load-lock\` extension on line ${refused.line + 1} that load-lock cannot replace (in flow style, quoted, under an anchor, or a second one)`);
   }
   return named[0] && [named[0].line, gooseEntryEnd(lines, named[0].line)];
 }
@@ -283,8 +283,7 @@ function checkGooseText(file: string, text: string): void {
   const unmarked = gooseUnmarked(blanked(lines, spans));
   if (unmarked) spans.push(unmarked.span);
   const colliding = gooseColliding(file, blanked(lines, spans));
-  gooseCut(file, lines, spans);
-  if (colliding) gooseCut(file, lines, [...spans, colliding], ForeignEntryError);
+  gooseCut(file, lines, colliding ? [...spans, colliding] : spans);
 }
 
 /** Merge/replace the `extensions.load-lock` stdio entry in goose config.yaml text. */

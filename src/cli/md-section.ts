@@ -17,8 +17,8 @@ export class ConfigFileError extends Error {
   }
 }
 
-/** A config whose load-lock entry is the user's, in a form that install does not replace. */
-export class ForeignEntryError extends ConfigFileError {}
+/** A config that its harness can use, written in a way that install does not edit. */
+export class UneditableConfigError extends ConfigFileError {}
 
 /** Said of a config that cannot be read and holds no entry of ours. */
 export const leftAsItIs = ({ file, reason }: { file: string; reason: string }) => `left ${file} as it is: it ${reason}, and names no load-lock entry`;

@@ -655,6 +655,40 @@ test("goose: a config.yaml that cannot be edited by lines is refused, and a find
   }
 });
 
+test("goose: a config that Goose can use is not broken for setup --yes and doctor, though install does not edit it (#100)", async (t) => {
+  const { home, env, run, ok, write, read } = sandbox(t, { LOAD_LOCK_NO_SPAWN: "1" });
+  const warnings = async () => JSON.parse((await runNode([cliMainPath, "doctor", "--json"], { env, cwd: home })).stdout).warnings.filter((w: string) => w.startsWith("goose"));
+  const plan = async () => JSON.parse(await ok(["setup", "--json"])).plan.steps.filter((s: any) => s.harness === "goose");
+  await ok(["install", "--harness", "goose"]);
+  const complete = read(GOOSE) + "...\n";
+  write(GOOSE, complete);
+  assert.deepEqual(await plan(), []);
+  await ok(["setup", "--yes"]);
+  assert.deepEqual(await warnings(), []);
+  assert.equal(read(GOOSE), complete);
+  await ok(["uninstall", "--harness", "goose"]);
+
+  for (const text of [
+    "extensions: {load-lock: {type: stdio, cmd: npx, args: [load-lock-mcp]}}\n",
+    "extensions: {}\nPROJECT: /home/me/load-lock\n",
+    "---\nextensions:\n  load-lock:\n    cmd: npx\n---\n",
+    "extensions: {load-lock: {cmd: npx}}\r",
+  ]) {
+    write(GOOSE, text);
+    assert.ok(!(await plan()).some((s: any) => s.action === "install"), text);
+    await ok(["setup", "--yes"]);
+    assert.deepEqual(await warnings(), [], text);
+    assert.equal(read(GOOSE), text);
+  }
+
+  for (const text of ['extensions:\n  load-lock:\n    cmd: "npx\n', "extensions:\n  load-lock:\n    cmd: npx\nextensions:\n  a: {}\n"]) {
+    write(GOOSE, text);
+    assert.equal((await warnings()).length, 1, text);
+    assert.equal((await run(["setup", "--yes"])).code, 65, text);
+    assert.equal(read(GOOSE), text);
+  }
+});
+
 const PROFILE = ".config/omac/sandbox-profiles/default.json";
 
 test("omac: the read grant of an earlier copy goes with install and uninstall, those of the user stay (#89)", async (t) => {
