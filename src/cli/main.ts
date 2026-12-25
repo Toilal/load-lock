@@ -396,7 +396,7 @@ async function main(): Promise<void> {
         out({ ...waitForTurnAnswer(r), detail: r.detail ?? r.nextAction });
         if (r.state === "granted" && r.entry?.permitToken) return;
         if (r.state === "still_queued") fail(`wait: still queued (position ${r.queuePosition ?? "?"}) after ${r.waitedMs}ms`, 68);
-        if (r.ownerAgentId !== undefined) fail(`wait: ${r.nextAction}`, 69);
+        if (r.ownerAgentId !== undefined) fail(`wait: ${printable(r.nextAction)}`, 69);
         fail(`wait: request is ${r.state.replace("_", " ")} — ${r.nextAction}`, 69);
       } finally {
         c.close();

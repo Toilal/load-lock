@@ -738,8 +738,8 @@ test("wait_for_turn: the owner of a request is looked up in every pool, once the
   const client = intercept(cB, (method) => void asked.push(method));
 
   await waitForTurn({ client, agentId: "waitB", requestId: elsewhere.entry.requestId, timeoutMs: 0 }).then((r) => {
-    assert.equal(r.state, "not_found");
-    assert.ok(r.nextAction.includes(`agent_id "it's me"`), r.nextAction);
+    assert.deepEqual([r.state, r.ownerAgentId], ["not_found", "it's\nme"]);
+    assert.ok(r.nextAction.includes(String.raw`agent_id "it's\nme"`), r.nextAction);
   });
   assert.ok(asked.indexOf("pending") < asked.indexOf("status"), asked.join());
 

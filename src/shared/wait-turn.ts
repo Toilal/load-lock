@@ -32,7 +32,7 @@ import {
 import { LLClient } from "./client.js";
 import { heldNextAction, START_WORK } from "./next-action.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
-import { printable } from "./text.js";
+import { printableJson } from "./text.js";
 import { requestAtWaitStart } from "./wait-start.js";
 
 /** Thrown when the caller aborts the wait (AbortSignal). Benign — never an error surface. */
@@ -209,11 +209,11 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       .flatMap((p) => [...p.offers, ...p.queue, ...p.paused, ...p.holders])
       .find((e) => e.requestId === requestId);
     if (!entry) return undefined;
-    const agentId = printable(entry.agentId);
-    const option = opts.agentOption?.(agentId) ?? `agent_id ${JSON.stringify(agentId)}`;
+    const owner = printableJson(entry.agentId);
+    const option = opts.agentOption?.(entry.agentId) ?? `agent_id ${owner}`;
     return outcome("not_found", `This request is ${entry.state} under another agent id than yours. If it is yours, wait for it with ${option}.`, {
       ownerAgentId: entry.agentId,
-      detail: `the daemon lists this request for agent ${JSON.stringify(agentId)}, not for ${JSON.stringify(opts.agentId)}`,
+      detail: `the daemon lists this request for agent ${owner}, not for ${printableJson(opts.agentId)}`,
     });
   };
 
