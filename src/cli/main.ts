@@ -564,7 +564,7 @@ async function main(): Promise<void> {
       for (const i of ocPlugins) {
         if (i.stale && i.copy) {
           warnings.push(`OpenCode: plugins entry points at a missing copy ${i.copy}; re-run \`load-lock install --harness opencode\``);
-        } else if (i.version && i.version !== cliVersion) {
+        } else if (!i.legacy && i.version && i.version !== cliVersion) {
           warnings.push(
             `OpenCode: ${i.detail} loads load-lock v${i.version}, this CLI is v${cliVersion}; ` +
               "re-run `load-lock install --harness opencode` from the copy OpenCode should use",
@@ -603,8 +603,8 @@ async function main(): Promise<void> {
     }
 
     // ------------------------------------------------------------- installer
-    case "install":
-      await installCommand({
+    case "install": {
+      const notices = await installCommand({
         harness: S("harness"),
         project: S("project", process.cwd()),
         json: B("json"),
@@ -612,7 +612,9 @@ async function main(): Promise<void> {
         legacy: B("legacy"),
         pin: S("pin") || undefined,
       });
+      if (B("json")) for (const n of notices) process.stderr.write(`load-lock: ${n}\n`);
       return;
+    }
     case "uninstall":
       if (!(await uninstallCommand({ harness: S("harness"), project: S("project", process.cwd()) }))) process.exitCode = 65;
       return;

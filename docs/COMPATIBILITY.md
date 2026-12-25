@@ -518,7 +518,7 @@ and Goose with issue #2). Cursor moved up to the hooks tier with its own
 installer in issue #6 (see the Cursor section above). Each installer merges
 into the harness's real config file
 and never deletes anything the user wrote; `load-lock uninstall` removes
-exactly the entries the installer added:
+exactly the entries an install wrote, and the files that leaves empty:
 
 - **Gemini CLI** — `mcpServers.load-lock` (stdio) into
   `~/.gemini/settings.json` + a marked policy section in
