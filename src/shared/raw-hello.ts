@@ -23,6 +23,7 @@ function rawRequest(method: string, sockPath: string, timeoutMs: number): Promis
     const done = (v: unknown) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       try {
         sock.destroy();
       } catch {
@@ -45,7 +46,7 @@ function rawRequest(method: string, sockPath: string, timeoutMs: number): Promis
       }
     });
     sock.on("error", () => done(null));
+    sock.on("close", () => done(null));
     const timer = setTimeout(() => done(null), timeoutMs);
-    timer.unref?.();
   });
 }

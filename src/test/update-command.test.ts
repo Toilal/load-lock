@@ -34,9 +34,10 @@ import {
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
+import { findInstalledCopies } from "../cli/copies.js";
 import { classifySelf, planUpdate } from "../cli/update.js";
 import { POLICY_BRIEF } from "../policy/text.js";
 import { detectCliDrift } from "../shared/drift.js";
@@ -236,6 +237,24 @@ test("detectCliDrift: older PATH copy -> one notice with the exact command", (t)
   assert.ok(d!.message.includes("load-lock update"), "notice names the exact command");
   assert.ok(d!.message.includes("0.9.0"), "notice names the old version");
   assert.ok(d!.message.includes("auto-install"), "notice states nothing is auto-installed");
+});
+
+test("npm's Windows layout, the shim next to node_modules: doctor lists the copy and the drift notice names it (#136)", (t) => {
+  const prefix = realpathSync(tempDir("drift-win-", t));
+  const pkg = join(prefix, "node_modules", "@aron98", "load-lock");
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@aron98/load-lock", version: "0.9.0" }));
+  writeFileSync(join(prefix, "load-lock.cmd"), "@echo off\r\n");
+  writeFileSync(join(prefix, "load-lock"), "#!/bin/sh\n");
+  const env = { PATH: prefix };
+  const onPath = (platform: NodeJS.Platform) => findInstalledCopies(platform, env).filter((copy) => copy.source === "path");
+  assert.deepEqual(onPath("win32"), [{ source: "path", path: pkg, version: "0.9.0" }]);
+  const drift = detectCliDrift("9.9.9", env, "win32");
+  assert.deepEqual([drift?.cliPath, drift?.cliVersion], [pkg, "0.9.0"]);
+  assert.match(drift!.message, /v0\.9\.0/);
+
+  assert.deepEqual(onPath("linux"), []);
+  assert.equal(detectCliDrift("9.9.9", env, "linux"), null);
 });
 
 test("detectCliDrift: newer npx-cache copy vs older PATH CLI -> notice names the npx copy (issue #57)", (t) => {

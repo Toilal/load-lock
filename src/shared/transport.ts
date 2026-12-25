@@ -19,7 +19,7 @@ import { connect } from "node:net";
 import { homedir, userInfo } from "node:os";
 import { win32 as winPath, posix as posixPath } from "node:path";
 import { spawn } from "node:child_process";
-import { someProcess } from "./proc-stat.js";
+import { hasExited, someProcess } from "./proc-stat.js";
 
 export const DEFAULT_PIPE_NAME = "load-lock";
 
@@ -207,8 +207,8 @@ export function killProcessGroup(
 
 /**
  * Whether a process of the group still runs. POSIX only: false on Windows,
- * which has no groups. On Linux a zombie does not count, since a container
- * whose init reaps nothing keeps them forever.
+ * which has no groups. On Linux a process that exited without being reaped
+ * does not count.
  */
 export function processGroupAlive(pgid: number, platform: NodeJS.Platform = process.platform): boolean {
   if (isWindows(platform)) return false;
@@ -218,5 +218,5 @@ export function processGroupAlive(pgid: number, platform: NodeJS.Platform = proc
     return (err as NodeJS.ErrnoException).code === "EPERM";
   }
   if (platform !== "linux") return true;
-  return someProcess((stat) => stat.pgid === pgid && stat.state !== "Z" && stat.state !== "X") ?? true;
+  return someProcess((stat) => stat.pgid === pgid && !hasExited(stat)) ?? true;
 }
