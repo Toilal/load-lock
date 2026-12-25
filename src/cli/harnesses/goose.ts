@@ -271,14 +271,15 @@ function checkGooseLayout(file: string, lines: string[]): void {
   }
 }
 
-/** The entry of the user's that install replaces; throws an UneditableConfigError when it is not a plain `load-lock:` with its keys below. */
+/** The entry of the user's that install replaces; throws a ConfigFileError when it is not a plain `load-lock:` with its keys below, or not the only one. */
 function gooseColliding(file: string, lines: string[]): Span | undefined {
   const { named } = gooseExtensions(lines);
-  const refused = named.find((n) => n.key?.raw !== "load-lock" || n.key.value !== "") ?? named[1];
-  if (refused) {
-    throw new UneditableConfigError(file, `has a \`load-lock\` extension on line ${refused.line + 1} that load-lock cannot replace (in flow style, quoted, under an anchor, or a second one)`);
+  const [entry, second] = named;
+  if (second) throw new ConfigFileError(file, `has a second \`load-lock\` extension on line ${second.line + 1}`);
+  if (entry && (entry.key?.raw !== "load-lock" || entry.key.value !== "")) {
+    throw new UneditableConfigError(file, `has a \`load-lock\` extension on line ${entry.line + 1} that load-lock cannot replace (in flow style, quoted or under an anchor)`);
   }
-  return named[0] && [named[0].line, gooseEntryEnd(lines, named[0].line)];
+  return entry && [entry.line, gooseEntryEnd(lines, entry.line)];
 }
 
 /** Throws a ConfigFileError when install would not edit this text. */

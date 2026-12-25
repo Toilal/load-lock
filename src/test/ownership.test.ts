@@ -588,10 +588,9 @@ test("goose: a load-lock extension of the user's that install cannot replace is 
     '  "load-lock":\n    cmd: npx\n',
     "  'load-lock' :\n    cmd: npx\n",
     "  load-lock: &a\n    cmd: npx\n",
-    "  load-lock:\n    cmd: npx\n  load-lock:\n    cmd: npx\n",
   ]) {
     const text = `extensions:\n${DEVELOPER}# more\n${entry}${MEMORY}`;
-    await refusal(box, text, /`load-lock` extension on line (7|9) that load-lock cannot replace/);
+    await refusal(box, text, /`load-lock` extension on line 7 that load-lock cannot replace/);
     assert.match(await box.ok(["setup", "--yes"]), /extensions\.load-lock in .* was not written by `load-lock install`; keep it/);
     assert.match(await box.ok(["uninstall", "--harness", "goose"]), /kept extensions\.load-lock/);
     assert.equal(box.read(GOOSE), text);
@@ -642,6 +641,7 @@ test("goose: a config.yaml that cannot be edited by lines is refused, and a find
     ["extensions:\n  ? load-lock\n  : {cmd: npx}\n", name],
     ["extensions:\n  &a load-lock:\n    cmd: npx\n", name],
     ["extensions:\n  a: 1\n'extensions':\n  b: 1\n", /a second `extensions` key on line 3/],
+    ["extensions:\n  load-lock:\n    cmd: npx\n  'load-lock': {}\n", /a second `load-lock` extension on line 4/],
     ["{GOOSE_MODE: auto}\n", key(1)],
     ["  GOOSE_MODE: auto\n", key(1)],
     ["GOOSE_MODE: auto\n---\nextensions:\n", key(2)],
@@ -682,7 +682,7 @@ test("goose: a config that Goose can use is not broken for setup --yes and docto
     assert.equal(read(GOOSE), text);
   }
 
-  for (const text of ['extensions:\n  load-lock:\n    cmd: "npx\n', "extensions:\n  load-lock:\n    cmd: npx\nextensions:\n  a: {}\n"]) {
+  for (const text of ['extensions:\n  load-lock:\n    cmd: "npx\n', "extensions:\n  load-lock:\n    cmd: npx\nextensions:\n  a: {}\n", "extensions:\n  load-lock:\n    cmd: npx\n  load-lock: {cmd: npx}\n"]) {
     write(GOOSE, text);
     assert.equal((await warnings()).length, 1, text);
     assert.equal((await run(["setup", "--yes"])).code, 65, text);
