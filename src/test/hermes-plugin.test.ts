@@ -1,4 +1,4 @@
-import { type CleanupScope, cliMainPath, type DaemonHandle, delay, onCleanup, startDaemon, startShortLeaseDaemon, trackChild, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, type DaemonHandle, delay, onCleanup, spawnSleep, startDaemon, startShortLeaseDaemon, trackChild, until } from "./testutil.js";
 import type { EntrySnapshot } from "../shared/protocol.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -283,7 +283,15 @@ test("hermes plugin: acquire advises to rejoin a paused request only", { skip: n
   const own = await call("h_acquire", { agent_id: "holder", op_key: "own", reason: "test" });
   assert.match(own.next_action, /via load_lock_run_with_permit/);
   await c.request("mark_started", { permitToken: own.permit_token });
-  assert.match((await call("h_acquire", { agent_id: "holder", op_key: "own", reason: "test" })).next_action, /do not start it again/);
+  const running = await call("h_acquire", { agent_id: "holder", op_key: "own", reason: "test" });
+  assert.deepEqual([...outcome(running), running.permit_token, running.stderr], [true, 69, "granted", own.permit_token, undefined]);
+  assert.match(running.next_action, /do not start it again.*Release/);
+  await c.request("release", { permitToken: own.permit_token });
+  const next = await call("h_acquire", { agent_id: "holder", op_key: "own", reason: "test" });
+  await c.request("attach_pid", { permitToken: next.permit_token, pid: spawnSleep(60, t).pid });
+  const tracked = await call("h_acquire", { agent_id: "holder", op_key: "own", reason: "test" });
+  assert.deepEqual(outcome(tracked), [true, 69, "granted"]);
+  assert.match(tracked.next_action, /do not start it again.*load_lock_wait_for_completion/);
 
   const failed = await acquire({ pool: "missing" });
   assert.deepEqual(outcome(failed), [false, 65, undefined]);

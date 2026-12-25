@@ -280,7 +280,7 @@ async function main(): Promise<void> {
     // ------------------------------------------------------ permit operations
     case "acquire": {
       const r = await withClient((c) =>
-        c.request(
+        c.request<AcquireResult>(
           "acquire",
           acquireParams({
             agentLabel: S("label") || defaultLabel(),
@@ -291,7 +291,8 @@ async function main(): Promise<void> {
         ),
       );
       out(r);
-      if ((r as any).state !== "granted") process.exit(68);
+      if (r.state !== "granted") process.exit(68);
+      if (r.entry.phase !== "claimed") fail(alreadyRunning(r.entry, "do not start its work again"), 69);
       return;
     }
 
@@ -663,7 +664,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
           68,
         );
       }
-      if (entry.phase !== "claimed") fail(alreadyRunning(entry), 69);
+      if (entry.phase !== "claimed") fail(alreadyRunning(entry, "the command was not started"), 69);
       permitToken = entry.permitToken!;
     }
 
@@ -763,12 +764,12 @@ function notGranted(entry: OwnerEntrySnapshot): string {
 }
 
 /** The operation asked for already runs under the permit found for it. */
-function alreadyRunning(entry: OwnerEntrySnapshot): string {
+function alreadyRunning(entry: OwnerEntrySnapshot, consequence: string): string {
   const next =
     entry.phase === "running_tracked"
       ? `sleep until it finishes: load-lock wait --job ${entry.requestId}`
       : `release it once its work is done: load-lock pending${agentFlag(entry)} shows its permit token`;
-  return `permit already in use: request ${entry.requestId} has the same --op-key and is ${entry.phase}; the command was not started; ${next}`;
+  return `permit already in use: request ${entry.requestId} has the same --op-key and is ${entry.phase}; ${consequence}; ${next}`;
 }
 
 const PROTOCOL_EXIT: Record<ErrorCode, number> = {
