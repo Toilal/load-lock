@@ -64,7 +64,8 @@ load-lock install --harness cline
 load-lock install --harness roo-code
 load-lock install --harness goose
 load-lock install --harness cursor --project /path/to/repo
-load-lock install --harness generic   # prints MCP snippets for other harnesses
+# prints MCP snippets for other harnesses
+load-lock install --harness generic
 ```
 
 What each installer does (all merges are non-destructive; uninstall removes
@@ -187,7 +188,8 @@ to a node that path no longer exists for, re-run `load-lock install`.
   `Stop`), adds `[mcp_servers.load-lock]` under a comment naming load-lock to
   `~/.codex/config.toml` (a server of that name you wrote is kept as it is, in
   any TOML spelling; `uninstall` removes our table with what was added under it),
-  adds a marked section to `~/.codex/AGENTS.md`. **Then run `/hooks`
+  adds a marked section to `~/.codex/AGENTS.md`. A `config.toml` where a
+  bracket is never closed above our table is refused, exit 65. **Then run `/hooks`
   inside Codex once to trust the hooks.**
 - **gemini-cli** — writes `mcpServers.load-lock` (stdio: `node` + absolute
   path to `dist/mcp/main.js`) into `~/.gemini/settings.json`, adds a marked
@@ -217,8 +219,12 @@ to a node that path no longer exists for, re-run `load-lock install`.
   `# load-lock:begin …` and `# load-lock:end`; when one of the two is missing,
   or something else sits between them, `install`, `uninstall` and
   `setup --yes` leave `config.yaml` untouched, name the line and exit 65:
-  restore the block, or remove it by hand. MCP-fallback tier: no hooks, no
-  async push — no idle wakeup.
+  restore the block, or remove it by hand. When both are gone, as after a tool
+  that writes the YAML again, the entry is recognised by its command: `cmd` an
+  absolute node path, `args` one absolute `…/dist/mcp/main.js`, whatever the
+  order of the keys. One that is not read with certainty (flow style, anchors,
+  values over several lines) is kept and reported. MCP-fallback tier: no hooks,
+  no async push — no idle wakeup.
 - **cursor** — project-level (pass `--project`, defaults to cwd): merges
   `mcpServers.load-lock` into `<project>/.cursor/mcp.json`, merges a flat
   hooks-v1 stop entry into `<project>/.cursor/hooks.json` (`version` added
@@ -463,10 +469,14 @@ counting it as an active plugin.
   them as `daemonRuntime` and `knownRuntimes`.
 
 ```sh
-load-lock service status   # hello + pid + daemon version, and a protocol difference; "not running" and exit 69 without a daemon, which it never starts
-load-lock service start    # ensure running (idempotent), and say whether one already ran; refusals name the conflicting pid
-load-lock service stop     # SIGTERM → bounded wait → SIGKILL; verifies the socket is free
-load-lock service restart  # stop then start; both phases reported; failures name the phase
+# hello + pid + daemon version, and a protocol difference; "not running" and exit 69 without a daemon, which it never starts
+load-lock service status
+# ensure running (idempotent), and say whether one already ran; refusals name the conflicting pid
+load-lock service start
+# SIGTERM → bounded wait → SIGKILL; verifies the socket is free
+load-lock service stop
+# stop then start; both phases reported; failures name the phase
+load-lock service restart
 ```
 
 `service stop` is honest, not fire-and-forget: it signals the pid the
@@ -801,8 +811,10 @@ select + confirm step and never runs automatically.
 ### `load-lock dashboard` (portable, any terminal)
 
 ```sh
-load-lock dashboard          # full-screen live dashboard (q quit, r resync)
-load-lock dashboard --once   # render one frame and exit (pipes, scripts, CI logs)
+# full-screen live dashboard (q quit, r resync)
+load-lock dashboard
+# render one frame and exit (pipes, scripts, CI logs)
+load-lock dashboard --once
 ```
 
 `top` is an alias of `dashboard` (same command, same flags).
@@ -909,14 +921,22 @@ UI surface get exactly that — no parity claims; see `docs/COMPATIBILITY.md`.
 ## Diagnostics & recovery
 
 ```sh
-load-lock help             # one-screen usage of every command
-load-lock doctor            # warnings first, then daemon, socket, state dir, log, machine, copies, harness hooks; --json for the whole report
-load-lock status            # human view: usage, holders w/ phase+pid, offers, queue, paused, each with its request id
-load-lock pending           # your own offers/queue entries (JSON)
-load-lock events --follow   # the events so far, then new ones as they happen (grants, offers, releases, reclaims...), one JSON per line, across daemon restarts; with --since, only those after it
-load-lock events --since <id> --epoch <epoch>   # events after that one; all of them if the daemon restarted since
-load-lock recover list      # holder diagnostics: tracked? alive? age, long-hold flags
-load-lock recover force-release --id <request-id>   # admin release: prints the holder and its job, then releases without asking
+# one-screen usage of every command
+load-lock help
+# warnings first, then daemon, socket, state dir, log, machine, copies, harness hooks; --json for the whole report
+load-lock doctor
+# human view: usage, holders w/ phase+pid, offers, queue, paused, each with its request id
+load-lock status
+# your own offers/queue entries (JSON)
+load-lock pending
+# the events so far, then new ones as they happen (grants, offers, releases, reclaims...), one JSON per line, across daemon restarts; with --since, only those after it
+load-lock events --follow
+# events after that one; all of them if the daemon restarted since
+load-lock events --since <id> --epoch <epoch>
+# holder diagnostics: tracked? alive? age, long-hold flags
+load-lock recover list
+# admin release: prints the holder and its job, then releases without asking
+load-lock recover force-release --id <request-id>
 ```
 
 `doctor` starts the daemon when none runs. It exits 69 when it cannot reach one,
@@ -1246,8 +1266,8 @@ pid you do (host-run jobs, or containers started with `--pid=host`).
    configurable — see Configuration). No host-side pid is recorded.
 3. **Heartbeats renew the lease.** Heartbeat sources: an MCP server
    process heartbeats every 30s for its own agent and for every other
-   `agent_id` it acquired, claimed or marked a permit as, until it exits or
-   its stdin ends; the OpenCode plugin heartbeats every 30s per known
+   `agent_id` it acquired, claimed or marked a permit as, until its stdin
+   ends; the OpenCode plugin heartbeats every 30s per known
    session, and for every other agent it acquired, claimed or marked a permit
    as; the Hermes plugin every 15s for each session that called load-lock in
    the last 15 minutes, and for the owner of each permit marked as started in
@@ -1387,7 +1407,7 @@ listed in the user-global sandbox profile —
 `~/.config/omac/sandbox-profiles/default.json`. The profile is the whole
 recipe, and `load-lock install --harness omac` writes it for you
 (merge-only; idempotent; `load-lock uninstall --harness omac` removes
-exactly the entries it added):
+the entries an install of any copy added):
 
 ```json
 {
@@ -1410,7 +1430,11 @@ exactly the entries it added):
   load-lock variable (`LOAD_LOCK_SOCKET`, `LOAD_LOCK_NO_SPAWN`,
   `LOAD_LOCK_LABEL_PREFIX`, …).
 - `filesystem.read` += the installed package tree — **only when
-  load-lock lives outside an already-granted workdir** (see gotcha 1).
+  load-lock lives outside an already-granted workdir** (see gotcha 1). It
+  replaces the grant of another copy: a path that ends in
+  `node_modules/@aron98/load-lock`, or a directory whose `package.json` has that
+  name. `uninstall` removes the same ones, and only reports a granted path that
+  no longer exists.
 
 **What was verified, and what was not.** The omac runs recorded below (0.11.0
 and 0.14.0) used a grant on the whole state dir and the main socket. The grant
@@ -1455,7 +1479,8 @@ HOME=/tmp/ll-32-home omac sandbox run --workdir-access read -- \
 #    held: omac:issue-32 build — issue-32 live verification build [claimed, awaiting start]
 
 # 4. host-side release (or any later step from inside the sandbox):
-node dist/cli/main.js release --permit prm_…   # -> releasedNow: true
+# -> releasedNow: true
+node dist/cli/main.js release --permit prm_…
 ```
 
 Also verified live:

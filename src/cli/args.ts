@@ -66,9 +66,13 @@ export interface Command {
   desc: string;
   required?: FlagName[];
   optional?: FlagName[];
+  /** The one word it takes, as the help shows it; without it, any word is refused. */
+  word?: string;
+  /** The flag to suggest when its name is given as a word. */
+  flagAsWord?: FlagName;
   /** What follows the flags is a command line of its own, taken as typed. */
   runs?: true;
-  /** A mistake in the flags is ignored instead of refused. */
+  /** A mistake in the flags or the words is ignored instead of refused. */
   lenient?: true;
 }
 
@@ -120,10 +124,10 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
   {
     title: "service & diagnostics",
     items: [
-      { names: ["service"], desc: "daemon lifecycle: start | stop | restart | status, which starts nothing (--timeout bounds the stop phase of stop and restart, the answer of the daemon for start)", optional: ["timeout", "json"] },
-      { names: ["update"], desc: "check npm for a newer version, install it via the detected package manager, then `service restart` (--check is a dry run; refuses repo checkouts / opencode-managed copies)", optional: ["check", "json"] },
+      { names: ["service"], desc: "daemon lifecycle; status, the default, starts nothing (--timeout bounds the stop phase of stop and restart, the answer of the daemon for start)", word: "start | stop | restart | status", optional: ["timeout", "json"] },
+      { names: ["update"], desc: "check npm for a newer version, install it via the detected package manager, then `service restart` (--check is a dry run; refuses repo checkouts / opencode-managed copies)", optional: ["check", "json"], flagAsWord: "check" },
       { names: ["doctor"], desc: "health report, warnings first: daemon, state dir, socket, log, machine, versions + copies, harness hooks; starts the daemon when none runs", optional: ["json"] },
-      { names: ["recover"], desc: "recover list (the default; alias orphans): every held permit with diagnostics; recover force-release: print the holder and the job of --id, then release its permit without asking", optional: ["id", "json"] },
+      { names: ["recover"], desc: "recover list (the default; alias orphans): every held permit with diagnostics; recover force-release: print the holder and the job of --id, then release its permit without asking", word: "list | force-release", optional: ["id", "json"] },
     ],
   },
   {
@@ -135,7 +139,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
       { names: ["hook"], desc: "harness hook handlers (called by integrations, not humans)", lenient: true },
       { names: ["mcp"], desc: "run the MCP stdio server (same as the load-lock-mcp binary; started by harnesses, not humans)" },
       { names: ["agent-guide"], desc: "print the full agent guide" },
-      { names: ["help"], desc: "this usage; also bare load-lock, --help, -h; help <command> or <command> -h for one line" },
+      { names: ["help"], desc: "this usage; also bare load-lock, --help, -h; help <command> or <command> -h for one line", word: "<command>" },
     ],
   },
 ];
@@ -158,13 +162,14 @@ export function findCommand(name: string): Command | undefined {
   return COMMAND_GROUPS.flatMap((g) => g.items).find((c) => c.names.includes(name));
 }
 
-/** The description of a command followed by the flags it takes. */
+/** The description of a command followed by the word and the flags it takes. */
 export function describe(command: Command): string {
   const show = (name: FlagName) => {
     const flag = FLAGS[name];
     return flag.type === "boolean" ? `--${name}` : `--${name} ${flag.value}`;
   };
   const synopsis = [
+    ...(command.word ? [`[${command.word}]`] : []),
     ...(command.required ?? []).map(show),
     ...(command.optional ?? []).map((name) => `[${show(name)}]`),
     ...(command.runs ? ["-- <cmd>"] : []),
@@ -179,7 +184,7 @@ export interface ParsedArgs {
   rest: string[];
   values: Partial<Record<FlagName, string | number | boolean>>;
   help: boolean;
-  /** What is wrong with the flags. */
+  /** What is wrong with the flags or the words. */
   error?: string;
 }
 
@@ -250,6 +255,10 @@ export function parseArgs(argv: string[]): ParsedArgs {
     error = `unknown flag ${unknown.typed}`;
     if (near) error += ` — did you mean --${near}?`;
     else if (accepted) error += ` (it takes ${accepted.map((name) => `--${name}`).join(", ")})`;
+  }
+  const extra = command && !command.runs ? parsed.rest[command.word ? 1 : 0] : undefined;
+  if (extra !== undefined) {
+    error ??= `unexpected word "${extra}"` + (command?.word ? ` after "${parsed.rest[0]}"` : "") + (extra === command?.flagAsWord ? ` — did you mean --${extra}?` : "");
   }
   if (error) parsed.error = command ? `${command.names[0]}: ${error}` : error;
   return parsed;

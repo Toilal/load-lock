@@ -365,6 +365,37 @@ test("update --check: npm-global copy reports update-available, touches nothing"
   }
 });
 
+test("update --check: a global root whose accented letter comes in two chunks, the last one after npm's exit, is recognised (#50)", async (t) => {
+  const base = tempDir("upd-utf8-", t);
+  const plantedCli = plantCopy(join(base, "café", "node_modules", "@aron98", "load-lock"), packageVersion());
+  const binDir = join(base, "bin");
+  mkdirSync(binDir);
+  writeFileSync(
+    join(binDir, "npm"),
+    `#!/bin/sh\n[ "$1" = view ] && echo 9.9.9 && exit\nprintf '%s/caf\\303' "$STUB_BASE"; (sleep 0.2; printf '\\251/node_modules\\n') &\n`,
+    { mode: 0o755 },
+  );
+  const d = await startDaemon(t);
+  const env = { ...d.env, PATH: binDir + ":" + (process.env.PATH ?? ""), STUB_BASE: base };
+  const r = await runCliEnv(env, ["update", "--check", "--json"], plantedCli);
+  assert.equal(JSON.parse(r.stdout).location.kind, "npm-global");
+});
+
+test("update check: refused as a word, nothing is installed nor restarted", async (t) => {
+  const base = tempDir("upd-word-", t);
+  const root = join(base, "nglobal", "node_modules");
+  const plantedCli = plantCopy(join(root, "@aron98", "load-lock"), packageVersion());
+  makeStubNpm(join(base, "bin"));
+  const mark = join(base, "marker");
+  const d = await startDaemon(t);
+  const env = { ...d.env, PATH: join(base, "bin") + ":" + (process.env.PATH ?? ""), STUB_VERSION: "9.9.9", STUB_ROOT: root, STUB_MARK: mark };
+  const r = await runCliEnv(env, ["update", "check"], plantedCli);
+  assert.ok(!existsSync(mark), "nothing is installed");
+  assert.deepEqual([r.code, r.stdout], [64, ""]);
+  assert.match(r.stderr, /update: unexpected word "check" — did you mean --check\?/);
+  assert.equal((await rawRequest(d.sock, helloFrom()))?.result.pid, d.child.pid, "the daemon still runs");
+});
+
 test("update: npm-global apply installs via the stub and restarts the service", async (t) => {
   const base = tempDir("upd-apply-", t);
   let d: DaemonHandle | null = null;
