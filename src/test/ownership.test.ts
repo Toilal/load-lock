@@ -798,10 +798,13 @@ test("omac: setup grants the running copy in place of another or removed one, an
 
   const link = join(home, "link");
   symlinkSync(second, link);
-  for (const list of [[link], [`${second}/`], [first, second]]) {
+  for (const list of [[link], [`${second}/`], [first, second], [join(home, "two")]]) {
     withReads(...list);
     assert.deepEqual((await setup(second)).steps, [], list.join(", "));
   }
+
+  withReads(".", `${second}/dist`);
+  assert.deepEqual((await setup(second)).steps, ["install"], "a part of it, and a relative path");
 
   withReads(first);
   rmSync(first, { recursive: true });

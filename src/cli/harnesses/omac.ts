@@ -8,7 +8,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { gitRoot, realpathOr } from "../../shared/paths.js";
+import { gitRoot, realpathOr, within } from "../../shared/paths.js";
 import { PKG_NAME } from "../../shared/pkginfo.js";
 import { resolveStateDir, sandboxDir } from "../../shared/transport.js";
 import { ConfigFileError, readJsonConfig } from "../md-section.js";
@@ -81,7 +81,7 @@ function ungrantedTree(profile: Record<string, any>, c: Ctx): string | undefined
   if (!tree) return undefined;
   const list: unknown = isObject(profile.filesystem) ? profile.filesystem.read : undefined;
   const granted = Array.isArray(list) ? list.filter((e) => typeof e === "string") : [];
-  if (granted.some((e) => sameFile(e, tree))) return undefined;
+  if (granted.some((e) => path.isAbsolute(e) && within(tree, realpathOr(e)))) return undefined;
   return inPrunableCache(tree, c.platform, c.env) && granted.some(isPackageDir) ? undefined : tree;
 }
 
