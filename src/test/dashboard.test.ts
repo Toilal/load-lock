@@ -611,3 +611,14 @@ test("the live dashboard stays open without a daemon, says so, and never clears 
   assert.ok(!out.includes("\x1b[2J"), "no full clear");
   assert.ok(out.includes("\x1b[?7h"), "wrapping is back");
 });
+
+test("the memory available on the frame is what the cgroup limit leaves, no more than the machine has", () => {
+  const available = (memory: Partial<P.MemInfo>) => {
+    const inspect = inspectFixture();
+    Object.assign(inspect.memory, { availableBytes: 8 * 1024 ** 3 }, memory);
+    return buildDashboardView(inputs({ inspect })).machine!.memAvailableBytes / 1024 ** 3;
+  };
+  const gib = (limit: number, usage: number) => ({ cgroupMemoryLimitBytes: limit * 1024 ** 3, cgroupMemoryUsageBytes: usage * 1024 ** 3 });
+  assert.deepEqual([available(gib(2, 1.5)), available(gib(16, 1)), available(gib(2, 3))], [0.5, 8, 0]);
+  assert.deepEqual([available({}), available({ cgroupMemoryLimitBytes: null, cgroupMemoryUsageBytes: 5 })], [8, 8]);
+});
