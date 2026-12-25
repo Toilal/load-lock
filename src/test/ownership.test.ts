@@ -810,6 +810,59 @@ test("omac: setup grants the running copy in place of another or removed one, an
   assert.deepEqual(reads(), [second], "a removed copy");
 });
 
+test("omac: install and setup keep the grant of another copy while a harness runs it (#117)", async (t) => {
+  const { home, ok, write, read } = sandbox(t);
+  const [first, second] = ["one", "two"].map((dir) => realpathSync(otherCopy(home, dir)));
+  const cli = (root: string) => join(root, "dist", "cli", "main.js");
+  const reads = () => JSON.parse(read(PROFILE)).filesystem.read;
+  const byHand = { mcpServers: { "load-lock": { command: "node", args: [join(first, "dist", "mcp", "main.js")] } } };
+
+  await ok(["install", "--harness", "omac"], cli(first));
+  await ok(["install", "--harness", "claude-code"], cli(first));
+  const profile = read(PROFILE);
+  for (const cmd of [["setup", "--yes"], ["install", "--harness", "omac"]]) {
+    write(PROFILE, profile);
+    const out = await ok(cmd, cli(second));
+    assert.deepEqual(reads(), [first, second], cmd.join(" "));
+    if (cmd[0] === "install") assert.ok(out.includes(`kept filesystem.read ${first}`), out);
+  }
+  const { plan } = JSON.parse(await ok(["setup", "--json"], cli(second)));
+  assert.ok(!plan.steps.some((s: any) => s.harness === "omac"), "both granted");
+
+  await ok(["install", "--harness", "claude-code"], cli(second));
+  await ok(["install", "--harness", "omac"], cli(second));
+  assert.deepEqual(reads(), [second], "nothing runs it any more");
+
+  write(PROFILE, profile);
+  write(".cursor/mcp.json", byHand);
+  await ok(["install", "--harness", "omac"], cli(second));
+  assert.deepEqual(reads(), [first, second], "run by an entry of the user");
+  await ok(["uninstall", "--harness", "omac"], cli(second));
+  assert.ok(!existsSync(join(home, PROFILE)), "uninstall removes both");
+});
+
+test("omac: a copy that is gone, or that setup moves its harness away from, loses its grant (#117)", async (t) => {
+  const { home, ok, read, write } = sandbox(t);
+  const [first, second] = ["one", "two"].map((dir) => realpathSync(otherCopy(home, join(dir, "node_modules", "@aron98", "load-lock"))));
+  const cli = (root: string) => join(root, "dist", "cli", "main.js");
+  const reads = () => JSON.parse(read(PROFILE)).filesystem.read;
+  const settings = ".claude/settings.json";
+
+  await ok(["install", "--harness", "omac"], cli(first));
+  await ok(["install", "--harness", "claude-code"], cli(first));
+  const profile = read(PROFILE);
+  const { SessionStart: _, ...hooks } = JSON.parse(read(settings)).hooks;
+  write(settings, { hooks });
+  await ok(["setup", "--yes"], cli(second));
+  assert.deepEqual(reads(), [second], "its harness is installed again first");
+
+  await ok(["install", "--harness", "claude-code"], cli(first));
+  write(PROFILE, profile);
+  rmSync(first, { recursive: true });
+  await ok(["install", "--harness", "omac"], cli(second));
+  assert.deepEqual(reads(), [second], "gone");
+});
+
 test("omac: setup from a cache copy asks for a global install only when no granted copy is left (#117)", async (t) => {
   const { home, ok } = sandbox(t, { npm_config_cache: "" });
   const global = realpathSync(otherCopy(home));

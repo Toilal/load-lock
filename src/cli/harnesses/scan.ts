@@ -20,6 +20,12 @@ export function integrationsOf(d: HarnessDescriptor, c: Ctx): Integration[] {
   return all.filter((i) => i.scope === "user" || !users.some((u) => u.kind === i.kind && u.detail === i.detail && sameFile(u.file, i.file)));
 }
 
+/** The package roots that the entries of these harnesses run, those that are gone left out. */
+export function copiesRunBy(all: HarnessDescriptor[], c: Ctx): string[] {
+  const entries = all.flatMap((d) => integrationsOf(d, c));
+  return [...new Set(entries.flatMap((i) => (i.copy && !i.stale ? [i.copy] : [])))];
+}
+
 /** The config files `load-lock install --harness <h>` merges into. */
 export function configsOf(d: HarnessDescriptor, c: Ctx): string[] {
   return d.parts(c).flatMap((p) => p.configs);

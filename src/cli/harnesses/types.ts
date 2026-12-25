@@ -97,6 +97,12 @@ export interface HarnessOptions {
   pin?: OpenCodePin;
 }
 
+/** What a part is given besides the options of the user. */
+export interface PrepareOptions extends HarnessOptions {
+  /** The package roots that entries of any harness run, those that are gone left out. */
+  copiesRun(): string[];
+}
+
 /** Writes what was prepared and says what it did; what the user has to do goes to `notices`. */
 export type Write = (notices: string[]) => string[];
 
@@ -112,7 +118,7 @@ export interface Part {
    * part before it writes the first one, so that a refusal never leaves a
    * harness half installed.
    */
-  prepare(pkg: Package, opts: HarnessOptions): Write;
+  prepare(pkg: Package, opts: PrepareOptions): Write;
   /** Removes what an install of any copy wrote, and says so; what the user has to do goes to `manual`. Throws a ConfigFileError when it cannot. */
   remove(manual: string[]): string[];
 }
@@ -134,7 +140,7 @@ export interface HarnessDescriptor {
   /** May the text of an unreadable config hold our entries? By default, when it names load-lock. */
   mentions?(text: string): boolean;
   /** Runs instead of the install of every part; undefined when they are to be installed. */
-  installInstead?(c: Ctx, pkg: Package, opts: HarnessOptions): Write | undefined;
+  installInstead?(c: Ctx, pkg: Package, opts: PrepareOptions): Write | undefined;
   /** Said at the end of an install. */
   installNotes?(c: Ctx, pkg: Package): string[];
   /** Said at the end of an uninstall. */
