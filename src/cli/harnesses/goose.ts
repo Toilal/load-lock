@@ -38,7 +38,16 @@ function gooseChildIndent(lines: string[], extIdx: number): string | undefined {
   return next === undefined ? undefined : /^ +/.exec(next)?.[0];
 }
 
-/** Remove our marked child block(s) from a goose config.yaml text; throws a ConfigFileError when a marker is unpaired: the extent of its block is unknown. */
+/** Index, among the lines between two markers, of the first one outside the `load-lock` child; -1 when there is none. */
+function gooseForeignLine(block: string[]): number {
+  const isKey = (l: string) => /^\s*[^\s#]/.test(l);
+  const first = block.findIndex(isKey);
+  if (first === -1 || !/^\s+(["']?)load-lock\1\s*:/.test(block[first])) return first;
+  const indent = block[first].search(/\S/);
+  return block.findIndex((l, i) => i > first && isKey(l) && l.search(/\S/) <= indent);
+}
+
+/** Remove our marked child block(s) from a goose config.yaml text; throws a ConfigFileError when a marker is unpaired, or a pair holds more than our child: what is ours is unknown. */
 function gooseRemoveMarked(file: string, lines: string[]): string[] {
   const damaged = (what: string) => new ConfigFileError(file, `has a damaged load-lock block, to restore or remove by hand (${what})`);
   const unterminated = (begin: number) => damaged(`the begin marker on line ${begin + 1} has no end marker, "${GOOSE_END}", after it`);
@@ -51,6 +60,8 @@ function gooseRemoveMarked(file: string, lines: string[]): string[] {
       begin = i;
     } else if (content === GOOSE_END) {
       if (begin === -1) throw damaged(`the end marker on line ${i + 1} has no begin marker, "${GOOSE_BEGIN}", before it`);
+      const foreign = gooseForeignLine(lines.slice(begin + 1, i));
+      if (foreign !== -1) throw damaged(`line ${begin + 2 + foreign}, between its markers, is not part of it`);
       begin = -1;
     } else if (begin === -1) {
       out.push(line);

@@ -552,6 +552,9 @@ for (const [what, damage, says] of [
   ["no begin marker", (s) => s.replace(`  ${GOOSE_BEGIN}\n`, ""), /end marker on line 8 has no begin marker/],
   ["a second begin marker before the end one", (s) => s.replace(`  ${GOOSE_END}\n`, `  ${GOOSE_BEGIN}\n  ${GOOSE_END}\n`), /begin marker on line 2 has no end marker/],
   ["a second end marker", (s) => s + `  ${GOOSE_END}\n`, /end marker on line 13 has no begin marker/],
+  ["another extension before the end marker", (s) => s.replace(`  ${GOOSE_END}\n`, `  other:\n    enabled: true\n  ${GOOSE_END}\n`), /line 9, between its markers, is not part of it/],
+  ["another extension after the begin marker", (s) => s.replace(`  ${GOOSE_BEGIN}\n`, `  ${GOOSE_BEGIN}\n  other:\n    enabled: true\n`), /line 3, between its markers, is not part of it/],
+  ["the end marker at its end", (s) => s.replace(`  ${GOOSE_END}\n`, "") + `  ${GOOSE_END}\n`, /line 9, between its markers, is not part of it/],
 ] as [string, (block: string) => string, RegExp][]) {
   test(`goose: a config.yaml with ${what} is left as it is by install, uninstall and setup (#46)`, async (t) => {
     const home = tempHome(t);
@@ -576,6 +579,30 @@ for (const [what, damage, says] of [
     }
   });
 }
+
+test("goose: a block with keys, comments and blank lines added to its entry, or without its entry, is still replaced and removed whole (#46)", async (t) => {
+  for (const edit of [
+    (s: string) => s.replace(`  ${GOOSE_END}\n`, `\n    # slow\n  # mine\n    timeout: 300\n  ${GOOSE_END}\n`),
+    (s: string) => s.replace("  load-lock:\n", '  "load-lock":\n'),
+    (s: string) => s.replace(/ {2}load-lock:\n( {4}.*\n)+/, ""),
+  ]) {
+    const home = tempHome(t);
+    const env = configEnv(home);
+    const file = join(home, ".config", "goose", "config.yaml");
+    mkdirSync(dirname(file), { recursive: true });
+    const before = `extensions:\n${GOOSE_REST}`;
+    writeFileSync(file, before);
+    assert.equal((await runCli(home, ["install", "--harness", "goose"], env)).code, 0);
+    const installed = readFileSync(file, "utf8");
+    for (const [cmd, after] of [["install", installed], ["uninstall", before]]) {
+      writeFileSync(file, edit(installed));
+      assert.notEqual(readFileSync(file, "utf8"), installed);
+      const r = await runCli(home, [cmd, "--harness", "goose"], env);
+      assert.equal(r.code, 0, r.stdout + r.stderr);
+      assert.equal(readFileSync(file, "utf8"), after, cmd);
+    }
+  }
+});
 
 test("goose: with both markers, text after the block survives install and uninstall (#46)", async (t) => {
   for (const eol of ["\n", "\r\n"]) {
