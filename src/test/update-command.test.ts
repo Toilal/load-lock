@@ -365,6 +365,21 @@ test("update --check: npm-global copy reports update-available, touches nothing"
   }
 });
 
+test("update check: refused as a word, nothing is installed nor restarted", async (t) => {
+  const base = tempDir("upd-word-", t);
+  const root = join(base, "nglobal", "node_modules");
+  const plantedCli = plantCopy(join(root, "@aron98", "load-lock"), packageVersion());
+  makeStubNpm(join(base, "bin"));
+  const mark = join(base, "marker");
+  const d = await startDaemon(t);
+  const env = { ...d.env, PATH: join(base, "bin") + ":" + (process.env.PATH ?? ""), STUB_VERSION: "9.9.9", STUB_ROOT: root, STUB_MARK: mark };
+  const r = await runCliEnv(env, ["update", "check"], plantedCli);
+  assert.ok(!existsSync(mark), "nothing is installed");
+  assert.deepEqual([r.code, r.stdout], [64, ""]);
+  assert.match(r.stderr, /update: unexpected word "check" — did you mean --check\?/);
+  assert.equal((await rawRequest(d.sock, helloFrom()))?.result.pid, d.child.pid, "the daemon still runs");
+});
+
 test("update: npm-global apply installs via the stub and restarts the service", async (t) => {
   const base = tempDir("upd-apply-", t);
   let d: DaemonHandle | null = null;

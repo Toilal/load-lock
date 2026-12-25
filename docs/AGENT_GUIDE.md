@@ -284,9 +284,10 @@ load-lock help                                                    # one-screen u
 which keeps it out of the process list; the command does not inherit it.
 
 Flags come before the command given to `run`: `--`, or the first word that is
-not a flag, starts that command, which gets the rest as typed. An unknown flag
-or a malformed value exits 64, names the flag and does nothing else;
-`load-lock <command> -h` prints the flags a command takes.
+not a flag, starts that command, which gets the rest as typed. An unknown flag,
+a malformed value or a word the command does not expect exits 64, names the flag
+or the word and does nothing else; `load-lock <command> -h` prints what a command
+takes.
 
 ## 4. Reading state
 
