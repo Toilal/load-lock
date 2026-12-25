@@ -225,6 +225,16 @@ test("inspect: a container left all the CPUs of its host has the pressure of the
   assert.doesNotMatch(pressure.note, /busy|measured/);
 });
 
+test("inspect: a daemon left some of the CPUs of its container has the pressure of these, or none", (t) => {
+  const pinned = (allowed: string, busy: number[], numbers?: number[]) => container(t, allowed, busy, { usable: 1, numbers });
+  assert.equal(pinned("4", [100, 0, 0, 0], [4, 5, 6, 7]).loadPressure, "high");
+  assert.equal(pinned("4", [0, 100, 100, 100], [4, 5, 6, 7]).loadPressure, "low");
+  for (const allowed of ["2", "9"]) {
+    assert.match(pinned(allowed, [0, 0, 100, 0]).note, /cannot be measured \(moderate\)/, "numbers from 0 may be those of lxcfs");
+  }
+  assert.match(pinned("9", [0, 0, 100, 0], [4, 5, 6, 7]).note, /cannot be measured \(moderate\)/, "a CPU that is not listed");
+});
+
 test("inspect: the offline CPUs of the host count neither as missing from its container nor as its own", (t) => {
   const offline = "2-15";
   const whole = container(t, "0-15", [0, 0], { offline });

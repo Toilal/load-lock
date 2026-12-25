@@ -189,7 +189,12 @@ export class CpuUse {
     const online = this.statReplaced ? this.online() : undefined;
     if (renumbered || (this.statReplaced && times.size < (online?.length ?? Infinity))) {
       const own = online ? inList.filter((cpu) => online.includes(cpu)) : inList;
-      return { at, allowed: [...times.keys()], times, container: { cut: times.size < own.length } };
+      const listed = [...times.keys()];
+      const container = { cut: listed.length < own.length };
+      if (own.length >= listed.length) return { at, allowed: listed, times, container };
+      // Left some CPUs of its container only, the process finds them by their numbers: lxcfs may give its own from 0.
+      const hostNumbers = listed.some((cpu, i) => cpu !== i) && own.every((cpu) => times.has(cpu));
+      return { at, allowed: hostNumbers ? own : [], times, container };
     }
     return allowed.length < times.size ? { at, allowed, times, container: null } : undefined;
   }
