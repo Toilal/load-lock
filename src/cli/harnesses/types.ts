@@ -102,6 +102,8 @@ export type Write = (notices: string[]) => string[];
 export interface Part {
   /** The config files it merges into, which must be readable. */
   configs: string[];
+  /** Throws a ConfigFileError on a config that can be read but whose load-lock entry cannot be told from the rest. */
+  checkConfigs?(): void;
   scan(): Integration[];
   /**
    * Reads and checks its file, and writes nothing. `install` prepares every
