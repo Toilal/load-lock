@@ -556,7 +556,7 @@ the load-lock `wait_for_turn` tool (optionally with `timeout_ms`, default
 structured result on every path: `granted` (the offer was auto-claimed —
 `permit_token` included), `still_queued` (timeout, with queue position
 and holders), `paused`/`cancelled`/`reclaimed`, or `not_found` (the
-request ended). The wait itself holds no permit and consumes no capacity;
+request ended, or belongs to another agent id, which `next_action` names). The wait itself holds no permit and consumes no capacity;
 harness tool cancellation aborts it cleanly. (Codex CLI note: async
 background hooks never wake an idle session there either — the Stop hook
 covers turn boundaries only — so the same `wait_for_turn` sleep is the

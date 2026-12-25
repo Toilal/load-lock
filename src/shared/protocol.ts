@@ -640,7 +640,7 @@ export type WaitForTurnState =
   | "paused" // offer expired / declined meanwhile; rejoin when ready
   | "cancelled" // request cancelled meanwhile
   | "reclaimed" // permit claimed elsewhere, then reclaimed meanwhile
-  | "not_found"; // request unknown (never existed / ended / pruned)
+  | "not_found"; // request unknown (never existed / ended / pruned), or live under another agent id, named in nextAction
 
 export interface WaitForTurnResult {
   state: WaitForTurnState;
@@ -657,6 +657,8 @@ export interface WaitForTurnResult {
   queuePosition?: number;
   /** Queue depth of the request's pool (still_queued). */
   queueLength?: number;
+  /** The agent id a live request belongs to, when it is not the caller's (not_found). */
+  ownerAgentId?: string;
   /** Who holds the pool's capacity (still_queued) — the agents ahead of you. */
   holders?: EntrySnapshot[];
   nextAction: string;
