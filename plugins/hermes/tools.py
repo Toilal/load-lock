@@ -375,7 +375,12 @@ class Job:
         path = (self.status or {}).get("output_file")
         if not path or self.file_tail is not None:
             return True
-        if _group_alive(self.status["pid"]) if hasattr(os, "killpg") else self.permit_held:
+        if hasattr(os, "killpg"):
+            running = _group_alive(self.status["pid"])
+        else:
+            self.refresh_permit()
+            running = bool(self.permit_held)
+        if running:
             return False
         try:
             self.file_tail = self._read_file(final=True)

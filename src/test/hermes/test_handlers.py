@@ -409,6 +409,16 @@ class Jobs(FakeCli):
         self.assertTrue(job.finish_output())
         self.assertEqual((job.tail(), path.exists()), ("written", False))
 
+    def test_without_process_groups_an_output_is_over_once_the_permit_is_released(self):
+        job, path = self.ended_job()
+        self.addCleanup(setattr, os, "killpg", os.killpg)
+        del os.killpg
+        job.permit_held = "the daemon could not be asked"
+        job.done.set()
+        with mock.patch.object(tools, "_permit_holder", side_effect=[("held", ""), ("", "")]):
+            self.assertEqual([job.finish_output(), path.exists()], [False, True])
+            self.assertEqual([job.finish_output(), path.exists()], [True, False])
+
     def test_an_output_somebody_removed_is_over(self):
         job, path = self.ended_job()
         path.unlink()
