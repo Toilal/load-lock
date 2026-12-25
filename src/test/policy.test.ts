@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "../cli/args.js";
 import { releaseNote, START_WORK } from "../shared/next-action.js";
 import type { EntrySnapshot } from "../shared/protocol.js";
-import { AGENT_TOOLS, POLICY_BRIEF, policyBrief, sharedRules, shortPolicy } from "../policy/text.js";
+import { AGENT_TOOLS, POLICY_BRIEF, policyBrief, sharedRules, shortPolicy, statusLine } from "../policy/text.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (file: string) => readFileSync(join(root, file), "utf8");
@@ -105,3 +105,12 @@ for (const [harness, file] of INSTALLED) {
     assert.ok(text.includes(AGENT_TOOLS.join(", ")));
   });
 }
+
+test("statusLine, for adapters, gives the figures of the pools and nothing of their holders (#77)", () => {
+  const holders = [{ agentLabel: "label-text", reason: "reason-text" }, { reason: "other-text" }];
+  const pools = [
+    { pool: "heavy", capacity: 2, used: 2, holders, queue: [{}] },
+    { pool: "my pool", capacity: 1, used: 0, holders: [], queue: [] },
+  ];
+  assert.equal(statusLine({ pools }), 'load-lock now: pool "heavy": 2/2 in use, 1 queued; another pool: 0/1 in use.');
+});

@@ -21,6 +21,7 @@
  * in docs/AGENT_GUIDE.md, served by the agent_guide tool, the skill and
  * `load-lock agent-guide`.
  */
+import { poolsBrief } from "../shared/pool-names.js";
 
 /** The tools of the adapters (src/tools/table.ts). */
 export const AGENT_TOOLS = [
@@ -121,3 +122,17 @@ Full guide: \`load-lock agent-guide\`.
  */
 export const SETUP_HINT =
   "Wiring: `load-lock setup` lists this machine's load-lock integrations per harness; `load-lock setup --yes` converges them to the recommended layout (hooks for idle wakeups, policy that survives compaction).";
+
+export function policyWithContext(statusSummary: string, configSummary?: string): string {
+  let s = POLICY_BRIEF + "\n\n";
+  s += statusSummary;
+  if (configSummary) s += "\n" + configSummary;
+  return s;
+}
+
+export function statusLine(st: {
+  pools: { pool: string; capacity: number; used: number; holders: { agentLabel?: string; reason: string }[]; queue: unknown[] }[];
+  cpu?: { effectiveCores?: number };
+}): string {
+  return poolsBrief(st.pools);
+}
