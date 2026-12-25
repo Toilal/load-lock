@@ -186,7 +186,7 @@ function npmOutput(args: string[], timeoutMs: number): Promise<{ code: number | 
       clearTimeout(timer);
       resolve(null);
     });
-    child.once("exit", (code) => {
+    child.once("close", (code) => {
       clearTimeout(timer);
       resolve({ code, stdout, stderr });
     });
