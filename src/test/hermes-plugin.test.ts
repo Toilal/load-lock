@@ -346,6 +346,11 @@ test("hermes plugin: wait_for_turn answers a paused request with what to do next
   const granted = await wait();
   assert.deepEqual([granted.ok, granted.state, granted.auto_claimed], [true, "granted", true]);
   assert.ok(granted.permit_token);
+
+  await c.request("mark_started", { permitToken: granted.permit_token });
+  const running = await wait();
+  assert.deepEqual([running.ok, running.exit_code, running.state, running.permit_token, running.stderr], [true, 69, "granted", granted.permit_token, undefined]);
+  assert.match(running.next_action, /do not start it again/);
 });
 
 test("hermes plugin: /load-lock pending lists what the session queued (#21)", { skip: noPython }, async (t) => {
