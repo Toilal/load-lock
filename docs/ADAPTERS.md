@@ -132,7 +132,8 @@ What it registers:
   or a wait whose work already runs (69, `granted`).
 - A local Python job registry for `run_with_permit` mirroring the MCP
   server's semantics: spawn via `load-lock run --permit ... -- <cmd>`,
-  output ring buffer, watcher/reaper threads, auto-release on exit,
+  output in a file (`--capture`) so that the job outlives Hermes, or through
+  pipes with a CLI that has no such flag, watcher/reaper threads, auto-release on exit,
   `job_status` / `job_stop` / `wait_for_completion(job_id)`. A command that was
   refused is told from one that ran by the `--status-file` of `load-lock run`,
   or by the text of the refusal when the CLI has no such flag, and the three

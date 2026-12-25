@@ -228,6 +228,8 @@ class Heartbeat:
 
 _OUTPUT_CHUNKS = 200
 _OUTPUT_TAIL_CHARS = 4000
+# Enough for these characters, of 4 bytes at most, and for one cut at each end.
+_OUTPUT_TAIL_BYTES = 4 * (_OUTPUT_TAIL_CHARS + 2)
 
 # How the last line of a `load-lock run` that wrote no status file starts when the command does not run.
 _NOT_STARTED = tuple(
@@ -243,6 +245,8 @@ _KILL_AFTER_S = 5.0
 _KILL_ATTEMPTS = 60
 # How long a stop waits for the daemon to say whether a run that has exited left processes.
 _SETTLE_S = 5.0
+# How often the background processes that still write to the output of a job are looked at.
+_GROUP_WATCH_S = 5.0
 
 
 class Job:
@@ -250,6 +254,7 @@ class Job:
         "id", "proc", "command", "permit_token", "agent", "spawned_ms", "ended_ms", "started_at",
         "exited_at", "exit_code", "output", "lock", "done", "stop_sent", "stop_requested",
         "permit_held", "unseen_end_of", "status_dir", "status",
+        "file_tail",
     )
 
     def __init__(self, proc, command: str, permit_token: str, agent: str, spawned_ms: float, status_dir: str = ""):
@@ -275,6 +280,8 @@ class Job:
         self.status_dir = status_dir
         # What the CLI wrote to its --status-file; None when it has none or wrote nothing.
         self.status: Optional[Dict[str, Any]] = None
+        # The end of the file of the output, once that file is removed.
+        self.file_tail: Optional[str] = None
 
     @property
     def running(self) -> bool:
@@ -339,8 +346,53 @@ class Job:
                 self.output[:] = ["".join(self.output)[-_OUTPUT_TAIL_CHARS:]]
 
     def tail(self) -> str:
+        try:
+            written = self._read_file()
+        except OSError:
+            written = self.file_tail or ""  # removed meanwhile, or not readable now
         with self.lock:
-            return "".join(self.output)[-_OUTPUT_TAIL_CHARS:]
+            return (written + "".join(self.output))[-_OUTPUT_TAIL_CHARS:]
+
+    def _read_file(self, final: bool = False) -> str:
+        """The end of the file the command writes to; "" when its output comes through the pipes."""
+        if self.file_tail is not None:
+            return self.file_tail
+        if "output_file" not in (self.status or {}):
+            self.read_status()
+        path = (self.status or {}).get("output_file")
+        if not path:
+            return ""
+        with open(path, "rb") as stream:
+            start = max(0, stream.seek(0, os.SEEK_END) - _OUTPUT_TAIL_BYTES)
+            stream.seek(start)
+            data = stream.read(_OUTPUT_TAIL_BYTES)
+        if start:
+            data = re.sub(rb"\A[\x80-\xbf]{1,3}", b"", data)
+        return codecs.getincrementaldecoder("utf-8")("replace").decode(data, final)
+
+    def finish_output(self) -> bool:
+        """Keep the end of the output and remove its file; False while the job may still write to it, or it cannot be read."""
+        path = (self.status or {}).get("output_file")
+        if not path or self.file_tail is not None:
+            return True
+        if hasattr(os, "killpg"):
+            running = _group_alive(self.status["pid"])
+        else:
+            self.refresh_permit()
+            running = bool(self.permit_held)
+        if running:
+            return False
+        try:
+            self.file_tail = self._read_file(final=True)
+        except FileNotFoundError:
+            self.file_tail = ""
+        except OSError:
+            return False
+        try:
+            os.unlink(path)
+        except OSError:
+            pass  # a later job removes it
+        return True
 
     def snapshot(self) -> Dict[str, Any]:
         return {
@@ -429,8 +481,11 @@ class JobManager:
     so the CLI process's exit IS the job's exit, and the permit is already
     released by then, unless background processes of the command hold it, the
     command was refused, or the CLI was killed: the daemon is asked. If this
-    plugin process dies, the CLI keeps running and still releases on completion; the daemon additionally watches the job's
-    process group.
+    plugin process dies, the CLI and the command keep running, as the output of
+    the command goes to a file (--capture), and the CLI still releases on
+    completion; the daemon additionally watches the job's process group. With a
+    CLI that has no such flag, or can make no file, the output comes through
+    pipes, and a command that writes ends with this process.
     """
 
     def __init__(self):
@@ -456,6 +511,8 @@ class JobManager:
             try:
                 status_dir = tempfile.mkdtemp(prefix="load-lock-run-")
                 argv += ["--status-file", os.path.join(status_dir, _STATUS_FILE)]
+                if "--capture" in run_help:
+                    argv.append("--capture")
             except OSError:
                 pass  # no usable temporary directory: the refusal is read in the output
         argv += ["--", command]
@@ -468,6 +525,8 @@ class JobManager:
                 stderr=subprocess.PIPE,
                 stdin=subprocess.DEVNULL,
                 env=env,
+                # A Ctrl-C in the terminal of Hermes, or its end, is not for the job.
+                start_new_session=True,
             )
         except BaseException:
             if status_dir:
@@ -522,7 +581,11 @@ class JobManager:
         job.exit_code = code
         self._give_back(job)
         job.permit_held, job.unseen_end_of = _permit_holder(job.permit_token)
+        finished = job.finish_output()
         job.done.set()
+        while not finished:
+            time.sleep(_GROUP_WATCH_S)
+            finished = job.finish_output()
 
     def _give_back(self, job: Job) -> None:
         """Release the permit of a run stopped before its command started: it leaves it as it was.

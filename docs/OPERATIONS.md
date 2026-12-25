@@ -1048,6 +1048,13 @@ Recovery policy summary:
   or already in use, `unavailable`, `invalid`, `not_found`, `internal`... An empty
   file means that the run was killed before it could tell. A file that cannot be
   written is refused, exit 64.
+- With `--capture` beside `--status-file`, the output of the command goes to a
+  file of `<state dir>/jobs`, so that the command needs no reader and goes on when
+  the caller of `load-lock run` dies. The status file names it as `outputFile`,
+  beside `pid`, the process group that writes there. The caller reads it, then
+  removes it once nothing of that group runs; one that it leaves is removed after
+  a day, by a later job. Without an `outputFile`, no file could be made and the output
+  is passed on as usual. The messages of `load-lock run` itself stay on its stderr.
 - When the final release of `load-lock run` fails (daemon restarting), it warns
   on stderr and keeps the command's exit code; the sweep releases the permit.
 - A claimed-but-never-started permit is reclaimed after the start deadline.

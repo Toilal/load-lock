@@ -48,14 +48,16 @@ type RunRefusal = ErrorCode | "usage" | "busy" | "queued" | "paused" | "cannot_s
 let statusFile = cmd === "run" && S("status-file") ? resolve(S("status-file")) : undefined;
 let commandStarted = false;
 let commandExitCode: number | undefined;
+/** Where `run --capture` sends the output of the command, and the process group that writes there. */
+let captured: { outputFile: string; pid: number } | undefined;
 
 /** Tells the caller of `run` what became of the command, apart from the output and the exit code, which may be the command's own. */
 function reportRun(refusal?: { code: RunRefusal; message: string }): void {
   if (statusFile === undefined) return;
   try {
-    writeFileSync(statusFile, printableJson({ started: commandStarted, ...(refusal ?? { exitCode: commandExitCode }) }) + "\n", { mode: 0o600 });
+    writeFileSync(statusFile, printableJson({ started: commandStarted, ...(refusal ?? { exitCode: commandExitCode }), ...captured }) + "\n", { mode: 0o600 });
   } catch (err) {
-    process.stderr.write(`load-lock: warning: cannot write the status file: ${(err as Error).message}\n`);
+    process.stderr.write(`load-lock: warning: cannot write the status file: ${(err as Error).message}${captured ? `; the output of the command is in ${captured.outputFile}` : ""}\n`);
   }
 }
 
@@ -459,6 +461,7 @@ async function main(): Promise<void> {
           fail(`run: cannot write --status-file: ${(err as Error).message}`);
         }
       }
+      if (B("capture") && statusFile === undefined) fail("run: --capture needs --status-file <file>, which names the file of the output");
       await runWithPermit(rest, takePermit());
       return;
     }
@@ -682,6 +685,8 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
   };
   process.on("SIGTERM", onSignal);
   process.on("SIGINT", onSignal);
+  // A message that nobody reads any more must not end the run before the permit is released.
+  process.stderr.on("error", () => {});
 
   try {
     await step(client.connect());
@@ -726,9 +731,10 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       job = await step(
         startJobUnderPermit(client, permitToken, jobArgv.length === 1 ? jobArgv[0] : jobArgv, {
           cwd: resolve(S("cwd")),
-          stdio: "inherit",
-          onSpawn: (started) => {
+          stdio: B("capture") ? "file" : "inherit",
+          onSpawn: (started, outputFile) => {
             pid = started;
+            if (outputFile !== undefined) captured = { outputFile, pid };
             commandStarted = true;
             reportRun();
             if (stopping) killProcessGroup(started, "SIGKILL");

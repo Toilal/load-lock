@@ -15,6 +15,8 @@ import { isWindows, processGroupAlive } from "./transport.js";
 
 export interface JobOutput {
   stdio: StdioOptions;
+  /** The file it goes to, if any. */
+  readonly path?: string;
   /** Called once the command runs. */
   started(child: ChildProcess): void;
   /** The end of what the job wrote. */
@@ -30,6 +32,15 @@ export function captureOutput(stateDir: string): JobOutput {
     return new FileOutput(jobsDir(stateDir));
   } catch {
     return new PipeOutput();
+  }
+}
+
+/** A file that the caller of this process reads and removes, once the command runs; undefined when none can be made. */
+export function outputForCaller(stateDir: string): JobOutput | undefined {
+  try {
+    return new FileOutput(jobsDir(stateDir), true);
+  } catch {
+    return undefined;
   }
 }
 
@@ -60,10 +71,14 @@ let removesAtExit = false;
 class FileOutput implements JobOutput {
   readonly stdio: StdioOptions;
   private readonly fd: number;
-  private path: string;
+  path: string;
   private kept?: string;
+  private leftToCaller = false;
 
-  constructor(private readonly dir: string) {
+  constructor(
+    private readonly dir: string,
+    private readonly forCaller = false,
+  ) {
     removeLeftFiles(dir);
     this.path = join(dir, `starting_${randomBytes(6).toString("hex")}.log`);
     this.fd = openSync(this.path, "ax+", PRIVATE_FILE_MODE);
@@ -71,6 +86,7 @@ class FileOutput implements JobOutput {
   }
 
   started(child: ChildProcess): void {
+    this.leftToCaller = this.forCaller;
     const named = join(this.dir, `job_${child.pid}_${pidScope()}_${randomBytes(6).toString("hex")}.log`);
     try {
       renameSync(this.path, named);
@@ -85,7 +101,7 @@ class FileOutput implements JobOutput {
   }
 
   exited(): void {
-    if (this.kept !== undefined) return;
+    if (this.kept !== undefined || this.leftToCaller) return;
     if (!removesAtExit) process.on("exit", () => exitedOutputs.forEach((output) => output.remove()));
     removesAtExit = true;
     exitedOutputs.add(this);
@@ -99,7 +115,7 @@ class FileOutput implements JobOutput {
     } catch {
       /* what it could not write is lost: the permit is still to be released */
     }
-    this.remove();
+    if (!this.leftToCaller) this.remove();
   }
 
   private remove(): void {
