@@ -1156,6 +1156,29 @@ test("codex: uninstall with nothing installed is a harmless no-op", async (t) =>
   assert.ok(!existsSync(join(home, ".codex")), "no files created by uninstall");
 });
 
+test("codex: with an empty CODEX_HOME, install, setup and uninstall use ~/.codex, as Codex does (#173)", async (t) => {
+  const home = tempHome(t);
+  const cwd = tempDir("ll-install-cwd-", t);
+  const codexDir = join(home, ".codex");
+  const files = ["AGENTS.md", "config.toml", "hooks.json"];
+  const run = (...args: string[]) =>
+    runNode([cliMainPath, ...args], { env: homeEnv(home, { CODEX_HOME: "", LOAD_LOCK_STATE_DIR: join(home, "state") }), cwd });
+
+  let r = await run("install", "--harness", "codex");
+  assert.equal(r.code, 0, `install failed: ${r.stderr}`);
+  assert.deepEqual(readdirSync(cwd), [], "nothing in the current directory");
+  assert.deepEqual(readdirSync(codexDir).sort(), files);
+
+  r = await run("setup", "--json");
+  assert.equal(r.code, 0, `setup failed: ${r.stderr}`);
+  const { integrations } = JSON.parse(r.stdout).inventory.harnesses.find((h: any) => h.harness === "codex");
+  assert.deepEqual([...new Set(integrations.map((i: any) => i.file))].sort(), files.map((name) => join(codexDir, name)));
+
+  r = await run("uninstall", "--harness", "codex");
+  assert.equal(r.code, 0, `uninstall failed: ${r.stderr}`);
+  assert.ok(!existsSync(codexDir), "every file was ours alone");
+});
+
 // ------------------------------------------------------------------ cursor
 
 test("cursor: project install/uninstall round-trip preserves user config", async (t) => {
