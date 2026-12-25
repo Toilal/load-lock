@@ -725,6 +725,7 @@ test("plugin init: older PATH CLI -> drift notice on stderr and in injected cont
   const script =
     "const hooks = {};\n" +
     "const ctx = {\n" +
+    "  location: { directory: process.cwd() },\n" +
     "  tool: { transform(cb) { cb({ namespace() {}, add() {} }); } },\n" +
     "  skill: { transform(cb) { cb({ add() {} }); } },\n" +
     "  session: { hook(n, cb) { (hooks[n] ??= []).push(cb); }, synthetic() {} },\n" +
