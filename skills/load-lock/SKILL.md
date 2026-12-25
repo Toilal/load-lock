@@ -90,7 +90,7 @@ current pressure.
    `granted` (you hold a permit; start heavy work now) or `queued`
    (keep doing light work; an offer will arrive).
    When its `next_action` says that the work already runs (exit code 69 from
-   `load-lock acquire`), do not start it again, even if `granted`.
+   `load-lock acquire` or `load-lock wait --id`), do not start it again, even if `granted`.
 2. While queued: **continue useful light work**. Do not idle-poll.
    Out of light work? `wait_for_turn(request_id?, timeout_ms?)` — a
    bounded blocking sleep until your turn that auto-claims the offer and

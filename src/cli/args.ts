@@ -152,7 +152,7 @@ export const EXIT_CODES: [code: number, meaning: string][] = [
   [64, "usage: the command line is wrong, nothing was done"],
   [65, "refused by the daemon (invalid value, unknown id, configuration changed meanwhile), or a config file left as it is"],
   [68, "not granted yet (queued, paused, denied), or the job still runs: nothing to start"],
-  [69, "an offer, a request or a permit that cannot be used as asked: expired, lost, already in use, another agent's, or for wait, gone or unknown (live under another agent id when the JSON has owner_agent_id); or no daemon reached (doctor, service status)"],
+  [69, "an offer, a request or a permit that cannot be used as asked: expired, lost, already in use, another agent's, for acquire and wait --id, of a work that already runs (the JSON says granted), or for wait, gone or unknown (live under another agent id when the JSON has owner_agent_id); or no daemon reached (doctor, service status)"],
   [70, "internal error, daemon unreachable, failed service or update"],
 ];
 

@@ -252,6 +252,31 @@ test("acquire: exits 69 for an operation whose work already runs, and 0 for a pe
   for (const { stderr } of [untracked, tracked]) assert.doesNotMatch(stderr, /load-lock: permit /, "the Hermes plugin reads that as a refusal of the job's own run");
 });
 
+test("wait --id: exits 69 for a request whose work already runs, and 0 for a permit not started yet (#106)", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const granted = async () => (await c.request("acquire", { agentId: "me", opKey: "K", reason: "test" })).entry;
+  const wait = async (requestId: string) => {
+    const r = await runCli(d, ["wait", "--id", requestId, "--agent", "me", "--timeout", "0"]);
+    const { state, entry, permit_token } = JSON.parse(r.stdout);
+    return { code: r.code, stderr: r.stderr, state, phase: entry?.phase, permit_token };
+  };
+  const { requestId, permitToken } = await granted();
+  assert.deepEqual(await wait(requestId), { code: 0, stderr: "", state: "granted", phase: "claimed", permit_token: permitToken });
+
+  await c.request("mark_started", { permitToken });
+  const untracked = await wait(requestId);
+  assert.deepEqual([untracked.code, untracked.state, untracked.phase, untracked.permit_token], [69, "granted", "running_untracked", permitToken]);
+  assert.match(untracked.stderr, /already runs .*do not start it again; release it once its work is done: load-lock pending/);
+
+  await c.request("release", { permitToken });
+  const next = await granted();
+  await c.request("attach_pid", { permitToken: next.permitToken, pid: spawnSleep(60, t).pid });
+  const tracked = await wait(next.requestId);
+  assert.deepEqual([tracked.code, tracked.state, tracked.phase], [69, "granted", "running_tracked"]);
+  assert.match(tracked.stderr, new RegExp(`already runs .*do not start it again; sleep until it finishes: load-lock wait --job ${next.requestId}`));
+});
+
 test("run: a signal's death exits 128 + its number, and background processes keep the permit", posix, async (t) => {
   const d = await startDaemon(t);
   const c = await connected(t, d);
