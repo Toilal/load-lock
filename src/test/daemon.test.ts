@@ -202,6 +202,29 @@ test("a call given up gives its request or permit back for its owner only, and n
   await assert.rejects(a.request("start_job", { permitToken: claimed.entry.permitToken, pid: process.pid }), { code: "stale_token" });
 });
 
+test("a permit granted to two calls is released once both are given up, and stays held until then", async (t) => {
+  const { a, blocked, free, pendingB } = await blockedAcquires(t, 2);
+  await free();
+  const answers = await Promise.all(blocked.map(({ answer }) => answer));
+  const giveUp = (i: number) => blocked[i].c.request("release", { permitToken: answers[i].entry.permitToken, givenUp: true });
+  assert.equal((await giveUp(0)).releasedNow, false);
+  assert.equal((await pendingB()).held.length, 1);
+  assert.equal((await giveUp(1)).releasedNow, true);
+  assert.equal((await a.request("status")).pools[0].used, 0);
+});
+
+test("end_wait answers the acquire it names, on its own connection only", async (t) => {
+  const { a, blocked, pendingB } = await blockedAcquires(t, 1);
+  let answered = false;
+  void blocked[0].answer.then(() => (answered = true));
+  for (let callId = 0; callId < 10; callId++) await a.request("end_wait", { callId });
+  await blocked[0].c.request("end_wait", { callId: 99 });
+  assert.equal(answered, false);
+  await blocked[0].c.request("end_wait", { callId: 1 });
+  assert.equal((await blocked[0].answer).state, "queued");
+  assert.equal((await pendingB()).queue.length, 1, "the request stays in the queue");
+});
+
 test("a permit is not given back once work has started under it", async (t) => {
   const { a, holder } = await blockedAcquires(t, 0);
   await a.request("mark_started", { permitToken: holder.permitToken });

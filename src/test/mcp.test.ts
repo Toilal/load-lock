@@ -628,9 +628,9 @@ for (const surface of ["mcp", "opencode"]) {
     await until("the request is queued", async () => (await pending()).queue.length === 1, 5_000, 20);
     abort.abort();
     await gone;
-    await delay(200);
+    await until("the request is given up well before its wait ends", async () => (await pending()).queue.length === 0, 2_000, 20);
     await c.request("release", { permitToken: entry.permitToken });
-    await until("nothing is held", async () => (await c.request("status")).pools[0].used === 0, 2_000, 20);
+    assert.equal((await c.request("status")).pools[0].used, 0);
     const { offers, queue, paused } = await pending();
     assert.deepEqual([offers, queue, paused], [[], [], []]);
   });

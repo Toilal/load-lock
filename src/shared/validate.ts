@@ -53,6 +53,7 @@ export const RPC_PARAMS: { [M in RpcMethod]: SpecOf<RpcParams<M>> } = {
       waitMs: finite,
     },
   },
+  end_wait: { required: { callId: finite } },
   claim: { required: { offerToken: nonEmptyText }, optional: { agentId: nonEmptyText, harness: nonEmptyText } },
   release: { required: { permitToken: nonEmptyText }, optional: { outcome: text, reason: text, givenUp: flag } },
   decline: { required: { offerToken: nonEmptyText } },

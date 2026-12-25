@@ -486,6 +486,12 @@ export interface CancelResult {
   entry: EntrySnapshot;
 }
 
+/** Ends the wait of an `acquire` sent on the same connection, which is then answered at once. Daemons up to 1.7.4 do not have it. */
+export interface EndWaitParams {
+  /** The `id` of the message that carried the `acquire`. */
+  callId: number;
+}
+
 /** The answer of a method that has nothing to say. */
 export interface DoneResult {
   ok: true;
@@ -784,6 +790,7 @@ type NoParams = {};
 export interface RpcMethods {
   hello: { params: NoParams; result: HelloResult };
   acquire: { params: AcquireParams; result: AcquireResult };
+  end_wait: { params: EndWaitParams; result: DoneResult };
   claim: { params: ClaimParams; result: ClaimResult };
   release: { params: ReleaseParams; result: ReleaseResult };
   decline: { params: DeclineParams; result: DoneResult };

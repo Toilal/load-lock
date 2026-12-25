@@ -349,19 +349,27 @@ test("acquire: a request queued after the client timed out is cancelled", async 
 });
 
 for (const known of [true, false]) {
-  test(`acquire: a wait granted after the client timed out is ${known ? "offered again when the request was already queued" : "released"}`, async (t) => {
+  test(`acquire: a wait that timed out ends at once, and its request ${known ? "keeps its turn when it was already queued" : "is cancelled"}`, async (t) => {
     const d = await startDaemon(t);
     const c = clientOf(d, t);
     const { entry } = await c.request("acquire", ACQ("holder"));
     if (known) await c.request("acquire", ACQ("late"));
     await assert.rejects(c.request("acquire", { ...ACQ("late"), waitMs: 10_000 }, { timeoutMs: 100 }), /timeout/);
+    for (let i = 0; i < 2; i++) await c.request("hello");
+    assert.deepEqual(await eventsOf(c, "late"), known ? ["queued"] : ["queued", "cancelled"]);
     await c.request("release", { permitToken: entry.permitToken });
-    const granted = ["queued", "offered", "claimed"];
-    await until("granted", async () => (await eventsOf(c, "late")).includes("claimed"));
-    await c.request("hello");
-    assert.deepEqual(await eventsOf(c, "late"), [...granted, known ? "offered" : "released"]);
+    assert.deepEqual(await eventsOf(c, "late"), known ? ["queued", "offered"] : ["queued", "cancelled"]);
   });
 }
+
+test("acquire: an offer claimed after the client timed out is offered again", async (t) => {
+  const d = await startDaemon(t);
+  const c = clientOf(d, t);
+  await (await queueBehindHolder(c, "late"))();
+  await timeOutAcquire(d, c);
+  for (let i = 0; i < 2; i++) await c.request("hello");
+  assert.deepEqual(await eventsOf(c, "late"), ["queued", "offered", "claimed", "offered"]);
+});
 
 test("acquire: a late grant is kept when the client has asked again since", async (t) => {
   const d = await startDaemon(t);
@@ -397,7 +405,7 @@ test("acquire: a request that two calls timed out on is given back", async (t) =
   assert.deepEqual(await eventsOf(c, "late"), ["granted", "released"]);
 });
 
-/** Clients of one agent blocked on one `acquire`, timed out as `timeouts` say, then granted the permit together. */
+/** Clients of one agent blocked on one `acquire`, timed out as `timeouts` say, before the permit is free. */
 async function grantedTogether(t: CleanupScope, timeouts: (number | undefined)[]) {
   const d = await startDaemon(t);
   const c = clientOf(d, t);
@@ -410,9 +418,9 @@ async function grantedTogether(t: CleanupScope, timeouts: (number | undefined)[]
   }
   const lost = asked.filter((_, i) => timeouts[i]).map((call) => assert.rejects(call, /timeout/));
   await Promise.all(lost);
+  for (const client of [...clients, ...clients]) await client.request("hello");
   await c.request("release", { permitToken: entry.permitToken });
   const granted = await Promise.all(asked.filter((_, i) => !timeouts[i]));
-  for (const client of [...clients, ...clients]) await client.request("hello");
   return { c, granted };
 }
 
@@ -426,9 +434,9 @@ for (const timeouts of [[100, undefined], [undefined, 100]]) {
   });
 }
 
-test("acquire: a permit granted to two clients that both timed out is released", async (t) => {
+test("acquire: a request two clients waited for is cancelled once both timed out", async (t) => {
   const { c } = await grantedTogether(t, [100, 100]);
-  assert.deepEqual(await eventsOf(c, "me"), ["queued", "offered", "claimed", "released"]);
+  assert.deepEqual(await eventsOf(c, "me"), ["queued", "cancelled"]);
 });
 
 test("acquire: a request given up is not cancelled while another client waits for it", async (t) => {
@@ -436,13 +444,13 @@ test("acquire: a request given up is not cancelled while another client waits fo
   const [c, waiting] = [clientOf(d, t), clientOf(d, t)];
   const { entry } = await c.request("acquire", ACQ("holder"));
   const abort = new AbortController();
-  const givenUp = assert.rejects(waiting.request("acquire", { ...ACQ("late"), waitMs: 400 }, { signal: abort.signal }), { name: "AbortError" });
+  const givenUp = assert.rejects(waiting.request("acquire", { ...ACQ("late"), waitMs: 5_000 }, { signal: abort.signal }), { name: "AbortError" });
   await waiting.request("hello");
   const second = c.request("acquire", { ...ACQ("late"), waitMs: 4_000 });
   await c.request("hello");
   abort.abort();
   await givenUp;
-  await delay(600);
+  for (let i = 0; i < 2; i++) await waiting.request("hello");
   assert.equal((await c.request("pending", { agentId: "late" })).queue.length, 1, "the request waits for the second call");
   await c.request("release", { permitToken: entry.permitToken });
   assert.equal((await second).state, "granted");

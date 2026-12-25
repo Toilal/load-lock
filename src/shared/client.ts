@@ -322,6 +322,8 @@ export class LLClient {
         if (method === "acquire" || (method === "claim" && signal?.aborted)) {
           this.pending.set(id, { resolve: (late: AcquireResult | ClaimResult) => this.giveBack(method, late), reject: () => {} });
         } else this.pending.delete(id);
+        // The daemon must not claim for this call any more, nor keep it until the end of its wait.
+        if (method === "acquire" && Number(params.waitMs) > 0) this.request("end_wait", { callId: id }).catch(() => {});
         reject(err);
       };
       const timer = setTimeout(

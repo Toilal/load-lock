@@ -70,6 +70,8 @@ interface Client {
   sock: Socket;
   /** False on the sandbox socket. */
   trusted: boolean;
+  /** The `id` of the message being answered. */
+  callId: unknown;
 }
 
 /** A result, and the agent whose `pending` goes with it unless the request names one. */
@@ -88,6 +90,7 @@ interface Watcher {
 interface Waiter {
   requestId: string;
   socket: Socket;
+  callId: unknown;
   resolve: () => void;
   timer: NodeJS.Timeout;
 }
@@ -602,7 +605,7 @@ export class Daemon {
     let result: unknown;
     let agentId: string | undefined;
     try {
-      const [res, agent] = await this.dispatch(msg.method, msg.params ?? {}, { sock, trusted });
+      const [res, agent] = await this.dispatch(msg.method, msg.params ?? {}, { sock, trusted, callId: msg.id });
       result = res;
       agentId = typeof msg.agentId === "string" && msg.agentId ? msg.agentId : agent;
       this.afterOp();
@@ -732,7 +735,7 @@ export class Daemon {
       ];
     },
 
-    acquire: async (params, { sock }) => {
+    acquire: async (params, client) => {
       const m = this.machine;
       const found = m.acquire(params);
       if (found.state === "denied") return [found, params.agentId];
@@ -743,7 +746,7 @@ export class Daemon {
         let { state, entry } = this.claimOffered(found);
         const waitMs = Math.min(Math.max(0, params.waitMs ?? 0), m.config.maxWaitMs);
         if (state === "queued" && waitMs > 0) {
-          await this.waitForAdmission(requestId, waitMs, sock);
+          await this.waitForAdmission(requestId, waitMs, client);
           ({ state, entry } = this.claimOffered(m.acquireResult(requestId)));
         }
         if (state === "granted") calls.granted++;
@@ -752,6 +755,11 @@ export class Daemon {
         calls.relying--;
         throw err;
       }
+    },
+
+    end_wait: ({ callId }, { sock }) => {
+      for (const w of [...this.waiters]) if (w.socket === sock && w.callId === callId) this.endWait(w);
+      return [DONE];
     },
 
     claim: ({ offerToken, ...caller }) => {
@@ -908,13 +916,13 @@ export class Daemon {
 
   /**
    * Bounded blocking wait for a queued request: ends once it is granted or no
-   * longer queued, after waitMs, or when the client disconnects, which leaves
-   * the request in the queue. This is the honest fallback for harnesses
+   * longer queued, after waitMs, on `end_wait`, or when the client disconnects,
+   * which leaves the request in the queue. This is the honest fallback for harnesses
    * without push notifications — no model-authored busy-polling required.
    */
-  private waitForAdmission(requestId: string, waitMs: number, socket: Socket): Promise<void> {
+  private waitForAdmission(requestId: string, waitMs: number, { sock: socket, callId }: Client): Promise<void> {
     return new Promise((resolve) => {
-      const waiter: Waiter = { requestId, socket, resolve, timer: setTimeout(() => this.endWait(waiter), waitMs) };
+      const waiter: Waiter = { requestId, socket, callId, resolve, timer: setTimeout(() => this.endWait(waiter), waitMs) };
       this.waiters.add(waiter);
     });
   }

@@ -164,6 +164,7 @@ normally touches:
 | Method | Purpose |
 | --- | --- |
 | `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity or others wait for it (idempotent per agent+opKey, and `invalid` when the live request is in another pool; `counted: true` when the daemon takes `givenUp`, see below). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client). Free text is stored bounded and cleaned: compare requests by `requestId`, not by the `opKey` sent |
+| `end_wait {callId}` | ends the wait of the `acquire` sent on this connection in the message of that `id`: it is answered at once, `queued`. Unknown to daemons up to 1.7.4 |
 | `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work). For an offer that ended: `offer_expired` when it expired or was declined, `wrong_state` when the request was cancelled, and `details.cause` says which (`expired`, `declined`, `cancelled`); send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
 | `release {permitToken, outcome?, reason?, givenUp?}` | `outcome` (`success` or `failure`, any text is accepted) and `reason` are the `outcome` and the `detail` of the `released` event, cleaned and bounded; daemons up to 1.7.4 ignore them. Idempotent: `releasedNow` is false for a permit that had already ended, and `entry.endCause` says how (`released`, `job_ended`, `start_deadline`, `lease_expired`, `admin`) |
 | `cancel {requestId, agentId?, harness?, admin?, givenUp?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
@@ -181,9 +182,10 @@ normally touches:
 
 An `acquire` that its caller gave up (timeout, or the `signal` option of
 `LLClient.request`), or a `claim` that was aborted, may still be answered. The
-client then sends back what the late answer brought, with `givenUp: true`: `release` for the permit of an
-`acquire` or a `claim`, `cancel` for a request that `acquire` left waiting. The
-daemon counts the calls told of each request and decides: a permit another call
+client ends the wait of the `acquire` with `end_wait`, so that nothing is
+claimed for it any more, then sends back what the late answer brought, with
+`givenUp: true`: `release` for the permit of an `acquire` or a `claim`, `cancel`
+for a request that `acquire` left waiting. The daemon counts the calls told of each request and decides: a permit another call
 was told of stays held, one that nobody has any more is released, or offered
 again when the request is still wanted; a request is cancelled only when no
 other call relies on it. Send it once per call given up, and for an `acquire`
