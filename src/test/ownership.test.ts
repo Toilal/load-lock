@@ -6,7 +6,7 @@ import { type CleanupScope, cliMainPath, type CliResult, homeEnv, runNode, tempD
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 const DIST = resolve(dirname(cliMainPath), "..");
@@ -32,8 +32,8 @@ function sandbox(t: CleanupScope, extra: Record<string, string> = {}) {
 }
 
 /** Another copy of this build, where a global install would be. */
-function otherCopy(home: string): string {
-  const root = join(home, "my prefix", "node_modules", "@aron98", "load-lock");
+function otherCopy(home: string, dir = join("my prefix", "node_modules", "@aron98", "load-lock")): string {
+  const root = join(home, dir);
   mkdirSync(root, { recursive: true });
   cpSync(DIST, join(root, "dist"), { recursive: true, filter: (f) => !f.startsWith(join(DIST, "test")) });
   cpSync(resolve(DIST, "..", "skills"), join(root, "skills"), { recursive: true });
@@ -401,4 +401,138 @@ test("install --json tells on stderr of a policy section it left as it was", asy
   const r = await install();
   assert.equal(r.code, 0, r.stderr);
   assert.ok(r.stderr.includes(file), r.stderr);
+});
+
+const GOOSE = ".config/goose/config.yaml";
+const DEVELOPER = "  developer:\n    args: ['x']\n    cmd: \"/usr/bin/dev\"   # mine\n    enabled: true\n";
+const MEMORY = "  memory:\n    envs: {}\n    type: builtin\n\nGOOSE_MODE: auto\n";
+const NODE = "/opt/my node/bin/node";
+const MCP = "/gone/load-lock/dist/mcp/main.js";
+
+test("goose: uninstall removes our entry without its comments, whatever wrote the YAML again (#89)", async (t) => {
+  const { home, ok, write, read } = sandbox(t);
+  const uncommented = () => read(GOOSE).split("\n").filter((l) => !/^\s*# load-lock:/.test(l)).join("\n").replace(/ # load-lock-created.*/, "");
+  for (const before of [`extensions:\n${DEVELOPER}${MEMORY}`, "GOOSE_MODE: auto\n", undefined]) {
+    if (before === undefined) rmSync(join(home, GOOSE));
+    else write(GOOSE, before);
+    await ok(["install", "--harness", "goose"]);
+    write(GOOSE, uncommented());
+    assert.ok(!read(GOOSE).includes("# load-lock"));
+    assert.ok(!(await ok(["uninstall", "--harness", "goose"])).includes("not written by load-lock install"));
+    assert.equal(existsSync(join(home, GOOSE)) ? read(GOOSE) : undefined, before);
+  }
+  for (const entry of [
+    `  load-lock:\n    args:\n    - ${MCP}\n    bundled: null\n    cmd: ${NODE}\n    enabled: true\n    env_keys: []\n    envs:\n      A: b\n    name: load-lock\n    timeout: 300\n    type: stdio\n`,
+    `  load-lock:   # mine\n    type: stdio\n\n    args:\n      - '${MCP}' # path\n    cmd: "${NODE}"\n    # slow\n`,
+    `  "load-lock":\n      args: [ ${MCP}, ]\n      description: |\n        cmd: other\n      'cmd': '${NODE}'\n`,
+  ]) {
+    for (const eol of ["\n", "\r\n"]) {
+      for (const [above, below] of [[DEVELOPER, MEMORY], ["", DEVELOPER + MEMORY], [DEVELOPER + MEMORY.split("\n\n")[0] + "\n", "GOOSE_MODE: auto\n"], ["# my tools\n", MEMORY]]) {
+        const file = (ours: string) => `a: 1\nextensions:\n${above}${ours}${below}`.replaceAll("\n", eol);
+        write(GOOSE, file(entry));
+        await ok(["uninstall", "--harness", "goose"]);
+        assert.equal(read(GOOSE), file(""));
+      }
+    }
+  }
+});
+
+test("goose: an entry without its comments is replaced by install, and a later uninstall leaves nothing (#89)", async (t) => {
+  const { home, ok, write, read } = sandbox(t);
+  const entry = `  load-lock:\n    args:\n    - ${MCP}\n    cmd: ${NODE}\n`;
+  for (const [file, left] of [
+    [`extensions:\n# my tools\n${entry}${MEMORY}`, `extensions:\n# my tools\n${MEMORY}`],
+    [`extensions:\n${entry}`, undefined],
+    [`extensions: # load-lock-created (managed by \`load-lock install\`)\n${entry}# my tools\n${MEMORY}`, undefined],
+  ] as [file: string, left: string | undefined][]) {
+    write(GOOSE, file);
+    const { plan } = JSON.parse(await ok(["setup", "--json"]));
+    assert.ok(plan.steps.some((s: any) => s.harness === "goose" && s.action === "install"), JSON.stringify(plan));
+    await ok(["install", "--harness", "goose"]);
+    assert.equal(read(GOOSE).match(/load-lock:$/gm)?.length, 1, read(GOOSE));
+    assert.ok(!read(GOOSE).includes(MCP));
+    await ok(["uninstall", "--harness", "goose"]);
+    if (file.includes("load-lock-created")) assert.ok(read(GOOSE).startsWith("extensions:") && read(GOOSE).endsWith(MEMORY), read(GOOSE));
+    else assert.equal(existsSync(join(home, GOOSE)) ? read(GOOSE) : undefined, left);
+  }
+});
+
+test("goose: a load-lock extension that runs something else, or cannot be read with certainty, is kept and reported (#89)", async (t) => {
+  const { home, ok, write, read } = sandbox(t);
+  write("tool/package.json", { name: "other-tool" });
+  const entry = (cmd: string, args: string) => `  load-lock:\n    type: stdio\n    cmd: ${cmd}\n    args: ${args}\n`;
+  for (const theirs of [
+    entry("npx", '["-y", "@aron98/load-lock", "mcp"]'),
+    entry("node", `["${MCP}"]`),
+    entry(NODE, `["${MCP}", "--verbose"]`),
+    entry(NODE, `\n    - ${MCP}\n    - --verbose`),
+    entry(NODE, '["/src/mine.js"]'),
+    entry(NODE, `["${join(home, "tool", "dist", "mcp", "main.js")}"]`),
+    entry(NODE, "[]"),
+    entry(NODE, `&args ["${MCP}"]`),
+    entry(NODE, `[\n      "${MCP}"\n    ]`),
+    entry(`>-\n      ${NODE}`, `["${MCP}"]`),
+    entry(NODE, `["${MCP}"]\n    cmd: /usr/bin/mine`),
+    entry(NODE, `["${MCP}"]\n    <<: *defaults`),
+    entry(NODE, `["${MCP}"]\n    envs: &envs {}`),
+    entry(NODE, `["${MCP}"]`).replace("load-lock:", "load-lock: &ours"),
+    entry(NODE, `["${MCP}"]`).repeat(2),
+    `  load-lock: {type: stdio, cmd: "${NODE}", args: ["${MCP}"]}\n`,
+  ]) {
+    const file = `extensions:\n${DEVELOPER}${theirs}${MEMORY}`;
+    write(GOOSE, file);
+    assert.match(await ok(["uninstall", "--harness", "goose"]), /kept extensions\.load-lock in .* not written by load-lock install/, theirs);
+    assert.equal(read(GOOSE), file);
+  }
+  const nested = `extensions:\n  developer:\n    envs:\n      load-lock:\n        cmd: ${NODE}\n        args: ["${MCP}"]\n`;
+  write(GOOSE, nested);
+  await ok(["uninstall", "--harness", "goose"]);
+  assert.equal(read(GOOSE), nested);
+});
+
+const PROFILE = ".config/omac/sandbox-profiles/default.json";
+
+test("omac: the read grant of an earlier copy goes with install and uninstall, those of the user stay (#89)", async (t) => {
+  const { home, ok, write, read } = sandbox(t);
+  const [first, second] = ["one", "two"].map((dir) => realpathSync(otherCopy(home, dir)));
+  const cli = (root: string) => join(root, "dist", "cli", "main.js");
+  const reads = () => JSON.parse(read(PROFILE)).filesystem.read;
+  write("tool/package.json", { name: "other-tool" });
+  const theirs = [join(home, "tool"), "~/notes", "."];
+
+  await ok(["install", "--harness", "omac"], cli(first));
+  assert.deepEqual(reads(), [first]);
+  const out = await ok(["install", "--harness", "omac"], cli(second));
+  assert.deepEqual(reads(), [second]);
+  assert.ok(out.includes(`filesystem.read -= ${first}`), out);
+  await ok(["uninstall", "--harness", "omac"], cli(second));
+  assert.ok(!existsSync(join(home, PROFILE)), "nothing else was in it");
+
+  write(PROFILE, { filesystem: { read: [...theirs, first, second] } });
+  await ok(["install", "--harness", "omac"], cli(second));
+  assert.deepEqual(reads(), [...theirs, second]);
+  write(PROFILE, { filesystem: { read: [first, ...theirs, second] } });
+  await ok(["uninstall", "--harness", "omac"], cli(second));
+  assert.deepEqual(reads(), theirs);
+
+  const gone = join(home, "gone");
+  write(PROFILE, { filesystem: { read: [gone, second] } });
+  assert.match(await ok(["uninstall", "--harness", "omac"], cli(second)), new RegExp(`kept filesystem\\.read ${gone} in `));
+  assert.deepEqual(reads(), [gone]);
+});
+
+test("codex: a config.toml with a bracket never closed above our table is refused, not given one more table (#89)", async (t) => {
+  const { run, ok, write, read } = sandbox(t);
+  const rel = ".codex/config.toml";
+  await ok(["install", "--harness", "codex"]);
+  const broken = `a = 1\nnotify = [\n  "x",\n\n${read(rel)}`;
+  write(rel, broken);
+  for (const cmd of [["install", "--harness", "codex"], ["uninstall", "--harness", "codex"], ["setup", "--yes"]]) {
+    const r = await run(cmd);
+    assert.equal(r.code, 65, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, /the bracket opened on line 2 is never closed/);
+    assert.equal(read(rel), broken);
+  }
+  write(rel, "notify = [\n");
+  await ok(["uninstall", "--harness", "codex"]);
 });

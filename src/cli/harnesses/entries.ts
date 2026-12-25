@@ -60,6 +60,9 @@ function isOtherPackage(root: string): boolean {
   return typeof name === "string" && name !== PKG_NAME;
 }
 
+/** Is this directory a load-lock package, wherever it was unpacked? */
+export const isPackageDir = (dir: string): boolean => path.isAbsolute(dir) && readJson(path.join(dir, "package.json"))?.name === PKG_NAME;
+
 export interface EntryOwner {
   owner: Owner;
   copy?: string;

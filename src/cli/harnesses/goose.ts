@@ -3,10 +3,9 @@
  * ~/.config/goose/config.yaml, marked section in the global hints file
  * ~/.config/goose/.goosehints. MCP-fallback tier: no hooks.
  */
-import fs from "node:fs";
 import path from "node:path";
 import { ConfigFileError, checkReplaceable, readConfigText, writeFileAtomic } from "../md-section.js";
-import { copyOfEntry, readText } from "./entries.js";
+import { mcpEntry, readText, type EntryOwner } from "./entries.js";
 import type { Package } from "./package.js";
 import { FALLBACK_TIER, NO_WAKEUP_NOTE, readForInstall, sectionPart, writeWithout } from "./parts.js";
 import { configHome, type Ctx, type HarnessDescriptor, type Integration, type Part } from "./types.js";
@@ -45,6 +44,105 @@ function gooseForeignLine(block: string[]): number {
   if (first === -1 || !/^\s+(["']?)load-lock\1\s*:/.test(block[first])) return first;
   const indent = block[first].search(/\S/);
   return block.findIndex((l, i) => i > first && isKey(l) && l.search(/\S/) <= indent);
+}
+
+const indentOf = (line: string) => line.search(/\S/);
+const isContent = (line: string) => /^\s*[^\s#]/.test(line);
+
+const STRING = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'`;
+const PLAIN_START = "[^\\s\\[\\]{},&*!|>%@`\"'#?:-]";
+const COMMENT = String.raw`[ \t]*(?:[ \t]#.*)?`;
+const SCALAR = new RegExp(String.raw`^(${STRING}|${PLAIN_START}(?:[^:#]|:(?=\S)|(?<=\S)#)*?)${COMMENT}$`);
+const FLOW_ITEM = String.raw`(?:${STRING}|${PLAIN_START}(?:[^:#,\[\]{}]|:(?=[^\s,\[\]{}])|(?<=\S)#)*)`;
+const FLOW_LIST = new RegExp(String.raw`^\[[ \t]*(${FLOW_ITEM}(?:,[ \t]*${FLOW_ITEM})*)[ \t]*,?[ \t]*\]${COMMENT}$`);
+const FIELD = /^(["']?)([\w-]+)\1[ \t]*:(?:[ \t]+(.*))?$/;
+const ANCHOR = /(?:^|[\s,[{])&\S/;
+
+/** A YAML string on one line; undefined when it is anything else. */
+function scalarOf(text: string): string | undefined {
+  const word = SCALAR.exec(text)?.[1];
+  if (word === undefined) return undefined;
+  if (word.startsWith("'")) return word.slice(1, -1).replaceAll("''", "'");
+  if (!word.startsWith('"')) return word;
+  try {
+    return JSON.parse(word) as string;
+  } catch {
+    return undefined;
+  }
+}
+
+function flowListOf(text: string): (string | undefined)[] | undefined {
+  const items = FLOW_LIST.exec(text)?.[1].match(new RegExp(FLOW_ITEM, "g"));
+  return items?.map((item) => scalarOf(item.trim()));
+}
+
+/** End of the entry whose name is on line `start`: past its last line, comments indented as a part of it included. */
+function gooseEntryEnd(lines: string[], start: number): number {
+  const indent = indentOf(lines[start]);
+  let end = start + 1;
+  for (let i = start + 1; i < lines.length; i++) {
+    const deeper = indentOf(lines[i]) > indent;
+    if (isContent(lines[i]) && !deeper) break;
+    if (deeper && (isContent(lines[i]) || end === i)) end = i + 1;
+  }
+  return end;
+}
+
+/** What the entry whose name is on line `start` runs; undefined when that cannot be read with certainty. */
+function gooseCommand(lines: string[], start: number): { command: string; args: string[] } | undefined {
+  const name = FIELD.exec(lines[start].trim());
+  if (!name || (name[3] ?? "").replace(/^#.*/, "") !== "") return undefined;
+  const body = lines.slice(start + 1, gooseEntryEnd(lines, start)).filter(isContent);
+  if (!body.length || body.some((l) => /^ *\t/.test(l) || ANCHOR.test(l))) return undefined;
+  const indent = indentOf(body[0]);
+  const values = new Map<string, { value: string; below: string[] }>();
+  let last: { value: string; below: string[] } | undefined;
+  for (const line of body) {
+    const text = line.trim();
+    if (indentOf(line) > indent || (indentOf(line) === indent && /^-\s/.test(text))) {
+      if (!last) return undefined;
+      last.below.push(text);
+      continue;
+    }
+    const field = FIELD.exec(text);
+    if (indentOf(line) < indent || !field || values.has(field[2])) return undefined;
+    last = { value: (field[3] ?? "").replace(/^#.*/, ""), below: [] };
+    values.set(field[2], last);
+  }
+  const cmd = values.get("cmd");
+  const list = values.get("args");
+  if (!cmd || cmd.below.length || !list || (list.value !== "" && list.below.length)) return undefined;
+  const command = scalarOf(cmd.value);
+  const args = list.value === "" ? list.below.map((l) => (/^-\s/.test(l) ? scalarOf(l.slice(1).trim()) : undefined)) : flowListOf(list.value);
+  if (command === undefined || !args?.every((a) => a !== undefined)) return undefined;
+  return { command, args };
+}
+
+const entryOwner = (lines: string[], start: number): EntryOwner => mcpEntry("load-lock", gooseCommand(lines, start)) ?? { owner: "other" };
+
+const isMarked = (lines: string[], start: number) => lines[start - 1]?.trim() === GOOSE_BEGIN;
+
+/** The lines that name `load-lock` right under `extensions:`, and that header, when the file has only one. */
+function gooseNamed(lines: string[]): { header: number; named: number[] } | undefined {
+  const headers = lines.flatMap((l, i) => (/^(["']?)extensions\1\s*:/.test(l) ? [i] : []));
+  if (headers.length !== 1 || !/^extensions:\s*(#.*)?$/.test(lines[headers[0]])) return undefined;
+  const [header] = headers;
+  const named: number[] = [];
+  let indent: number | undefined;
+  for (let i = header + 1; i < lines.length && !/^[^\s#]/.test(lines[i]); i++) {
+    if (!isContent(lines[i])) continue;
+    indent ??= indentOf(lines[i]);
+    if (indentOf(lines[i]) === indent && /^ +(["']?)load-lock\1[ \t]*:(?:\s|$)/.test(lines[i])) named.push(i);
+  }
+  return { header, named };
+}
+
+/** Our entry without its markers, as a tool that writes the YAML again leaves it. */
+function gooseUnmarked(lines: string[]): { header: number; start: number; end: number } | undefined {
+  const found = gooseNamed(lines);
+  const [start, ...others] = found?.named.filter((i) => !isMarked(lines, i)) ?? [];
+  if (!found || start === undefined || others.length || entryOwner(lines, start).owner !== "installer") return undefined;
+  return { header: found.header, start, end: gooseEntryEnd(lines, start) };
 }
 
 /** Remove our marked child block(s) from a goose config.yaml text; throws a ConfigFileError when a marker is unpaired, or a pair holds more than our child: what is ours is unknown. */
@@ -94,28 +192,32 @@ function gooseRemoveCollidingChild(lines: string[], extIdx: number): string[] {
 }
 
 /**
- * If our tagged `extensions:` header has no other children, remove it — and the
+ * Remove the `extensions:` header at `idx` when it has no children, and the
  * separator blank we own immediately before it, when the header sits at end of
- * file — so an install/uninstall round-trip restores the user's bytes exactly.
+ * file, so an install/uninstall round-trip restores the user's bytes exactly.
  */
-function gooseDropChildlessTaggedHeader(lines: string[]): string[] {
-  const taggedIdx = lines.findIndex((l) => l === `extensions: ${GOOSE_HEADER_TAG}`);
-  if (taggedIdx === -1) return lines;
-  let hasChild = false;
-  for (let i = taggedIdx + 1; i < lines.length && !/^\S/.test(lines[i]); i++) {
-    if (/\S/.test(lines[i]) && !/^\s*#/.test(lines[i])) hasChild = true;
+function gooseDropChildlessHeader(lines: string[], idx: number): string[] {
+  for (let i = idx + 1; i < lines.length && !/^[^\s#]/.test(lines[i]); i++) {
+    if (isContent(lines[i])) return lines;
   }
-  if (!hasChild) {
-    lines.splice(taggedIdx, 1);
-    if (
-      taggedIdx > 0 &&
-      lines[taggedIdx - 1].trim() === "" &&
-      lines.slice(taggedIdx).every((l) => l.trim() === "")
-    ) {
-      lines.splice(taggedIdx - 1, 1);
-    }
-  }
+  lines.splice(idx, 1);
+  if (idx > 0 && lines[idx - 1].trim() === "" && lines.slice(idx).every((l) => l.trim() === "")) lines.splice(idx - 1, 1);
   return lines;
+}
+
+/** Remove our entry, marked or not, and the header it leaves empty: one tagged as ours, or one that lost its comments with the entry. */
+function gooseRemoveOurs(file: string, text: string): string[] {
+  const lines = gooseRemoveMarked(file, text.split("\n"));
+  const unmarked = gooseUnmarked(lines);
+  if (unmarked) {
+    lines.splice(unmarked.start, unmarked.end - unmarked.start);
+    const below = lines.slice(unmarked.header + 1);
+    const next = below.findIndex((l) => l.trim() !== "");
+    const bare = lines[unmarked.header].trim() === "extensions:" && (next === -1 || isContent(below[next]));
+    return bare || lines[unmarked.header].trim() === `extensions: ${GOOSE_HEADER_TAG}` ? gooseDropChildlessHeader(lines, unmarked.header) : lines;
+  }
+  const tagged = lines.indexOf(`extensions: ${GOOSE_HEADER_TAG}`);
+  return tagged === -1 ? lines : gooseDropChildlessHeader(lines, tagged);
 }
 
 /** Merge/replace the `extensions.load-lock` stdio entry in goose config.yaml text. */
@@ -126,8 +228,7 @@ function gooseUpsertExtension(file: string, text: string, pkg: Package): string 
   if (flow) {
     throw new ConfigFileError(file, "has an `extensions:` value that is not a block mapping, which load-lock does not edit");
   }
-  let lines = gooseRemoveMarked(file, text.split("\n"));
-  lines = gooseDropChildlessTaggedHeader(lines);
+  let lines = gooseRemoveOurs(file, text);
 
   const extIdx = lines.findIndex((l) => /^extensions:\s*(#.*)?$/.test(l));
   if (extIdx === -1) {
@@ -142,31 +243,15 @@ function gooseUpsertExtension(file: string, text: string, pkg: Package): string 
   return lines.join("\n");
 }
 
-/** Remove our extension from a goose config.yaml text (idempotent, no-op safe). */
-function gooseRemoveExtension(file: string, text: string): string {
-  let lines = gooseRemoveMarked(file, text.split("\n"));
-  lines = gooseDropChildlessTaggedHeader(lines);
-  return lines.join("\n");
-}
-
 function extensionIn(file: string): Integration[] {
   const lines = (readText(file) ?? "").split("\n");
-  const out: Integration[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (!/^\s+load-lock:\s*(#.*)?$/.test(lines[i])) continue;
-    const marked = i > 0 && lines[i - 1].trim() === GOOSE_BEGIN;
-    const args = /^\s+args:\s*\[\s*("(?:[^"\\]|\\.)*")/.exec(lines.slice(i + 1, i + 8).find((l) => /^\s+args:/.test(l)) ?? "");
-    let runs: { copy: string; stale: boolean } | undefined;
-    try {
-      const mcp = args ? (JSON.parse(args[1]) as string) : undefined;
-      const copy = mcp && copyOfEntry(mcp, "mcp");
-      if (copy) runs = { copy, stale: !fs.existsSync(mcp) };
-    } catch {
-      /* unparseable args — report without a copy */
-    }
-    out.push({ kind: "mcp", scope: "user", file, detail: "extensions.load-lock", owner: marked ? "installer" : "other", ...runs });
-  }
-  return out;
+  const named = gooseNamed(lines)?.named ?? [];
+  const unmarked = gooseUnmarked(lines)?.start;
+  return lines.flatMap((line, i): Integration[] => {
+    if (!named.includes(i) && !/^\s+load-lock:\s*(#.*)?$/.test(line)) return [];
+    const owner = isMarked(lines, i) || i === unmarked ? "installer" : "other";
+    return [{ kind: "mcp", scope: "user", file, detail: "extensions.load-lock", ...entryOwner(lines, i), owner }];
+  });
 }
 
 // Official goose docs: macOS/Linux ~/.config/goose/config.yaml
@@ -196,7 +281,7 @@ function extensionPart(c: Ctx): Part {
     },
     remove() {
       const text = readConfigText(file);
-      const next = gooseRemoveExtension(file, text);
+      const next = gooseRemoveOurs(file, text).join("\n");
       return next === text ? [] : writeWithout(file, next, next.trim() === "", "extensions.load-lock", gooseDir(c));
     },
   };

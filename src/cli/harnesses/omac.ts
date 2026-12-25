@@ -11,7 +11,7 @@ import path from "node:path";
 import { PKG_NAME } from "../../shared/pkginfo.js";
 import { resolveStateDir, sandboxDir } from "../../shared/transport.js";
 import { ConfigFileError, readJsonConfig } from "../md-section.js";
-import { isObject, readJson } from "./entries.js";
+import { isObject, isPackageDir, readJson } from "./entries.js";
 import { packageOf, type Package } from "./package.js";
 import { arrayAt, objectAt, prepareJson, writeJsonWithout } from "./parts.js";
 import { configHome, type Ctx, type HarnessDescriptor, type Part } from "./types.js";
@@ -57,10 +57,13 @@ function omacReadGrant(pkg: Package): string | null {
 
 const omacDir = (c: Ctx) => path.join(configHome(c), "omac");
 
+const isPackageTree = (entry: string, readTree: string | null) =>
+  entry === readTree || entry.endsWith(path.join("node_modules", PKG_NAME)) || isPackageDir(entry);
+
 /** The grants install writes, or wrote: the whole state dir is a wider one a profile may still hold. */
 const GRANTS: [section: string, key: string, isOurs: (entry: string, stateDir: string, readTree: string | null) => boolean][] = [
   ["filesystem", "allow_unix_dir", (e, stateDir) => e === stateDir || e === sandboxDir(stateDir)],
-  ["filesystem", "read", (e, _, readTree) => e === readTree || e.endsWith(path.join("node_modules", PKG_NAME))],
+  ["filesystem", "read", (e, _, readTree) => isPackageTree(e, readTree)],
   ["environment", "allow_vars", (e) => e === ENV_ENTRY],
 ];
 
@@ -74,6 +77,13 @@ function grantsIn(profile: Record<string, any>, c: Ctx) {
     const kept = list.filter((e) => !isOurs(e, stateDir, readTree));
     return kept.length === list.length ? [] : [{ section, key, kept, wide: key === "allow_unix_dir" && list.includes(stateDir) }];
   });
+}
+
+/** Read grants on a path that is gone, which may have been a copy of load-lock. */
+function goneTrees(profile: Record<string, any> | undefined): string[] {
+  const list: unknown = profile?.filesystem?.read;
+  if (!Array.isArray(list)) return [];
+  return list.filter((e) => typeof e === "string" && path.isAbsolute(e) && !isPackageTree(e, null) && !fs.existsSync(e));
 }
 
 /** Append to the list section[key]; refuses one that is not of strings instead of mangling it. */
@@ -103,19 +113,24 @@ function grantsPart(c: Ctx): Part {
       const readTree = omacReadGrant(pkg);
       let grants: string[] = [];
       let narrowed = false;
+      let otherTrees: string[] = [];
       const write = prepareJson(file, (profile) => {
         const filesystem = objectAt(file, profile, "filesystem");
         grants = addGrant(file, filesystem, "allow_unix_dir", socketDir);
         narrowed = filesystem.allow_unix_dir.includes(stateDir);
         if (narrowed) filesystem.allow_unix_dir = filesystem.allow_unix_dir.filter((e: string) => e !== stateDir);
-        if (readTree) grants.push(...addGrant(file, filesystem, "read", readTree));
+        if (readTree) {
+          grants.push(...addGrant(file, filesystem, "read", readTree));
+          otherTrees = filesystem.read.filter((e: string) => e !== readTree && isPackageTree(e, readTree));
+          if (otherTrees.length) filesystem.read = filesystem.read.filter((e: string) => !otherTrees.includes(e));
+        }
         grants.push(...addGrant(file, objectAt(file, profile, "environment"), "allow_vars", ENV_ENTRY));
       });
       return () => {
         write();
         const actions: string[] = [];
         if (!existed) actions.push(`created ${file} (omac's user-global sandbox profile)`);
-        else if (grants.length || narrowed) actions.push(`grants merged into ${file}`);
+        else if (grants.length || narrowed || otherTrees.length) actions.push(`grants merged into ${file}`);
         else actions.push(`all grants already present in ${file} — nothing to do`);
         for (const g of grants) {
           if (g === ENV_ENTRY) {
@@ -127,6 +142,7 @@ function grantsPart(c: Ctx): Part {
           }
         }
         if (narrowed) actions.push(`filesystem.allow_unix_dir -= ${stateDir} (replaced by ${socketDir})`);
+        for (const tree of otherTrees) actions.push(`filesystem.read -= ${tree} (another copy of load-lock, replaced by ${readTree})`);
         if (!readTree) actions.push(`skipped filesystem.read: load-lock lives in a repo checkout (${pkg.root}) — the omac workdir grant already covers it`);
         return actions;
       };
@@ -134,13 +150,16 @@ function grantsPart(c: Ctx): Part {
     remove() {
       const profile = readJsonConfig(file);
       const grants = profile ? grantsIn(profile, c) : [];
-      if (!profile || !grants.length) return [];
-      for (const { section, key, kept } of grants) {
-        if (kept.length) profile[section][key] = kept;
+      const kept = goneTrees(profile).map(
+        (e) => `kept filesystem.read ${e} in ${file}: nothing is there any more to tell whether it was a copy of load-lock, remove it by hand if it was`,
+      );
+      if (!profile || !grants.length) return kept;
+      for (const { section, key, kept: rest } of grants) {
+        if (rest.length) profile[section][key] = rest;
         else delete profile[section][key];
         if (Object.keys(profile[section]).length === 0) delete profile[section];
       }
-      return writeJsonWithout(file, profile, "load-lock grants", omacDir(c));
+      return [...writeJsonWithout(file, profile, "load-lock grants", omacDir(c)), ...kept];
     },
   };
 }
