@@ -32,9 +32,12 @@ async function fill(c: LLClient): Promise<string> {
   return res.entry.permitToken;
 }
 
-/** A socket in front of the daemon of `d`; `intercept` answers a request itself, or drops the connection, before or after the daemon gets it. */
-async function proxied(t: CleanupScope, d: DaemonHandle, intercept: (method: string) => { error: object } | "drop" | "drop once done" | undefined | Promise<undefined>): Promise<Pick<DaemonHandle, "env">> {
-  const path = join(d.dir, "proxy.sock");
+/**
+ * A socket in front of the daemon of `d`; `intercept` answers a request itself, or drops the connection, before or after
+ * the daemon gets it. "drop unread": the daemon has written an answer that the client never gets.
+ */
+async function proxied(t: CleanupScope, d: DaemonHandle, intercept: (method: string) => { error: object } | "drop" | "drop once done" | "drop unread" | undefined | Promise<undefined>, name = "proxy.sock"): Promise<Pick<DaemonHandle, "env">> {
+  const path = join(d.dir, name);
   const proxy = createServer((from) => {
     const to = connect(d.sock);
     to.pipe(from);
@@ -46,6 +49,10 @@ async function proxied(t: CleanupScope, d: DaemonHandle, intercept: (method: str
       else if (answer === "drop once done") {
         to.write(data);
         setTimeout(() => from.destroy(), 200);
+      } else if (answer === "drop unread") {
+        to.unpipe(from);
+        to.once("data", () => from.destroy()).resume();
+        to.write(data);
       }
       else from.write(JSON.stringify({ id, ok: false, ...answer }) + "\n");
     });
@@ -455,12 +462,12 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 }
 
 /** Runs `load-lock run ...flags` and signals it while it waits for the answer of the daemon. */
-async function interrupted(t: CleanupScope, d: DaemonHandle, flags: string[]): Promise<{ code: number | null; stderr: string }> {
+async function interrupted(t: CleanupScope, d: DaemonHandle, flags: string[], socket?: string): Promise<{ code: number | null; stderr: string }> {
   let asked = false;
   const { env } = await proxied(t, d, (method) => {
     asked ||= method === "acquire";
     return undefined;
-  });
+  }, socket);
   const run = trackChild(
     spawn(process.execPath, [cliMainPath, "run", "--agent", "me", "--wait-ms", "10000", ...flags, "--", "true"], { env, stdio: ["ignore", "ignore", "pipe"] }),
     t,
@@ -648,6 +655,128 @@ test("run: a lost association gives back a permit granted to the run, not one ta
   assert.equal((await run()).code, 69);
   assert.deepEqual((await poolOf(c)).holders.map((h) => [h.requestId, h.phase]), [[entry.requestId, "claimed"]]);
 });
+
+/** Answers with the permit of a second call of the agent for "K", made once the run has its own. */
+function toldToo(c: LLClient): { join: () => Promise<undefined>; permit: () => string } {
+  let token = "";
+  return {
+    join: async () => {
+      token ||= (await c.request("acquire", { agentId: "me", opKey: "K", reason: "same operation" })).entry.permitToken;
+      return undefined;
+    },
+    permit: () => token,
+  };
+}
+
+/** The other call has the permit and can use it; once given up in turn, nobody has it. */
+async function keptForTheOther(c: LLClient, permitToken: string): Promise<void> {
+  assert.deepEqual((await poolOf(c)).holders.map((h) => h.phase), ["claimed"]);
+  assert.equal((await c.request("permit_info", { permitToken })).startable, true);
+  assert.equal((await c.request("release", { permitToken, givenUp: true })).releasedNow, true, "the run is not counted any more");
+}
+
+test("run: giving up leaves the permit to another call of its --op-key that was told of it (#145)", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const other = toldToo(c);
+  const flaky = await proxied(t, d, (method) => (method === "permit_info" ? other.join() : method === "start_job" ? "drop" : undefined));
+  const res = await runCli(flaky, ["run", "--agent", "me", "--op-key", "K", "--", "sleep 30"]);
+  assert.equal(res.code, 69, res.stderr);
+  await keptForTheOther(c, other.permit());
+});
+
+test("run: a command that cannot start leaves the permit to another call of its --op-key (#145)", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const other = toldToo(c);
+  const shared = await proxied(t, d, (method) => (method === "permit_info" ? other.join() : undefined));
+  const res = await runCli(shared, ["run", "--agent", "me", "--op-key", "K", "--", join(d.dir, "missing"), "arg"]);
+  assert.equal(res.code, 127, res.stderr);
+  assert.match(res.stderr, /cannot start command: .*; its request stays, as another call asked for it\n.*as another call may use it/);
+  await keptForTheOther(c, other.permit());
+
+  const alone = await runCli(d, ["run", "--agent", "me", "--op-key", "K", "--", join(d.dir, "missing"), "arg"]);
+  assert.match(alone.stderr, /the permit was released/);
+  assert.deepEqual((await poolOf(c)).holders, []);
+});
+
+test("run: an acquire answered too late is counted once, and leaves the permit to another call (#145)", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const other = toldToo(c);
+  const late = await lateToAcquire(t, d, 1_500, () => void setTimeout(other.join, 200));
+  const res = await runCli(late, ["run", "--agent", "me", "--op-key", "K", "--wait-ms", "0", "--", "true"]);
+  assert.equal(res.code, 70, res.stderr);
+  assert.match(res.stderr, /the permit of its --op-key .* stays, as another call may use it.*load-lock pending --agent 'me'/);
+  assert.doesNotMatch(res.stderr, /run it again to use it/);
+  await keptForTheOther(c, other.permit());
+});
+
+for (const shared of [true, false]) {
+  test(`run: a connection lost before the answer ${shared ? "leaves the permit to another call" : "releases a permit nobody else was told of"} (#145)`, async (t) => {
+    const d = await startDaemon(t);
+    const c = await connected(t, d);
+    const other = toldToo(c);
+    const flaky = await proxied(t, d, (method) => (method === "acquire" ? "drop unread" : method === "pending" && shared ? other.join() : undefined));
+    const res = await runCli(flaky, ["run", "--agent", "me", "--op-key", "K", "--", "true"]);
+    assert.equal(res.code, 70, res.stderr);
+    if (shared) await keptForTheOther(c, other.permit());
+    else assert.deepEqual((await poolOf(c)).holders, []);
+  });
+}
+
+test("run: a command that cannot start tells how to follow the request that an earlier run queued (#145)", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const holder = await fill(c);
+  const run = (...cmd: string[]) => runCli(d, ["run", "--agent", "me", "--op-key", "K", "--wait-ms", "0", "--", ...cmd]);
+  assert.equal((await run("true")).code, 68);
+  await c.request("release", { permitToken: holder });
+  const res = await run(join(d.dir, "missing"), "arg");
+  assert.equal(res.code, 127, res.stderr);
+  const [{ requestId }] = (await c.request("pending", { agentId: "me" })).offers;
+  assert.ok(res.stderr.includes(`request ${requestId} has an offer`) && res.stderr.includes(`load-lock wait --id ${requestId} --agent 'me'`), res.stderr);
+  assert.equal((await run("true")).code, 0, "the corrected command runs under it");
+});
+
+test("run: a permit given back while an earlier call still waits for it is offered to that call (#145)", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const holder = await fill(c);
+  const { entry } = await c.request("acquire", { agentId: "me", opKey: "K", reason: "asked earlier" });
+  const flaky = await proxied(t, d, (method) => {
+    if (method === "acquire") setTimeout(() => void c.request("release", { permitToken: holder }), 300);
+    return method === "permit_info" ? { error: { code: "unavailable", message: "gone" } } : undefined;
+  });
+  const res = await runCli(flaky, ["run", "--agent", "me", "--op-key", "K", "--wait-ms", "10000", "--", "true"]);
+  assert.notEqual(res.code, 0);
+  const { offers, held } = await c.request("pending", { agentId: "me" });
+  assert.deepEqual([offers.map((o: any) => o.requestId), held], [[entry.requestId], []]);
+});
+
+for (const [name, flags] of [["blocked", []], ["not blocked", ["--wait-ms", "0"]]] as const) {
+  test(`run: gone before a stalled daemon reads its acquire, a generated request is cancelled and a named one stays (${name}, #146)`, posix, async (t) => {
+    const d = await startDaemon(t);
+    const c = await connected(t, d);
+    await fill(c);
+    const eventsOf = async (opKey: RegExp) =>
+      (await c.request("events")).events.filter((e: any) => opKey.test(e.entry?.opKey ?? "")).map((e: any) => e.type);
+    d.child.kill("SIGSTOP");
+    try {
+      const gone = await Promise.all([interrupted(t, d, [...flags], "a.sock"), interrupted(t, d, [...flags, "--op-key", "K"], "b.sock")]);
+      for (const { code, stderr } of gone) {
+        assert.equal(code, 143, stderr);
+        assert.match(stderr, /state of its request is unknown/);
+      }
+    } finally {
+      d.child.kill("SIGCONT");
+    }
+    await until("the generated request is cancelled", async () => (await eventsOf(/^run\//)).at(-1) === "cancelled", 5_000, 20);
+    await until("the named request is read", async () => (await eventsOf(/^K$/)).length > 0, 5_000, 20);
+    await delay(300);
+    assert.deepEqual((await poolOf(c)).queue.map((e) => e.opKey), ["K"]);
+  });
+}
 
 test("run: --status-file says whether the command started, and why not", async (t) => {
   const d = await startDaemon(t);

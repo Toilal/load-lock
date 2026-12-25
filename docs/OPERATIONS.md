@@ -1050,8 +1050,10 @@ Recovery policy summary:
   cases, except when the message says that the command had started and was
   killed: the permit was lost in between. It then leaves no request nor permit
   behind, except a request named by `--op-key`, whose id it prints, and a permit
-  the caller already held (`--permit`, or taken earlier under the same key):
-  that one is released only when the command cannot start.
+  the caller already held (`--permit`, or taken earlier under the same key).
+  One given with `--permit` is released when the command cannot start. One of
+  an `--op-key` that another call was told of stays held, and when an earlier
+  call still waits for the request, it is offered again.
 - When the daemon does not answer in time (20 s, or 10 s more than `--wait-ms`),
   `load-lock run` exits 70 after 3 s more at most. It names the request to follow if one is still in the queue,
   or the permit already held for its `--op-key`, says that nothing is left of it, or, still without an answer, that its state is

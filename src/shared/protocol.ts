@@ -424,6 +424,11 @@ export interface AcquireParams {
   /** The session the call is made for, when `agentId` is one that others may act under too. Daemons up to 1.7.4 ignore it. */
   session?: string;
   opKey: string; // idempotency key: identifies the pending operation
+  /**
+   * Nobody can name this opKey again: its request is cancelled when the client disconnects, unless another call relies
+   * on it, instead of keeping its place. Daemons up to 1.7.4 ignore it.
+   */
+  unnamed?: boolean;
   reason: string;
   weight?: number; // default 1; at most the pool's capacity, or 1 in a pool of capacity 0
   subscribeIfBusy?: boolean; // default true
@@ -467,7 +472,7 @@ export interface ReleaseParams {
    * is still wanted. Daemons up to 1.7.4 release it.
    */
   givenUp?: boolean;
-  /** The `session` of the `acquire` given up. */
+  /** The `session` of the `acquire` given up: a call already taken back is not counted twice. */
   session?: string;
 }
 export interface ReleaseResult {
