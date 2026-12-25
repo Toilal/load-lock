@@ -51,12 +51,12 @@ export interface YamlOutline {
   inside: Set<number>;
   /** Those of a block scalar that keeps the blank lines at its end (`|+`). */
   kept: Set<number>;
-  /** The line of a quote or bracket that is never closed. */
+  /** The line of a quote or bracket that is never closed, or closed before the end of its value: what follows it is not known. */
   unclosed?: number;
 }
 
-/** Follows a quoted string or a flow collection to its end; returns true once there. */
-function flowReader(): (text: string) => boolean {
+/** Follows a quoted string or a flow collection to its end; returns what follows it, undefined before that. */
+function flowReader(): (text: string) => string | undefined {
   let depth = 0;
   let quote = "";
   let previous = "";
@@ -70,7 +70,7 @@ function flowReader(): (text: string) => boolean {
       } else if (/\s/.test(c)) {
         continue;
       } else if (c === "#" && (i === 0 || /\s/.test(text[i - 1]))) {
-        return false;
+        return undefined;
       } else if (/["'&!]/.test(c) && /^[[{,:]?$/.test(previous)) {
         if (c === '"' || c === "'") {
           quote = c;
@@ -84,9 +84,9 @@ function flowReader(): (text: string) => boolean {
         if (c === "]" || c === "}") depth--;
         previous = c;
       }
-      if (!quote && depth <= 0) return true;
+      if (!quote && depth <= 0) return text.slice(i + 1);
     }
-    return false;
+    return undefined;
   };
 }
 
@@ -96,7 +96,13 @@ export function outlineOf(lines: string[]): YamlOutline {
   const nodes: YamlNode[] = [];
   const inside = new Set<number>();
   const kept = new Set<number>();
-  let flow: { read: (text: string) => boolean; line: number } | undefined;
+  let flow: { read: ReturnType<typeof flowReader>; line: number } | undefined;
+  let unclosed: number | undefined;
+  const follow = (current: NonNullable<typeof flow>, text: string) => {
+    const rest = current.read(text);
+    flow = rest === undefined ? current : undefined;
+    if (rest && !/^\s*$|^\s+#/.test(rest)) unclosed ??= current.line;
+  };
   /** The column that the rest of a value must be past. */
   let block: { column: number; keeps: boolean } | undefined;
   let plain: number | undefined;
@@ -105,7 +111,7 @@ export function outlineOf(lines: string[]): YamlOutline {
     const indent = text.search(/[^ \t]/);
     if (flow) {
       inside.add(line);
-      if (flow.read(text)) flow = undefined;
+      follow(flow, text);
       continue;
     }
     if (block !== undefined) {
@@ -147,11 +153,10 @@ export function outlineOf(lines: string[]): YamlOutline {
     if (/^[|>][-+\d]*[ \t]*(?:#.*)?$/.test(value)) {
       block = { column: parent, keeps: /^.\d?\+/.test(value) };
     } else if (/^["'[{]/.test(value)) {
-      const read = flowReader();
-      if (!read(value)) flow = { read, line };
+      follow({ read: flowReader(), line }, value);
     } else if (value !== "" && !/^#|\s#/.test(value)) {
       plain = parent;
     }
   }
-  return { nodes, inside, kept, unclosed: flow?.line };
+  return { nodes, inside, kept, unclosed: unclosed ?? flow?.line };
 }

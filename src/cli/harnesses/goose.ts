@@ -227,16 +227,22 @@ function gooseRemoveEntry(file: string, text: string): string[] {
 /** Remove our entry, and the header tagged as ours when that leaves it empty. */
 function gooseRemoveOurs(file: string, text: string): string[] {
   const rest = gooseRemoveEntry(file, text);
-  const { inside } = outlineOf(rest);
+  const outline = outlineOf(rest);
+  if (rest.some((l) => /^\s+(["']?)load-lock\1\s*:/.test(l))) checkGooseQuotes(file, outline);
+  const { inside } = outline;
   const tagged = rest.flatMap((l, i) => (l.trim() === GOOSE_HEADER && !inside.has(i) ? [i] : []));
   return tagged.reverse().reduce(gooseDropChildlessHeader, rest);
+}
+
+function checkGooseQuotes(file: string, { unclosed }: YamlOutline): void {
+  if (unclosed !== undefined) throw new ConfigFileError(file, `has a quote or bracket that is never closed, or closed too early, on line ${unclosed + 1}`);
 }
 
 /** Throws a ConfigFileError when a line at the top level, or right under `extensions`, is not one an edit can be made around. */
 function checkGooseLayout(file: string, lines: string[]): void {
   const refused = (line: number, what: string, Refusal = UneditableConfigError) => new Refusal(file, `has ${what} on line ${line + 1}`);
   const { outline, headers, children } = gooseExtensions(lines);
-  if (outline.unclosed !== undefined) throw refused(outline.unclosed, "a quote or bracket that is never closed", ConfigFileError);
+  checkGooseQuotes(file, outline);
   const loneReturn = lines.findIndex((l) => /\r(?!$)/.test(l));
   if (loneReturn !== -1) throw refused(loneReturn, "a carriage return that does not end the line");
 

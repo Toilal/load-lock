@@ -648,7 +648,8 @@ test("goose: a config.yaml that cannot be edited by lines is refused, and a find
     ["GOOSE_MODE: auto\n...\n", key(2)],
     ["? extensions\n: a: 1\n", key(1)],
     ["<<: *base\n", /a merge key, which may bring `extensions`, on line 1/],
-    ['GOOSE_MODE: "auto\nextensions:\n', /a quote or bracket that is never closed on line 1/],
+    ['GOOSE_MODE: "auto\nextensions:\n', /a quote or bracket that is never closed, or closed too early, on line 1/],
+    ['GOOSE_MODE: "a" b\n', /closed too early, on line 1/],
     ["a: 1\rextensions:\r  developer: {}\r", /a carriage return that does not end the line on line 1/],
   ] as [string, RegExp][]) {
     await refusal(box, text, says);
@@ -686,6 +687,25 @@ test("goose: a config that Goose can use is not broken for setup --yes and docto
     assert.equal((await warnings()).length, 1, text);
     assert.equal((await run(["setup", "--yes"])).code, 65, text);
     assert.equal(read(GOOSE), text);
+  }
+});
+
+test("goose: under a quote that is never closed, uninstall removes our marked entry and says why another one stays (#100)", async (t) => {
+  const { run, ok, write, read } = sandbox(t);
+  await ok(["install", "--harness", "goose"]);
+  const marked = read(GOOSE).replace(/ # load-lock-created.*/, "");
+  const quote = 'GOOSE_MODE: "auto\n';
+  write(GOOSE, quote + marked);
+  await ok(["uninstall", "--harness", "goose"]);
+  assert.equal(read(GOOSE), `${quote}extensions:\n`);
+
+  const unmarked = marked.replace(/^ *# load-lock:.*\n/gm, "");
+  for (const entry of [unmarked, unmarked.replaceAll('"', "")]) {
+    write(GOOSE, quote + entry);
+    const r = await run(["uninstall", "--harness", "goose"]);
+    assert.equal(r.code, 65, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, /a quote or bracket that is never closed, or closed too early, on line 1/);
+    assert.equal(read(GOOSE), quote + entry);
   }
 });
 
