@@ -458,6 +458,7 @@ test("mcp: every configure field reaches the config, and the history holds the d
     [{ max_turn_wait_ms: 61_000 }, { maxTurnWaitMs: 61_000 }],
     [{ start_timeout_ms: 91_000 }, { startTimeoutMs: 91_000 }],
     [{ untracked_lease_ms: 71_000 }, { untrackedLeaseMs: 71_000 }],
+    [{ sample_footprint: true }, { sampleFootprint: true }],
   ];
   for (const [sent, stored] of cases) {
     const { config, history } = await change(sent);

@@ -57,6 +57,7 @@ import {
   EventType,
   EventsParams,
   EventsResult,
+  Footprint,
   GetConfigResult,
   HolderAhead,
   HolderDiag,
@@ -102,6 +103,7 @@ export function defaultConfig(): MachineConfig {
     maxTurnWaitMs: 600_000,
     startTimeoutMs: 120_000,
     untrackedLeaseMs: 15 * 60_000,
+    sampleFootprint: false,
     guidance: {},
   };
 }
@@ -136,6 +138,7 @@ interface Entry {
   /** See AcquireParams.unnamed. */
   unnamed?: boolean;
   endCause?: EndCause;
+  footprint?: Footprint;
   /** Journal fields this version doesn't know (written by a newer daemon); written back as-is (issue #51). */
   journalExtra?: Record<string, unknown>;
 }
@@ -708,6 +711,7 @@ export class Machine {
         waitMs: e.requestedAt === undefined ? undefined : Math.max(0, e.since - e.requestedAt),
         heldMs: Math.max(0, this.now() - e.since),
         reclaimed: RECLAIMED[cause],
+        footprint: e.footprint,
       });
     }
     e.state = "released";
@@ -923,6 +927,11 @@ export class Machine {
     return { since: this.startedAt, ...this.endedPermits.report() };
   }
 
+  /** The latest measure of a job, for the stats: nothing else reads it. */
+  recordFootprint(requestId: string, footprint: Footprint): void {
+    this.entryById(requestId).footprint = footprint;
+  }
+
   /** Undefined when no permit of the operations that hold the pool has ended. A holder past its usual time may never end: it comes last. */
   holderAhead(pool: string): HolderAhead | undefined {
     let first: HolderAhead | undefined;
@@ -1061,6 +1070,7 @@ export class Machine {
     if (c.maxTurnWaitMs !== undefined) next.maxTurnWaitMs = c.maxTurnWaitMs;
     if (c.startTimeoutMs !== undefined) next.startTimeoutMs = c.startTimeoutMs;
     if (c.untrackedLeaseMs !== undefined) next.untrackedLeaseMs = c.untrackedLeaseMs;
+    if (c.sampleFootprint !== undefined) next.sampleFootprint = c.sampleFootprint;
     next.guidance = next.guidance ?? {};
     if (c.guidance) {
       if (c.guidance.heavyWorkHeuristic !== undefined) next.guidance.heavyWorkHeuristic = c.guidance.heavyWorkHeuristic;

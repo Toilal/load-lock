@@ -100,6 +100,8 @@ export interface MachineConfig {
    * death instead. See docs/ARCHITECTURE.md for the explicit tradeoff.
    */
   untrackedLeaseMs: number;
+  /** Whether the CPU and the memory of tracked jobs are sampled for `stats`. Absent from an older daemon. */
+  sampleFootprint?: boolean;
   /**
    * Free-form heavy-vs-light guidance text agents can publish for humans
    * and other agents (e.g. "cargo build+test count as heavy; prefer 2 test threads").
@@ -128,6 +130,7 @@ export interface ConfigChange {
   maxTurnWaitMs?: number;
   startTimeoutMs?: number;
   untrackedLeaseMs?: number;
+  sampleFootprint?: boolean;
   guidance?: {
     heavyWorkHeuristic?: string;
     notes?: string;
@@ -636,6 +639,19 @@ export interface PermitStats {
   /** From the grant to the end. */
   held?: DurationStats;
 }
+/** What the process group of a job used, from samples. */
+export interface Footprint {
+  /** CPU cores, on average between its first and its last sample. */
+  cores: number;
+  /** The most resident memory met in a sample, that of each process added up. */
+  memoryBytes: number;
+}
+export interface FootprintStats {
+  /** The completed permits that the figures are about: those sampled over a second at least. */
+  count: number;
+  medianCores: number;
+  highestMemoryBytes: number;
+}
 export interface EndedPermitStats {
   /** Released by their owner, or whose job has ended. */
   completed: PermitStats;
@@ -647,11 +663,13 @@ export interface StatsResult {
   /** When the count started: the start of the daemon, epoch ms. */
   since: number;
   /** An operation is the op key of its requests, or their reason when nobody can name that key again (AcquireParams.unnamed). */
-  operations: ({ operation: string } & EndedPermitStats)[];
+  operations: ({ operation: string; footprint?: FootprintStats } & EndedPermitStats)[];
   /** On the same permits. An agent has no label here: a label is that of one permit, and agents may share it. */
   agents: ({ agentId: string } & EndedPermitStats)[];
   /** The last permits of each operation, and the operations used last, that the figures are about. */
   kept: { permitsPerOperation: number; operations: number };
+  /** Whether the daemon samples footprints now, and whether it can on its platform. Absent from an older daemon. */
+  footprints?: { on: boolean; supported: boolean };
 }
 
 export interface GetConfigResult {

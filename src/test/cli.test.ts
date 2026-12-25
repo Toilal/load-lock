@@ -331,21 +331,23 @@ test("configure: every flag reaches the config, and a version that has moved on 
     "--max-turn-wait-ms": 43_000,
     "--start-timeout-ms": 44_000,
     "--untracked-lease-ms": 65_000,
+    "--sample-footprint": "on",
     "--heavy-work-heuristic": "full builds",
   };
   const common = ["configure", "--expected-version", "1", "--reason", "more room"];
   const set = await runCli(own, [...common, "--author", "me", ...Object.entries(flags).flatMap(([flag, value]) => [flag, String(value)])]);
   assert.equal(set.code, 0, set.stderr);
   const { config, history } = JSON.parse((await runCli(own, ["config"])).stdout);
-  const { pools, guidance, ...durations } = config;
+  const { pools, guidance, ...settings } = config;
   assert.deepEqual([pools, guidance], [{ heavy: { capacity: 3 } }, { heavyWorkHeuristic: "full builds" }]);
-  assert.deepEqual(durations, { version: 2, offerTimeoutMs: 41_000, maxWaitMs: 42_000, maxTurnWaitMs: 43_000, startTimeoutMs: 44_000, untrackedLeaseMs: 65_000 });
+  assert.deepEqual(settings, { version: 2, offerTimeoutMs: 41_000, maxWaitMs: 42_000, maxTurnWaitMs: 43_000, startTimeoutMs: 44_000, untrackedLeaseMs: 65_000, sampleFootprint: true });
   assert.deepEqual([history.length, history[0].author, history[0].reason], [1, "me", "more room"]);
 
   for (const [args, code, message] of [
     [[...common, "--capacity", "4"], 65, /config version is 2, not 1/],
     [["configure", "--capacity", "4"], 64, /--reason is required/],
     [["configure", "--reason", "r"], 64, /no changes given/],
+    [["configure", "--reason", "r", "--sample-footprint", "yes"], 64, /--sample-footprint is on or off/],
   ] as const) {
     const refused = await runCli(own, [...args]);
     assert.equal(refused.code, code, refused.stderr);

@@ -11,6 +11,8 @@ export interface ProcStat {
   threads: number;
   /** Clock ticks since boot, as written. */
   startTime: string;
+  /** CPU time used, in clock ticks: its own and that of the children it reaped, theirs included. */
+  cpuTicks: number;
 }
 
 /** Null when the process is gone, or without a /proc. */
@@ -34,6 +36,7 @@ export function procStat(pid: number | string, procRoot = "/proc"): ProcStat | n
     pgid: Number(fields[2]),
     threads: Number(fields[17]),
     startTime: fields[19],
+    cpuTicks: fields.slice(11, 15).reduce((sum, ticks) => sum + Number(ticks), 0),
   };
 }
 
@@ -45,16 +48,21 @@ export function hasExited({ state, threads }: ProcStat): boolean {
   return (state === "Z" || state === "X") && threads <= 1;
 }
 
-/** Whether a process of /proc satisfies `test`; null without a /proc. */
-export function someProcess(test: (stat: ProcStat) => boolean): boolean | null {
-  let names: string[];
+/** Null without a /proc. */
+export function processIds(procRoot = "/proc"): string[] | null {
   try {
-    names = readdirSync("/proc");
+    return readdirSync(procRoot).filter((name) => /^\d+$/.test(name));
   } catch {
     return null;
   }
-  return names.some((name) => {
-    const stat = /^\d+$/.test(name) ? procStat(name) : null;
-    return stat !== null && test(stat);
-  });
+}
+
+/** Whether a process of /proc satisfies `test`; null without a /proc. */
+export function someProcess(test: (stat: ProcStat) => boolean): boolean | null {
+  return (
+    processIds()?.some((pid) => {
+      const stat = procStat(pid);
+      return stat !== null && test(stat);
+    }) ?? null
+  );
 }

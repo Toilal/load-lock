@@ -13,6 +13,7 @@ const CHANGE_NAMES = new Map([
   ["max_turn_wait_ms", "maxTurnWaitMs"],
   ["start_timeout_ms", "startTimeoutMs"],
   ["untracked_lease_ms", "untrackedLeaseMs"],
+  ["sample_footprint", "sampleFootprint"],
 ]);
 const GUIDANCE_NAMES = new Map([["heavy_work_heuristic", "heavyWorkHeuristic"]]);
 
@@ -34,6 +35,7 @@ export const CONFIGURE_CHANGES_SCHEMA = {
     max_turn_wait_ms: { type: "integer" },
     start_timeout_ms: { type: "integer" },
     untracked_lease_ms: { type: "integer" },
+    sample_footprint: { type: "boolean", description: "Prototype, off by default: sample the CPU and memory of tracked jobs for `load-lock stats` (Linux)" },
     guidance: {
       type: "object",
       properties: {

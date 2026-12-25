@@ -276,6 +276,7 @@ async function main(): Promise<void> {
       if (B("remove") && !S("pool")) fail("configure: --remove needs the --pool to remove");
       if (B("remove") && (capacity !== undefined || B("create"))) fail("configure: --remove goes with neither --capacity nor --create");
       if (B("create") && !(S("pool") && capacity !== undefined)) fail("configure: --create needs the --pool to create and its --capacity");
+      if (!["", "on", "off"].includes(S("sample-footprint"))) fail("configure: --sample-footprint is on or off");
       await withClient(async (c) => {
         let expected = N("expected-version") ?? -1;
         if (expected < 0) expected = ((await c.request("get_config", {})) as any).config.version;
@@ -290,8 +291,10 @@ async function main(): Promise<void> {
           untrackedLeaseMs: N("untracked-lease-ms"),
         };
         for (const [key, value] of Object.entries(settings)) if (value !== undefined) changes[key] = value;
+        const sample = S("sample-footprint");
+        if (sample) changes.sampleFootprint = sample === "on";
         if (S("heavy-work-heuristic")) changes.guidance = { heavyWorkHeuristic: S("heavy-work-heuristic") };
-        if (!Object.keys(changes).length) fail("configure: no changes given (--capacity, --remove, --offer-timeout-ms, --max-wait-ms, --max-turn-wait-ms, --start-timeout-ms, --untracked-lease-ms, --heavy-work-heuristic)");
+        if (!Object.keys(changes).length) fail("configure: no changes given (--capacity, --remove, --offer-timeout-ms, --max-wait-ms, --max-turn-wait-ms, --start-timeout-ms, --untracked-lease-ms, --sample-footprint, --heavy-work-heuristic)");
         out(await c.request("configure", { expectedVersion: expected, changes, reason, author }));
       });
       return;

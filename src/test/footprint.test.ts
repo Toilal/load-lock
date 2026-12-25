@@ -1,0 +1,236 @@
+/** The CPU and memory footprint of tracked jobs, a prototype that is off by default (#43). */
+import { runCli, startDaemon, tempDir, trackChild, until, type CleanupScope, type DaemonHandle } from "./testutil.js";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { formatStats } from "../cli/stats.js";
+import { FootprintSampler, footprintSupported } from "../core/footprint.js";
+import { loadState } from "../core/persist.js";
+import { EndedPermits, type EndedPermit } from "../core/stats.js";
+import type { Footprint, StatsResult } from "../shared/protocol.js";
+
+const MIB = 1024 ** 2;
+const notSampled = footprintSupported() ? false : "sampled on Linux only";
+
+// ------------------------------------------------------------------- sampler
+
+interface Planted {
+  pgid: number;
+  /** utime, stime, cutime and cstime. */
+  ticks: [number, number, number, number];
+  rssMib?: number;
+}
+
+function plantedProc(t: CleanupScope) {
+  const procRoot = tempDir("ll-proc-", t);
+  let ms = 0;
+  const sampler = new FootprintSampler({ procRoot, now: () => ms });
+  return {
+    sampler,
+    procRoot,
+    put(pid: number, { pgid, ticks, rssMib }: Planted) {
+      const dir = join(procRoot, String(pid));
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "stat"), `${pid} (a) b) R 1 ${pgid} ${pgid} 0 -1 4194304 1 2 3 4 ${ticks.join(" ")} 20 0 1 0 99 1000 10`);
+      writeFileSync(join(dir, "status"), `Name:\ta\n${rssMib === undefined ? "" : `VmRSS:\t ${rssMib * 1024} kB\n`}Threads:\t1\n`);
+    },
+    end: (pid: number) => rmSync(join(procRoot, String(pid)), { recursive: true }),
+    /** The footprints after `seconds` more. */
+    after(seconds: number, jobs = [{ requestId: "r", pgid: 10 }]) {
+      ms += seconds * 1000;
+      return Object.fromEntries(sampler.sample(jobs));
+    },
+  };
+}
+
+test("sampler: the CPU time of the group since the first sample, and its highest memory", (t) => {
+  const p = plantedProc(t);
+  p.put(10, { pgid: 10, ticks: [500, 100, 300, 100], rssMib: 10 });
+  p.put(77, { pgid: 77, ticks: [0, 0, 0, 0], rssMib: 900 });
+  assert.deepEqual(p.after(0), {}, "one sample tells nothing");
+  p.put(11, { pgid: 10, ticks: [150, 50, 0, 0], rssMib: 30 });
+  p.put(77, { pgid: 77, ticks: [9000, 0, 0, 0], rssMib: 900 });
+  assert.deepEqual(p.after(0.5), {}, "nor do two of them close together");
+  p.put(11, { pgid: 10, ticks: [300, 100, 0, 0], rssMib: 5 });
+  assert.deepEqual(p.after(1.5), { r: { cores: 2, memoryBytes: 40 * MIB } });
+});
+
+test("sampler: a process that ended counts through the parent that reaped it, and is lost without one", (t) => {
+  const p = plantedProc(t);
+  p.put(10, { pgid: 10, ticks: [0, 0, 0, 0], rssMib: 1 });
+  p.put(11, { pgid: 10, ticks: [0, 0, 0, 0], rssMib: 1 });
+  p.after(0);
+  p.put(11, { pgid: 10, ticks: [200, 0, 0, 0] });
+  assert.equal(p.after(2).r.cores, 1);
+  p.end(11);
+  p.put(10, { pgid: 10, ticks: [0, 0, 250, 50], rssMib: 1 });
+  assert.equal(p.after(1).r.cores, 1, "3 s of CPU in 3 s");
+  p.put(12, { pgid: 10, ticks: [300, 0, 0, 0], rssMib: 1 });
+  assert.equal(p.after(3).r.cores, 1);
+  p.end(12);
+  assert.equal(p.after(0).r.cores, 1, "what was seen of it stays");
+  p.put(10, { pgid: 10, ticks: [600, 0, 250, 50], rssMib: 1 });
+  assert.equal(p.after(6).r.cores, 1, "and the others go on counting");
+});
+
+test("sampler: a job no longer asked for is forgotten, and no job means no read", (t) => {
+  const p = plantedProc(t);
+  p.put(10, { pgid: 10, ticks: [0, 0, 0, 0], rssMib: 8 });
+  p.after(0);
+  p.after(5, []);
+  p.put(10, { pgid: 10, ticks: [900, 0, 0, 0], rssMib: 1 });
+  assert.deepEqual(p.after(5), {});
+  assert.deepEqual(p.after(2), { r: { cores: 0, memoryBytes: MIB } });
+
+  const unread = new FootprintSampler({ procRoot: p.procRoot });
+  Object.defineProperty(unread, "readGroups", { value: () => assert.fail("/proc was read") });
+  assert.equal(unread.sample([]).size, 0);
+  assert.throws(() => unread.sample([{ requestId: "r", pgid: 10 }]), /was read/);
+});
+
+test("sampler: a group that is gone keeps its last figures; without a /proc there is none", (t) => {
+  const p = plantedProc(t);
+  p.put(10, { pgid: 10, ticks: [0, 0, 0, 0], rssMib: 8 });
+  p.after(0);
+  p.end(10);
+  assert.deepEqual(p.after(5), {});
+  rmSync(p.procRoot, { recursive: true });
+  assert.deepEqual(p.after(5), {});
+});
+
+// --------------------------------------------------------------------- stats
+
+const NOW = 10_000_000;
+const ON = { on: true, supported: true };
+const report = (footprints: StatsResult["footprints"], ...permits: Partial<EndedPermit>[]): StatsResult => {
+  const ended = new EndedPermits();
+  for (const p of permits) ended.add({ operation: "op", agentId: "a", waitMs: 0, heldMs: 0, reclaimed: false, ...p });
+  return { since: NOW - 60_000, ...ended.report(), footprints };
+};
+const used = (cores: number, mib: number): { footprint: Footprint } => ({ footprint: { cores, memoryBytes: mib * MIB } });
+
+test("stats: the median cores and the highest memory of the completed permits that were sampled", () => {
+  const { operations, agents } = report(ON, used(1, 100), used(4, 300), used(2, 200), {}, { ...used(99, 9999), reclaimed: true });
+  assert.deepEqual(operations[0].footprint, { count: 3, medianCores: 2, highestMemoryBytes: 300 * MIB });
+  assert.equal(operations[0].completed.count, 4);
+  assert.ok(!("footprint" in agents[0]));
+  assert.equal(report(ON, used(1, 1), used(2, 1)).operations[0].footprint!.medianCores, 1.5);
+  assert.ok(!("footprint" in report(ON, {}).operations[0]));
+});
+
+test("stats text: the footprint columns come with the sampling, and say what they are", () => {
+  const permits = [{ operation: "build", ...used(3.14, 512) }, { operation: "claimed" }];
+  const on = formatStats(report(ON, ...permits), NOW, 120);
+  assert.match(on, /cores +memory\n/);
+  assert.match(on, /\nbuild .* 3\.1 +512Mi\n/);
+  assert.match(on, /\nclaimed .* - +-\n/);
+  assert.match(on, /samples of the process group of tracked jobs; what left the group, as a container, is missed/);
+  assert.match(formatStats(report(ON, ...permits), NOW, 40), /\n {4}cores {6}3\.1\n {4}memory {5}at most 512Mi\n/);
+  assert.match(formatStats(report({ on: false, supported: true }, ...permits), NOW, 120), /3\.1 +512Mi/, "figures taken before it was turned off");
+
+  for (const footprints of [undefined, { on: false, supported: true }, { on: false, supported: false }]) {
+    assert.doesNotMatch(formatStats(report(footprints, {}), NOW, 120), /cores|memory/);
+  }
+  const elsewhere = { on: true, supported: false };
+  for (const text of [formatStats(report(elsewhere, {}), NOW, 120), formatStats(report(elsewhere), NOW, 120)]) {
+    assert.match(text, /\ncores, memory: not sampled on this platform, Linux only(\n|$)/);
+    assert.doesNotMatch(text, /samples of/);
+  }
+});
+
+test("the sampling is for Linux alone", () => {
+  assert.deepEqual((["linux", "darwin", "win32", "freebsd"] as const).map(footprintSupported), [true, false, false, false]);
+});
+
+// -------------------------------------------------------------------- daemon
+
+const BUSY = "const kept = Buffer.alloc(64 * 1024 * 1024, 1); const end = Date.now() + 2500; while (Date.now() < end); process.exit(kept[0] - 1)";
+const setSampling = (d: DaemonHandle, value: "on" | "off") => runCli(d, ["configure", "--sample-footprint", value, "--reason", "try it"]);
+const statsOf = async (d: DaemonHandle): Promise<StatsResult> => JSON.parse((await runCli(d, ["stats", "--json"])).stdout);
+const runBusy = (d: DaemonHandle) => runCli(d, ["run", "--op-key", "busy", "--", process.execPath, "-e", BUSY]);
+
+test("with sampling on, the stats give the CPU and the memory of a tracked job, and none for the others", { skip: notSampled }, async (t) => {
+  const d = await startDaemon(t);
+  assert.equal((await setSampling(d, "on")).code, 0);
+  const c = d.client();
+
+  const untracked = await c.request("acquire", { agentId: "a", opKey: "untracked", reason: "r" });
+  await c.request("mark_started", { permitToken: untracked.entry.permitToken });
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  await c.request("release", { permitToken: untracked.entry.permitToken });
+
+  const child = trackChild(spawn("sleep", ["1.5"], { stdio: "ignore" }), t);
+  const alone = await c.request("acquire", { agentId: "a", opKey: "pid alone", reason: "r" });
+  await c.request("start_job", { permitToken: alone.entry.permitToken, pid: child.pid! });
+  await until("its permit ends", async () => (await c.request("status")).pools[0].used === 0);
+
+  assert.equal((await runBusy(d)).code, 0);
+  const { operations, footprints } = await statsOf(d);
+  assert.deepEqual(footprints, { on: true, supported: true });
+  assert.deepEqual(operations.map((o) => [o.operation, o.footprint?.count]), [["busy", 1], ["pid alone", undefined], ["untracked", undefined]]);
+  const { medianCores, highestMemoryBytes } = operations[0].footprint!;
+  assert.ok(medianCores > 0.1 && medianCores < 2, String(medianCores));
+  assert.ok(highestMemoryBytes > 64 * MIB && highestMemoryBytes < 1024 * MIB, String(highestMemoryBytes));
+  assert.match((await runCli(d, ["stats"])).stdout, /\nbusy .* \d\.\d +\d+(\.\d)?Mi\n/);
+});
+
+test("nothing is sampled until the setting is on; it outlives a restart and is turned off again", { skip: notSampled }, async (t) => {
+  const d = await startDaemon(t);
+  assert.equal((await runBusy(d)).code, 0);
+  const before = await statsOf(d);
+  assert.deepEqual([before.operations[0].footprint, before.footprints!.on], [undefined, false]);
+
+  await setSampling(d, "on");
+  await d.stop();
+  await d.respawn();
+  assert.equal((await runBusy(d)).code, 0);
+  assert.equal((await statsOf(d)).operations[0].footprint?.count, 1);
+
+  await setSampling(d, "off");
+  assert.equal((await runBusy(d)).code, 0);
+  const after = await statsOf(d);
+  assert.deepEqual([after.operations[0].completed.count, after.operations[0].footprint?.count, after.footprints!.on], [2, 1, false]);
+});
+
+test("grants, queueing and offers are the same with the sampling on", async (t) => {
+  const events = async (sampling: "on" | "off") => {
+    const d = await startDaemon(t);
+    await setSampling(d, sampling);
+    const c = d.client();
+    const ask = (agentId: string) => c.request("acquire", { agentId, opKey: "op", reason: "r" });
+    const start = async (permitToken: string) => {
+      const child = trackChild(spawn(process.execPath, ["-e", "const end = Date.now() + 1500; while (Date.now() < end);"], { stdio: "ignore", detached: true }), t);
+      await c.request("start_job", { permitToken, pid: child.pid!, pgid: child.pid! });
+    };
+    const offerOf = async (agentId: string) => {
+      await until(`${agentId} gets an offer`, async () => (await c.request("pending", { agentId })).offers.length > 0);
+      return (await c.request("pending", { agentId })).offers[0].offerToken!;
+    };
+    const first = await ask("first");
+    for (const agentId of ["second", "third"]) await ask(agentId);
+    await start(first.entry.permitToken);
+    const second = await c.request("claim", { offerToken: await offerOf("second") });
+    await start(second.entry.permitToken!);
+    await c.request("decline", { offerToken: await offerOf("third") });
+    return (await c.request("events")).events.map((e: { type: string; targetAgent: string }) => `${e.type} ${e.targetAgent}`);
+  };
+  const [on, off] = await Promise.all([events("on"), events("off")]);
+  assert.deepEqual(on, off);
+  assert.ok(on.includes("auto_released second") && on.includes("declined third"), on.join(", "));
+});
+
+test("a config file without the setting leaves it off, and a bad value gives way to off", (t) => {
+  const dir = tempDir("ll-footprint-", t);
+  const load = (config: object) => {
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ config: { version: 3, pools: { heavy: { capacity: 1 } }, ...config }, history: [] }));
+    return loadState(dir);
+  };
+  const old = load({});
+  assert.deepEqual([old.config.sampleFootprint, old.problems], [false, []]);
+  assert.equal(load({ sampleFootprint: true }).config.sampleFootprint, true);
+  const bad = load({ sampleFootprint: "on" });
+  assert.equal(bad.config.sampleFootprint, false);
+  assert.match(bad.problems[0], /sampleFootprint must be a boolean; using the default, false$/);
+});

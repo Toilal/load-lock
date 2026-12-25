@@ -325,9 +325,10 @@ test("hermes plugin: a value that starts with two hyphens reaches the daemon as 
   assert.equal((await call("h_run_with_permit", { permit_token, command: "true", wait: true, wait_timeout_ms: 20_000 })).permit_released, true);
 
   const { version } = (await c.request("get_config")).config;
-  const changes = { guidance: { heavy_work_heuristic: "--all" } };
+  const changes = { sample_footprint: true, guidance: { heavy_work_heuristic: "--all" } };
   assert.equal((await call("h_configure", { expected_version: version, reason: "--why", author: "--author", changes })).ok, true);
-  assert.equal((await c.request("get_config")).config.guidance.heavyWorkHeuristic, "--all");
+  const { config } = await c.request("get_config");
+  assert.deepEqual([config.guidance.heavyWorkHeuristic, config.sampleFootprint], ["--all", true]);
   const changed = (await c.request("events")).events.find((e: any) => e.type === "config_changed");
   assert.equal(changed.detail, "by --author: --why");
 

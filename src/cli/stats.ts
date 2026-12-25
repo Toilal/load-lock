@@ -1,7 +1,7 @@
 /** `load-lock stats` as text: a table, or a list where the terminal is too narrow for one. */
-import type { DurationStats, EndedPermitStats, StatsResult } from "../shared/protocol.js";
+import type { DurationStats, EndedPermitStats, FootprintStats, StatsResult } from "../shared/protocol.js";
 import { fmtDuration, printable } from "../shared/text.js";
-import { fmtClock, trunc } from "../dashboard/view.js";
+import { fmtBytes, fmtClock, trunc } from "../dashboard/view.js";
 
 const NONE = "-";
 const GAP = "  ";
@@ -10,6 +10,7 @@ const MIN_NAME = 24;
 
 interface Row extends EndedPermitStats {
   name: string;
+  footprint?: FootprintStats;
 }
 
 interface Figure {
@@ -33,8 +34,13 @@ const FIGURES: Figure[] = [
   { title: "reclaimed", of: reclaimedText },
 ];
 
-function table(title: string, rows: Row[], width: number): string[] {
-  const columns = FIGURES.map(({ group = "", title, of }) => {
+const FOOTPRINT: Figure[] = [
+  { group: "cores", title: "median", of: (r) => (r.footprint ? r.footprint.medianCores.toFixed(1) : NONE) },
+  { group: "memory", title: "highest", of: (r) => (r.footprint ? fmtBytes(r.footprint.highestMemoryBytes) : NONE) },
+];
+
+function table(title: string, rows: Row[], width: number, figuresShown = FIGURES): string[] {
+  const columns = figuresShown.map(({ group = "", title, of }) => {
     const cells = [group, title, ...rows.map(of)];
     const size = Math.max(...cells.map((c) => c.length));
     return cells.map((c) => c.padStart(size));
@@ -53,22 +59,31 @@ function stacked(row: Row, width: number): string[] {
     GAP + trunc(row.name, width - GAP.length),
     `    permits    ${count}`,
     ...(count ? [`    wait       ${median(wait)}, at most ${longest(wait)}`, `    held       ${median(held)}, at most ${longest(held)}`] : []),
+    ...(row.footprint ? [`    cores      ${FOOTPRINT[0].of(row)}`, `    memory     at most ${FOOTPRINT[1].of(row)}`] : []),
     ...(row.reclaimed.count ? [`    reclaimed  ${reclaimedText(row)}`] : []),
   ];
 }
 
-export function formatStats({ since, operations, agents, kept }: StatsResult, now: number, width: number): string {
+export function formatStats({ since, operations, agents, kept, footprints }: StatsResult, now: number, width: number): string {
   const counted = `since the daemon started at ${fmtClock(since)}, ${fmtDuration(Math.max(0, now - since))} ago`;
-  if (operations.length === 0) return `no permit has ended ${counted}`;
+  const unsupported = footprints?.on && !footprints.supported ? ["cores, memory: not sampled on this platform, Linux only"] : [];
+  if (operations.length === 0) return [`no permit has ended ${counted}`, ...unsupported].join("\n");
+  const sampled = operations.some((o) => o.footprint) || (footprints?.on && footprints.supported);
   return [
     `permits ended ${counted}`,
     "",
-    ...table("operation", operations.map((o) => ({ ...o, name: printable(o.operation) })), width),
+    ...table("operation", operations.map((o) => ({ ...o, name: printable(o.operation) })), width, sampled ? [...FIGURES, ...FOOTPRINT] : FIGURES),
     "",
     ...table("agent", agents.map((a) => ({ ...a, name: printable(a.agentId) })), width),
     "",
     "wait: from the request to the permit; held: from the permit to its end",
     "reclaimed: permits taken back, counted apart (median time held)",
+    ...(sampled
+      ? [
+          "cores, memory: samples of the process group of tracked jobs; what left the group, as a container, is missed",
+          "cores: the average of a job; memory: the most in one sample, pages that processes share counted for each",
+        ]
+      : unsupported),
     `figures: the last ${kept.permitsPerOperation} permits of each of the last ${kept.operations} operations`,
   ].join("\n");
 }

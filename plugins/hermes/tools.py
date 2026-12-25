@@ -1083,6 +1083,8 @@ def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         value = _as_int(changes.get(key))
         if value is not None:
             cli += [option, str(value)]
+    if isinstance(changes.get("sample_footprint"), bool):
+        cli += ["--sample-footprint", "on" if changes["sample_footprint"] else "off"]
     guidance = changes.get("guidance") or {}
     if isinstance(guidance, dict):
         heuristic = _as_str(guidance.get("heavy_work_heuristic"))
