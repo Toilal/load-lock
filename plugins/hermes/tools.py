@@ -346,7 +346,10 @@ class Job:
                 self.output[:] = ["".join(self.output)[-_OUTPUT_TAIL_CHARS:]]
 
     def tail(self) -> str:
-        written = self._read_file()
+        try:
+            written = self._read_file()
+        except OSError:
+            written = self.file_tail or ""  # removed meanwhile, or not readable now
         with self.lock:
             return (written + "".join(self.output))[-_OUTPUT_TAIL_CHARS:]
 
@@ -359,25 +362,27 @@ class Job:
         path = (self.status or {}).get("output_file")
         if not path:
             return ""
-        try:
-            with open(path, "rb") as stream:
-                start = max(0, stream.seek(0, os.SEEK_END) - _OUTPUT_TAIL_BYTES)
-                stream.seek(start)
-                data = stream.read(_OUTPUT_TAIL_BYTES)
-        except OSError:
-            return self.file_tail or ""  # removed meanwhile
+        with open(path, "rb") as stream:
+            start = max(0, stream.seek(0, os.SEEK_END) - _OUTPUT_TAIL_BYTES)
+            stream.seek(start)
+            data = stream.read(_OUTPUT_TAIL_BYTES)
         if start:
             data = re.sub(rb"\A[\x80-\xbf]{1,3}", b"", data)
         return codecs.getincrementaldecoder("utf-8")("replace").decode(data, final)
 
     def finish_output(self) -> bool:
-        """Keep the end of the output and remove its file; False while processes of the job may still write to it."""
+        """Keep the end of the output and remove its file; False while the job may still write to it, or it cannot be read."""
         path = (self.status or {}).get("output_file")
         if not path or self.file_tail is not None:
             return True
         if _group_alive(self.status["pid"]) if hasattr(os, "killpg") else self.permit_held:
             return False
-        self.file_tail = self._read_file(final=True)
+        try:
+            self.file_tail = self._read_file(final=True)
+        except FileNotFoundError:
+            self.file_tail = ""
+        except OSError:
+            return False
         try:
             os.unlink(path)
         except OSError:

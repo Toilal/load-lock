@@ -4,6 +4,7 @@ python3 -m unittest discover -s src/test/hermes
 """
 
 import codecs
+import errno
 import functools
 import importlib.util
 import json
@@ -388,6 +389,31 @@ class Jobs(FakeCli):
                 got = self.end(job_id)
                 self.assertEqual((got["exit_code"], sorted(got["output_tail"].split())), (3, ["err", "out"]))
         self.assertFalse([call for call in self.calls() if "--capture" in call])
+
+    def ended_job(self):
+        """A job whose processes have ended, and the file of its output."""
+        ended = subprocess.Popen(["true"], start_new_session=True)
+        ended.wait()
+        path = self.dir / "output"
+        path.write_text("written")
+        job = tools.Job(ended, "true", "prm_fake", "hermes:s1", 0)
+        job.status = {"started": True, "output_file": str(path), "pid": ended.pid}
+        return job, path
+
+    def test_an_output_that_cannot_be_read_now_is_kept(self):
+        job, path = self.ended_job()
+        with mock.patch.object(tools, "open", side_effect=OSError(errno.EMFILE, "too many files"), create=True):
+            self.assertFalse(job.finish_output())
+            self.assertEqual(job.tail(), "")
+        self.assertTrue(path.exists())
+        self.assertTrue(job.finish_output())
+        self.assertEqual((job.tail(), path.exists()), ("written", False))
+
+    def test_an_output_somebody_removed_is_over(self):
+        job, path = self.ended_job()
+        path.unlink()
+        self.assertTrue(job.finish_output())
+        self.assertEqual(job.tail(), "")
 
     def test_a_job_runs_without_a_temporary_directory(self):
         self.answers(help={"stdout": "LOAD_LOCK_PERMIT --status-file"})
