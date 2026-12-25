@@ -26,7 +26,9 @@ const here: Hook = (args) => args;
 
 /** Every hook run ends within its test. */
 const running: Promise<unknown>[] = [];
-afterEach(() => Promise.allSettled(running.splice(0)));
+/** The Stop hooks among them. */
+const stopHooks: Promise<unknown>[] = [];
+afterEach(() => Promise.allSettled([...running.splice(0), ...stopHooks.splice(0)]));
 
 /** Runs the hooks wired on a Claude Code event, all at once as Claude Code does, by the name of each. */
 function fire(d: DaemonHandle, event: string, input: Record<string, unknown> = {}, { ms = 20_000, as = here, env = {} as Record<string, string> } = {}) {
@@ -39,6 +41,7 @@ function fire(d: DaemonHandle, event: string, input: Record<string, unknown> = {
     });
   const runs = Object.fromEntries(subs.map((sub) => [sub, run(sub)]));
   running.push(...Object.values(runs));
+  if ("stop" in runs) stopHooks.push(runs.stop);
   return runs;
 }
 
@@ -70,10 +73,14 @@ async function sessionOn(t: CleanupScope) {
     },
     offered: async () => (await c.request("pending", { agentId: AGENT })).offers[0],
     /**
-     * Resolves once `count` watchers hold their key and have looked for an offer.
+     * Resolves once `count` watchers hold their key and have looked for an offer, and the
+     * Stop hooks have ended: one still running may tell of the next offer in their place.
      * Asking the daemon for a key would take it from a watcher still starting.
      */
-    watching: (count = 1) => answered(hookCalls, count, ["hold", "pending"]),
+    async watching(count = 1) {
+      await Promise.all(stopHooks);
+      await answered(hookCalls, count, ["hold", "pending"]);
+    },
     /** Resolves once the watcher has looked for an offer since `change`. */
     async lookedAfter(change: () => Promise<unknown>) {
       for (const name of readdirSync(hookCalls)) if (name.startsWith("pending.")) rmSync(join(hookCalls, name));
