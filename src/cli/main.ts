@@ -351,7 +351,9 @@ async function main(): Promise<void> {
 
     case "cancel": {
       const id = S("id") || fail("cancel: --id <request-id> required");
-      const r = await withClient((c) => c.request("cancel", { requestId: id, ...caller(), admin: B("admin"), endedSession: S("ended-session") || undefined }));
+      const endedSession = args.values["ended-session"] as string | undefined;
+      if (endedSession?.trim() === "") fail("cancel: --ended-session is empty");
+      const r = await withClient((c) => c.request("cancel", { requestId: id, ...caller(), admin: B("admin"), endedSession }));
       out(r);
       return;
     }
