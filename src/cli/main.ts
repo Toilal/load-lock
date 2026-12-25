@@ -54,8 +54,8 @@ function printOutcome({ report, text, manual }: Outcome): void {
 }
 
 // Session-derived default identity (issue #49): one id per harness session,
-// so CLI-driven agents on one machine no longer share `cli:$USER@$HOSTNAME`
-// (that remains the fallback when no session can be found).
+// so CLI-driven agents on one machine are told apart. `cli:$USER@$HOSTNAME`
+// is the fallback when no session can be found.
 let identity: SessionIdentity | undefined;
 function sessionId(): SessionIdentity {
   return (identity ??= sessionIdentity({

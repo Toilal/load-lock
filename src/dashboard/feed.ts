@@ -167,11 +167,8 @@ export class DashboardFeed {
     try {
       await this.connectAndSync();
     } catch (e) {
-      // Issue #39 (hypothesis 3): previously a failed initial connect
-      // rejected start() with no socket ever attached, so no close event
-      // could ever fire handleDisconnect and the feed wedged in
-      // "connecting" forever. Enter the standard reconnect loop instead —
-      // the loop owns recovery, and start() still reports the failure.
+      // No socket was attached, so no close event will start the reconnect
+      // loop (#39). It owns recovery; start() still reports the failure.
       this.attemptFailed(e);
       void this.reconnectLoop();
       throw e;

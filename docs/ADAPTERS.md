@@ -1,9 +1,10 @@
 # Writing a harness adapter for load-lock
 
-load-lock ships first-class support for OpenCode, Claude Code, and Codex CLI,
-plus a generic MCP fallback that works with any MCP-capable harness. This
-guide is for anyone adding support for a *new* harness. Everything you need
-is importable from the published package — no private APIs required.
+load-lock ships first-class support for OpenCode, Claude Code, Codex CLI and
+Hermes Agent, plus a generic MCP fallback that works with any MCP-capable harness. This
+guide is for anyone adding support for a *new* harness. The published
+package exports the client, the wire types, the policy texts and the MCP server
+(the full list: "Package entry points" in ARCHITECTURE.md):
 
 ```ts
 import { LLClient, withClient } from "@aron98/load-lock/shared/client";
@@ -11,6 +12,10 @@ import type * as P from "@aron98/load-lock/shared/protocol";
 import { POLICY_BRIEF } from "@aron98/load-lock/policy/text";
 import { buildServer } from "@aron98/load-lock/mcp/server";
 ```
+
+A helper named below by its file under `src/` is internal: it serves the
+adapters of this repository. Elsewhere, follow what it does through
+`LLClient.request`, or let the CLI do it.
 
 ## What a good adapter provides (in priority order)
 

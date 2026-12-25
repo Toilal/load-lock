@@ -447,6 +447,8 @@ counting it as an active plugin.
 - `LOAD_LOCK_SWEEP_MS`: interval of the liveness sweep in whole milliseconds,
   50 to 60000 (default 5000; any other value means the default). Meant for
   tests.
+- `LOAD_LOCK_DAEMON_BIN`: the daemon entry (`dist/core/daemon-main.js`) that a
+  client spawns in place of the one of its own copy. Meant for tests.
 - Also honored by the shared client: `LOAD_LOCK_LABEL_PREFIX` (prefix for
   holder labels; see Sandboxes).
 - Files: `config.json` (settings + history), `journal.json` (held permits +
@@ -543,7 +545,8 @@ Branches 1 and 2 run the copy's compiled entry (`dist/cli/main.js` /
 `dist/mcp/main.js`) with the launcher's own `node`, so no shell and no
 `.cmd` shim is involved. For npx it prefers the `npx-cli.js` shipped next to
 `node`, falling back to `npx` (POSIX) or `npx.cmd` through a shell
-(Windows). The pin is kept equal to `package.json` by `check-pins`.
+(Windows); `LOAD_LOCK_LAUNCHER_NPX_CLI` names another `npx-cli.js`, without
+fallback, for tests. The pin is kept equal to `package.json` by `check-pins`.
 
 Hook mode (`hook ...`) never breaks or stalls a session:
 
