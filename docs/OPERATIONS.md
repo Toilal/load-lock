@@ -811,6 +811,22 @@ limits (containers respected — we never assume 2 cores means 2 jobs),
 available memory, current load/memory pressure and the capacity of each pool, with an advisory
 suggestion. Agents are expected to consult it before proposing capacity.
 
+- **Limits.** Every cgroup from that of the daemon (`/proc/self/cgroup`) up to
+  the root is looked at, so the limits of a systemd unit, scope or slice count:
+  the tightest one wins, for the CPU and for the memory each. When that path is
+  not under `/sys/fs/cgroup`, as in some containers, the figures of the root are used.
+- **Whose limits.** Those of the daemon, which runs in the cgroup of the client
+  that started it. An agent under a tighter limit of its own is not covered: it
+  reads the figures of the daemon. The other way round, a daemon started from a
+  limited unit reports the limits of that unit to every agent, until it restarts
+  from elsewhere.
+- **Memory in use.** Under a memory limit, the usage of the cgroup that has it,
+  less its inactive file cache (`inactive_file` of `memory.stat`), which the
+  kernel takes back when it needs memory. Otherwise the memory of the machine that
+  is not available: `MemAvailable` on Linux; on macOS the free, speculative, inactive and
+  purgeable pages of `vm_stat` are available, or the free ones alone when it
+  cannot be read.
+
 ## Dashboard: watching the budget live
 
 Two read-only viewers surface the machine-wide state in real time. Both use

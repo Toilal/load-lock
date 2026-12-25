@@ -6,7 +6,8 @@
  * are the honest numbers agents should reason with; the `suggestion` string
  * is advisory only — nothing here configures the lock automatically.
  */
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import { join } from "node:path";
 import { CpuInfo, InspectResult, MemInfo, MachineConfig, PoolConfig } from "../shared/protocol.js";
@@ -15,7 +16,12 @@ import { CpuInfo, InspectResult, MemInfo, MachineConfig, PoolConfig } from "../s
 export interface MachineSources {
   /** The cgroup file system. */
   root?: string;
+  /** The file that gives the cgroup of the process. */
+  procCgroup?: string;
   os?: Pick<typeof os, "cpus" | "loadavg" | "totalmem" | "freemem">;
+  platform?: NodeJS.Platform;
+  /** The output of `vm_stat`, asked on macOS only. */
+  vmStat?: () => string | undefined;
 }
 
 function readIfExists(path: string): string | undefined {
@@ -38,47 +44,115 @@ function cgroupVersion(root: string): "v2" | "v1" | "none" {
   return "none";
 }
 
-function cgroupCpuLimit(root: string): { quota: number | null; period: number | null } {
-  if (cgroupVersion(root) === "v2") {
-    // "max 100000" or "200000 100000"
-    const s = readIfExists(join(root, "cpu.max"));
-    if (!s) return { quota: null, period: null };
-    const [q, p] = s.split(/\s+/);
-    const period = parseUint(p);
-    if (q === "max") return { quota: null, period };
-    const quota = parseUint(q);
-    return { quota, period: period ?? 100_000 };
+/** The path of the process in the hierarchy of a v1 controller, or in that of v2 (`""`), as `/proc/self/cgroup` gives it. */
+function ownCgroup(procCgroup: string | undefined, controller: "" | "cpu" | "memory"): string | undefined {
+  for (const line of procCgroup?.split("\n") ?? []) {
+    const [, controllers, path] = /^\d+:([^:]*):(\/.*)$/.exec(line) ?? [];
+    if (controllers?.split(",").includes(controller)) return path;
   }
-  if (cgroupVersion(root) === "v1") {
-    const quota = parseUint(readIfExists(join(root, "cpu/cpu.cfs_quota_us")));
-    const period = parseUint(readIfExists(join(root, "cpu/cpu.cfs_period_us")));
-    return { quota: quota && quota > 0 ? quota : null, period };
-  }
-  return { quota: null, period: null };
+  return undefined;
 }
 
-function cgroupMemoryLimit(root: string): { limit: number | null; usage: number | null } {
+/**
+ * The directories whose limits apply to the process, from the root of the hierarchy down to its own cgroup.
+ * The root alone when the path is not one of this mount: in a container it may name a cgroup of the host,
+ * or start with `/..` when the cgroup is outside the namespace.
+ */
+function cgroupLevels(hierarchy: string, path: string | undefined): string[] {
+  const names = path?.split("/").filter(Boolean) ?? [];
+  if (names.includes("..") || !existsSync(join(hierarchy, ...names))) return [hierarchy];
+  return [hierarchy, ...names.map((_, i) => join(hierarchy, ...names.slice(0, i + 1)))];
+}
+
+/** The level with the lowest limit; the outermost of equals, whose usage includes that of the others. */
+function tightest<T>(levels: T[], limit: (level: T) => number | null): T {
+  return levels.reduce((best, level) => ((limit(level) ?? Infinity) < (limit(best) ?? Infinity) ? level : best));
+}
+
+interface CpuLimit {
+  quota: number | null;
+  period: number | null;
+}
+
+function cpuLimitV2(dir: string): CpuLimit {
+  // "max 100000" or "200000 100000"
+  const s = readIfExists(join(dir, "cpu.max"));
+  if (!s) return { quota: null, period: null };
+  const [q, p] = s.split(/\s+/);
+  const period = parseUint(p);
+  return q === "max" ? { quota: null, period } : { quota: parseUint(q), period: period ?? 100_000 };
+}
+
+function cpuLimitV1(dir: string): CpuLimit {
+  return {
+    quota: parseUint(readIfExists(join(dir, "cpu.cfs_quota_us"))) || null,
+    period: parseUint(readIfExists(join(dir, "cpu.cfs_period_us"))),
+  };
+}
+
+function cgroupCpuLimit(root: string, procCgroup: string | undefined): CpuLimit {
   const v = cgroupVersion(root);
-  if (v === "v2") {
-    const s = readIfExists(join(root, "memory.max"));
-    const u = readIfExists(join(root, "memory.current"));
-    return {
-      limit: s && s !== "max" ? parseUint(s) : null,
-      usage: parseUint(u),
-    };
-  }
-  if (v === "v1") {
-    const l = parseUint(readIfExists(join(root, "memory/memory.limit_in_bytes")));
-    const u = parseUint(readIfExists(join(root, "memory/memory.usage_in_bytes")));
-    // v1 reports a huge sentinel when unlimited
-    return { limit: l !== null && l < 1e15 ? l : null, usage: u };
-  }
-  return { limit: null, usage: null };
+  if (v === "none") return { quota: null, period: null };
+  const limits =
+    v === "v2"
+      ? cgroupLevels(root, ownCgroup(procCgroup, "")).map(cpuLimitV2)
+      : cgroupLevels(join(root, "cpu"), ownCgroup(procCgroup, "cpu")).map(cpuLimitV1);
+  return tightest(limits, ({ quota, period }) => (quota !== null && period ? quota / period : null));
 }
 
-export function inspectMachine(config?: MachineConfig, { root = "/sys/fs/cgroup", os: system = os }: MachineSources = {}): InspectResult {
+/** The usage of a cgroup without the file cache that the kernel takes back first. */
+function memoryUsage(dir: string, usageFile: string, inactiveFile: string): number | null {
+  const usage = parseUint(readIfExists(join(dir, usageFile)));
+  if (usage === null) return null;
+  const stat = readIfExists(join(dir, "memory.stat"))?.split("\n") ?? [];
+  const cache = stat.find((line) => line.startsWith(`${inactiveFile} `))?.split(" ")[1];
+  return Math.max(0, usage - (parseUint(cache) ?? 0));
+}
+
+function cgroupMemoryLimit(root: string, procCgroup: string | undefined): { limit: number | null; usage: number | null } {
+  const v = cgroupVersion(root);
+  if (v === "none") return { limit: null, usage: null };
+  if (v === "v2") {
+    const levels = cgroupLevels(root, ownCgroup(procCgroup, "")).map((dir) => {
+      const s = readIfExists(join(dir, "memory.max"));
+      return { dir, limit: s && s !== "max" ? parseUint(s) : null };
+    });
+    const { dir, limit } = tightest(levels, (level) => level.limit);
+    return { limit, usage: memoryUsage(dir, "memory.current", "inactive_file") };
+  }
+  const levels = cgroupLevels(join(root, "memory"), ownCgroup(procCgroup, "memory")).map((dir) => {
+    const l = parseUint(readIfExists(join(dir, "memory.limit_in_bytes")));
+    // v1 reports a huge sentinel when unlimited
+    return { dir, limit: l !== null && l < 1e15 ? l : null };
+  });
+  const { dir, limit } = tightest(levels, (level) => level.limit);
+  return { limit, usage: memoryUsage(dir, "memory.usage_in_bytes", "total_inactive_file") };
+}
+
+function runVmStat(): string | undefined {
+  const r = spawnSync("/usr/bin/vm_stat", [], { encoding: "utf8", timeout: 2000 });
+  return r.status === 0 ? r.stdout : undefined;
+}
+
+/**
+ * The memory macOS can give: its free, inactive and purgeable pages. `vm_stat` prints the speculative ones
+ * apart from the free ones. `os.freemem()` counts the free pages only, and so does `process.availableMemory()`
+ * in the Node versions supported below 26.
+ */
+function macAvailableMemory(vmStat: string | undefined): number | undefined {
+  const pageSize = /page size of (\d+) bytes/.exec(vmStat ?? "")?.[1];
+  const pages = ["free", "speculative", "inactive", "purgeable"].map((kind) => new RegExp(`^Pages ${kind}:\\s+(\\d+)`, "m").exec(vmStat ?? "")?.[1]);
+  const bytes = pages.reduce((sum, count) => sum + Number(count), 0) * Number(pageSize);
+  return Number.isNaN(bytes) ? undefined : bytes;
+}
+
+export function inspectMachine(
+  config?: MachineConfig,
+  { root = "/sys/fs/cgroup", procCgroup = "/proc/self/cgroup", os: system = os, platform = process.platform, vmStat = runVmStat }: MachineSources = {},
+): InspectResult {
   const cpus = system.cpus();
-  const { quota, period } = cgroupCpuLimit(root);
+  const ownCgroups = readIfExists(procCgroup);
+  const { quota, period } = cgroupCpuLimit(root, ownCgroups);
   const logical = cpus.length || 1;
   let effectiveCores = logical;
   if (quota !== null && period && period > 0) {
@@ -86,8 +160,9 @@ export function inspectMachine(config?: MachineConfig, { root = "/sys/fs/cgroup"
   }
   const loadavg = system.loadavg();
   const memTotal = system.totalmem();
-  const memAvailable = system.freemem();
-  const { limit: cgMemLimit, usage: cgMemUsage } = cgroupMemoryLimit(root);
+  const memFree = system.freemem();
+  const memAvailable = Math.min(memTotal, (platform === "darwin" ? macAvailableMemory(vmStat()) : undefined) ?? memFree);
+  const { limit: cgMemLimit, usage: cgMemUsage } = cgroupMemoryLimit(root, ownCgroups);
   const effectiveLimitBytes = cgMemLimit !== null ? Math.min(memTotal, cgMemLimit) : memTotal;
 
   const loadPerCore = loadavg[0] / effectiveCores;
@@ -99,7 +174,7 @@ export function inspectMachine(config?: MachineConfig, { root = "/sys/fs/cgroup"
   const capacities = Object.entries(pools).map(([name, { capacity }]) => `${name} ${capacity}`);
   const suggestion =
     `Machines vary: this one exposes ~${effectiveCores} effective core(s) and ~` +
-    `${(effectiveLimitBytes / 1024 ** 3).toFixed(1)} GiB effective memory (including container limits). ` +
+    `${(effectiveLimitBytes / 1024 ** 3).toFixed(1)} GiB effective memory (including cgroup/container limits). ` +
     `Lock capacity per pool, each a budget of its own: ${capacities.join(", ")}. Judge heavy vs light by expected ` +
     `CPU/memory/IO impact; adjust capacity via load-lock configure when warranted — this is a ` +
     `cooperative budget, not an enforced one.`;
@@ -117,7 +192,7 @@ export function inspectMachine(config?: MachineConfig, { root = "/sys/fs/cgroup"
   const memory: MemInfo = {
     totalBytes: memTotal,
     availableBytes: memAvailable,
-    freeBytes: system.freemem(),
+    freeBytes: memFree,
     cgroupMemoryLimitBytes: cgMemLimit,
     cgroupMemoryUsageBytes: cgMemUsage,
     effectiveLimitBytes,

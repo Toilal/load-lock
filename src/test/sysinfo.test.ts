@@ -8,17 +8,29 @@ import { dirname, join } from "node:path";
 import { inspectMachine, type MachineSources } from "../core/sysinfo.js";
 
 const GIB = 1024 ** 3;
+const USED = 1.875 * GIB;
+
+interface Planted {
+  load?: number;
+  free?: number;
+  /** The content of `/proc/self/cgroup`; no such file without it. */
+  own?: string;
+  platform?: NodeJS.Platform;
+  vmStat?: string;
+}
 
 /** Inspects a machine of 8 cores and 32 GiB, 24 of them available, whose cgroup file system holds `files`. */
-function inspect(t: TestContext, files: Record<string, string>, { load = 0, free = 24 * GIB } = {}) {
+function inspect(t: TestContext, files: Record<string, string>, { load = 0, free = 24 * GIB, own, platform = "linux", vmStat }: Planted = {}) {
   const root = tempDir("ll-cgroup-", t);
+  const procCgroup = join(tempDir("ll-proc-", t), "cgroup");
+  if (own !== undefined) writeFileSync(procCgroup, own + "\n");
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
     writeFileSync(join(root, name), content + "\n");
   }
   const cpu = { model: " Test CPU " } as os.CpuInfo;
   const system: MachineSources["os"] = { cpus: () => Array(8).fill(cpu), loadavg: () => [load, 0, 0], totalmem: () => 32 * GIB, freemem: () => free };
-  return inspectMachine(undefined, { root, os: system });
+  return inspectMachine(undefined, { root, procCgroup, os: system, platform, vmStat: () => vmStat });
 }
 
 const v2 = (cpuMax: string, memoryMax = "max", memoryCurrent = "0") => ({
@@ -73,4 +85,102 @@ test("inspect: the memory counts against the limit of the cgroup, else against t
   const { "memory.current": _, ...noUsage } = v2("max 100000", "1000");
   assert.equal(inspect(t, noUsage, { free: 2 * GIB }).pressure.memPressure, "high", "no usage to read");
   assert.match(inspect(t, v2("max 100000", "1000", "860")).pressure.note, /memory used ≈ 86% of effective limit \(high\)/);
+});
+
+/** `files` of a cgroup v2 at `path` below the root. */
+const at = (path: string, files: Record<string, string>) => Object.fromEntries(Object.entries(files).map(([name, content]) => [`${path}/${name}`, content]));
+/** `files` of a cgroup v1 at `path` below the root of each controller. */
+const atV1 = (path: string, files: Record<string, string>) =>
+  Object.fromEntries(Object.entries(files).map(([name, content]) => [name.replace("/", `/${path}/`), content]));
+
+/** Two levels below the root: the slice has the lowest memory limit, the unit the lowest quota. */
+const nestedV2 = {
+  "cgroup.controllers": "cpu memory",
+  ...at("app.slice", v2("600000 100000", String(2 * GIB), String(USED))),
+  ...at("app.slice/job.service", v2("100000 50000", String(4 * GIB), String(GIB))),
+};
+/** The same limits, with a path of its own for each controller. */
+const nestedV1 = {
+  ...v1("-1", "9223372036854771712", String(20 * GIB)),
+  ...atV1("cpu.slice", v1("600000", String(GIB))),
+  ...atV1("cpu.slice/job", v1("200000", String(GIB))),
+  ...atV1("memory.slice", v1("100000", String(2 * GIB), String(USED))),
+  ...atV1("memory.slice/job", v1("100000", String(4 * GIB), String(GIB))),
+};
+const ownV1 = "12:memory:/memory.slice/job\n4:cpu,cpuacct:/cpu.slice/job\n1:name=systemd:/elsewhere\n0::/elsewhere";
+
+for (const [version, files, own] of [["v2", nestedV2, "0::/app.slice/job.service"], ["v1", nestedV1, ownV1]] as const) {
+  test(`inspect: the tightest limit from the cgroup ${version} of the process up to the root applies`, (t) => {
+    const { cpu, memory, pressure } = inspect(t, files, { own, load: 2.6 });
+    assert.deepEqual([cpu.cgroupVersion, cpu.cgroupCpuQuota! / cpu.cgroupCpuPeriod!, cpu.effectiveCores], [version, 2, 2]);
+    assert.deepEqual([memory.cgroupMemoryLimitBytes, memory.effectiveLimitBytes], [2 * GIB, 2 * GIB]);
+    assert.equal(memory.cgroupMemoryUsageBytes, USED, "the usage is that of the level whose limit wins");
+    assert.deepEqual([pressure.loadPressure, pressure.memPressure], ["high", "high"]);
+  });
+}
+
+test("inspect: a limit at the root of the cgroups applies to those below", (t) => {
+  const files = { ...v2("100000 100000", String(GIB)), ...at("job", v2("200000 100000", String(2 * GIB))) };
+  const { cpu, memory } = inspect(t, files, { own: "0::/job" });
+  assert.deepEqual([cpu.effectiveCores, memory.effectiveLimitBytes], [1, GIB]);
+});
+
+test("inspect: of equal memory limits, the usage is that of the outermost", (t) => {
+  const files = { ...nestedV2, ...at("app.slice/job.service", v2("max 100000", String(2 * GIB), "0")) };
+  assert.equal(inspect(t, files, { own: "0::/app.slice/job.service" }).pressure.memPressure, "high");
+});
+
+test("inspect: the root of the cgroups counts alone when the path of the process is not below it", (t) => {
+  const files = { ...nestedV2, ...v2("300000 100000", String(8 * GIB)) };
+  for (const own of [undefined, "", "0::/", "0::/app.slice/gone.service", "0::/app.slice/job.service (deleted)", "0::/../app.slice"]) {
+    const { cpu, memory } = inspect(t, files, { own });
+    assert.deepEqual([cpu.effectiveCores, memory.effectiveLimitBytes], [3, 8 * GIB], String(own));
+  }
+  assert.equal(inspect(t, nestedV1, { own: "4:cpu:/../cpu/cpu.slice/job" }).cpu.effectiveCores, 8, "a path out of the namespace");
+});
+
+test("inspect: the inactive file cache of a limited cgroup is not memory in use", (t) => {
+  const usage = String(USED);
+  const stat = (name: string, bytes: number) => `inactive_file_other 1\n${name} ${bytes}\nactive_file 5`;
+  const containers = [
+    (cache: number) => ({ ...v2("max 100000", String(2 * GIB), usage), "memory.stat": stat("inactive_file", cache) }),
+    (cache: number) => ({ ...v1("-1", String(2 * GIB), usage), "memory/memory.stat": `inactive_file 0\n${stat("total_inactive_file", cache)}` }),
+  ];
+  for (const container of containers) {
+    const { memory, pressure } = inspect(t, container(1.5 * GIB));
+    assert.equal(memory.cgroupMemoryUsageBytes, USED - 1.5 * GIB);
+    assert.equal(pressure.memPressure, "low");
+    assert.match(pressure.note, /memory used ≈ 19% of effective limit/);
+    assert.equal(inspect(t, container(0)).pressure.memPressure, "high");
+    assert.equal(inspect(t, container(3 * GIB)).memory.cgroupMemoryUsageBytes, 0, "never below zero");
+  }
+});
+
+/** As `vm_stat` of macOS prints it, with pages of 16 KiB. */
+const vmStat = (gib: { free: number; speculative: number; inactive: number; purgeable: number }) => {
+  const pages = (n: number) => `${(n * GIB) / 16384}.`.padStart(17);
+  return `Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                     ${pages(gib.free)}
+Pages active:                   ${pages(9)}
+Pages inactive:                 ${pages(gib.inactive)}
+Pages speculative:              ${pages(gib.speculative)}
+Pages throttled:                ${pages(0)}
+Pages wired down:               ${pages(3)}
+Pages purgeable:                ${pages(gib.purgeable)}
+"Translation faults":           ${pages(1)}
+`;
+};
+
+test("inspect: macOS counts the memory it can take back as available", (t) => {
+  const idle = vmStat({ free: 0.75, speculative: 0.25, inactive: 18, purgeable: 1 });
+  const mac = inspect(t, {}, { platform: "darwin", free: GIB, vmStat: idle });
+  assert.deepEqual([mac.memory.availableBytes, mac.memory.freeBytes, mac.pressure.memPressure], [20 * GIB, GIB, "low"]);
+  const busy = vmStat({ free: 0.75, speculative: 0.25, inactive: 1, purgeable: 0 });
+  assert.equal(inspect(t, {}, { platform: "darwin", free: GIB, vmStat: busy }).pressure.memPressure, "high");
+  const over = vmStat({ free: 10, speculative: 0, inactive: 18, purgeable: 10 });
+  assert.equal(inspect(t, {}, { platform: "darwin", free: GIB, vmStat: over }).memory.availableBytes, 32 * GIB, "no more than the machine has");
+  for (const unreadable of [undefined, "", "Pages free: 5.", idle.replace(/Pages inactive.*\n/, "")]) {
+    assert.equal(inspect(t, {}, { platform: "darwin", free: GIB, vmStat: unreadable }).memory.availableBytes, GIB);
+  }
+  assert.equal(inspect(t, {}, { platform: "linux", free: GIB, vmStat: idle }).memory.availableBytes, GIB, "on macOS only");
 });
