@@ -160,6 +160,7 @@ async function versionWarnings(hello: HelloResult, installed: string, report: Pa
     warnings.push(`daemon v${dv} is older than this CLI v${installed}; ${skewHint(hello.sandbox)}`);
     const up = hello.sandbox ? undefined : await awaitDaemonUpgraded(await answeringSocket(), 5000, installed);
     if (up) {
+      report.hello = { ...hello, ...up };
       report.daemonUpgradedTo = up.daemonVersion;
       protocolVersion = up.protocolVersion;
       warnings.push(`daemon self-restarted to v${up.daemonVersion} (pid ${up.pid}) — now up to date`);

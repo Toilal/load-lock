@@ -392,3 +392,16 @@ test("sandbox socket: an announced version and package root change neither the r
   await waitNewPid(sock, pid);
   assert.ok(loadRuntimes(dir).some((c) => c.path === other), "recorded from the main socket");
 });
+
+test("doctor shows the daemon that an older one restarted into (#37)", { skip: process.platform === "win32" }, async (t) => {
+  const base = tempDir("ll-dr-", t);
+  const dir = join(base, "s");
+  mkdirSync(dir);
+  const own = plantRuntime(base, "own", "0.1.0");
+  const { sock, pid } = await startCopyDaemon(own, dir, pathWith(base), t);
+  setCopyVersion(own, packageVersion());
+  const report = JSON.parse((await runCli({ env: daemonEnv(dir) }, ["doctor", "--json"])).stdout);
+  const { pid: now } = await helloRaw(sock);
+  assert.notEqual(now, pid);
+  assert.deepEqual([report.hello.pid, report.hello.daemonVersion, report.daemonUpgradedTo], [now, packageVersion(), packageVersion()]);
+});
