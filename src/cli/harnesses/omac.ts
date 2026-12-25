@@ -119,7 +119,7 @@ function grantsPart(c: Ctx): Part {
         else actions.push(`all grants already present in ${file} — nothing to do`);
         for (const g of grants) {
           if (g === ENV_ENTRY) {
-            actions.push(`environment.allow_vars += "${ENV_ENTRY}" (prefix pattern; passes all four LOAD_LOCK_* vars through the sandbox env filter)`);
+            actions.push(`environment.allow_vars += "${ENV_ENTRY}" (prefix pattern; passes the LOAD_LOCK_* vars through the sandbox env filter)`);
           } else if (g === socketDir) {
             actions.push(`filesystem.allow_unix_dir += ${socketDir} (the sandbox socket's own directory; the rest of the state dir is not granted)`);
           } else {
@@ -161,9 +161,5 @@ export const omac: HarnessDescriptor = {
       "`load-lock service restart` on the host before starting the sandbox",
     "label prefixes need load-lock >= 1.2.0 on BOTH ends: a daemon started before v1.2.0 " +
       "silently strips the unknown labelPrefix field — upgrade and restart the daemon (load-lock service restart)",
-    "verified live against omac 0.11.0 (Linux, bubblewrap + Landlock): sandboxed client -> host daemon " +
-      "round-trip, prefixed labels, LOAD_LOCK_NO_SPAWN error contract; and against omac 0.14.0 " +
-      "(macOS, seatbelt): round-trip through the granted socket, automatic client-only error with the host daemon stopped " +
-      "(both with the whole state dir granted; the sandbox-directory grant was checked with plain bubblewrap)",
   ],
 };

@@ -3,6 +3,9 @@
  * refusals and the help texts.
  */
 
+/** A mistake in the command line, reported without a stack trace. */
+export class UsageError extends Error {}
+
 /** Every flag, with its type; `value` is how the help shows what it takes. */
 const FLAGS = {
   help: { type: "boolean" },
@@ -121,8 +124,8 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
   {
     title: "setup & docs",
     items: [
-      { names: ["install"], desc: "install the load-lock adapter for a harness (claude-code: with the plugin enabled, moves the loose wiring out; --legacy keeps it; opencode: --pin defaults to path = this copy's directory)", required: ["harness"], optional: ["project", "legacy", "pin"] },
-      { names: ["uninstall"], desc: "remove what install added", required: ["harness"], optional: ["project"] },
+      { names: ["install"], desc: "install the load-lock adapter for a harness (claude-code: with the plugin enabled, moves the loose wiring out; --legacy keeps it; opencode: --pin defaults to path = this copy's directory)", required: ["harness"], optional: ["project", "legacy", "pin", "json"] },
+      { names: ["uninstall"], desc: "remove what install added", required: ["harness"], optional: ["project", "json"] },
       { names: ["setup"], desc: "inventory every load-lock integration across all harnesses and plan the recommended layout (dry run); --yes applies it", optional: ["project", "yes", "json"] },
       { names: ["hook"], desc: "harness hook handlers (called by integrations, not humans)", lenient: true },
       { names: ["mcp"], desc: "run the MCP stdio server (same as the load-lock-mcp binary; started by harnesses, not humans)" },
