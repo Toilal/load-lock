@@ -191,6 +191,49 @@ class Requests(FakeCli):
         self.assertEqual(tools.h_status({})["pools"], pools)
         self.assertEqual(tools.h_inspect_machine({})["stderr"], "load-lock: /tmp/\u00e9t\u00e9")
 
+    @under_the_c_locale
+    def test_text_is_passed_as_utf_8_whatever_the_locale(self):
+        text = "p\u00f4le \U0001f512"
+        self.settings["pool"] = text
+        self.answers(help={"stdout": "--status-file"}, run={"exit": 0})
+        tools.h_acquire({"reason": text, "op_key": text}, session_id=text)
+        tools.h_run_with_permit({"permit_token": "prm", "command": text, "cwd": text}, session_id="s1")
+        passed = [arg for call in self.calls() for arg in call]
+        for arg in (f"--reason={text}", f"--op-key={text}", f"--agent=hermes:{text}", f"--pool={text}", f"--cwd={text}", text):
+            self.assertIn(arg, passed)
+        self.assertEqual(json.loads((self.dir / "session").read_text()), f"hermes:{text}")
+
+    @unittest.skipUnless(sys.platform == "linux", "only there a path may hold any bytes")
+    @under_the_c_locale
+    def test_the_command_setting_is_run_whatever_the_locale_and_a_path_of_the_system_stays_as_it_is(self):
+        setting = "p\u00f4le.py"
+        shutil.copy(HERE / "fake_cli.py", os.fsencode(self.dir) + b"/" + setting.encode())
+        tmp = os.fsdecode(os.fsencode(self.dir) + b"/\xe9t\xe9")
+        os.mkdir(tmp)
+        self.answers(help={"stdout": "--status-file"}, run={"exit": 0, "status": {"started": True, "exitCode": 0}})
+        prefix = [sys.executable, "-B", f"{self.dir}/{setting}"]
+        with mock.patch.object(runtime, "resolve_runtime", lambda: (prefix, "config")), mock.patch.object(tempfile, "tempdir", tmp):
+            got = tools.h_run_with_permit({"permit_token": "prm", "command": "true"}, session_id="s1")
+            self.assertEqual((got["ok"], got["exit_code"]), (True, 0), got)
+            self.assertEqual(tools.JOBS.get(got["job_id"]).status, {"started": True, "exit_code": 0})
+
+    def test_a_value_that_cannot_be_passed_is_an_error(self):
+        tmp = self.dir / "tmp"
+        tmp.mkdir()
+        for value in ("\ud800", "a\0b"):
+            for handler, args in (
+                (tools.h_status, {"pool": value}),
+                (tools.h_release, {"permit_token": value}),
+                (tools.h_run_with_permit, {"permit_token": "prm", "command": value}),
+                (tools.h_run_with_permit, {"permit_token": value, "command": "true"}),
+            ):
+                with self.subTest(handler.__name__, args=args), mock.patch.object(tempfile, "tempdir", str(tmp)):
+                    self.answers(help={"stdout": "LOAD_LOCK_PERMIT --status-file"})
+                    got = handler(args, session_id="s1")
+                    self.assertFalse(got["ok"], got)
+                    self.assertIn("cannot be passed", got.get("error") or got["stderr"])
+                    self.assertEqual(list(tmp.iterdir()), [])
+
     @unittest.skipIf(os.name == "nt", "the shim is a shell script")
     @under_the_c_locale
     def test_the_version_of_a_shim_is_read_whatever_the_locale(self):

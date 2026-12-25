@@ -27,7 +27,7 @@ import shutil
 import subprocess
 import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 PACKAGE_NAME = "@aron98/load-lock"
 PACKAGE_SPEC = "@aron98/load-lock@1.7.4"
@@ -420,6 +420,28 @@ def flag(name: str, value: str) -> str:
     return f"--{name}={value}"
 
 
+def encoded(value: Union[str, bytes]) -> Union[str, bytes]:
+    """A text given by the model or the settings, as a child process takes it: in UTF-8, whatever the locale.
+
+    A path the system gave goes through os.fsencode instead, and stays as it is
+    here. Raises ValueError for a text that no child process can be given.
+    """
+    if isinstance(value, bytes):
+        return value
+    if "\0" in value:
+        raise ValueError("a value cannot be passed to load-lock: it has a null character")
+    try:
+        data = value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"a value cannot be passed to load-lock: {exc}") from None
+    return value if os.name == "nt" else data
+
+
+def child_argv(prefix: Sequence[str], source: str, args: Sequence[Union[str, bytes]]) -> List[Union[str, bytes]]:
+    """The command line of the CLI that resolve_runtime found, each word encoded as it must be."""
+    return [encoded(word) if source == "config" else word for word in prefix] + [encoded(arg) for arg in args]
+
+
 def run_cli(
     args: Sequence[str],
     json_output: bool = True,
@@ -430,15 +452,15 @@ def run_cli(
 
     Raises RuntimeNotFound when no runtime can be resolved (callers turn it
     into a helpful JSON tool result) and subprocess.TimeoutExpired never
-    (timeout surfaces as a synthetic exit 70 result).
+    (timeout surfaces as a synthetic exit 70 result), nor for a value that
+    cannot be passed (exit 64).
     """
-    prefix, _source = resolve_runtime()
-    argv = prefix + list(args)
-    if json_output:
-        argv.append("--json")
-    merged_env = child_env()
-    if env:
-        merged_env.update(env)
+    prefix, source = resolve_runtime()
+    try:
+        argv = child_argv(prefix, source, [*args, "--json"] if json_output else args)
+        merged_env = {**child_env(), **{name: encoded(value) for name, value in (env or {}).items()}}
+    except ValueError as exc:
+        return EXIT_USAGE, "", f"load-lock: {exc}"
     try:
         proc = subprocess.run(
             argv, capture_output=True, encoding="utf-8", errors="replace",
@@ -449,7 +471,7 @@ def run_cli(
         stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         return EXIT_INTERNAL, stdout, f"load-lock: timed out after {timeout_s:.0f}s"
     except FileNotFoundError:
-        return EXIT_INTERNAL, "", f"load-lock: launcher not found: {argv[0]}; check the load_lock_command setting, or install the CLI again"
+        return EXIT_INTERNAL, "", f"load-lock: launcher not found: {prefix[0]}; check the load_lock_command setting, or install the CLI again"
     except OSError as exc:
         return EXIT_INTERNAL, "", f"load-lock: failed to run launcher: {exc}"
 

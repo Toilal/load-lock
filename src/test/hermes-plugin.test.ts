@@ -3,7 +3,7 @@ import type { EntrySnapshot } from "../shared/protocol.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -766,6 +766,21 @@ test("hermes plugin: a value that starts with two hyphens reaches the daemon as 
   assert.equal(changed.detail, "by --author: --why");
 
   assert.match((await call("h_status", { pool: "--gpu" })).stderr, /unknown pool.*--gpu/);
+});
+
+test("hermes plugin: text that is not ASCII reaches the daemon and the command as written, whatever the locale (#159)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools({ ...d, env: { ...d.env, LC_ALL: "C", PYTHONUTF8: "0", PYTHONCOERCECLOCALE: "0", PYTHONIOENCODING: "utf-8" } }, t);
+  const cwd = join(d.dir, "été");
+  mkdirSync(cwd);
+  const { permit_token } = await call("h_acquire", { reason: "pôle 🔒", op_key: "clé", agent_id: "élan" });
+  const [holder] = (await c.request("status")).pools[0].holders;
+  assert.deepEqual([holder.reason, holder.opKey, holder.agentId], ["pôle 🔒", "clé", "élan"]);
+  const ran = await call("h_run_with_permit", { permit_token, command: "pwd; echo 'ça va'", cwd, wait: true, wait_timeout_ms: 20_000 });
+  assert.deepEqual([ran.exit_code, ran.output_tail], [0, `${cwd}\nça va\n`], JSON.stringify(ran));
+  assert.match((await call("h_status", { pool: "pôle" })).stderr, /unknown pool.*pôle/);
 });
 
 test("hermes plugin: the permit token stays out of the arguments of the CLI", { skip: noPython }, async (t) => {

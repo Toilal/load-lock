@@ -160,8 +160,8 @@ _TAIL_GUARD = '"$@" </dev/null & tail=$!; exec >&-; read -r _; kill "$tail"'
 
 
 def _start_tail() -> subprocess.Popen:
-    prefix, _source = _runtime().resolve_runtime()
-    argv = list(prefix) + ["events", "--follow", "--json"]
+    prefix, source = _runtime().resolve_runtime()
+    argv = _runtime().child_argv(prefix, source, ["events", "--follow", "--json"])
     if os.name != "nt":
         argv = ["/bin/sh", "-c", _TAIL_GUARD, "load-lock-tail"] + argv
     return subprocess.Popen(

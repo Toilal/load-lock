@@ -506,13 +506,13 @@ class JobManager:
     def start(
         self, permit_token: str, command: str, cwd: Optional[str] = None, agent: str = ""
     ) -> Job:
-        prefix, _source = runtime.resolve_runtime()
-        argv = ["run"]
-        env = runtime.child_env(job=True)
+        prefix, source = runtime.resolve_runtime()
+        argv: List[Any] = ["run"]
+        env: Dict[str, Any] = runtime.child_env(job=True)
         run_help = runtime.command_help("run")
         # A run that ignored LOAD_LOCK_PERMIT would acquire a second permit.
         if "LOAD_LOCK_PERMIT" in run_help:
-            env["LOAD_LOCK_PERMIT"] = permit_token
+            env["LOAD_LOCK_PERMIT"] = runtime.encoded(permit_token)
         else:
             argv.append(flag("permit", permit_token))
         if cwd:
@@ -521,17 +521,16 @@ class JobManager:
         if "--status-file" in run_help:
             try:
                 status_dir = tempfile.mkdtemp(prefix="load-lock-run-")
-                argv += ["--status-file", os.path.join(status_dir, _STATUS_FILE)]
+                argv += ["--status-file", os.fsencode(os.path.join(status_dir, _STATUS_FILE))]
                 if "--capture" in run_help:
                     argv.append("--capture")
             except OSError:
                 pass  # no usable temporary directory: the refusal is read in the output
         argv += ["--", command]
-        argv = prefix + argv
         spawned_ms = time.time() * 1000
         try:
             proc = subprocess.Popen(
-                argv,
+                runtime.child_argv(prefix, source, argv),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 stdin=subprocess.DEVNULL,
