@@ -187,8 +187,8 @@ _SETTLE_S = 5.0
 class Job:
     __slots__ = (
         "id", "proc", "command", "permit_token", "agent", "spawned_ms", "ended_ms", "started_at",
-        "exited_at", "exit_code", "output", "lock", "done", "stop_requested",
-        "permit_held", "status_dir", "status",
+        "exited_at", "exit_code", "output", "lock", "done", "stop_sent", "stop_requested",
+        "permit_held", "unseen_end_of", "status_dir", "status",
     )
 
     def __init__(self, proc, command: str, permit_token: str, agent: str, spawned_ms: float, status_dir: str = ""):
@@ -205,9 +205,12 @@ class Job:
         self.output: List[str] = []
         self.lock = threading.Lock()
         self.done = threading.Event()
-        self.stop_requested = False
+        self.stop_sent = False  # to the CLI, to end what the job runs
+        self.stop_requested = False  # while its command ran
         # Who still holds the permit once the CLI has exited, in words; "" when nobody does.
         self.permit_held = ""
+        # The request that holds it for processes that have all ended, until the daemon sees it.
+        self.unseen_end_of = ""
         self.status_dir = status_dir
         # What the CLI wrote to its --status-file; None when it has none or wrote nothing.
         self.status: Optional[Dict[str, Any]] = None
@@ -237,21 +240,36 @@ class Job:
         """Whether job_stop ended it, before its command started included."""
         return self.stop_requested and (not self.refusal or (self.status or {}).get("code") == "interrupted")
 
+    @property
+    def command_ended(self) -> bool:
+        """Whether the CLI, which may still wait for background processes, said that the command has ended."""
+        self.read_status()
+        return "exit_code" in (self.status or {})
+
     def read_status(self) -> None:
-        """Take what the CLI, now over, wrote to its --status-file, and remove the file."""
+        """Take what the CLI has written to its --status-file so far."""
         if not self.status_dir:
             return
         try:
             status = json.loads((Path(self.status_dir) / _STATUS_FILE).read_text(encoding="utf-8"))
-            self.status = status if isinstance(status, dict) else None
+            if isinstance(status, dict):
+                self.status = runtime.snake_keys(status)
         except (OSError, ValueError):
             pass
-        shutil.rmtree(self.status_dir, ignore_errors=True)
 
     def refresh_permit(self) -> None:
         """Ask again about a permit that was still held at the last answer."""
         if self.done.is_set() and self.permit_held:
-            self.permit_held = _permit_holder(self.permit_token)
+            self.permit_held, self.unseen_end_of = _permit_holder(self.permit_token)
+
+    def settle_permit(self, timeout_s: float) -> None:
+        """The same, waiting for the daemon when all that is left is for it to see that the processes have ended."""
+        self.refresh_permit()
+        if self.unseen_end_of and timeout_s > 0:
+            runtime.call_cli(
+                ["wait", "--job", self.unseen_end_of, "--timeout", str(int(timeout_s * 1000))], timeout_s=timeout_s + 60.0
+            )
+            self.refresh_permit()
 
     def append(self, text: str) -> None:
         with self.lock:
@@ -268,7 +286,7 @@ class Job:
             "job_id": self.id,
             "command": self.command,
             "running": self.running,
-            "exit_code": self.exit_code,
+            "exit_code": None if self.running else self.exit_code,
             "output_tail": self.tail(),
         }
 
@@ -291,21 +309,47 @@ def _signal_group(pgid: int, signum: int) -> None:
         pass  # ended meanwhile
 
 
-def _permit_holder(token: str) -> str:
-    """Who still holds the permit and what to do about it, as the daemon says; "" when nobody does."""
+def _group_alive(pgid: int) -> bool:
+    """Whether a process of the group runs; one that has ended and waits for its parent does not."""
+    if not hasattr(os, "killpg"):
+        return True
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    stats = list(Path("/proc").glob("[0-9]*/stat"))
+    for path in stats:
+        try:
+            state, _ppid, pgrp = path.read_text(errors="replace").rpartition(")")[2].split()[:3]
+        except (OSError, ValueError):
+            continue  # ended meanwhile
+        if int(pgrp) == pgid and state not in ("Z", "X"):
+            return True
+    return not stats
+
+
+def _permit_holder(token: str) -> Tuple[str, str]:
+    """Who still holds the permit and what to do about it, as the daemon says; "" when nobody does.
+
+    Then the request that holds it, when it does so for processes that have all ended.
+    """
     try:
         entry = _held_entry(token)
         if entry is None:
-            return ""
+            return "", ""
         request = f"request {entry['request_id']}"
+        if entry.get("pgid") and not _group_alive(entry["pgid"]):
+            return f"its processes have ended, and the daemon releases it by itself once it sees it ({request})", entry["request_id"]
         if entry.get("pgid"):
             return (
                 f"processes still run under it ({request}, process group {entry['pgid']}); sleep until they end "
                 "with load_lock_wait_for_completion(request_id), or end them"
-            )
-        return f"{request} has it in phase {entry.get('phase')}; release it if nothing runs under it"
+            ), ""
+        return f"{request} has it in phase {entry.get('phase')}; release it if nothing runs under it", ""
     except Exception as exc:
-        return f"the daemon could not be asked ({exc}); check load_lock_status"
+        return f"the daemon could not be asked ({exc}); check load_lock_status", ""
 
 
 def _ask(args: List[str]) -> Dict[str, Any]:
@@ -405,17 +449,36 @@ class JobManager:
             except Exception:
                 pass
 
-    @staticmethod
-    def _reap(proc: subprocess.Popen, job: Job, err_pump: threading.Thread) -> None:
+    def _reap(self, proc: subprocess.Popen, job: Job, err_pump: threading.Thread) -> None:
         code = proc.wait()  # the CLI run exits with the job's exit code
         job.exited_at = time.monotonic()
         job.ended_ms = time.time() * 1000
         # Background processes keep the pipe open, so its end may never come.
         err_pump.join(0.2)
         job.read_status()
-        job.permit_held = _permit_holder(job.permit_token)
+        if job.status_dir:
+            shutil.rmtree(job.status_dir, ignore_errors=True)
         job.exit_code = code
+        self._give_back(job)
+        job.permit_held, job.unseen_end_of = _permit_holder(job.permit_token)
         job.done.set()
+
+    def _give_back(self, job: Job) -> None:
+        """Release the permit of a run stopped before its command started: it leaves it as it was.
+
+        A run that SIGKILL ended could not say whether its command started.
+        """
+        if not job.stopped or job.exit_code == -getattr(signal, "SIGKILL", 9):
+            return
+        with self._lock:
+            if any(j is not job and j.exited_at is None and j.permit_token == job.permit_token for j in self._jobs.values()):
+                return
+        try:
+            entry = _held_entry(job.permit_token)
+            if entry and entry.get("phase") == "claimed":
+                runtime.call_with_permit("release", job.permit_token, ["--reason=stopped before its command started"])
+        except Exception:
+            pass  # the permit is then told as held
 
     def get(self, job_id: str) -> Optional[Job]:
         with self._lock:
@@ -448,9 +511,10 @@ class JobManager:
         """SIGTERM what the job runs, then SIGKILL after _KILL_AFTER_S what is
         left of it. False when there is nothing new to stop."""
         if job.proc.poll() is None:
-            if job.stop_requested:
+            if job.stop_sent:
                 return False
-            job.stop_requested = True
+            job.stop_sent = True
+            job.stop_requested = not job.command_ended
             try:
                 job.proc.terminate()  # the CLI run forwards it to the job's process group
             except OSError:
@@ -878,25 +942,33 @@ def h_run_with_permit(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     return wait_local_job(job, wait_ms if wait_ms is not None else 600_000)
 
 
+def _refusal_answer(job: Job) -> Optional[Dict[str, Any]]:
+    """The answer about a job whose command load-lock refused to start, None for any other."""
+    if job.running or not job.refusal or job.stopped:
+        return None
+    return {
+        **job.snapshot(),
+        "state": "failed",
+        "ok": False,
+        "error": job.refusal,
+        "permit_released": job.permit_released,
+        "next_action": (
+            "The command does not run and the permit is gone. Acquire again."
+            if job.permit_released
+            else f"The command does not run, but the permit is not released: {job.permit_held}. "
+            "'error' says what to do."
+        ),
+    }
+
+
 def wait_local_job(job: Job, timeout_ms: int) -> Dict[str, Any]:
     """Bounded sleep over a local job; mirrors waitForLocalJob semantics."""
+    deadline = time.monotonic() + max(timeout_ms, 0) / 1000.0
     if job.done.wait(max(timeout_ms, 0) / 1000.0):
-        job.refresh_permit()
-        if job.refusal and not job.stopped:
-            envelope = job.snapshot()
-            envelope.update({
-                "state": "failed",
-                "ok": False,
-                "error": job.refusal,
-                "permit_released": job.permit_released,
-                "next_action": (
-                    "The command does not run and the permit is gone. Acquire again."
-                    if job.permit_released
-                    else f"The command does not run, but the permit is not released: {job.permit_held}. "
-                    "'error' says what to do."
-                ),
-            })
-            return envelope
+        job.settle_permit(deadline - time.monotonic())
+        refused = _refusal_answer(job)
+        if refused:
+            return refused
         duration_ms = int((job.exited_at - job.started_at) * 1000) if job.exited_at else None
         return {
             "state": "stopped_by_request" if job.stop_requested else "finished",
@@ -938,9 +1010,9 @@ def h_job_status(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
             "ok": False,
             "error": "unknown job_id (jobs live in this Hermes agent process; it restarted if missing)",
         }
-    envelope = job.snapshot()
-    envelope["ok"] = True
-    return envelope
+    if job.refusal:
+        job.refresh_permit()
+    return _refusal_answer(job) or {**job.snapshot(), "ok": True}
 
 
 def h_job_stop(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
@@ -949,10 +1021,12 @@ def h_job_stop(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     if job is None:
         return {"ok": False, "error": "unknown job_id"}
     stopping = JOBS.stop(job)
-    envelope = job.snapshot()
-    envelope.update({"ok": True, "stopping": stopping or (job.stop_requested and job.running)})
-    if not envelope["stopping"]:
+    still_stopping = stopping or (job.stop_sent and job.running)
+    if not still_stopping:
         job.refresh_permit()
+    envelope = _refusal_answer(job) or {**job.snapshot(), "ok": True}
+    envelope["stopping"] = still_stopping
+    if not still_stopping:
         envelope["permit_released"] = job.permit_released
         envelope["note"] = "The job had already exited." + (f" Its permit is not released: {job.permit_held}." if job.permit_held else "")
     return envelope

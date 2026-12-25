@@ -213,7 +213,7 @@ to a node that path no longer exists for, re-run `load-lock install`.
   never created), plus a dedicated `~/.roo/rules/load-lock.md`. MCP-fallback
   tier: no hooks, no async push — no idle wakeup.
 - **goose** — merges an `extensions.load-lock` stdio block (marker-tagged
-  block-mapping YAML; refuses flow-style `extensions:`) into
+  block-mapping YAML) into
   `~/.config/goose/config.yaml` (XDG_CONFIG_HOME respected) and adds a
   marked section to `~/.config/goose/.goosehints`. The block sits between
   `# load-lock:begin …` and `# load-lock:end`; when one of the two is missing,
@@ -223,8 +223,13 @@ to a node that path no longer exists for, re-run `load-lock install`.
   that writes the YAML again, the entry is recognised by its command: `cmd` an
   absolute node path, `args` one absolute `…/dist/mcp/main.js`, whatever the
   order of the keys. One that is not read with certainty (flow style, anchors,
-  values over several lines) is kept and reported. MCP-fallback tier: no hooks,
-  no async push — no idle wakeup.
+  values over several lines) is kept and reported. `config.yaml` is edited by
+  lines, its comments and line ends kept. `install` leaves it untouched, names
+  the line and exits 65 when it cannot edit it with certainty: an `extensions`
+  value in flow style, a `load-lock` extension of yours in flow style, quoted or
+  under an anchor, several documents, a top level that is not made of plain
+  `key:` lines. `setup` lists the same cases as findings. MCP-fallback tier: no
+  hooks, no async push — no idle wakeup.
 - **cursor** — project-level (pass `--project`, defaults to cwd): merges
   `mcpServers.load-lock` into `<project>/.cursor/mcp.json`, merges a flat
   hooks-v1 stop entry into `<project>/.cursor/hooks.json` (`version` added
@@ -1023,7 +1028,8 @@ Recovery policy summary:
   unknown, with the `load-lock pending` command that shows it.
 - The command may exit with these codes too. A script that must tell them apart
   passes `--status-file <file>`: `load-lock run` writes there, in JSON,
-  `{"started": true}` once the command runs, and when it refuses the command
+  `{"started": true}` once the command runs, with its `exitCode` as soon as it has
+  ended, its background processes still running or not, and when it refuses the command
   `{"started": false, "code": "...", "message": "..."}`, the message being the
   one on stderr, where a signal may print none. `started` is `true` beside a `code` when the command had started
   and was killed. The codes are `usage`, `cannot_start`, `busy` (nothing is left

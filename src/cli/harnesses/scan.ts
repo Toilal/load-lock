@@ -1,5 +1,5 @@
 /** What is in the configs of a harness, read-only. */
-import { ConfigFileError, readConfigText, readJsonConfig } from "../md-section.js";
+import { ConfigFileError, UneditableConfigError, readConfigText, readJsonConfig } from "../md-section.js";
 import { readText, sameFile } from "./entries.js";
 import type { Ctx, HarnessDescriptor, Integration } from "./types.js";
 
@@ -9,6 +9,8 @@ export interface UnreadableConfig {
   reason: string;
   /** Our entries may be in it: its text names load-lock, or cannot be read at all. */
   mentionsLoadLock: boolean;
+  /** The harness can use it, and so can `scan`: only install does not edit it. */
+  usable: boolean;
 }
 
 /** Every load-lock entry of a harness. Run from the home directory, a file of the user is the project's too: it counts once, as the user's. */
@@ -36,7 +38,7 @@ export function unreadableConfigs(d: HarnessDescriptor, c: Ctx): UnreadableConfi
       } catch (e) {
         if (!(e instanceof ConfigFileError)) throw e;
         const text = readText(file);
-        out.push({ file, reason: e.reason, mentionsLoadLock: text === undefined || mentions(text) });
+        out.push({ file, reason: e.reason, mentionsLoadLock: text === undefined || mentions(text), usable: e instanceof UneditableConfigError });
       }
     }
   }
