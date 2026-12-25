@@ -855,7 +855,8 @@ suggestion. Agents are expected to consult it before proposing capacity.
   seen: how much work waits for these CPUs, so just full reads as overloaded. In
   the first second of a daemon, or where `/proc` cannot be read, the pressure is
   that of the load average, as if the CPUs were not restricted, over the effective
-  cores when there is no quota: it may be off either way.
+  cores when there is no quota: it may be off either way. The same goes for a
+  container whose `/proc/stat` lists its own CPUs only, as lxcfs makes it.
 - **Memory in use.** Under a memory limit, the usage of the cgroup that has it,
   less its inactive file cache (`inactive_file` of `memory.stat`), which the
   kernel takes back when it needs memory. The memory pressure is that of the
