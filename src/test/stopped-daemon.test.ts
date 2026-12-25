@@ -1,6 +1,6 @@
 /**
  * A daemon that is stopped stays so while sessions open and compact (#156), and
- * is up from the first tool call on, with the wakeups. Hermes: hermes-plugin.test.ts.
+ * is up from the first tool call on, with the wakeups. Hermes: hermes-sessions.test.ts.
  */
 import { type CleanupScope, cliMainPath, daemonEnv, daemonsIn, delay, onCleanup, runNode, tempDir, until } from "./testutil.js";
 import { connectMcp, openCodeTools } from "./surfaces.js";
