@@ -141,7 +141,7 @@ class Requests(FakeCli):
         self.answers(pending={"stdout": {"offers": [], "queue": [{"requestId": "r", "position": 1}], "paused": [], "held": []}})
         got = tools.h_pending({}, session_id="s1")
         self.assertEqual((got["ok"], got["queue"]), (True, [{"request_id": "r", "position": 1}]))
-        self.assertEqual(self.calls(), [["pending", "--agent", "hermes:s1", "--json"]])
+        self.assertEqual(self.calls(), [["pending", "--agent=hermes:s1", "--json"]])
 
     def test_refused_requests_get_no_advice_to_go_on(self):
         refused = {"exit": 65, "stderr": "load-lock: refused"}
@@ -154,7 +154,33 @@ class Requests(FakeCli):
         self.answers(acquire={"stdout": {"state": "granted"}})
         for args in ({}, {"pool": "io"}):
             tools.h_acquire({"reason": "r", "op_key": "k", **args}, session_id="s1")
-        self.assertEqual([call[call.index("--pool") + 1] for call in self.calls()], ["gpu", "io"])
+        self.assertEqual([arg for call in self.calls() for arg in call if arg.startswith("--pool")], ["--pool=gpu", "--pool=io"])
+
+    def test_a_value_that_starts_with_two_hyphens_is_that_of_its_flag(self):
+        self.settings["pool"] = "--set"
+        self.answers()
+        for handler, args, flags in (
+            (tools.h_acquire, {"reason": "--fast", "op_key": "--key", "label_prefix": "--label", "agent_id": "--me"},
+             ["--reason=--fast", "--op-key=--key", "--label-prefix=--label", "--agent=--me", "--pool=--set"]),
+            (tools.h_acquire, {"reason": "-h", "op_key": "--help", "pool": "--a=b"}, ["--reason=-h", "--op-key=--help", "--pool=--a=b"]),
+            (tools.h_claim, {"offer_token": "--offer", "agent_id": "--me"}, ["--offer=--offer", "--agent=--me"]),
+            (tools.h_decline, {"offer_token": "--offer"}, ["--offer=--offer"]),
+            (tools.h_release, {"permit_token": "p", "outcome": "--odd", "reason": "--bail"}, ["--outcome=--odd", "--reason=--bail"]),
+            (tools.h_cancel, {"request_id": "--r", "agent_id": "--me"}, ["--id=--r", "--agent=--me"]),
+            (tools.h_rejoin, {"request_id": "--r", "agent_id": "--me"}, ["--id=--r", "--agent=--me"]),
+            (tools.h_pending, {"agent_id": "--me"}, ["--agent=--me"]),
+            (tools.h_wait_for_turn, {"request_id": "--r", "agent_id": "--me"}, ["--id=--r", "--agent=--me"]),
+            (tools.h_wait_for_completion, {"request_id": "--r", "agent_id": "--me"}, ["--job=--r", "--agent=--me"]),
+            (tools.h_status, {"pool": "--gpu"}, ["--pool=--gpu"]),
+            (tools.h_configure, {"reason": "--why", "author": "--me", "expected_version": 1, "changes": {
+                "pools": {"--gpu": {"capacity": 2}}, "guidance": {"heavy_work_heuristic": "--all"}}},
+             ["--reason=--why", "--author=--me", "--pool=--gpu", "--heavy-work-heuristic=--all"]),
+        ):
+            with self.subTest(handler.__name__, args=args):
+                (self.dir / "calls").unlink(missing_ok=True)
+                handler(args, session_id="s1")
+                passed = [arg for call in self.calls() for arg in call]
+                self.assertEqual([flag for flag in flags if flag not in passed], [], passed)
 
     @under_the_c_locale
     def test_text_is_read_as_utf_8_whatever_the_locale(self):
@@ -486,7 +512,7 @@ class Heartbeats(FakeCli):
 
         with mock.patch.object(runtime, "run_cli", run_cli):
             beat._run()
-        self.assertEqual(sent, [(["heartbeat", "--agent", "hermes:s1"], {"LOAD_LOCK_NO_SPAWN": "1"})])
+        self.assertEqual(sent, [(["heartbeat", "--agent=hermes:s1"], {"LOAD_LOCK_NO_SPAWN": "1"})])
 
 
 class Slash(FakeCli):

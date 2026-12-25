@@ -412,6 +412,11 @@ def snake_keys(obj: Any) -> Any:
     return obj
 
 
+def flag(name: str, value: str) -> str:
+    """A flag of the CLI with its value in one word, so that a value that starts with ``--`` is not read as a flag."""
+    return f"--{name}={value}"
+
+
 def run_cli(
     args: Sequence[str],
     json_output: bool = True,
@@ -510,7 +515,7 @@ def call_with_permit(command: str, permit_token: str, args: Sequence[str] = (), 
         return {"ok": False, "exit_code": EXIT_INTERNAL, "error": str(exc), "result": None}
     if in_env:
         return call_cli([command, *args], timeout_s=timeout_s, env={"LOAD_LOCK_PERMIT": permit_token})
-    return call_cli([command, "--permit", permit_token, *args], timeout_s=timeout_s)
+    return call_cli([command, flag("permit", permit_token), *args], timeout_s=timeout_s)
 
 
 def command_source() -> str:

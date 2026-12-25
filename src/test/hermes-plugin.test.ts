@@ -623,6 +623,28 @@ test("hermes plugin: release records its outcome and reason; wait_for_completion
   assert.deepEqual([unnamed.state, unnamed.offers], ["job_unknown", undefined], "nothing to wait for: the CLI is not run");
 });
 
+test("hermes plugin: a value that starts with two hyphens reaches the daemon as it is (#111)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const { permit_token } = await call("h_acquire", { reason: "--fast", op_key: "--key", label_prefix: "--label", agent_id: "--me" });
+  const [holder] = (await c.request("status")).pools[0].holders;
+  assert.deepEqual([holder.reason, holder.opKey, holder.agentId], ["--fast", "--key", "--me"]);
+  assert.match(holder.agentLabel, /^--label/);
+  assert.deepEqual((await call("h_pending", { agent_id: "--me" })).held.map((e: any) => e.op_key), ["--key"]);
+  assert.equal((await call("h_run_with_permit", { permit_token, command: "true", wait: true, wait_timeout_ms: 20_000 })).permit_released, true);
+
+  const { version } = (await c.request("get_config")).config;
+  const changes = { guidance: { heavy_work_heuristic: "--all" } };
+  assert.equal((await call("h_configure", { expected_version: version, reason: "--why", author: "--author", changes })).ok, true);
+  assert.equal((await c.request("get_config")).config.guidance.heavyWorkHeuristic, "--all");
+  const changed = (await c.request("events")).events.find((e: any) => e.type === "config_changed");
+  assert.equal(changed.detail, "by --author: --why");
+
+  assert.match((await call("h_status", { pool: "--gpu" })).stderr, /unknown pool.*--gpu/);
+});
+
 test("hermes plugin: the permit token stays out of the arguments of the CLI", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
@@ -673,10 +695,10 @@ test("hermes plugin: the permit token stays out of the arguments of the CLI", { 
 
   const old = await runWith({ LOAD_LOCK_TEST_OLD_CLI: "1" });
   for (const args of [
-    ["run", "--permit", old.permit, "--", "exit 3"],
-    ["attach-pid", "--permit", old.tracked, "--pid", String(process.pid), "--json"],
-    ["release", "--permit", old.tracked, "--outcome=success", "--json"],
-    ["mark-started", "--permit", old.untracked, "--json"],
+    ["run", `--permit=${old.permit}`, "--", "exit 3"],
+    ["attach-pid", `--permit=${old.tracked}`, "--pid", String(process.pid), "--json"],
+    ["release", `--permit=${old.tracked}`, "--outcome=success", "--json"],
+    ["mark-started", `--permit=${old.untracked}`, "--json"],
   ]) {
     assert.ok(old.args.includes(JSON.stringify(args)), old.args);
   }
