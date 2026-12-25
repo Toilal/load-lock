@@ -850,6 +850,13 @@ limits (containers respected — we never assume 2 cores means 2 jobs),
 available memory, current load/memory pressure and the capacity of each pool, with an advisory
 suggestion. Agents are expected to consult it before proposing capacity.
 
+- **Suggested capacity** (`loadLock.suggestedCapacity`): one unit for each 8
+  effective cores and each 8 GiB of effective memory, the scarcer of the two
+  deciding, rounded down, at least 1. 16 cores and 27 GiB give 2. It is a rule of
+  thumb for the default pool, `heavy`, from the size of the machine and not its load
+  of the moment. Nothing applies it: the capacity changes through `configure` only.
+  `load-lock doctor` tells when the two differ. A daemon of an older version gives none.
+
 - **Limits.** Every cgroup from that of the daemon (`/proc/self/cgroup`) up to
   the root is looked at, so the limits of a systemd unit, scope or slice count:
   the tightest one wins, for the CPU and for the memory each. When that path is
@@ -1063,7 +1070,10 @@ writes none of it: a restart empties the figures. `stats` starts no daemon, and
 exits 69 when none runs.
 
 `doctor` starts the daemon when none runs. It exits 69 when it cannot reach one,
-and 0 with warnings only.
+and 0 with warnings only. A `capacity` line gives the capacity of the pool `heavy`
+and the one that `inspect_machine` suggests when they differ: it is not a warning. The figure follows the limits of the
+daemon, which may be tighter than those of the machine (see "Whose limits" above).
+A pool paused with a capacity of 0 gets none.
 
 ### Exit codes
 

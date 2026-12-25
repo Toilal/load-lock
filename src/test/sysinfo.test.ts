@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import type os from "node:os";
 import { dirname, join } from "node:path";
 import { CpuUse, inspectMachine, type MachineSources } from "../core/sysinfo.js";
+import type { MachineConfig } from "../shared/protocol.js";
 
 const GIB = 1024 ** 3;
 const USED = 1.875 * GIB;
@@ -16,15 +17,17 @@ interface Planted {
   usable?: number;
   cpuUse?: MachineSources["cpuUse"];
   load?: number;
+  total?: number;
   free?: number;
+  config?: MachineConfig;
   /** The content of `/proc/self/cgroup`; no such file without it. */
   own?: string;
   platform?: NodeJS.Platform;
   vmStat?: string;
 }
 
-/** Inspects a machine of 32 GiB, 24 of them available, whose cgroup file system holds `files`. */
-function inspect(t: TestContext, files: Record<string, string>, { cores = 8, usable = cores, cpuUse, load = 0, free = 24 * GIB, own, platform = "linux", vmStat }: Planted = {}) {
+/** Inspects a machine, of 32 GiB with 24 of them available by default, whose cgroup file system holds `files`. */
+function inspect(t: TestContext, files: Record<string, string>, { cores = 8, usable = cores, cpuUse, load = 0, total = 32 * GIB, free = 24 * GIB, config, own, platform = "linux", vmStat }: Planted = {}) {
   const root = tempDir("ll-cgroup-", t);
   const procCgroup = join(tempDir("ll-proc-", t), "cgroup");
   if (own !== undefined) writeFileSync(procCgroup, own + "\n");
@@ -33,8 +36,8 @@ function inspect(t: TestContext, files: Record<string, string>, { cores = 8, usa
     writeFileSync(join(root, name), content + "\n");
   }
   const cpu = { model: " Test CPU " } as os.CpuInfo;
-  const system: MachineSources["os"] = { cpus: () => Array(cores).fill(cpu), availableParallelism: () => usable, loadavg: () => [load, 0, 0], totalmem: () => 32 * GIB, freemem: () => free };
-  return inspectMachine(undefined, { root, procCgroup, os: system, platform, vmStat: () => vmStat, cpuUse });
+  const system: MachineSources["os"] = { cpus: () => Array(cores).fill(cpu), availableParallelism: () => usable, loadavg: () => [load, 0, 0], totalmem: () => total, freemem: () => free };
+  return inspectMachine(config, { root, procCgroup, os: system, platform, vmStat: () => vmStat, cpuUse });
 }
 
 const v2 = (cpuMax: string, memoryMax = "max", memoryCurrent = "0") => ({
@@ -107,6 +110,38 @@ test("inspect: the effective cores are no more than the CPUs that the process ma
   assert.deepEqual([cores(2).effectiveCores, cores(2).logicalCores], [2, 16]);
   assert.equal(cores(2, v2("400000 100000")).effectiveCores, 2, "a wider quota");
   assert.equal(cores(4, v2("200000 100000")).effectiveCores, 2, "a tighter quota");
+});
+
+test("inspect: the suggested capacity is a unit for each 8 cores and 8 GiB, the scarcer deciding", (t) => {
+  const suggested = (cores: number, gib: number, planted: Planted = {}) => inspect(t, {}, { cores, total: gib * GIB, free: gib * GIB, ...planted }).loadLock;
+  const sizes: [cores: number, gib: number, capacity: number][] = [
+    [16, 27, 2], [16, 128, 2], [64, 27, 3], [15, 64, 1], [64, 15.9, 1], [32, 32, 4], [1, 64, 1], [64, 1, 1], [1, 0.5, 1],
+  ];
+  for (const [cores, gib, capacity] of sizes) assert.equal(suggested(cores, gib).suggestedCapacity, capacity, `${cores} cores, ${gib} GiB`);
+  assert.equal(suggested(16, 27, { load: 100, free: GIB }).suggestedCapacity, 2, "whatever the load of the moment");
+  assert.match(suggested(16, 27).suggestion, /As a rule of thumb, a capacity of 2 suits the heavy pool .* 8 cores and 8 GiB, at least 1\./);
+});
+
+test("inspect: the sentence advises no capacity for a heavy pool that is paused or gone", (t) => {
+  const config = (pools: Record<string, { capacity: number }>) => ({ pools }) as unknown as MachineConfig;
+  const advised = (pools: Record<string, { capacity: number }>) => /rule of thumb/.test(inspect(t, {}, { config: config(pools) }).loadLock.suggestion);
+  assert.deepEqual([advised({ heavy: { capacity: 3 } }), advised({ heavy: { capacity: 0 } }), advised({ gpu: { capacity: 1 } })], [true, false, false]);
+});
+
+test("inspect: in a container, the suggested capacity follows its limits, not the host", (t) => {
+  const suggested = (files: Record<string, string>, usable = 64) => inspect(t, files, { cores: 64, usable, total: 256 * GIB }).loadLock.suggestedCapacity;
+  assert.equal(suggested({}), 8);
+  for (const limits of [(cpus: number, gib: number) => v2(`${cpus * 100_000} 100000`, String(gib * GIB)), (cpus: number, gib: number) => v1(String(cpus * 100_000), String(gib * GIB))]) {
+    assert.deepEqual([suggested(limits(24, 64)), suggested(limits(48, 16)), suggested(limits(2, 4))], [3, 2, 1]);
+  }
+  assert.equal(suggested({}, 16), 2, "the CPUs left by a cpuset");
+});
+
+test("inspect: another suggestion leaves the configured capacity as it is", (t) => {
+  const config = { pools: { heavy: { capacity: 5 } } } as unknown as MachineConfig;
+  const seen = [16, 64].map((cores) => inspect(t, {}, { cores, config }).loadLock);
+  assert.deepEqual(seen.map((l) => [l.suggestedCapacity, l.pools]), [[2, { heavy: { capacity: 5 } }], [4, { heavy: { capacity: 5 } }]]);
+  assert.deepEqual(config, { pools: { heavy: { capacity: 5 } } });
 });
 
 /** `/proc/stat` of a machine whose CPUs were busy, then idle or waiting for a disk, for these ticks. */

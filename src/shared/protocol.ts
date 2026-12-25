@@ -364,7 +364,12 @@ export interface InspectResult {
     loadPressure: "low" | "moderate" | "high";
     memPressure: "low" | "moderate" | "high";
   };
-  loadLock: { pools: Record<string, PoolConfig>; suggestion: string };
+  loadLock: {
+    pools: Record<string, PoolConfig>;
+    suggestion: string;
+    /** For the size of the machine, whatever its load. Absent from daemons that do not compute it. */
+    suggestedCapacity?: number;
+  };
 }
 
 // ---------------------------------------------------------------------------

@@ -284,7 +284,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     name: "inspect_machine",
     title: "Inspect machine resources",
     description:
-      "Honest machine resources: effective CPU cores and memory INCLUDING cgroup/container limits, plus current pressure. Do not assume N logical cores = N parallel heavy jobs — quota-limited containers report fewer effective cores.",
+      "Honest machine resources: effective CPU cores and memory INCLUDING cgroup/container limits, plus current pressure and a suggested capacity for the heavy pool, a rule of thumb that nothing applies by itself. Do not assume N logical cores = N parallel heavy jobs — quota-limited containers report fewer effective cores.",
     params: { agent_id: SHOW_OFFERS_OF },
     run: (input, host) => relay(input, host, "inspect", {}),
   }),
