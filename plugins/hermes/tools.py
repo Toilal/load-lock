@@ -187,7 +187,7 @@ _SETTLE_S = 5.0
 class Job:
     __slots__ = (
         "id", "proc", "command", "permit_token", "agent", "spawned_ms", "ended_ms", "started_at",
-        "exited_at", "exit_code", "output", "lock", "done", "stop_requested",
+        "exited_at", "exit_code", "output", "lock", "done", "stop_sent", "stop_requested",
         "permit_held", "status_dir", "status",
     )
 
@@ -205,7 +205,8 @@ class Job:
         self.output: List[str] = []
         self.lock = threading.Lock()
         self.done = threading.Event()
-        self.stop_requested = False
+        self.stop_sent = False  # to the CLI, to end what the job runs
+        self.stop_requested = False  # while its command ran
         # Who still holds the permit once the CLI has exited, in words; "" when nobody does.
         self.permit_held = ""
         self.status_dir = status_dir
@@ -237,16 +238,22 @@ class Job:
         """Whether job_stop ended it, before its command started included."""
         return self.stop_requested and (not self.refusal or (self.status or {}).get("code") == "interrupted")
 
+    @property
+    def command_ended(self) -> bool:
+        """Whether the CLI, which may still wait for background processes, said that the command has ended."""
+        self.read_status()
+        return "exit_code" in (self.status or {})
+
     def read_status(self) -> None:
-        """Take what the CLI, now over, wrote to its --status-file, and remove the file."""
+        """Take what the CLI has written to its --status-file so far."""
         if not self.status_dir:
             return
         try:
             status = json.loads((Path(self.status_dir) / _STATUS_FILE).read_text(encoding="utf-8"))
-            self.status = status if isinstance(status, dict) else None
+            if isinstance(status, dict):
+                self.status = runtime.snake_keys(status)
         except (OSError, ValueError):
             pass
-        shutil.rmtree(self.status_dir, ignore_errors=True)
 
     def refresh_permit(self) -> None:
         """Ask again about a permit that was still held at the last answer."""
@@ -413,6 +420,8 @@ class JobManager:
         # Background processes keep the pipe open, so its end may never come.
         err_pump.join(0.2)
         job.read_status()
+        if job.status_dir:
+            shutil.rmtree(job.status_dir, ignore_errors=True)
         job.permit_held = _permit_holder(job.permit_token)
         job.exit_code = code
         job.done.set()
@@ -448,9 +457,10 @@ class JobManager:
         """SIGTERM what the job runs, then SIGKILL after _KILL_AFTER_S what is
         left of it. False when there is nothing new to stop."""
         if job.proc.poll() is None:
-            if job.stop_requested:
+            if job.stop_sent:
                 return False
-            job.stop_requested = True
+            job.stop_sent = True
+            job.stop_requested = not job.command_ended
             try:
                 job.proc.terminate()  # the CLI run forwards it to the job's process group
             except OSError:
@@ -950,7 +960,7 @@ def h_job_stop(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         return {"ok": False, "error": "unknown job_id"}
     stopping = JOBS.stop(job)
     envelope = job.snapshot()
-    envelope.update({"ok": True, "stopping": stopping or (job.stop_requested and job.running)})
+    envelope.update({"ok": True, "stopping": stopping or (job.stop_sent and job.running)})
     if not envelope["stopping"]:
         job.refresh_permit()
         envelope["permit_released"] = job.permit_released

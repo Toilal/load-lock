@@ -33,14 +33,14 @@ async function fill(c: LLClient): Promise<string> {
 }
 
 /** A socket in front of the daemon of `d`; `intercept` answers a request itself, or drops the connection, before or after the daemon gets it. */
-async function proxied(t: CleanupScope, d: DaemonHandle, intercept: (method: string) => { error: object } | "drop" | "drop once done" | undefined): Promise<Pick<DaemonHandle, "env">> {
+async function proxied(t: CleanupScope, d: DaemonHandle, intercept: (method: string) => { error: object } | "drop" | "drop once done" | undefined | Promise<undefined>): Promise<Pick<DaemonHandle, "env">> {
   const path = join(d.dir, "proxy.sock");
   const proxy = createServer((from) => {
     const to = connect(d.sock);
     to.pipe(from);
-    from.on("data", (data) => {
+    from.on("data", async (data) => {
       const { id, method } = JSON.parse(String(data));
-      const answer = intercept(method);
+      const answer = await intercept(method);
       if (answer === undefined) to.write(data);
       else if (answer === "drop") from.destroy();
       else if (answer === "drop once done") {
@@ -557,7 +557,7 @@ test("run: --status-file says whether the command started, and why not", async (
 
   for (const exit of [0, 65, 69]) {
     assert.equal((await run(["--", `echo 'load-lock: permit already in use' >&2; exit ${exit}`])).code, exit);
-    assert.deepEqual(status(), { started: true });
+    assert.deepEqual(status(), { started: true, exitCode: exit });
   }
 
   await refused(64, "usage", /missing command/, []);
@@ -581,6 +581,19 @@ test("run: --status-file says whether the command started, and why not", async (
   await refused(69, "stale_token", /had started and was killed/, ["--", "sleep 30"], lost, true);
   await d.stop();
   await refused(70, "unavailable", /./, ["--", "true"], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: "1" } });
+});
+
+test("run: --status-file gives the exit code of the command before its background processes end (#129)", posix, async (t) => {
+  const d = await startDaemon(t);
+  const file = join(d.dir, "status.json");
+  const go = join(d.dir, "go");
+  // A daemon that has not answered yet does not delay it.
+  const slow = await proxied(t, d, (method) => (method === "start_job" ? until("the exit code is written", () => /exitCode/.test(readFileSync(file, "utf8"))).then(() => undefined) : undefined));
+  const run = runCli(slow, ["run", "--agent", "me", "--status-file", file, "--", `(while [ ! -e '${go}' ]; do sleep 0.02; done) >/dev/null 2>&1 & exit 3`]);
+  await until("the exit code is written", () => existsSync(file) && /exitCode/.test(readFileSync(file, "utf8")), 15_000, 20);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { started: true, exitCode: 3 });
+  writeFileSync(go, "");
+  assert.equal((await run).code, 3);
 });
 
 test("run: a --status-file that cannot be written is refused before anything starts", async (t) => {

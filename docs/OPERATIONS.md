@@ -992,7 +992,8 @@ Recovery policy summary:
   that one is released only when the command cannot start.
 - The command may exit with these codes too. A script that must tell them apart
   passes `--status-file <file>`: `load-lock run` writes there, in JSON,
-  `{"started": true}` once the command runs, and when it refuses the command
+  `{"started": true}` once the command runs, with its `exitCode` as soon as it has
+  ended, its background processes still running or not, and when it refuses the command
   `{"started": false, "code": "...", "message": "..."}`, the message being the
   one on stderr, where a signal may print none. `started` is `true` beside a `code` when the command had started
   and was killed. The codes are `usage`, `cannot_start`, `busy` (nothing is left

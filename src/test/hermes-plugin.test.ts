@@ -277,6 +277,28 @@ test("hermes plugin: job results say what became of the command and its permit",
   assert.deepEqual(readdirSync(tmp), [], "no status file is left");
 });
 
+test("hermes plugin: a stop that follows the end of the command does not say that it stopped it (#129)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const call = hermesTools(d, t);
+  const { requestId, permitToken } = (await c.request("acquire", { agentId: "hermes", opKey: "K", reason: "test" })).entry;
+  const go = join(d.dir, "go");
+  const command = `(trap 'sleep 0.3; exit' TERM; while :; do sleep 0.05; done) >/dev/null 2>&1 & while [ ! -e '${go}' ]; do sleep 0.05; done`;
+  const job = await call("h_run_with_permit", { permit_token: permitToken, command });
+  await until("the permit is tracked", async () => (await c.request("status")).pools[0].holders[0]?.phase === "running_tracked");
+  const [{ pid, pgid }] = (await c.request("status")).pools[0].holders;
+  onCleanup(t, () => processAlive(-pgid!) && process.kill(-pgid!, "SIGKILL"));
+  writeFileSync(go, "");
+  await until("the command has ended", () => !processAlive(pid!), 15_000, 5);
+  await delay(100);
+
+  for (let i = 0; i < 2; i++) assert.equal((await call("h_job_stop", { job_id: job.job_id })).stopping, true);
+  const end = await call("h_wait_for_completion", { job_id: job.job_id, timeout_ms: 20_000 });
+  assert.deepEqual([end.state, end.cause, end.exit_code], ["finished", "job_ended", 0]);
+  await until(`nothing holds ${requestId}`, async () => (await c.request("status")).pools[0].holders.length === 0);
+  assert.equal(processAlive(-pgid!), false);
+});
+
 test("hermes plugin: acquire advises to rejoin a paused request only", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
