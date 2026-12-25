@@ -105,7 +105,8 @@ export interface MachineView {
   logicalCores: number;
   effectiveCores: number;
   cgroupVersion?: string;
-  cgroupCpuQuota?: number | null;
+  /** CPUs the cgroup quota allows; undefined without a quota. */
+  cgroupCpus?: number;
   loadavg: [number, number, number];
   loadPerEffectiveCore: number;
   memTotalBytes: number;
@@ -303,6 +304,11 @@ function holderCard(e: P.EntrySnapshot, now: number): HolderCard {
   };
 }
 
+/** How many CPUs the quota allows; a period that is not given is the kernel's default. */
+function cgroupCpus({ cgroupCpuQuota: quota, cgroupCpuPeriod: period }: P.CpuInfo): number | undefined {
+  return quota ? quota / (period || 100_000) : undefined;
+}
+
 export function buildDashboardView(inps: DashboardInputs): DashboardView {
   const stale = inps.status !== null && (inps.state === "reconnecting" || inps.state === "down");
   const now = stale ? inps.lastSyncAt : inps.now;
@@ -359,7 +365,7 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
         logicalCores: inps.inspect.cpu.logicalCores,
         effectiveCores: inps.inspect.cpu.effectiveCores,
         cgroupVersion: inps.inspect.cpu.cgroupVersion,
-        cgroupCpuQuota: inps.inspect.cpu.cgroupCpuQuota,
+        cgroupCpus: cgroupCpus(inps.inspect.cpu),
         loadavg: inps.inspect.cpu.loadavg,
         loadPerEffectiveCore: inps.inspect.cpu.loadPerEffectiveCore,
         memTotalBytes: inps.inspect.memory.totalBytes,

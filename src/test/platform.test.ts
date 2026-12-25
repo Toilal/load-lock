@@ -7,7 +7,7 @@
  * Windows machine was available for live verification — see
  * docs/COMPATIBILITY.md (platform matrix).
  */
-import { deadPids, onCleanup, setEnv, spawnSleep, startDaemon, tempDir, trackChild, until } from "./testutil.js";
+import { deadPids, delay, isRunning, onCleanup, setEnv, spawnSleep, startDaemon, tempDir, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -178,26 +178,34 @@ test("removeStaleEndpoint: POSIX unlinks, win32 is a no-op", () => {
   removeStaleEndpoint(join(tmp, "never-there.sock"), "linux");
 });
 
-test("killProcessGroup: POSIX path kills a detached process group", async (t) => {
-  const child = spawnSleep(30, t, true);
-  const pid = child.pid!;
-  // Give the process a moment to be scheduled.
-  await new Promise((r) => setTimeout(r, 100));
-  killProcessGroup(pid, "SIGKILL", "linux");
-  const exited = await new Promise<boolean>((resolve) => {
-    const t = setTimeout(() => resolve(false), 5000);
-    child.once("exit", () => {
-      clearTimeout(t);
-      resolve(true);
-    });
+test("killProcessGroup: POSIX path kills the whole group, not its leader alone", async (t) => {
+  const leader = trackChild(spawn("sh", ["-c", "sleep 60 >/dev/null & echo $!; wait"], { stdio: ["ignore", "pipe", "ignore"], detached: true }), t);
+  const child = Number(String((await once(leader.stdout!, "data"))[0]));
+  onCleanup(t, () => {
+    if (isRunning(child)) process.kill(child, "SIGKILL");
   });
-  assert.equal(exited, true);
+  const exited = once(leader, "exit");
+  killProcessGroup(leader.pid!, "SIGKILL", "linux");
+  assert.deepEqual(await exited, [null, "SIGKILL"]);
+  await until("its child is gone", () => !isRunning(child), 5_000, 20);
 });
 
-test("killProcessGroup: win32 branch on Linux swallows taskkill failure", () => {
-  // taskkill does not exist on Linux; the spawn must not throw.
-  assert.doesNotThrow(() => killProcessGroup(DEAD[0], "SIGKILL", "win32"));
-  assert.doesNotThrow(() => killProcessGroup(DEAD[0], "SIGTERM", "win32"));
+test("killProcessGroup: win32 ends the tree with taskkill, forced for SIGKILL, and goes on without it", { skip: isWindows() && "plants a taskkill script" }, async (t) => {
+  const bin = tempDir("ll-taskkill-", t);
+  const log = join(bin, "log");
+  writeFileSync(join(bin, "taskkill"), `#!/bin/sh\necho "$@" >> '${log}'\n`, { mode: 0o755 });
+  const { PATH } = process.env;
+  setEnv({ PATH: `${bin}:${PATH}` }, t);
+  const logged = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
+  killProcessGroup(DEAD[0], "SIGTERM", "win32");
+  await until("taskkill ran", () => logged().endsWith("\n"), 5_000, 20);
+  killProcessGroup(DEAD[0], "SIGKILL", "win32");
+  await until("taskkill ran again", () => logged().split("\n").length === 3, 5_000, 20);
+  assert.equal(logged(), `/PID ${DEAD[0]} /T\n/PID ${DEAD[0]} /T /F\n`);
+
+  process.env.PATH = tempDir("ll-no-taskkill-", t);
+  killProcessGroup(DEAD[0], "SIGKILL", "win32");
+  await delay(200); // an error that nothing handles would fail the test
 });
 
 test("killProcessGroup: POSIX path tolerates a dead pgid", () => {

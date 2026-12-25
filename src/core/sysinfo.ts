@@ -8,7 +8,15 @@
  */
 import { readFileSync } from "node:fs";
 import os from "node:os";
+import { join } from "node:path";
 import { CpuInfo, InspectResult, MemInfo, MachineConfig, PoolConfig } from "../shared/protocol.js";
+
+/** Where the figures are read, for tests to plant a machine. */
+export interface MachineSources {
+  /** The cgroup file system. */
+  root?: string;
+  os?: Pick<typeof os, "cpus" | "loadavg" | "totalmem" | "freemem">;
+}
 
 function readIfExists(path: string): string | undefined {
   try {
@@ -24,16 +32,16 @@ function parseUint(s: string | undefined): number | null {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
-function cgroupVersion(): "v2" | "v1" | "none" {
-  if (readIfExists("/sys/fs/cgroup/cgroup.controllers") !== undefined) return "v2";
-  if (readIfExists("/sys/fs/cgroup/cpu/cpu.cfs_quota_us") !== undefined) return "v1";
+function cgroupVersion(root: string): "v2" | "v1" | "none" {
+  if (readIfExists(join(root, "cgroup.controllers")) !== undefined) return "v2";
+  if (readIfExists(join(root, "cpu/cpu.cfs_quota_us")) !== undefined) return "v1";
   return "none";
 }
 
-function cgroupCpuLimit(): { quota: number | null; period: number | null } {
-  if (cgroupVersion() === "v2") {
+function cgroupCpuLimit(root: string): { quota: number | null; period: number | null } {
+  if (cgroupVersion(root) === "v2") {
     // "max 100000" or "200000 100000"
-    const s = readIfExists("/sys/fs/cgroup/cpu.max");
+    const s = readIfExists(join(root, "cpu.max"));
     if (!s) return { quota: null, period: null };
     const [q, p] = s.split(/\s+/);
     const period = parseUint(p);
@@ -41,49 +49,49 @@ function cgroupCpuLimit(): { quota: number | null; period: number | null } {
     const quota = parseUint(q);
     return { quota, period: period ?? 100_000 };
   }
-  if (cgroupVersion() === "v1") {
-    const quota = parseUint(readIfExists("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"));
-    const period = parseUint(readIfExists("/sys/fs/cgroup/cpu/cpu.cfs_period_us"));
+  if (cgroupVersion(root) === "v1") {
+    const quota = parseUint(readIfExists(join(root, "cpu/cpu.cfs_quota_us")));
+    const period = parseUint(readIfExists(join(root, "cpu/cpu.cfs_period_us")));
     return { quota: quota && quota > 0 ? quota : null, period };
   }
   return { quota: null, period: null };
 }
 
-function cgroupMemoryLimit(): { limit: number | null; usage: number | null } {
-  const v = cgroupVersion();
+function cgroupMemoryLimit(root: string): { limit: number | null; usage: number | null } {
+  const v = cgroupVersion(root);
   if (v === "v2") {
-    const s = readIfExists("/sys/fs/cgroup/memory.max");
-    const u = readIfExists("/sys/fs/cgroup/memory.current");
+    const s = readIfExists(join(root, "memory.max"));
+    const u = readIfExists(join(root, "memory.current"));
     return {
       limit: s && s !== "max" ? parseUint(s) : null,
       usage: parseUint(u),
     };
   }
   if (v === "v1") {
-    const l = parseUint(readIfExists("/sys/fs/cgroup/memory/memory.limit_in_bytes"));
-    const u = parseUint(readIfExists("/sys/fs/cgroup/memory/memory.usage_in_bytes"));
+    const l = parseUint(readIfExists(join(root, "memory/memory.limit_in_bytes")));
+    const u = parseUint(readIfExists(join(root, "memory/memory.usage_in_bytes")));
     // v1 reports a huge sentinel when unlimited
     return { limit: l !== null && l < 1e15 ? l : null, usage: u };
   }
   return { limit: null, usage: null };
 }
 
-export function inspectMachine(config?: MachineConfig): InspectResult {
-  const cpus = os.cpus();
-  const { quota, period } = cgroupCpuLimit();
+export function inspectMachine(config?: MachineConfig, { root = "/sys/fs/cgroup", os: system = os }: MachineSources = {}): InspectResult {
+  const cpus = system.cpus();
+  const { quota, period } = cgroupCpuLimit(root);
   const logical = cpus.length || 1;
   let effectiveCores = logical;
   if (quota !== null && period && period > 0) {
     effectiveCores = Math.min(logical, Math.max(1, Math.floor(quota / period)));
   }
-  const loadavg = os.loadavg();
-  const memTotal = os.totalmem();
-  const memAvailable = (os as any).availableMemory ? (os as any).availableMemory() : os.freemem();
-  const { limit: cgMemLimit, usage: cgMemUsage } = cgroupMemoryLimit();
+  const loadavg = system.loadavg();
+  const memTotal = system.totalmem();
+  const memAvailable = system.freemem();
+  const { limit: cgMemLimit, usage: cgMemUsage } = cgroupMemoryLimit(root);
   const effectiveLimitBytes = cgMemLimit !== null ? Math.min(memTotal, cgMemLimit) : memTotal;
 
   const loadPerCore = loadavg[0] / effectiveCores;
-  const memUsedFrac = cgMemUsage !== null && cgMemLimit ? cgMemUsage / cgMemLimit : 1 - memAvailable / memTotal;
+  const memUsedFrac = cgMemUsage !== null && cgMemLimit && cgMemLimit < memTotal ? cgMemUsage / cgMemLimit : 1 - memAvailable / memTotal;
   const loadPressure = loadPerCore > 1.25 ? "high" : loadPerCore > 0.6 ? "moderate" : "low";
   const memPressure = memUsedFrac > 0.85 ? "high" : memUsedFrac > 0.6 ? "moderate" : "low";
 
@@ -100,7 +108,7 @@ export function inspectMachine(config?: MachineConfig): InspectResult {
     logicalCores: logical,
     model: cpus[0]?.model?.trim(),
     loadavg: [loadavg[0], loadavg[1], loadavg[2]],
-    cgroupVersion: cgroupVersion(),
+    cgroupVersion: cgroupVersion(root),
     cgroupCpuQuota: quota,
     cgroupCpuPeriod: period,
     effectiveCores,
@@ -109,7 +117,7 @@ export function inspectMachine(config?: MachineConfig): InspectResult {
   const memory: MemInfo = {
     totalBytes: memTotal,
     availableBytes: memAvailable,
-    freeBytes: os.freemem(),
+    freeBytes: system.freemem(),
     cgroupMemoryLimitBytes: cgMemLimit,
     cgroupMemoryUsageBytes: cgMemUsage,
     effectiveLimitBytes,

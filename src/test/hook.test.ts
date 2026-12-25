@@ -381,6 +381,33 @@ test("hooks: claude-code session-end without a session id or a daemon does nothi
   assert.equal(await probe(d.sock), false);
 });
 
+const HOOKS = ["claude-code session-start", "codex session-start", "codex subagent-start", "claude-code stop", "codex stop", "cursor stop", "claude-code session-end", "claude-code await-offer"];
+
+test("hooks: with no daemon to reach, and whatever is on stdin, each exits 0 and says what the session needs, or nothing", async (t) => {
+  const dir = tempDir("ll-hook-down-", t);
+  const env = daemonEnv(dir);
+  for (const hook of HOOKS) {
+    const starts = /-start$/.test(hook);
+    for (const input of [JSON.stringify({ session_id: "s1", conversation_id: "s1", cwd: dir, workspace_roots: [dir] }), "{ not JSON", "null", ""]) {
+      const r = await runNode([cliMainPath, "hook", ...hook.split(" ")], { env: starts ? { ...env, LOAD_LOCK_NO_SPAWN: "1" } : env, input });
+      assert.deepEqual([r.code, r.stderr], [0, ""], `${hook}, stdin: ${input}`);
+      if (starts) {
+        assert.ok(r.stdout.startsWith(POLICY_MARK), hook);
+        assert.match(r.stdout, /load-lock daemon is not reachable right now; it will auto-start/, hook);
+      } else assert.equal(r.stdout, "", hook);
+    }
+  }
+  assert.equal(await probe(env.LOAD_LOCK_SOCKET), false, "none of them started a daemon");
+});
+
+test("hooks: a call without a known harness and event exits 0 and prints nothing", async (t) => {
+  const d = await startDaemon(t);
+  for (const args of [[], ["claude-code"], ["claude-code", "no-such-event"], ["no-such-harness", "stop"], ["cursor", "session-start"]]) {
+    const r = await runHook(d, args, { session_id: "s1" });
+    assert.deepEqual([r.code, r.stdout, r.stderr], [0, "", ""], args.join(" "));
+  }
+});
+
 test("hooks: codex and cursor, one process for several projects: only the offers of the hook's workspace are told", async (t) => {
   const base = tempDir("ll-hook-wt-", t);
   const repo = join(base, "repo");

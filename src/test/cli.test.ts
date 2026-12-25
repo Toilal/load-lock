@@ -35,15 +35,15 @@ test("load-lock help prints a grouped one-screen usage", async () => {
   for (const group of ["permit operations:", "waiting & running:", "read-only:", "service & diagnostics:", "setup & docs:"]) {
     assert.ok(r.stdout.includes(group), `group "${group}" present`);
   }
-  // Every command (primary names and aliases) gets a one-liner.
-  for (const name of [
+  // Every command has its line, with its aliases and what it does.
+  const described = [...r.stdout.matchAll(/^  (\S+)(?: \((.+?)\))? +\S/gm)].map(([, name, alias]) => (alias ? `${name} (${alias})` : name));
+  assert.deepEqual(described, [
     "acquire", "claim", "release", "cancel", "decline", "rejoin", "mark-started", "attach-pid", "heartbeat",
-    "wait", "run", "status", "pending", "events", "inspect", "config", "configure",
-    "dashboard", "top", "service", "doctor", "recover", "install", "uninstall",
-    "hook", "agent-guide", "help",
-  ]) {
-    assert.ok(r.stdout.includes(name), `command "${name}" described`);
-  }
+    "wait", "run",
+    "status", "pending", "events", "inspect (machine)", "config (get-config)", "configure", "dashboard (top)", "version",
+    "service", "update", "doctor", "recover",
+    "install", "uninstall", "setup", "hook", "mcp", "agent-guide", "help",
+  ]);
   assert.ok(r.stdout.includes("exit codes"), "exit codes line present");
 });
 
@@ -283,6 +283,63 @@ test("configure: --create makes a pool, --remove takes it away, and a mistyped n
   }
   assert.equal((await configure("--pool", "gpu", "--remove")).code, 0);
   assert.deepEqual(await pools(), { heavy: { capacity: 1 } });
+});
+
+test("configure: every flag reaches the config, and a version that has moved on is refused", async (t) => {
+  const own = await startDaemon(t);
+  const flags = {
+    "--capacity": 3,
+    "--offer-timeout-ms": 41_000,
+    "--max-wait-ms": 42_000,
+    "--max-turn-wait-ms": 43_000,
+    "--start-timeout-ms": 44_000,
+    "--untracked-lease-ms": 65_000,
+    "--heavy-work-heuristic": "full builds",
+  };
+  const common = ["configure", "--expected-version", "1", "--reason", "more room"];
+  const set = await runCli(own, [...common, "--author", "me", ...Object.entries(flags).flatMap(([flag, value]) => [flag, String(value)])]);
+  assert.equal(set.code, 0, set.stderr);
+  const { config, history } = JSON.parse((await runCli(own, ["config"])).stdout);
+  const { pools, guidance, ...durations } = config;
+  assert.deepEqual([pools, guidance], [{ heavy: { capacity: 3 } }, { heavyWorkHeuristic: "full builds" }]);
+  assert.deepEqual(durations, { version: 2, offerTimeoutMs: 41_000, maxWaitMs: 42_000, maxTurnWaitMs: 43_000, startTimeoutMs: 44_000, untrackedLeaseMs: 65_000 });
+  assert.deepEqual([history.length, history[0].author, history[0].reason], [1, "me", "more room"]);
+
+  for (const [args, code, message] of [
+    [[...common, "--capacity", "4"], 65, /config version is 2, not 1/],
+    [["configure", "--capacity", "4"], 64, /--reason is required/],
+    [["configure", "--reason", "r"], 64, /no changes given/],
+  ] as const) {
+    const refused = await runCli(own, [...args]);
+    assert.equal(refused.code, code, refused.stderr);
+    assert.match(refused.stderr, message);
+  }
+  assert.deepEqual(JSON.parse((await runCli(own, ["config"])).stdout).config, config);
+});
+
+test("recover: lists the held permits, and force-release takes one back", async (t) => {
+  const own = await startDaemon(t);
+  const recover = (...args: string[]) => runCli(own, ["recover", ...args]);
+  assert.equal((await recover()).stdout, "load-lock: no held permits\n");
+  const { entry } = JSON.parse((await runCli(own, ["acquire", "--op-key", "k", "--reason", "forgotten build", "--agent", "a"])).stdout);
+  for (const sub of ["list", "orphans"]) {
+    const { stdout } = await recover(sub);
+    assert.ok(stdout.includes(`${entry.requestId} [claimed] a — forgotten build\n    claimed `), stdout);
+  }
+  assert.deepEqual(JSON.parse((await recover("list", "--json")).stdout).holders.map((h: any) => h.entry.requestId), [entry.requestId]);
+
+  for (const [args, code, message] of [
+    [["force-release"], 64, /--id required/],
+    [["force-release", "--id", "req_none"], 65, /unknown request id/],
+    [["frobnicate"], 64, /unknown subcommand "frobnicate"/],
+  ] as const) {
+    const refused = await recover(...args);
+    assert.equal(refused.code, code, refused.stderr);
+    assert.match(refused.stderr, message);
+  }
+  const forced = await recover("force-release", "--id", entry.requestId);
+  assert.deepEqual([forced.code, forced.stdout], [0, `load-lock: force-released ${entry.requestId}\n`]);
+  assert.equal((await recover()).stdout, "load-lock: no held permits\n");
 });
 
 test("status says which queued request the capacity no longer lets in", async (t) => {

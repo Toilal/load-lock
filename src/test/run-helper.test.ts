@@ -405,6 +405,22 @@ test("run: a job that could not be associated leaves no permit", async (t) => {
   assert.deepEqual((await poolOf(c)).holders, []);
 });
 
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  test(`run: ${signal} reaches the running command, whose exit code is the run's`, posix, async (t) => {
+    const d = await startDaemon(t);
+    const c = await connected(t, d);
+    const script = `trap 'echo got ${signal}; kill $!; exit 7' ${signal.slice(3)}; sleep 60 & echo ready; wait`;
+    const run = trackChild(spawn(process.execPath, [cliMainPath, "run", "--", script], { env: d.env, stdio: ["ignore", "pipe", "inherit"] }), t);
+    let stdout = "";
+    run.stdout!.setEncoding("utf8").on("data", (s) => (stdout += s));
+    await until("the command runs under its permit", async () => stdout.includes("ready") && (await poolOf(c)).holders[0]?.phase === "running_tracked", 10_000, 20);
+    run.kill(signal);
+    const [code] = await once(run, "close");
+    assert.deepEqual([code, stdout], [7, `ready\ngot ${signal}\n`]);
+    assert.deepEqual((await poolOf(c)).holders, []);
+  });
+}
+
 /** Runs `load-lock run ...flags` and signals it while it waits for the answer of the daemon. */
 async function interrupted(t: CleanupScope, d: DaemonHandle, flags: string[]): Promise<{ code: number | null; stderr: string }> {
   let asked = false;
