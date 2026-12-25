@@ -8,7 +8,7 @@
  * real CLI against a real daemon (piped stdout, so `--once` behavior is
  * exercised both explicitly and via the non-TTY auto-once fallback).
  */
-import { type CleanupScope, daemonEnv, type DaemonHandle, onCleanup, runCli, startDaemon, tempDir, until } from "./testutil.js";
+import { type CleanupScope, daemonEnv, type DaemonHandle, daemonsIn, onCleanup, runCli, startDaemon, tempDir, until } from "./testutil.js";
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readdirSync } from "node:fs";
@@ -559,6 +559,14 @@ test("doctor and service status end with 69 on a daemon that listens without ans
   const status = await runCli(hung, ["service", "status", "--json"], undefined, 30_000);
   assert.deepEqual([status.code, JSON.parse(status.stdout).running], [69, null], status.stderr);
   assert.match(JSON.parse(status.stdout).reason, /no answer from the daemon on .*: timeout waiting/);
+});
+
+test("heartbeat starts no daemon (#79)", async (t) => {
+  const { env, dir } = stopped(t);
+  const r = await runCli({ env }, ["heartbeat"]);
+  assert.equal(r.code, 70, r.stderr);
+  assert.match(r.stderr, /daemon is not running/);
+  assert.deepEqual(daemonsIn([dir]), []);
 });
 
 test("each error of the daemon exits with the code the help gives for it", async (t) => {

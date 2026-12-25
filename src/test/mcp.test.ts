@@ -604,6 +604,25 @@ test("mcp: a server built once its harness is gone renews nothing (#20)", async 
   assert.equal((await c.request("status")).pools[0].holders[0].leaseDeadline, leaseDeadline);
 });
 
+test("mcp: heartbeats start no daemon, and go on once a tool has started one (#79)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const mcp = await connectMcp(t, d, {}, beatingEvery(50, "beating"));
+  const { permit_token } = await callJson(mcp, "acquire", { reason: "build", op_key: "k" });
+  await callJson(mcp, "mark_started", { permit_token });
+  const lease = async () => (await c.request("status")).pools[0].holders[0].leaseDeadline!;
+  const marked = await lease();
+  await until("the server heartbeats", async () => (await lease()) > marked);
+
+  await d.stop();
+  await delay(1_500);
+  assert.deepEqual(daemonsIn([d.dir]), []);
+
+  await callJson(mcp, "status", {});
+  const restarted = await lease();
+  await until("the heartbeats go on", async () => (await lease()) > restarted);
+});
+
 /** An MCP server with its stdin on a pipe, as a harness starts it. */
 function bareMcp(t: TestContext, d: DaemonHandle, agentId: string) {
   const child = trackChild(spawn(process.execPath, [mcpMainPath], { env: { ...d.env, LOAD_LOCK_AGENT: agentId }, stdio: ["pipe", "pipe", "inherit"] }), t);

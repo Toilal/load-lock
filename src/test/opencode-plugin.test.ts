@@ -2,7 +2,7 @@
  * The OpenCode plugin's tools, run against a real daemon through the plugin
  * API surface OpenCode gives it.
  */
-import { onCleanup, setEnv, startDaemon, startShortLeaseDaemon, startStoredPoolDaemon, STORED_POOL, STORED_POOL_BRIEF, tempDir, until } from "./testutil.js";
+import { daemonsIn, delay, onCleanup, setEnv, startDaemon, startShortLeaseDaemon, startStoredPoolDaemon, STORED_POOL, STORED_POOL_BRIEF, tempDir, until } from "./testutil.js";
 import { connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -240,6 +240,27 @@ test("opencode: a heartbeat renews the untracked permits taken as other agents (
   const acquired = await call("acquire", { op_key: "k", reason: "test", agent_id: "acquired" });
   await c.request("mark_started", { permitToken: acquired.permit_token });
   await renews("acquired");
+});
+
+test("opencode: heartbeats start no daemon, and go on once a tool has started one (#79)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const call = await openCodeTools(t, d);
+  setEnv({ LOAD_LOCK_NO_SPAWN: "0" }, t);
+  const { permit_token } = await call("acquire", { op_key: "k", reason: "test" });
+  await call("mark_started", { permit_token });
+
+  await d.stop();
+  call.beat();
+  await delay(1_500);
+  assert.deepEqual(daemonsIn([d.dir]), []);
+
+  await call("status");
+  const lease = async () => (await c.request("status")).pools[0].holders[0].leaseDeadline!;
+  const restarted = await lease();
+  await delay(5);
+  call.beat();
+  await until("the heartbeats go on", async () => (await lease()) > restarted, 5_000, 20);
 });
 
 test("opencode: a deleted session leaves no waiting request, and keeps its permit", async (t) => {
