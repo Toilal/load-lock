@@ -9,6 +9,7 @@ import type { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdi
 import { LLClient } from "../shared/client.js";
 import type { PermitJob } from "../shared/run-job.js";
 import { jobStatusResult, startJobUnderPermit, stopJob } from "../shared/run-job.js";
+import { TOOLS } from "../tools/table.js";
 
 const posix = { skip: process.platform === "win32" ? "POSIX shell" : false };
 
@@ -127,6 +128,14 @@ test("a server that exits leaves no output of a command that has exited, backgro
   await mcp.close();
   assert.deepEqual(outputs(d), []);
   await until("the background process ends", () => existsSync(done), 5_000, 20);
+});
+
+test("the forms that agents are told to use for stderr keep what the job wrote before (#115)", posix, async (t) => {
+  const d = await startDaemon(t);
+  const job = await start(t, d.client(), "echo first; echo second >&2; echo third >> /dev/stderr; echo last");
+  assert.equal(await ended(job), "first\nsecond\nthird\nlast\n");
+  const { description } = TOOLS.find((tool) => tool.name === "run_with_permit")!;
+  assert.match(description, /with >&2, since > \/dev\/stderr or > \/dev\/stdout empties that file/);
 });
 
 test("a command that does not start or loses its permit leaves no output (#115)", posix, async (t) => {

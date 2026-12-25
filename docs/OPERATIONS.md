@@ -434,8 +434,9 @@ counting it as an active plugin.
 - Output of the `run_with_permit` jobs: `<state dir>/jobs/`, one file per job,
   removed when the job is over (after a day when the process that started it was
   killed). As with a shell redirection, a file takes as much disk as the command
-  writes, a command fails to write once the disk is full, and one that opens
-  `/dev/stdout` by its name may empty it.
+  writes, a command fails to write once the disk is full, and
+  `> /dev/stderr` or `> /dev/stdout` in a script empties it first, on Linux:
+  `>&2`, or `>>`, does not.
 - Permissions (not on Windows): the state dir, `jobs/` and `sandbox/` are `0700`, the
   sockets and every file `0600`, whatever the umask. Each daemon start applies
   them to what is already there. A state dir named by `LOAD_LOCK_STATE_DIR`
