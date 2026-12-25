@@ -106,10 +106,10 @@ function poolLines(p: PoolView): Line[] {
     push(`         reason: ${o.reason}`, "dim");
   }
   for (const q of p.queue) {
-    push(`  QUEUE  #${q.position}  ${q.agent} — ${q.reason} (waiting ${fmtDuration(q.waitMs)}${weightText(q)})`, "base");
+    push(`  QUEUE  #${q.position}  ${q.agent}${weightText(q)} — ${q.reason} (waiting ${fmtDuration(q.waitMs)})`, "base");
   }
   for (const q of p.paused) {
-    push(`  PAUSED ${q.agent} — ${q.reason} (paused ${fmtDuration(q.pausedMs)} · rejoin required${weightText(q)})`, "bad");
+    push(`  PAUSED ${q.agent}${weightText(q)} — ${q.reason} (paused ${fmtDuration(q.pausedMs)} · rejoin required)`, "bad");
   }
   return lines;
 }

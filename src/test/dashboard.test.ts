@@ -316,12 +316,12 @@ test("renderFrame clamps width and height", () => {
 
 test("the frame gives the weight of a request that has one above 1 (#40)", () => {
   const status = statusFixture();
-  const rows = () => renderFrame(buildDashboardView(inputs({ status })), 200).map(lineText).filter((l) => /^  (HELD|OFFER|QUEUE|PAUSED)/.test(l));
+  const rows = () => renderFrame(buildDashboardView(inputs({ status })), 100).map(lineText).filter((l) => /^  (HELD|OFFER|QUEUE|PAUSED)/.test(l));
   assert.doesNotMatch(rows().join("\n"), /weight/);
   const [pool] = status.pools;
-  for (const e of [...pool.holders, ...pool.offers, ...pool.queue, ...pool.paused]) e.weight = 2;
+  for (const e of [...pool.holders, ...pool.offers, ...pool.queue, ...pool.paused]) Object.assign(e, { weight: 2, reason: "a long command ".repeat(10) });
   assert.equal(rows().length, 4);
-  for (const row of rows()) assert.match(row, / · weight 2\)?$/);
+  for (const row of rows()) assert.match(row, / · weight 2( —|$)/);
 });
 
 /** The frame as text, one row per line. */
