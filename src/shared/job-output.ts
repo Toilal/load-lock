@@ -84,6 +84,7 @@ class FileOutput implements JobOutput {
   }
 
   exited(): void {
+    if (this.kept !== undefined) return;
     if (!removesAtExit) process.on("exit", () => exitedOutputs.forEach((output) => output.remove()));
     removesAtExit = true;
     exitedOutputs.add(this);
