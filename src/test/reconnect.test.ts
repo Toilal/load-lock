@@ -431,7 +431,7 @@ test("resync: an event pushed by a connection that dropped is not taken for the 
 /** Fixture PATH dir containing a fake `load-lock` install of `version`. */
 function pathFixture(version: string | null, t: CleanupScope): string {
   // realpath'd: pathInstall resolves the bin through symlinks, and on macOS
-  // tmpdir() lives under /var -> /private/var (issue #108)
+  // the temporary dirs are under /tmp -> /private/tmp (issue #108)
   const dir = realpathSync(tempDir("ll-pathfix-", t));
   if (version === null) return dir; // empty dir: no bin, no package
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "@aron98/load-lock", version }));

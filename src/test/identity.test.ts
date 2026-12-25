@@ -191,10 +191,7 @@ test("cli: same session shares one identity; different sessions get distinct ids
   assert.equal(b.entry.agentId, "claude-code:bbbbbbbb-2");
   assert.notEqual(b.entry.requestId, a1.entry.requestId, "different sessions are not merged");
 
-  // Fill the pool so the next requests queue, then check `pending` isolation.
-  const status = JSON.parse((await cliIn({}, ["status", "--json"])).stdout);
-  const cap = status.config.pools.heavy.capacity as number;
-  for (let i = 2; i < cap; i++) await acquireJson({ CLAUDE_CODE_SESSION_ID: "filler" }, `op/fill-${i}`);
+  // The pool of 1 is taken, so the next request queues: check `pending` isolation.
   const qa = await acquireJson({ CLAUDE_CODE_SESSION_ID: "aaaaaaaa-1" }, "op/queued");
   assert.equal(qa.state, "queued");
   const pa = JSON.parse((await cliIn({ CLAUDE_CODE_SESSION_ID: "aaaaaaaa-1" }, ["pending", "--json"])).stdout);
@@ -205,8 +202,9 @@ test("cli: same session shares one identity; different sessions get distinct ids
   if (process.platform !== "win32") assert.ok(JSON.stringify(cleared).includes(qa.entry.requestId), "the same process under a new session id does");
 });
 
-test("cli: without session env, calls from one parent process share an ancestor identity", async () => {
-  if (process.platform !== "linux" && process.platform !== "darwin") return;
+const noAncestors = process.platform !== "linux" && process.platform !== "darwin" && "needs /proc (Linux) or ps (macOS)";
+
+test("cli: without session env, calls from one parent process share an ancestor identity", { skip: noAncestors }, async () => {
   const r1 = await acquireJson({}, "op/ancestor");
   const r2 = await acquireJson({}, "op/ancestor");
   // The CLI's parent is this test process (node, not a wrapper).

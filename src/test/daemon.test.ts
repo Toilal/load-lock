@@ -77,6 +77,9 @@ test("concurrent burst: exactly one grant, FIFO queue, no missed wakeup", async 
 
     const p = (await clients[headIdx].request("pending", { agentId: headAgent })) as any;
     assert.equal(p.offers.length, 1, "queued head receives the offer");
+    for (let i = 0; i < 5; i++) {
+      if (i !== headIdx) assert.deepEqual((await c.request("pending", { agentId: `agent${i}` })).offers, [], `agent${i} is offered nothing`);
+    }
     assert.ok(p.offers[0].offerToken);
     await until("watcher got offered event", () => events.some((e) => e.type === "offered"));
     const offeredEv = events.find((e) => e.type === "offered")!;
@@ -182,6 +185,16 @@ test("a permit granted to two blocked acquires is kept when only the client of t
   const { state, entry } = await blocked[1].answer;
   assert.equal(state, "granted");
   assert.deepEqual((await pendingB()).held.map((e: any) => e.permitToken), [entry.permitToken]);
+});
+
+test("an acquire whose wait ends without capacity is still queued", async (t) => {
+  const { a, holder } = await blockedAcquires(t, 0);
+  const askedAt = Date.now();
+  const { state, entry, created } = await a.request("acquire", ACQ("B", "op", { waitMs: 300 }));
+  assert.deepEqual([state, entry.position, created], ["queued", 1, true]);
+  assert.ok(Date.now() - askedAt >= 290, "after the wait asked for");
+  await a.request("release", { permitToken: holder.permitToken });
+  assert.equal((await a.request("pending", { agentId: "B" })).offers[0].requestId, entry.requestId);
 });
 
 test("an acquire is granted the permit of a process that died while it was blocked", async (t) => {
@@ -623,6 +636,49 @@ test("events: a consumer resuming from its cursor after a restart gets every new
   assert.notEqual(after.epoch, before.epoch);
   const next = await c.request("events", { sinceEventId: after.latestEventId, epoch: after.epoch });
   assert.deepEqual(next.events, []);
+});
+
+test("events: the token of an offer goes to its owner, not to another agent nor to a pull of everything", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const other = await rawConnection(d.sock, t);
+  other.conn.write('{"id":1,"method":"watch","params":{"agentId":"C"}}\n');
+  await until("the other agent watches", () => other.answers().some((a) => a.id === 1), 5_000, 20);
+  const { entry } = await c.request("acquire", ACQ("A", "op"));
+  await c.request("acquire", ACQ("B", "op"));
+  await c.request("release", { permitToken: entry.permitToken });
+  const { offerToken } = (await c.request("pending", { agentId: "B" })).offers[0];
+
+  const offered = async (params: Record<string, unknown>) => (await c.request("events", params)).events.filter((e: any) => e.type === "offered");
+  assert.deepEqual((await offered({ agentId: "B" })).map((e: any) => e.offerToken), [offerToken]);
+  assert.deepEqual((await offered({})).map((e: any) => [e.targetAgent, e.offerToken]), [["B", undefined]]);
+  assert.deepEqual(await offered({ agentId: "C" }), []);
+
+  await c.request("configure", { expectedVersion: 1, changes: { maxWaitMs: 0 }, reason: "an event for everyone", author: "test" });
+  const pushed = () => other.answers().filter((a) => a.event).map((a) => a.type);
+  await until("the other agent gets what is for everyone", () => pushed().includes("config_changed"), 5_000, 20);
+  assert.deepEqual(pushed(), ["watch_started", "config_changed"]);
+});
+
+test("admin_list tells what each permit is held for and whether its process runs", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  assert.deepEqual((await c.request("admin_list")).holders, []);
+  const { entry } = await c.request("acquire", ACQ("A", "op"));
+  const holder = async () => {
+    const { holders, latestEventId } = await c.request("admin_list");
+    assert.deepEqual([holders.length, holders[0].entry.requestId, holders[0].entry.permitToken], [1, entry.requestId, undefined]);
+    assert.equal(latestEventId, (await c.request("status")).events.latestEventId);
+    return holders[0];
+  };
+  assert.match((await holder()).diagnostics.note, /execution must start within/);
+  const job = spawnSleep(60, t);
+  await c.request("start_job", { permitToken: entry.permitToken, pid: job.pid });
+  const { diagnostics } = await holder();
+  assert.deepEqual([diagnostics.tracked, diagnostics.processAlive, diagnostics.longHold], [true, true, false]);
+  assert.ok(diagnostics.note.includes(`pid ${job.pid}`), diagnostics.note);
 });
 
 test("events: the limit is honoured and the skipped events are reported", async (t) => {

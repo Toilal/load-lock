@@ -54,7 +54,7 @@ async function readStdin(): Promise<HookInput> {
   const text = Buffer.concat(chunks).toString("utf8").trim();
   if (!text) return {};
   try {
-    return JSON.parse(text);
+    return JSON.parse(text) ?? {};
   } catch {
     return {};
   }

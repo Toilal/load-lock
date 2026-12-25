@@ -3,7 +3,7 @@
  * neither a process nor a directory behind when a test fails or is killed.
  * Each case runs a throwaway test file in a process of its own.
  */
-import { type CleanupScope, daemonsIn, isRunning, runNode, tempDir, testEnv, trackChild, until } from "./testutil.js";
+import { type CleanupScope, daemonsIn, isRunning, runNode, tempDir, testEnv, tmpBase, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -11,6 +11,7 @@ import { once } from "node:events";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { mainSocketPath, maxSocketPathBytes, sandboxSocketPath } from "../shared/transport.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SOURCES = resolve(HERE, "..", "..", "src", "test");
@@ -42,7 +43,7 @@ const busyTest = (report: string) => `
   writeFileSync(${JSON.stringify(report)}, JSON.stringify([spawned, sleeper.pid]));
 `;
 
-/** LL_TEST_TMP of a fixture; a longer name puts its sockets over the 104 bytes macOS allows. */
+/** LL_TEST_TMP of a fixture; its name is short for its sockets to fit in what macOS allows. */
 const nestedTmp = (t: CleanupScope) => tempDir("h-", t);
 
 function writeFixture(dir: string, body: string): string {
@@ -128,9 +129,12 @@ test("a zombie nobody reaps does not count as running", { skip: process.platform
   assert.equal(isRunning(pid), false);
 });
 
-test("the sockets of a fixture fit in the 104 bytes macOS allows", (t) => {
-  const macTmp = `/var/folders/xx/${"x".repeat(30)}/T/opencode`;
-  assert.ok(join(macTmp, basename(nestedTmp(t)), "ll-daemon-XXXXXX", "daemon.sock").length < 104);
+test("the sockets of a state dir under a home fit in what macOS allows, in a fixture too", (t) => {
+  const base = tmpBase("darwin");
+  for (const tmp of [base, join(base, basename(nestedTmp(t)))]) {
+    const dir = join(tmp, "ll-daemon-XXXXXX", ".local", "state", "load-lock");
+    for (const path of [mainSocketPath(dir), sandboxSocketPath(dir)]) assert.ok(path.length <= maxSocketPathBytes("darwin"), path);
+  }
 });
 
 test("test files that start processes or need directories go through testutil, imported first", () => {

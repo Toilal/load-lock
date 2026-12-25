@@ -31,7 +31,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
 ## Testing quirks
 
 - Tests are integration-heavy: they spawn real daemons as child processes in
-  temp state dirs (under `$(tmpdir)/opencode/`), use real processes/ptys, and
+  temp state dirs (under `$(tmpdir)/opencode/`, `/tmp/opencode/` on macOS, whose
+  own is too long for a socket path), use real processes/ptys, and
   cover restarts, races, expiry, PID-reuse. The full suite is genuinely
   heavy — acquire a load-lock permit before running it (yes, this repo is
   its own first customer).
@@ -108,7 +109,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
 ## CI & release
 
 - CI (`.github/workflows/ci.yml`): Node 20 + 24 matrix; `npm ci` → build →
-  `node --test`; plus an install-from-tarball smoke job and a `pins` job.
+  `node --test`; plus an install-from-tarball smoke job and a `pins` job. The
+  `coverage` job ends its log with a coverage report, and never fails.
 - Version pins: `scripts/check-pins.mjs` (plain JS, declared `PINNED` list)
   checks every pinned `@aron98/load-lock@<version>` against `package.json`;
   the release commit runs `npm run check-pins -- --write`. See "Releasing"

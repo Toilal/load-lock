@@ -338,8 +338,8 @@ export interface CpuInfo {
   model?: string;
   loadavg: [number, number, number];
   cgroupVersion?: string;
-  cgroupCpuQuota?: number | null; // e.g. 200 = 2.0 CPUs, null = unlimited
-  cgroupCpuPeriod?: number | null;
+  cgroupCpuQuota?: number | null; // µs of CPU time per period, null = unlimited
+  cgroupCpuPeriod?: number | null; // µs
   effectiveCores: number; // min(logical, quota) — "don't assume 2 cores = 2 jobs"
   loadPerEffectiveCore: number;
 }

@@ -38,6 +38,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync }
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { classifySelf, planUpdate } from "../cli/update.js";
+import { POLICY_BRIEF } from "../policy/text.js";
 import { detectCliDrift } from "../shared/drift.js";
 import { packageVersion } from "../shared/version.js";
 
@@ -607,7 +608,7 @@ test("plugin init: older PATH CLI -> drift notice on stderr and in injected cont
   const system = JSON.parse(r.stdout);
   assert.ok(Array.isArray(system) && system.length > 0, "context hook pushed a system message");
   const text = system.map((m: any) => m.text).join("\n");
-  assert.ok(text.includes("load-lock"), "policy brief is present");
+  assert.ok(text.startsWith(POLICY_BRIEF), "policy brief is present");
   assert.ok(text.includes("load-lock update"), "injected context carries the drift notice");
   assert.ok(r.stderr.includes("load-lock update"), "stderr carries the drift notice at init");
   assert.ok(r.stderr.includes("adapter copy"), "notice identifies which copy is newer");
