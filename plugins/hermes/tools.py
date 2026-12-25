@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import policy, runtime
-from .runtime import EXIT_CANNOT_START, EXIT_INTERNAL, EXIT_PROTOCOL, EXIT_USAGE, EXIT_WAIT_FAIL, RuntimeNotFound
+from .runtime import EXIT_CANNOT_START, EXIT_INTERNAL, EXIT_PROTOCOL, EXIT_USAGE, EXIT_WAIT_FAIL, RuntimeNotFound, flag
 
 TOOLSET = "load-lock"
 
@@ -171,7 +171,7 @@ class Heartbeat:
             try:
                 for agent in self.renewed():
                     runtime.run_cli(
-                        ["heartbeat", "--agent", agent], timeout_s=15.0,
+                        ["heartbeat", flag("agent", agent)], timeout_s=15.0,
                         env={"LOAD_LOCK_NO_SPAWN": "1"},
                     )
             except Exception:
@@ -317,7 +317,7 @@ def _held_entry(token: str) -> Optional[Dict[str, Any]]:
     been acquired by another session, so each current holder is asked.
     """
     holders = {h["agent_id"] for pool in _ask(["status"])["pools"] for h in pool["holders"]}
-    held = [e for agent in sorted(holders) for e in _ask(["pending", "--agent", agent])["held"]]
+    held = [e for agent in sorted(holders) for e in _ask(["pending", flag("agent", agent)])["held"]]
     return next((e for e in held if e["permit_token"] == token), None)
 
 
@@ -406,9 +406,9 @@ class JobManager:
         if "LOAD_LOCK_PERMIT" in run_help:
             env["LOAD_LOCK_PERMIT"] = permit_token
         else:
-            argv += ["--permit", permit_token]
+            argv.append(flag("permit", permit_token))
         if cwd:
-            argv += ["--cwd", cwd]
+            argv.append(flag("cwd", cwd))
         status_dir = ""
         if "--status-file" in run_help:
             try:
@@ -680,14 +680,13 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     op_key = _as_str(args.get("op_key"))
     if not reason or not op_key:
         return {"ok": False, "error": "acquire requires 'reason' and 'op_key'"}
-    cli = ["acquire", "--reason", reason, "--op-key", op_key,
-           "--agent", _caller(args, kwargs)]
+    cli = ["acquire", flag("reason", reason), flag("op-key", op_key), flag("agent", _caller(args, kwargs))]
     pool = _as_str(args.get("pool")) or _as_str(runtime.get_settings().get("pool"))
     if pool:
-        cli += ["--pool", pool]
+        cli.append(flag("pool", pool))
     prefix = _as_str(args.get("label_prefix"))
     if prefix:
-        cli += ["--label-prefix", prefix]
+        cli.append(flag("label-prefix", prefix))
     wait_ms = _as_int(args.get("wait_ms"))
     if wait_ms is not None:
         cli += ["--wait-ms", str(wait_ms)]
@@ -712,7 +711,7 @@ def h_claim(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     token = _as_str(args.get("offer_token"))
     if not token:
         return {"ok": False, "error": "claim requires 'offer_token'"}
-    envelope = _envelope(["claim", "--offer", token, "--agent", _caller(args, kwargs)], kwargs, 60.0)
+    envelope = _envelope(["claim", flag("offer", token), flag("agent", _caller(args, kwargs))], kwargs, 60.0)
     _hoist_entry(envelope, "request_id", "permit_token", "phase", "start_deadline")
     if envelope.get("permit_token"):
         envelope.setdefault("state", "granted")
@@ -728,7 +727,7 @@ def h_release(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     for name in ("outcome", "reason"):
         value = _as_str(args.get(name))
         if value:
-            cli.append(f"--{name}={value}")
+            cli.append(flag(name, value))
     envelope = _permit_envelope("release", token, kwargs, cli)
     if envelope.get("ok"):
         HEARTBEAT.release(token)
@@ -741,21 +740,21 @@ def h_cancel(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     request_id = _as_str(args.get("request_id"))
     if not request_id:
         return {"ok": False, "error": "cancel requires 'request_id'"}
-    return _envelope(["cancel", "--id", request_id, "--agent", _caller(args, kwargs)], kwargs, 60.0)
+    return _envelope(["cancel", flag("id", request_id), flag("agent", _caller(args, kwargs))], kwargs, 60.0)
 
 
 def h_decline(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     token = _as_str(args.get("offer_token"))
     if not token:
         return {"ok": False, "error": "decline requires 'offer_token'"}
-    return _envelope(["decline", "--offer", token], kwargs, 60.0)
+    return _envelope(["decline", flag("offer", token)], kwargs, 60.0)
 
 
 def h_rejoin(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     request_id = _as_str(args.get("request_id"))
     if not request_id:
         return {"ok": False, "error": "rejoin requires 'request_id'"}
-    envelope = _envelope(["rejoin", "--id", request_id, "--agent", _caller(args, kwargs)], kwargs, 60.0)
+    envelope = _envelope(["rejoin", flag("id", request_id), flag("agent", _caller(args, kwargs))], kwargs, 60.0)
     _hoist_entry(envelope, "request_id", "position", "offer_token")
     if envelope.get("position") is not None:
         envelope.setdefault("queue_position", envelope["position"])
@@ -789,7 +788,7 @@ def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     agent = _caller(args, kwargs)
     request_id = _as_str(args.get("request_id"))
     if not request_id:
-        probe = runtime.call_cli(["pending", "--agent", agent], timeout_s=30.0)
+        probe = runtime.call_cli(["pending", flag("agent", agent)], timeout_s=30.0)
         if not probe["ok"]:
             return probe
         request_id = _pick_request(probe)
@@ -802,7 +801,7 @@ def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     timeout_ms = _as_int(args.get("timeout_ms"))
     timeout_ms = 600_000 if timeout_ms is None else timeout_ms
     envelope = _envelope(
-        ["wait", "--id", request_id, "--agent", agent, "--timeout", str(timeout_ms)],
+        ["wait", flag("id", request_id), flag("agent", agent), "--timeout", str(timeout_ms)],
         kwargs,
         timeout_ms / 1000.0 + 60.0,
     )
@@ -811,14 +810,14 @@ def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
 
 def h_pending(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     agent = _caller(args, kwargs)
-    return _envelope(["pending", "--agent", agent], kwargs, 60.0)
+    return _envelope(["pending", flag("agent", agent)], kwargs, 60.0)
 
 
 def h_status(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     cli = ["status"]
     pool = _as_str(args.get("pool"))
     if pool:
-        cli += ["--pool", pool]
+        cli.append(flag("pool", pool))
     return _envelope(cli, kwargs, 60.0)
 
 
@@ -839,8 +838,7 @@ def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
             "ok": False,
             "error": "configure requires 'expected_version' (the version load_lock_get_config shows), 'reason' and 'author'",
         }
-    cli = ["configure", "--reason", reason, "--author", author,
-           "--expected-version", str(expected)]
+    cli = ["configure", flag("reason", reason), flag("author", author), "--expected-version", str(expected)]
     changes = args.get("changes") or {}
     if not isinstance(changes, dict):
         return {"ok": False, "error": "configure 'changes' must be an object"}
@@ -858,11 +856,11 @@ def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         remove = spec.get("remove") is True
         if capacity is None and (not remove or spec.get("capacity") is not None):
             return {"ok": False, "error": "pool capacity must be an integer"}
-        cli += ["--pool", str(name)]
+        cli.append(flag("pool", str(name)))
         if capacity is not None:
             cli += ["--capacity", str(capacity)]
-        cli += [flag for flag, given in (("--create", spec.get("create") is True), ("--remove", remove)) if given]
-    for key, flag in (
+        cli += [switch for switch, given in (("--create", spec.get("create") is True), ("--remove", remove)) if given]
+    for key, option in (
         ("offer_timeout_ms", "--offer-timeout-ms"),
         ("max_wait_ms", "--max-wait-ms"),
         ("max_turn_wait_ms", "--max-turn-wait-ms"),
@@ -871,12 +869,12 @@ def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     ):
         value = _as_int(changes.get(key))
         if value is not None:
-            cli += [flag, str(value)]
+            cli += [option, str(value)]
     guidance = changes.get("guidance") or {}
     if isinstance(guidance, dict):
         heuristic = _as_str(guidance.get("heavy_work_heuristic"))
         if heuristic:
-            cli += ["--heavy-work-heuristic", heuristic]
+            cli.append(flag("heavy-work-heuristic", heuristic))
         if guidance.get("notes") or guidance.get("agent"):
             unsupported.append("guidance.notes/guidance.agent")
     envelope = _envelope(cli, kwargs, 60.0)
@@ -1059,7 +1057,7 @@ def h_wait_for_completion(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
             "next_action": "Pass job_id (a load_lock_run_with_permit job) or request_id (a daemon-tracked permit).",
         }
     envelope = _wait_for_completion(args, kwargs)
-    offers = runtime.call_cli(["pending", "--agent", _caller(args, kwargs)], timeout_s=5.0).get("offers")
+    offers = runtime.call_cli(["pending", flag("agent", _caller(args, kwargs))], timeout_s=5.0).get("offers")
     if offers:
         envelope["offers"] = offers
     return envelope
@@ -1079,7 +1077,7 @@ def _wait_for_completion(args: Dict[str, Any], kwargs: Dict[str, Any]) -> Dict[s
         # from a previous agent process can still be waited on by id.
         request_id = request_id or job_id
     envelope = _envelope(
-        ["wait", "--job", request_id, "--timeout", str(timeout_ms)],
+        ["wait", flag("job", request_id), "--timeout", str(timeout_ms)],
         kwargs,
         timeout_ms / 1000.0 + 60.0,
     )
