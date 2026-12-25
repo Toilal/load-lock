@@ -183,6 +183,25 @@ test("a session is woken when a permit granted to a call given up just after is 
   assert.ok(stderr.includes(requestId), stderr);
 });
 
+test("a session is woken when a permit is granted to a call whose client is already gone (#169)", async (t) => {
+  const s = await sessionOn(t);
+  const { offer, requestId } = await s.queue("w");
+  const watcher = fire(s.d, "Stop")["await-offer"];
+  await s.watching();
+  const other = s.d.client();
+  const cut = assert.rejects(other.request("acquire", { agentId: AGENT, opKey: "w", reason: "waiting", waitMs: 15_000 }), /connection closed/);
+  await other.request("hello");
+  s.d.child.kill("SIGSTOP");
+  const freed = offer();
+  other.close();
+  s.d.child.kill("SIGCONT");
+  await Promise.all([cut, freed]);
+  const { code, stderr } = await watcher;
+  assert.equal(code, 2);
+  assert.ok(stderr.includes(requestId), stderr);
+  assert.deepEqual(await s.eventsOf(requestId), ["queued", "offered", "claimed", "offered"]);
+});
+
 test("a watcher ends silently when the session claims its offer, started or not (#139)", async (t) => {
   for (const started of [false, true]) {
     const s = await sessionOn(t);
