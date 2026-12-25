@@ -40,7 +40,7 @@ PENDING_DESC = "List your outstanding offers (claim these NOW — they expire), 
 
 STATUS_DESC = "Machine-wide pool snapshot: capacity, holders, outstanding offers, FIFO queue, paused requests. Check this to see who is building; load_lock_inspect_machine shows the load of the machine."
 
-INSPECT_DESC = "Honest machine resources: effective CPU cores and memory INCLUDING cgroup/container limits, plus current pressure. Do not assume N logical cores = N parallel heavy jobs — quota-limited containers report fewer effective cores."
+INSPECT_DESC = "Honest machine resources: effective CPU cores and memory INCLUDING cgroup/container limits, plus current pressure and a suggested capacity for the heavy pool, a rule of thumb that nothing applies by itself. Do not assume N logical cores = N parallel heavy jobs — quota-limited containers report fewer effective cores."
 
 GET_CONFIG_DESC = "Current config: pools/capacity, offer timeout, heavy-work guidance, and change history with rationale."
 

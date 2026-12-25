@@ -345,7 +345,9 @@ mechanisms, and labels exactly which apply per harness:
    the CLI `wait` command, the MCP `wait_for_turn` tool and the OpenCode
    plugin's `load_lock_wait_for_turn` tool: it polls light
    events+pending pulls on the local socket, auto-claims inside the
-   offer window, returns structured results on every path (granted /
+   offer window, looks again for up to 3 s at a permit that another call
+   claimed and no work started under, since that call may give it back
+   (`src/shared/give-back.ts`, the rule of the `await-offer` watcher too), returns structured results on every path (granted /
    still_queued with position / paused / cancelled / reclaimed / not_found / aborted), is
    bounded by `timeout_ms` (capped by the `maxTurnWaitMs` config), and —
    being purely client-side — holds no permit, consumes no capacity, and
@@ -461,7 +463,7 @@ open: no session id, no daemon running, a daemon without `hook_once`
 | Failure | Behavior |
 | --- | --- |
 | Agent disconnects mid-heavy-work | Permit retained; tracked job keeps capacity until the real process finishes; untracked job's lease survives until heartbeats stop |
-| Client gone when its `acquire` is answered | The permit of a request that the call made is released at once; a queued request keeps its place, unless nobody can name it again (a `run` without `--op-key`): it is then cancelled. A request made earlier is left as it is |
+| Client gone when its `acquire` is answered | The permit of a request that the call made is released at once; a queued request keeps its place, unless nobody can name it again (a `run` without `--op-key`): it is then cancelled. The permit of a request made earlier is offered again, which keeps its turn, unless another call was told of it: it then stays held |
 | `acquire`, `claim` or `wait_for_turn` cancelled by the harness, or `acquire` timed out | A permit granted to nobody else is released, or offered again when the request is still wanted; a request that no other call relies on is cancelled, except by `wait_for_turn`, which leaves it in its place |
 | Agent process crashes | Tracked permit auto-releases on confirmed process death; untracked reclaims after lease expiry |
 | Harness gone without stopping its MCP server | The server exits when its stdin ends. With a `run_with_permit` job still running, it stops its heartbeats and its waits at once, and exits once the command of the job has exited and its permit is released, or left to the daemon with the background processes that hold it (when the output goes through pipes, once nothing writes to them any more). Killed before that, it leaves the job running, and the daemon releases the permit when the job ends. Untracked permits end with their lease, queued requests keep their place until they expire, and the server gives back a permit obtained by a call still under way when its stdin ended |

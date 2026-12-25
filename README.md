@@ -70,7 +70,8 @@ Three agents, one budget — the queue drains FIFO while everyone keeps coding:
   its real mechanism (plugin context hook, SessionStart hooks incl.
   compact matchers, global instruction files), plus a detailed skill/guide.
 - **Resource-aware** — `inspect_machine` reports cgroup/container CPU and
-  memory limits and current pressure; never assumes cores = capacity.
+  memory limits, current pressure and a suggested capacity; never assumes
+  cores = capacity, never changes it by itself.
 
 ## Install
 

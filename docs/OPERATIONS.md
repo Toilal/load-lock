@@ -602,6 +602,23 @@ So the launcher adds about 20 ms (one extra Node start plus PATH/package.json
 lookups). A warm npx (`--offline`) run adds about 0.2 s; a cold one fails in
 about 0.2 s.
 
+## A permit another call may give back
+
+When two calls of one agent rely on the same request, `wait_for_turn` (or
+`load-lock wait`) may find the permit claimed by the other call, with no work
+started under it. If that call is given up, the permit is offered again and its
+token is refused. The wait therefore looks again for up to 3 s, never past its
+own `timeout_ms` nor half of the time left to start the work, and claims the
+permit if it is offered again. It answers at once when its own claim was
+answered or when work has started.
+
+A token can still be refused (`stale_token`) when the other call is given up
+after those 3 s, or after a wait that ended sooner: near its `timeout_ms` or
+the start deadline, or a check with `timeout_ms: 0`. Ask for the permit again with `acquire` and the same
+`op_key`, or wait again: the request keeps its turn as long as the new offer
+stands (30 s by default). After that it is paused: `rejoin` puts it back in the
+queue, at the end.
+
 ## Claude Code idle wakeup
 
 The `await-offer` watcher wakes an idle Claude Code session when its offer
@@ -834,6 +851,13 @@ limits (containers respected — we never assume 2 cores means 2 jobs),
 available memory, current load/memory pressure and the capacity of each pool, with an advisory
 suggestion. Agents are expected to consult it before proposing capacity.
 
+- **Suggested capacity** (`loadLock.suggestedCapacity`): one unit for each 8
+  effective cores and each 8 GiB of effective memory, the scarcer of the two
+  deciding, rounded down, at least 1. 16 cores and 27 GiB give 2. It is a rule of
+  thumb for the default pool, `heavy`, from the size of the machine and not its load
+  of the moment. Nothing applies it: the capacity changes through `configure` only.
+  `load-lock doctor` tells when the two differ. A daemon of an older version gives none.
+
 - **Limits.** Every cgroup from that of the daemon (`/proc/self/cgroup`) up to
   the root is looked at, so the limits of a systemd unit, scope or slice count:
   the tightest one wins, for the CPU and for the memory each. When that path is
@@ -865,8 +889,22 @@ suggestion. Agents are expected to consult it before proposing capacity.
   seen: how much work waits for these CPUs, so just full reads as overloaded. In
   the first second of a daemon, or where `/proc` cannot be read, the pressure is
   that of the load average, as if the CPUs were not restricted, over the effective
-  cores when there is no quota: it may be off either way. The same goes for a
-  container whose `/proc/stat` lists its own CPUs only, as lxcfs makes it.
+  cores when there is no quota: it may be off either way.
+- **CPU pressure in an LXC, LXD or Incus container.** lxcfs replaces `/proc/stat`
+  there with one that lists the CPUs of the container only, under the numbers of the
+  host or from 0. All the CPUs it lists are then measured, as above, and the load
+  average, which may be that of the host, does not count. With cgroup v1, lxcfs
+  counts the work of the container only: that of others on the same CPUs is not seen.
+  With its CPU view (`--enable-cfs`) and a quota below the CPUs of the container,
+  lxcfs lists as many CPUs as the quota: with cgroup v2 these are not those where the
+  container works, and are not measured. Nor are those of a daemon left some of the
+  CPUs of its container only (`taskset`), when they are numbered from 0: the numbers
+  may not be those of the host. With nothing measured, as in the first second of a
+  daemon or after the CPUs of the container change too, the pressure is moderate,
+  or high when work waits under the quota (`cpu.pressure`), and the note says that it
+  cannot be measured. A container left all the CPUs of its host that are online is
+  taken for the host. This comes from the source of lxcfs 4.0 to 7.0, and was not
+  tried in a real container.
 - **Memory in use.** Under a memory limit, the usage of the cgroup that has it,
   less its inactive file cache (`inactive_file` of `memory.stat`), which the
   kernel takes back when it needs memory. The memory pressure is that of the
@@ -1021,7 +1059,10 @@ load-lock recover force-release --id <request-id>
 ```
 
 `doctor` starts the daemon when none runs. It exits 69 when it cannot reach one,
-and 0 with warnings only.
+and 0 with warnings only. A `capacity` line gives the capacity of the pool `heavy`
+and the one that `inspect_machine` suggests when they differ: it is not a warning. The figure follows the limits of the
+daemon, which may be tighter than those of the machine (see "Whose limits" above).
+A pool paused with a capacity of 0 gets none.
 
 ### Exit codes
 

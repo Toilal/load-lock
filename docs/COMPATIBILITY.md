@@ -27,7 +27,7 @@ Status labels mean exactly this:
 | Automatic cleanup: start deadline, tracked pgid process death, untracked lease, heartbeats, PID-reuse defense | Implemented + tested with real processes |
 | Daemon restart: journal reconciliation, idempotent late release, queued/offered requests re-queued with the same ids | Implemented + tested |
 | Config via tools, CAS versions, persisted history with author+reason | Implemented + tested |
-| Resource inspection incl. cgroup v2/v1 CPU+memory limits, from the daemon's own cgroup to the root, and pressure | Implemented + tested on planted cgroup files (`sysinfo.test`); v2 live-verified in systemd scopes; CPUs left by `taskset` and `--cpuset-cpus` live-verified |
+| Resource inspection incl. cgroup v2/v1 CPU+memory limits, from the daemon's own cgroup to the root, and pressure | Implemented + tested on planted cgroup files (`sysinfo.test`); v2 live-verified in systemd scopes; CPUs left by `taskset` and `--cpuset-cpus` live-verified; those of an LXC container (lxcfs) on planted files only |
 | CLI: acquire/claim/release/run/wait/status/configure/doctor/recover/install | Implemented + tested + demoed |
 
 ### `run_with_permit` is a shell

@@ -176,7 +176,8 @@ Every resolution is a structured result, never an opaque error:
 - `reclaimed` — the permit was claimed elsewhere, then reclaimed meanwhile;
   acquire again.
 - `not_found` — the daemon does not know the request: it ended; acquire
-  again. Or it is live under another agent id: `next_action` names it, to
+  again, unless `next_action` says that another of your calls had the permit
+  and may have done the work. Or it is live under another agent id: `next_action` names it, to
   wait with when the request is yours.
 - `aborted` — this wait call was aborted/cancelled; the request keeps its
   queue position. Call again.
@@ -311,7 +312,8 @@ takes.
 - `status(pool?)` — snapshot of the pools, not of the machine's load: holders
   (with phase, reason, age), outstanding offers, queue depth, paused requests.
 - `pending()` — *your* requests and offers (with claim tokens).
-- `inspect_machine()` — cores/memory incl. cgroup limits, pressure.
+- `inspect_machine()` — cores/memory incl. cgroup limits, pressure, suggested
+  capacity (a rule of thumb: nothing applies it by itself).
 - `get_config()` / `configure(expected_version, changes, reason, author)` —
   versioned CAS budget changes; every change is recorded with author and
   rationale. A new pool needs `create: true` beside its capacity, and a name of

@@ -147,7 +147,8 @@ other tools show the offers of that agent only when they get it too.
 
 ## Machine awareness and config
 
-- `inspect_machine` — cores, memory, cgroup/container limits, current pressure.
+- `inspect_machine` — cores, memory, cgroup/container limits, current pressure,
+  suggested capacity (a rule of thumb: nothing applies it by itself).
 - `get_config` / `configure(expected_version, changes, reason, author)` —
   compare-and-swap capacity and timing changes; read the version first, always explain why.
 - `status` — machine-wide snapshot: holders, offers, queue.

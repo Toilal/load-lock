@@ -22,7 +22,7 @@ export interface MachineSources {
   platform?: NodeJS.Platform;
   /** The output of `vm_stat`, asked on macOS only. */
   vmStat?: () => string | undefined;
-  cpuUse?: Pick<CpuUse, "lastMinute">;
+  cpuUse?: Pick<CpuUse, "lastMinute" | "container">;
 }
 
 function readIfExists(path: string): string | undefined {
@@ -111,6 +111,7 @@ function cgroupCpuLimit(root: string, procCgroup: string | undefined): CpuLimit 
 
 /** The numbers of a list such as `0-3,8`. */
 function parseCpuList(list: string): number[] {
+  if (!list) return [];
   return list.split(",").flatMap((range) => {
     const [first, last = first] = range.split("-").map(Number);
     return Array.from({ length: last - first + 1 }, (_, i) => first + i);
@@ -134,35 +135,87 @@ const MINUTE_MS = 60_000;
 /** The kernel counts in ticks of 10 ms: a shorter time says little. */
 const MIN_SPAN_MS = 1_000;
 
+/** Where `CpuUse` reads, for tests to plant a machine. */
+export interface CpuUseSources {
+  procStatus?: string;
+  procStat?: string;
+  mountInfo?: string;
+  /** The CPUs of the machine: a container sees those of its host there. */
+  present?: string;
+  offline?: string;
+  usable?: () => number;
+  now?: () => number;
+}
+
 /**
- * How busy the CPUs that the process may run on are, whoever uses them, when its affinity or a cpuset
+ * How busy the CPUs that the process may run on are, when its affinity, a cpuset or a container
  * leaves it some of the CPUs of the machine only. Linux only, from samples taken regularly.
  */
 export class CpuUse {
-  private samples: { at: number; times: ReturnType<typeof cpuTimes> }[] = [];
+  private samples: { at: number; view: string; times: ReturnType<typeof cpuTimes> }[] = [];
+  private readonly sources: Required<CpuUseSources>;
+  /** lxcfs, or a file system like it, stands in for `/proc/stat`. */
+  private readonly statReplaced: boolean;
 
-  constructor(
-    private readonly procStatus = "/proc/self/status",
-    private readonly procStat = "/proc/stat",
-    private readonly now: () => number = () => performance.now(),
-  ) {}
+  constructor(sources: CpuUseSources = {}) {
+    this.sources = {
+      procStatus: "/proc/self/status",
+      procStat: "/proc/stat",
+      mountInfo: "/proc/self/mountinfo",
+      present: "/sys/devices/system/cpu/present",
+      offline: "/sys/devices/system/cpu/offline",
+      usable: () => os.availableParallelism(),
+      now: () => performance.now(),
+      ...sources,
+    };
+    this.statReplaced = /^(\S+ ){4}\/proc\/stat .* - fuse(\.\S+)? /m.test(readIfExists(this.sources.mountInfo) ?? "");
+  }
+
+  /** The CPUs of the machine that are online, those of the host in a container. */
+  private online(): number[] | undefined {
+    const [present, offline] = [this.sources.present, this.sources.offline].map((path) => parseCpuList(readIfExists(path) ?? ""));
+    return present.length ? present.filter((cpu) => !offline.includes(cpu)) : undefined;
+  }
 
   private read() {
-    const list = /^Cpus_allowed_list:\s*(\S+)$/m.exec(readIfExists(this.procStatus) ?? "")?.[1];
+    const list = /^Cpus_allowed_list:\s*(\S+)$/m.exec(readIfExists(this.sources.procStatus) ?? "")?.[1];
     if (!list) return undefined;
-    const times = cpuTimes(readIfExists(this.procStat) ?? "");
+    const times = cpuTimes(readIfExists(this.sources.procStat) ?? "");
+    const inList = parseCpuList(list);
     // The list may name CPUs that are offline, which `/proc/stat` leaves out.
-    const allowed = parseCpuList(list).filter((cpu) => times.has(cpu));
-    return allowed.length < times.size ? { at: this.now(), allowed, times } : undefined;
+    const allowed = inList.filter((cpu) => times.has(cpu));
+    const at = this.sources.now();
+    const renumbered = times.size > 0 && allowed.length < this.sources.usable();
+    const online = this.statReplaced ? this.online() : undefined;
+    if (renumbered || (this.statReplaced && times.size < (online?.length ?? Infinity))) {
+      const own = online ? inList.filter((cpu) => online.includes(cpu)) : inList;
+      const listed = [...times.keys()];
+      // Another list may put other CPUs under the same numbers.
+      const view = `${list} ${listed}`;
+      const container = { cut: listed.length < own.length };
+      if (own.length >= listed.length) return { at, view, allowed: listed, times, container };
+      // Left some CPUs of its container only, the process finds them by their numbers: lxcfs may give its own from 0.
+      const hostNumbers = listed.some((cpu, i) => cpu !== i) && own.every((cpu) => times.has(cpu));
+      return { at, view, allowed: hostNumbers ? own : [], times, container };
+    }
+    return allowed.length < times.size ? { at, view: "machine", allowed, times, container: null } : undefined;
+  }
+
+  /**
+   * Set when `/proc/stat` lists the CPUs of a container instead of those of the machine. It is `cut` when it lists
+   * fewer than the process may run on: lxcfs shows as many as the quota, and with cgroup v2 whichever come first.
+   */
+  container(): { cut: boolean } | null {
+    return this.read()?.container ?? null;
   }
 
   sample(): void {
     const current = this.read();
     const last = this.samples.at(-1);
     // Frozen since the last sample, the daemon knows nothing of the last minute.
-    if (!current || (last && current.at - last.at > 2 * MINUTE_MS)) this.samples = [];
+    if (!current || (last && (current.at - last.at > 2 * MINUTE_MS || current.view !== last.view))) this.samples = [];
     if (!current) return;
-    this.samples.push({ at: current.at, times: current.times });
+    this.samples.push({ at: current.at, view: current.view, times: current.times });
     while (this.samples.length > 1 && current.at - this.samples[1].at >= MINUTE_MS) this.samples.shift();
   }
 
@@ -170,7 +223,7 @@ export class CpuUse {
   lastMinute(): { busy: number; allowed: number; seconds: number } | null {
     const current = this.read();
     const since = this.samples[0];
-    if (!current || !since || current.at - since.at < MIN_SPAN_MS) return null;
+    if (!current || !since || current.view !== since.view || current.at - since.at < MIN_SPAN_MS) return null;
     const shares = current.allowed.flatMap((cpu) => {
       const [from, to] = [since.times.get(cpu), current.times.get(cpu)];
       return from && to && to.total > from.total ? [Math.min(1, Math.max(0, (to.busy - from.busy) / (to.total - from.total)))] : [];
@@ -225,6 +278,14 @@ function macAvailableMemory(vmStat: string | undefined): number | undefined {
   return Number.isNaN(bytes) ? undefined : bytes;
 }
 
+const CORES_PER_UNIT = 8;
+const BYTES_PER_UNIT = 8 * 1024 ** 3;
+
+/** A rule of thumb from the size of the machine: a unit of capacity takes these cores and this memory. */
+function suggestCapacity(effectiveCores: number, effectiveLimitBytes: number): number {
+  return Math.max(1, Math.floor(Math.min(effectiveCores / CORES_PER_UNIT, effectiveLimitBytes / BYTES_PER_UNIT)));
+}
+
 export function inspectMachine(
   config?: MachineConfig,
   { root = "/sys/fs/cgroup", procCgroup = "/proc/self/cgroup", os: system = os, platform = process.platform, vmStat = runVmStat, cpuUse }: MachineSources = {},
@@ -249,23 +310,31 @@ export function inspectMachine(
   const memUsedFrac = Math.max(cgroupUsedFrac, machineUsedFrac);
   const memUsedOf = effectiveLimitBytes < memTotal && machineUsedFrac > cgroupUsedFrac ? "the machine's memory" : "effective limit";
   // The load is that of the whole machine: it does not tell whether a quota is used up.
-  const cpuWait = quotaCpus < logical ? waiting : null;
+  const container = cpuUse?.container() ?? null;
+  const cpuWait = container?.cut || quotaCpus < logical ? waiting : null;
   // Nor whether the CPUs that the process may run on are the busy ones.
   const measured = cpuUse?.lastMinute() ?? null;
-  // Fewer CPUs measured than may be used: `/proc/stat` numbers them otherwise, as lxcfs does in a container.
-  const use = measured && measured.allowed >= usable ? measured : null;
+  const use = measured && (container ? !container.cut || cgroupVersion(root) === "v1" : measured.allowed >= usable) ? measured : null;
   const cpuBusy = use && Math.min(1, use.busy / (cpuWait === null ? Math.min(use.allowed, quotaCpus) : use.allowed));
-  const load = cpuBusy !== null ? 0 : cpuWait === null ? loadPerCore : loadavg[0] / logical;
+  // The load average may be that of the host, and nothing in the container tells.
+  const unmeasured = container !== null && use === null;
+  const load = container || cpuBusy !== null ? 0 : cpuWait === null ? loadPerCore : loadavg[0] / logical;
   const above = (perCore: number, wait: number, busy: number) => load > perCore || (cpuWait ?? 0) > wait || (cpuBusy ?? 0) > busy;
-  const loadPressure = above(1.25, 10, 0.9) ? "high" : above(0.6, 2, 0.6) ? "moderate" : "low";
+  const loadPressure = above(1.25, 10, 0.9) ? "high" : above(0.6, 2, 0.6) || unmeasured ? "moderate" : "low";
   const memPressure = memUsedFrac > 0.85 ? "high" : memUsedFrac > 0.6 ? "moderate" : "low";
 
   const pools: Record<string, PoolConfig> = config?.pools ?? { heavy: { capacity: 1 } };
   const capacities = Object.entries(pools).map(([name, { capacity }]) => `${name} ${capacity}`);
+  const suggestedCapacity = suggestCapacity(effectiveCores, effectiveLimitBytes);
+  // Capacity 0 pauses the pool on purpose.
+  const ruleOfThumb = pools.heavy?.capacity
+    ? `As a rule of thumb, a capacity of ${suggestedCapacity} suits the heavy pool for these cores and this memory: one unit for each ` +
+      `${CORES_PER_UNIT} cores and ${BYTES_PER_UNIT / 1024 ** 3} GiB, at least 1. `
+    : "";
   const suggestion =
     `Machines vary: this one exposes ~${effectiveCores} effective core(s) and ~` +
     `${(effectiveLimitBytes / 1024 ** 3).toFixed(1)} GiB effective memory (including cgroup/container limits). ` +
-    `Lock capacity per pool, each a budget of its own: ${capacities.join(", ")}. Judge heavy vs light by expected ` +
+    `Lock capacity per pool, each a budget of its own: ${capacities.join(", ")}. ${ruleOfThumb}Judge heavy vs light by expected ` +
     `CPU/memory/IO impact; adjust capacity via load-lock configure when warranted — this is a ` +
     `cooperative budget, not an enforced one.`;
 
@@ -292,11 +361,11 @@ export function inspectMachine(
     memory,
     pressure: {
       note:
-        `1-min load per effective core: ${cpu.loadPerEffectiveCore}${cpuWait === null ? "" : `, work waiting for a CPU ${cpuWait.toFixed(0)}% of the last minute`}${use === null ? "" : `, usable CPUs ${((use.busy / use.allowed) * 100).toFixed(0)}% busy over the last ${use.seconds} s`} (${loadPressure}); ` +
+        `1-min load per effective core: ${cpu.loadPerEffectiveCore}${cpuWait === null ? "" : `, work waiting for a CPU ${cpuWait.toFixed(0)}% of the last minute`}${use === null ? "" : `, usable CPUs ${((use.busy / use.allowed) * 100).toFixed(0)}% busy over the last ${use.seconds} s`}${unmeasured ? ", how busy the CPUs of this container are cannot be measured" : ""} (${loadPressure}); ` +
         `memory used ≈ ${(memUsedFrac * 100).toFixed(0)}% of ${memUsedOf} (${memPressure}).`,
       loadPressure,
       memPressure,
     },
-    loadLock: { pools, suggestion },
+    loadLock: { pools, suggestion, suggestedCapacity },
   };
 }
