@@ -202,25 +202,6 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     assert.deepEqual(opKeys(tracked), ["standing"]);
   });
 
-  test(`${name}: mark_started says when the lease of the permit is not renewed (#19)`, async (t) => {
-    const d = await startDaemon(t);
-    const c = d.client();
-    onCleanup(t, () => c.close());
-    const { call } = await connect(t, d);
-    const mark = async (acquired: object, marked: object) => {
-      const { permit_token, entry } = await call("acquire", { reason: "r", op_key: "op", ...acquired });
-      const { note } = await call("mark_started", { permit_token, ...marked });
-      await call("release", { permit_token });
-      return { note, entry };
-    };
-    const own = await mark({}, {});
-    assert.equal(own.note, undefined);
-    assert.equal((await mark({ agent_id: own.entry.agentId }, {})).note, undefined, "named as the session itself");
-    for (const marked of [{}, { agent_id: "worker" }]) {
-      assert.match((await mark({ agent_id: "worker" }, marked)).note, /not renewed.*leaseDeadline/);
-    }
-  });
-
   test(`${name}: job tools answer without the offers when the daemon is unreachable (#18)`, async (t) => {
     const d = await startDaemon(t);
     const { call } = await connect(t, d);
@@ -231,14 +212,6 @@ for (const [name, connect] of Object.entries(SURFACES)) {
     assert.equal((await call("job_stop", { job_id })).stopping, true);
   });
 }
-
-test("mark_started succeeds when the daemon does not say whose permit it is (#19)", async () => {
-  const entry = { requestId: "req_1", agentId: "worker" };
-  const client = { request: async (method: string) => (method === "mark_started" ? { entry } : Promise.reject(new Error("daemon connection closed"))) };
-  const markStarted = TOOLS.find((tool) => tool.name === "mark_started")!;
-  const host = { client: client as any, agentId: "A", cwd: "/", jobs: new Map(), outlivingGroups: () => [] };
-  assert.deepEqual(await markStarted.run({ permit_token: "prm_1" }, host), { entry });
-});
 
 test("a tool result does not wait long for a daemon that does not answer (#18)", async () => {
   const result = { running: true };

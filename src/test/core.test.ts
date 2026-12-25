@@ -731,6 +731,7 @@ const badChanges: [string, unknown, RegExp][] = [
   ["null", { untrackedLeaseMs: null }, /untrackedLeaseMs must be an integer/],
   ["a fraction", { maxTurnWaitMs: 1000.5 }, /maxTurnWaitMs must be an integer/],
   ["a duration out of range", { maxWaitMs: -1 }, /maxWaitMs must be an integer within \[0, 600000\]/],
+  ["a lease shorter than two heartbeats", { untrackedLeaseMs: 59_999 }, /untrackedLeaseMs must be an integer within \[60000, 86400000\]/],
   ["a valid change beside a bad one", { maxWaitMs: 10, offerTimeoutMs: "30000" }, /offerTimeoutMs/],
   ["an unknown key", { offer_timeout_ms: 30_000 }, /unknown key "offer_timeout_ms"; valid keys: pools, offerTimeoutMs, maxWaitMs, maxTurnWaitMs, startTimeoutMs, untrackedLeaseMs, guidance/],
   ["an unknown key beside a valid change", { maxWaitMs: 10, capacity: 2 }, /unknown key "capacity"/],

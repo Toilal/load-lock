@@ -3,7 +3,7 @@
  * multiple independent client connections (and separate CLI processes via
  * run-helper/mcp tests). State dirs are temp dirs, never the user's.
  */
-import { type CleanupScope, delay, onCleanup, spawnSleep, startDaemon, tempDir, terminate, until } from "./testutil.js";
+import { type CleanupScope, delay, onCleanup, spawnSleep, startDaemon, startShortLeaseDaemon, tempDir, terminate, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -451,16 +451,10 @@ test("sweep interval: LOAD_LOCK_SWEEP_MS sets it, 5 s without a usable value", a
 });
 
 test("forgotten untracked permit: lease reclaims it (heartbeat would renew)", async (t) => {
-  const d = await startDaemon(t);
+  const d = await startShortLeaseDaemon(t);
   try {
     const c = d.client();
     await c.connect();
-    await c.request("configure", {
-      expectedVersion: 1,
-      changes: { untrackedLeaseMs: 10_000 },
-      reason: "short lease",
-      author: "test",
-    });
     const g = (await c.request("acquire", ACQ("A", "op1"))) as any;
     await c.request("mark_started", { permitToken: g.entry.permitToken });
     // no heartbeats: the lease must reclaim the permit

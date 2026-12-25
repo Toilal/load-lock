@@ -114,7 +114,8 @@ request paused for 1 hour is cancelled, with a `cancelled` event saying why.
    (`tracks: "pid"` and a `note`).
 3. **Running, untracked** — `mark_started` for jobs the daemon cannot
    observe. Held under a lease (default 15 min) kept alive by heartbeats
-   (the MCP server and OpenCode plugin heartbeat automatically every 30s).
+   (the MCP server and the OpenCode and Hermes plugins heartbeat automatically,
+   every 30s or less).
    This is an explicit tradeoff: a lease cannot simultaneously guarantee
    prompt reclamation and never overlap an unobserved surviving process.
    We reclaim when the owner stops heartbeating, and we document the

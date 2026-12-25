@@ -30,7 +30,8 @@ import { buildServer } from "@aron98/load-lock/mcp/server";
    tool call.
 4. **Heartbeats** — every ~30s while the session is alive, so
    `mark_started` (untracked) permits aren't reclaimed while the agent is
-   merely quiet.
+   merely quiet. Renew every agent id the adapter took a permit as, not only
+   its default one, and stop when the harness is gone.
 
 Pick the tier your harness allows:
 
@@ -123,8 +124,11 @@ What it registers:
   with a shrinking-history heuristic as the fallback for older builds),
   plus a best-effort machine status line.
 - `on_session_end` cancelling the session's queued requests, and a
-  background heartbeat thread (interval ≈ `untracked_lease_ms / 3`) so
-  untracked permits of live-but-quiet sessions aren't reclaimed.
+  background heartbeat thread (every 15 s) so the untracked permits of a
+  running turn aren't reclaimed, however long it makes no load-lock call.
+  `on_session_end` comes at the end of every turn: from then on a permit
+  still held is renewed for 15 minutes after the session's last load-lock
+  call.
 - `pre_tool_call` giving `run_with_permit` the `terminal` tool's
   dangerous-command gate: a command Hermes's detector flags is escalated
   to the human-approval gate via the `approve` directive.

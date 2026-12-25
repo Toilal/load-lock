@@ -1,4 +1,5 @@
-import { type CleanupScope, cliMainPath, type DaemonHandle, onCleanup, startDaemon, trackChild, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, type DaemonHandle, delay, onCleanup, startDaemon, startShortLeaseDaemon, trackChild, until } from "./testutil.js";
+import type { EntrySnapshot } from "../shared/protocol.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -124,7 +125,7 @@ test("hermes plugin: run_with_permit recognizes what `load-lock run` says", () =
   }
 });
 
-/** Runs h_* calls, one [name, args] per line on stdin, one JSON answer per line on stdout. */
+/** Runs h_* calls, one [name, args, context] per line on stdin, one JSON answer per line on stdout. */
 const DRIVER = `
 import json, sys, threading, time, types
 root, node, cli = sys.argv[1:4]
@@ -136,7 +137,11 @@ def fail_pending(args):
     runtime.call_cli = lambda a, **k: {"ok": False, "exit_code": 70, "stderr": "pending failed"} if args["on"] and a[0] == "pending" else call_cli(a, **k)
 tools.fail_pending = fail_pending
 runtime.terminal_backend = lambda: "local"
-tools.HEARTBEAT.touch = lambda *a: None
+def start_heartbeat(args):
+    tools.HEARTBEAT.interval_s = 0.2
+    tools.HEARTBEAT.window_s = args["window_s"]
+    tools.HEARTBEAT.start()
+tools.start_heartbeat = start_heartbeat
 def stop_once_exited(args):
     """h_job_stop between the exit of the process and the end of what follows it."""
     ask, stopped = tools._permit_holder, threading.Event()
@@ -152,20 +157,21 @@ def stop_once_exited(args):
 tools.stop_once_exited = stop_once_exited
 tools.slash = lambda args: json.loads(tools.slash_load_lock(**args))
 tools.end_session = lambda args: tools.on_session_end(**args)
+tools.compact = lambda args: tools.post_compaction(**args)
 for line in sys.stdin:
-    name, args = json.loads(line)
-    print(json.dumps(getattr(tools, name)(args)), flush=True)
+    name, args, *context = json.loads(line)
+    print(json.dumps(getattr(tools, name)(args, **(context[0] if context else {}))), flush=True)
 `;
 
 /** Calls the plugin's handlers, in one Python process, against the daemon. */
-function hermesTools(d: DaemonHandle, t: CleanupScope): (name: string, args: unknown) => Promise<any> {
+function hermesTools(d: DaemonHandle, t: CleanupScope): (name: string, args: unknown, context?: Record<string, string>) => Promise<any> {
   const python = trackChild(
     spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cliMainPath], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: "1" }, stdio: ["pipe", "pipe", "inherit"] }),
     t,
   );
   const lines = createInterface({ input: python.stdout! })[Symbol.asyncIterator]();
-  return async (name, args) => {
-    python.stdin!.write(JSON.stringify([name, args]) + "\n");
+  return async (name, args, context = {}) => {
+    python.stdin!.write(JSON.stringify([name, args, context]) + "\n");
     return JSON.parse((await lines.next()).value as string);
   };
 }
@@ -372,6 +378,81 @@ test("hermes plugin: claim, cancel and rejoin act as the agent that acquired", {
   const left = await call("h_acquire", { reason: "test", op_key: "left" });
   assert.deepEqual((await call("end_session", {})).cancelled, [left.request_id]);
   assert.deepEqual((await c.request("status")).pools[0].queue, []);
+});
+
+/** Whether a lease moves within `ms`. */
+const leaseMoves = async (lease: () => Promise<number | undefined>, ms = 1_500): Promise<boolean> => {
+  const before = await lease();
+  await delay(ms);
+  return (await lease()) !== before;
+};
+
+test("hermes plugin: after its turn, a permit taken as another agent is renewed as long as the session (#20)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const lease = async () => (await c.request("status")).pools[0].holders[0]?.leaseDeadline;
+
+  await call("start_heartbeat", { window_s: 900 });
+  const { permit_token } = await call("h_acquire", { reason: "test", op_key: "k", agent_id: "worker" });
+  await call("h_mark_started", { permit_token });
+  await call("end_session", {});
+  await delay(1_000); // a beat of the turn may be under way
+  const ended = await lease();
+  await until("the lease is renewed after the turn", async () => (await lease())! > ended!);
+
+  await call("start_heartbeat", { window_s: 0 });
+  await until("the lease is renewed no more once the session is", async () => !(await leaseMoves(lease)), 8_000, 0);
+});
+
+test("hermes plugin: a permit follows its session through a compaction, to the end of the turn (#20)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const lease = async () => (await c.request("status")).pools[0].holders[0]?.leaseDeadline;
+
+  await call("start_heartbeat", { window_s: 0 });
+  const { permit_token } = await call("h_acquire", { reason: "test", op_key: "k" }, { session_id: "A" });
+  await call("h_mark_started", { permit_token }, { session_id: "A" });
+  await call("compact", { old_session_id: "A", session_id: "B" });
+  await delay(1_000); // a beat from before the compaction may be under way
+  const compacted = await lease();
+  await until("the lease is renewed after the compaction", async () => (await lease())! > compacted!);
+
+  await call("end_session", { session_id: "B" });
+  await until("the lease is renewed no more after the turn", async () => !(await leaseMoves(lease)), 8_000, 0);
+});
+
+test("hermes plugin: an untracked permit outlives its lease until its release or the end of the session (#20)", { skip: noPython }, async (t) => {
+  const d = await startShortLeaseDaemon(t, 3);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const holders = async (): Promise<EntrySnapshot[]> => (await c.request("status")).pools[0].holders;
+  const leaseOf = async (agentId: string) => (await holders()).find((h) => h.agentId === agentId)?.leaseDeadline;
+  const markedBy = async (mark: (permit: string) => Promise<unknown>, agentId?: string) => {
+    const { permit_token, entry } = await call("h_acquire", { reason: "test", op_key: "k", agent_id: agentId });
+    await mark(permit_token);
+    return { permit_token, agentId: entry.agent_id as string };
+  };
+  const inPlugin = (permit_token: string) => call("h_mark_started", { permit_token });
+
+  await call("start_heartbeat", { window_s: 0 });
+  const own = await markedBy(inPlugin);
+  const worker = await markedBy(inPlugin, "worker");
+  await markedBy((permitToken) => c.request("mark_started", { permitToken }), "elsewhere");
+  await until("the lease nobody renews ends", async () => (await leaseOf("elsewhere")) === undefined, 30_000);
+  assert.deepEqual((await holders()).map((h) => h.agentId).sort(), [own.agentId, "worker"].sort());
+
+  await call("h_release", { permit_token: worker.permit_token });
+  await markedBy((permitToken) => c.request("mark_started", { permitToken }), "worker");
+  const stops = (agentId: string) =>
+    until(`the lease of ${agentId} is renewed no more`, async () => !(await leaseMoves(() => leaseOf(agentId))), 8_000, 0);
+  await stops("worker");
+  await call("end_session", {});
+  await stops(own.agentId);
 });
 
 test("hermes plugin: release records its outcome and reason; wait_for_completion shows the offers of agent_id (#36)", { skip: noPython }, async (t) => {
