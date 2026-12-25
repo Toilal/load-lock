@@ -6,7 +6,7 @@
 import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, onCleanup, runCli, startDaemon, tempDir, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
@@ -553,7 +553,9 @@ test("run: --status-file says whether the command started, and why not", async (
 test("run: a --status-file that cannot be written is refused before anything starts", async (t) => {
   const d = await startDaemon(t);
   const ran = join(d.dir, "ran");
-  for (const [flag, message] of [[`--status-file=${join(d.dir, "missing", "status")}`, /cannot write --status-file/], ["--status-file=", /--status-file is empty/]] as const) {
+  const pipe = join(d.dir, "pipe");
+  spawnSync("mkfifo", [pipe]);
+  for (const [flag, message] of [[`--status-file=${join(d.dir, "missing", "status")}`, /cannot write --status-file/], [`--status-file=${existsSync(pipe) ? pipe : d.dir}`, /is not a regular file/], ["--status-file=", /--status-file is empty/]] as const) {
     const r = await runCli(d, ["run", flag, "--", `echo x > '${ran}'`]);
     assert.equal(r.code, 64, r.stderr);
     assert.match(r.stderr, message);

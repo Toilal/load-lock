@@ -5,7 +5,7 @@
  * The exit codes are in args.ts, as the help prints them.
  */
 import { createHash } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, statSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -427,6 +427,8 @@ async function main(): Promise<void> {
       if (args.values["status-file"] === "") fail("run: --status-file is empty");
       if (statusFile !== undefined) {
         try {
+          // Writing to a pipe waits for its reader, with the command already running.
+          if (statSync(statusFile, { throwIfNoEntry: false })?.isFile() === false) throw new Error(`${statusFile} is not a regular file`);
           writeFileSync(statusFile, "", { mode: 0o600 });
         } catch (err) {
           statusFile = undefined;
