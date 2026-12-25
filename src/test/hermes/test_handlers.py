@@ -90,6 +90,12 @@ class Waits(FakeCli):
         got = tools.h_wait_for_completion({"request_id": "r"}, session_id="s1")
         self.assertEqual((got["ok"], got["next_action"]), (True, "wait budget elapsed; call again"))
 
+    def test_the_owner_of_a_request_is_named_as_it_is(self):
+        owner = "it's-job_status"
+        got = self.wait("not_found", 69, next_action="wait for it with --agent 'it'\\''s-job_status'.", detail="why", owner_agent_id=owner)
+        self.assertEqual((got["ok"], got["owner_agent_id"], got["detail"]), (True, owner, "why"))
+        self.assertTrue(got["next_action"].endswith(f'with agent_id "{owner}".'), got["next_action"])
+
     def test_a_failure_stays_one(self):
         self.answers(wait={"exit": 70, "stderr": "load-lock: daemon unreachable"})
         got = tools.h_wait_for_turn({"request_id": "r"}, session_id="s1")
