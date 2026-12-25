@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { LLClient, withClient } from "../shared/client.js";
 import { cursorAt } from "../shared/event-cursor.js";
-import { type AcquireResult, type AdminListResult, type ErrorCode, type EventsResult, type HolderDiag, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type ReleaseResult, type StatusResult } from "../shared/protocol.js";
+import { type AcquireResult, type AdminListResult, type ErrorCode, type EventsResult, type HolderDiag, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type RejoinResult, type ReleaseResult, type StatsResult, type StatusResult, isUnknownMethod } from "../shared/protocol.js";
 import { MAX_REASON, boundedOpKey, printable, printableJson, printableLines } from "../shared/text.js";
 import { waitForTurn, waitForTurnAnswer } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
@@ -24,13 +24,14 @@ import { doctorReport, formatDoctor } from "./doctor.js";
 import { type Outcome, installCommand, pinFrom, uninstallCommand } from "./install.js";
 import { ConfigFileError } from "./md-section.js";
 import { hookCommand } from "./hook.js";
+import { formatStats } from "./stats.js";
 import { topCommand } from "./top.js";
 import { serviceRestart, serviceStart, serviceStatus, serviceStop, ServiceError } from "./service.js";
 import { updateCommand } from "./update.js";
 import { applyPlan, formatInventory, formatPlan, inventory, planConverge, selfCopy } from "./setup.js";
 import { agentGuidePath, agentGuideText } from "../shared/agent-guide.js";
 import { attachPid } from "../shared/attach-pid.js";
-import { releaseNote } from "../shared/next-action.js";
+import { releaseNote, waitEstimate } from "../shared/next-action.js";
 import { harnessGroup, sessionIdentity, type SessionIdentity } from "../shared/identity.js";
 
 // ---------------------------------------------------------------- arg parsing
@@ -297,6 +298,22 @@ async function main(): Promise<void> {
       return;
     }
 
+    case "stats": {
+      const daemon = await serviceStatus();
+      if (!daemon.running) {
+        out({ running: daemon.running, socket: daemon.socket, reason: daemon.reason }, () => `load-lock: nothing to show, the stats live in the daemon: ${daemon.reason}`);
+        process.exitCode = 69;
+        return;
+      }
+      const { daemonVersion, sandbox } = daemon.hello;
+      const r = await withClient((c) => c.request<StatsResult>("stats", {}), { spawnDaemon: false }).catch((err) => {
+        if (!isUnknownMethod(err)) throw err;
+        fail(`stats: the daemon${daemonVersion ? ` v${printable(daemonVersion)}` : ""} keeps no stats and must be updated: ${skewHint(sandbox)}`, PROTOCOL_EXIT.unknown_method);
+      });
+      out(r, () => formatStats(r, Date.now(), process.stdout.columns || 100));
+      return;
+    }
+
     case "events": {
       const agentId = S("agent") || undefined;
       const pull = (c: LLClient): Promise<EventsResult> =>
@@ -331,7 +348,7 @@ async function main(): Promise<void> {
           },
         ),
       );
-      out(r);
+      out({ ...r, estimate: estimateOf(r) });
       if (r.state !== "granted") process.exit(68);
       refuseRunning("acquire", r.entry);
       return;
@@ -371,7 +388,8 @@ async function main(): Promise<void> {
 
     case "rejoin": {
       const id = S("id") || fail("rejoin: --id <request-id> required");
-      out(await withClient((c) => c.request("rejoin", { requestId: id, ...caller(), session: callingSession() })));
+      const r = await withClient((c) => c.request<RejoinResult>("rejoin", { requestId: id, ...caller(), session: callingSession() }));
+      out({ ...r, estimate: waitEstimate(r.ahead) });
       return;
     }
 
@@ -626,6 +644,8 @@ async function main(): Promise<void> {
 
 // ------------------------------------------------------------------ run helper
 
+const estimateOf = (r: AcquireResult): string | undefined => (r.state === "queued" ? waitEstimate(r.ahead) : undefined);
+
 /** The command as the daemon stores it: a long one, such as a list of files, is cut and told apart by its digest. */
 function describeCommand(command: string): string {
   if (command.length <= MAX_REASON) return command;
@@ -716,7 +736,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       const { entry } = acquired;
       if (acquired.state !== "granted") {
         const waiting = entry.state === "paused" ? "paused" : "queued";
-        if (!asked.unnamed) fail(notGranted(entry), 68, waiting);
+        if (!asked.unnamed) fail([notGranted(entry), estimateOf(acquired)].filter(Boolean).join("\n"), 68, waiting);
         const left = await step(giveBack());
         fail(
           left === "nothing left"

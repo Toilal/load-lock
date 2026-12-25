@@ -1,4 +1,5 @@
-import type { AcquireResult, EndCause, OwnerEntrySnapshot, ReleaseResult } from "./protocol.js";
+import type { AcquireResult, EndCause, HolderAhead, OwnerEntrySnapshot, ReleaseResult } from "./protocol.js";
+import { fmtDuration } from "./text.js";
 
 /** What to do with a permit just obtained. */
 export const START_WORK =
@@ -20,6 +21,11 @@ const ACQUIRE: Record<Exclude<AcquireResult["state"], "granted">, string> = {
 /** What an agent does next, by the state of its `acquire`. plugins/hermes/tools.py says the same with its own tool names. */
 export function acquireNextAction({ state, entry }: Pick<AcquireResult, "state" | "entry">): string {
   return state === "granted" ? heldNextAction(entry) : ACQUIRE[state];
+}
+
+/** How long the wait may last. It names nobody: the free text of another agent is not quoted. */
+export function waitEstimate(ahead: HolderAhead | undefined): string | undefined {
+  return ahead && `Estimate: the work ahead usually takes ~${fmtDuration(ahead.usualHoldMs)}, and has held its permit for ${fmtDuration(ahead.heldForMs)}.`;
 }
 
 const TAKEN_BACK: Partial<Record<EndCause, { why: string; next?: string }>> = {

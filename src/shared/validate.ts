@@ -69,6 +69,7 @@ export const RPC_PARAMS: { [M in RpcMethod]: SpecOf<RpcParams<M>> } = {
   heartbeat: { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } },
   pending: { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } },
   status: { optional: { pool: text } },
+  stats: {},
   get_config: {},
   configure: { required: { expectedVersion: integer, changes: object, reason: nonEmptyText, author: nonEmptyText } },
   inspect: {},
@@ -268,6 +269,8 @@ const JOURNAL_ENTRY = {
     startDeadline: finite,
     startedAt: finite,
     enqueuedAt: finite,
+    requestedAt: finite,
+    unnamed: flag,
   },
 };
 

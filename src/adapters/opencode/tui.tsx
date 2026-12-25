@@ -40,7 +40,8 @@ import type { JSX } from "@opentui/solid";
 import { LLClient } from "../../shared/client.js";
 import { DashboardFeed } from "../../dashboard/feed.js";
 import { renderFrame, type Role } from "../../dashboard/frame.js";
-import { fmtDuration, type DashboardView, type HolderCard } from "../../dashboard/view.js";
+import type { DashboardView, HolderCard } from "../../dashboard/view.js";
+import { fmtDuration } from "../../shared/text.js";
 
 const PANEL_NAME = "load-lock.dashboard";
 

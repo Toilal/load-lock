@@ -14,8 +14,8 @@ import {
   type PoolView,
   fmtBytes,
   fmtClock,
-  fmtDuration,
 } from "./view.js";
+import { fmtDuration } from "../shared/text.js";
 
 export type Role = "base" | "dim" | "accent" | "good" | "warn" | "bad";
 

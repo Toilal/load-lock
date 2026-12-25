@@ -178,6 +178,15 @@ wakeup message (Stop hook, `await-offer`, OpenCode) is read by the model as a
 prompt: it has fixed words and what the daemon generated (request id, offer
 token, time left), never the text of a request, which `pending` shows.
 
+**Stats (issue #39).** Each permit that ends in the daemon is added to
+`src/core/stats.ts`: its operation, its agent, how long it was waited for and
+held, and whether it was reclaimed. The operation is the op key, or the reason of
+a request nobody can name again (`unnamed`). The last 100 permits of the 200
+operations used last are kept, in memory only; a permit whose job ended while the
+daemon was down is left out, as its end is not known. `load-lock stats` shows
+them, and a `queued` answer gives the median hold of the holder expected to end
+first, never the text of its request.
+
 **Ownership.** A request belongs to the agent id that acquired it, and to the
 session of the harness process it was acquired from. `claim`, `cancel` and
 `rejoin` take the caller's `agentId`, and its `harness` process
