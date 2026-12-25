@@ -640,7 +640,7 @@ export type WaitForTurnState =
   | "paused" // offer expired / declined meanwhile; rejoin when ready
   | "cancelled" // request cancelled meanwhile
   | "reclaimed" // permit claimed elsewhere, then reclaimed meanwhile
-  | "not_found"; // request unknown (never existed / ended / pruned)
+  | "not_found"; // request unknown (never existed / ended / pruned), or live under another agent id, named in nextAction
 
 export interface WaitForTurnResult {
   state: WaitForTurnState;

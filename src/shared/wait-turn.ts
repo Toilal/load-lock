@@ -32,6 +32,7 @@ import {
 import { LLClient } from "./client.js";
 import { heldNextAction, START_WORK } from "./next-action.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
+import { printable } from "./text.js";
 import { requestAtWaitStart } from "./wait-start.js";
 
 /** Thrown when the caller aborts the wait (AbortSignal). Benign — never an error surface. */
@@ -58,6 +59,8 @@ export interface WaitForTurnOpts {
   pollMs?: number;
   /** Caller cancellation — resolves the wait as soon as it fires. */
   signal?: AbortSignal;
+  /** How the caller's surface names an agent id. Defaults to the parameter of the tools. */
+  agentOption?: (agentId: string) => string;
 }
 
 const DEFAULT_TIMEOUT_MS = 600_000;
@@ -198,6 +201,20 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     return undefined;
   };
 
+  /** The answer for a request that lives under an agent id the caller did not give. */
+  const ownedByAnother = async (): Promise<WaitForTurnResult | undefined> => {
+    const { pools } = (await client.request("status", {})) as StatusResult;
+    const entry = pools
+      .flatMap((p) => [...p.offers, ...p.queue, ...p.paused, ...p.holders])
+      .find((e) => e.requestId === requestId);
+    if (!entry) return undefined;
+    const agentId = printable(entry.agentId);
+    const option = opts.agentOption?.(agentId) ?? `agent_id ${JSON.stringify(agentId)}`;
+    return outcome("not_found", `This request is ${entry.state} under another agent id than yours. If it is yours, wait for it with ${option}.`, {
+      detail: `the daemon lists this request for agent ${JSON.stringify(agentId)}, not for ${JSON.stringify(opts.agentId)}`,
+    });
+  };
+
   let lastQueued: OwnerEntrySnapshot | undefined;
 
   /** What the daemon's own state says of the request; undefined while it is still waiting its turn. */
@@ -211,6 +228,8 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       if (!entry) {
         const ended = await endedByEvent();
         if (ended) return ended;
+        const elsewhere = await ownedByAnother();
+        if (elsewhere) return elsewhere;
         return outcome("not_found", "Request not found — it ended. acquire again, then wait_for_turn.", {
           detail: "the daemon does not list this request for this agent",
         });

@@ -7,7 +7,8 @@
  * mid-wait cancellation, waits that carry on across a daemon restart, and
  * clean AbortSignal cancellation with no orphaned waiter.
  */
-import { delay, onCleanup, restartDuringNextRequest, startDaemon, until, type DaemonHandle } from "./testutil.js";
+import { delay, onCleanup, restartDuringNextRequest, runCli, startDaemon, until, type DaemonHandle } from "./testutil.js";
+import { connectMcp, openCodeTools } from "./surfaces.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { LLClient } from "../shared/client.js";
@@ -663,4 +664,95 @@ test("wait_for_turn: a request of the same harness process under another agent i
   await c.request("release", { permitToken: holder.entry.permitToken });
   const r = await granted;
   assert.deepEqual([r.state, r.requestId, r.autoClaimed], ["granted", first.entry.requestId, true]);
+});
+
+/** `wait` for a request without naming its agent, on each surface, with how an agent is named there. */
+const WAITS: Record<string, { named: (agentId: string) => string; connect: (t: TestContext, d: DaemonHandle) => Promise<(requestId: string) => Promise<any>> }> = {
+  cli: {
+    named: (agentId) => `--agent '${agentId}'`,
+    connect: async (_t, d) => async (requestId) => {
+      const { code, stdout, stderr } = await runCli(d, ["wait", "--id", requestId, "--timeout", "0"]);
+      assert.equal(code, 69, stderr);
+      const result = JSON.parse(stdout);
+      assert.ok(stderr.includes(result.next_action), stderr);
+      return result;
+    },
+  },
+  mcp: {
+    named: (agentId) => `agent_id "${agentId}"`,
+    connect: async (t, d) => {
+      const c = await connectMcp(t, d, { LOAD_LOCK_NO_SPAWN: "1" });
+      return async (request_id) =>
+        JSON.parse(((await c.callTool({ name: "wait_for_turn", arguments: { request_id, timeout_ms: 0 } })).content as any)[0].text);
+    },
+  },
+  opencode: {
+    named: (agentId) => `agent_id "${agentId}"`,
+    connect: async (t, d) => {
+      const call = await openCodeTools(t, d);
+      return (request_id) => call("wait_for_turn", { request_id, timeout_ms: 0 });
+    },
+  },
+};
+
+for (const [surface, { named, connect }] of Object.entries(WAITS)) {
+  test(`${surface}: a wait on a live request of another agent names its owner, never its tokens (#56)`, async (t) => {
+    const { d, cA, permitToken, requestId } = await heldAndQueued(t);
+    const wait = await connect(t, d);
+    const answers = async (state: string, tokens: string[] = []) => {
+      const result = await wait(requestId);
+      assert.equal(result.state, "not_found");
+      assert.ok(result.next_action.includes(`is ${state} `), result.next_action);
+      assert.ok(result.next_action.includes(named("waitB")), result.next_action);
+      assert.match(result.detail, /"waitB"/);
+      const text = JSON.stringify(result);
+      assert.doesNotMatch(text, /acquire/i);
+      for (const token of tokens) assert.ok(!text.includes(token), text);
+    };
+
+    await answers("queued");
+    const offerToken = await offerToB(cA, permitToken);
+    await answers("offered", [offerToken]);
+    await cA.request("decline", { offerToken });
+    await answers("paused");
+    await cA.request("rejoin", { requestId });
+    const { offers } = await cA.request("pending", { agentId: "waitB" });
+    const { entry } = await cA.request("claim", { offerToken: offers[0].offerToken });
+    await answers("held", [entry.permitToken]);
+
+    await cA.request("release", { permitToken: entry.permitToken });
+    const gone = await wait(requestId);
+    assert.equal(gone.state, "not_found");
+    assert.equal(gone.next_action, "Request not found — it ended. acquire again, then wait_for_turn.");
+    assert.equal(gone.detail, "the daemon does not list this request for this agent");
+  });
+}
+
+test("wait_for_turn: the owner of a request is looked up in every pool, once the caller's list lacks it (#56)", async (t) => {
+  const { cA, cB, requestId } = await heldAndQueued(t);
+  await cA.request("configure", { expectedVersion: 2, changes: { pools: { other: { capacity: 1, create: true } } }, reason: "r", author: "test" });
+  const elsewhere = await cA.request("acquire", ACQ("it's\nme", "op", { pool: "other" }));
+  const asked: string[] = [];
+  const client = intercept(cB, (method) => void asked.push(method));
+
+  await waitForTurn({ client, agentId: "waitB", requestId: elsewhere.entry.requestId, timeoutMs: 0 }).then((r) => {
+    assert.equal(r.state, "not_found");
+    assert.ok(r.nextAction.includes(`agent_id "it's me"`), r.nextAction);
+  });
+  assert.ok(asked.indexOf("pending") < asked.indexOf("status"), asked.join());
+
+  asked.length = 0;
+  await cA.request("cancel", { requestId });
+  await waitForTurn({ client, agentId: "waitB", timeoutMs: 0 });
+  assert.ok(!asked.includes("status"), asked.join());
+});
+
+test("wait_for_turn: an owner that cannot be looked up is not reported as a request that ended (#56)", async (t) => {
+  const { cB, requestId } = await heldAndQueued(t);
+  const client = intercept(cB, (method) => {
+    if (method === "status") throw new Error("lost");
+  });
+  const r = await waitForTurn({ client, agentId: "other", requestId, timeoutMs: 0 });
+  assert.equal(r.state, "still_queued");
+  assert.match(r.nextAction, /did not answer/);
 });

@@ -391,7 +391,7 @@ async function main(): Promise<void> {
           fail(`wait: job is ${r.state.replace(/_/g, " ")} — ${r.nextAction}`, 69);
         }
         const id = S("id") || fail("wait: --id <request-id> (queue wait) or --job <request-id> (job wait) required");
-        const r = await waitForTurn({ client: c, ...caller(), requestId: id, timeoutMs });
+        const r = await waitForTurn({ client: c, ...caller(), requestId: id, timeoutMs, agentOption });
         // Hermes plugins up to 1.7.4 look for the advice in `detail`.
         out({ ...waitForTurnAnswer(r), detail: r.detail ?? r.nextAction });
         if (r.state === "granted" && r.entry?.permitToken) return;
@@ -743,8 +743,10 @@ async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: 
 
 const quoted = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 
+const agentOption = (agentId: string) => `--agent ${quoted(agentId)}`;
+
 /** Names the owner of the request: a command run from another process may derive another id. */
-const agentFlag = (entry: OwnerEntrySnapshot) => ` --agent ${quoted(entry.agentId)}`;
+const agentFlag = (entry: OwnerEntrySnapshot) => ` ${agentOption(entry.agentId)}`;
 
 /** The `--cwd` given to this command, for the commands its output suggests. */
 const cwdFlag = () => (S("cwd") ? ` --cwd ${quoted(resolve(S("cwd")))}` : "");
