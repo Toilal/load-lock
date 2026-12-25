@@ -528,6 +528,67 @@ class SessionEnd(FakeCli):
         self.assertEqual(sent, [("pending", {"LOAD_LOCK_NO_SPAWN": "1"}), ("cancel", {"LOAD_LOCK_NO_SPAWN": "1"})])
 
 
+    def finalize_as(self, help_text):
+        sent = []
+
+        def run_cli(args, env=None, **_):
+            sent.append(args[0])
+            if args[0] == "help":
+                return 0, help_text, ""
+            if args[0] == "acquire":
+                return 0, json.dumps({"state": "queued", "counted": True, "entry": {"requestId": "req_1"}}), ""
+            return 0, json.dumps({"queue": [{"requestId": "req_1"}] if "--agent=worker" in args else [], "entry": {"state": "cancelled"}}), ""
+
+        with mock.patch.object(runtime, "run_cli", run_cli), mock.patch.object(tools, "REQUESTS_AS", tools.RequestsAs()):
+            tools.h_acquire({"reason": "r", "op_key": "k", "agent_id": "worker"}, session_id="s1")
+            return tools.on_session_finalize(session_id="s1"), sent
+
+    def test_a_cli_that_cannot_end_the_part_of_a_session_leaves_the_request(self):
+        self.assertEqual(self.finalize_as("--ended-session")[0], {"cancelled": ["req_1"]})
+        ended, sent = self.finalize_as("--admin")
+        self.assertIsNone(ended)
+        self.assertNotIn("cancel", sent)
+
+    def test_the_requests_noted_are_bounded(self):
+        noted = tools.RequestsAs(limit=2)
+        for n in (0, 1, 0, 2):
+            noted.note(f"req_{n}", "worker", "s1", time.monotonic())
+        self.assertEqual(noted.end_session("s1"), {"worker": {"req_0", "req_2"}})
+
+    def test_the_offers_are_cancelled_after_what_waits_behind_them(self):
+        cancelled = []
+
+        def run_cli(args, env=None, **_):
+            if args[0] == "help":
+                return 0, "--ended-session", ""
+            if args[0] == "pending":
+                own = "--agent=hermes:s1" in args
+                return 0, json.dumps({"offers": [{"requestId": "own_offer" if own else "offer"}], "queue": [] if own else [{"requestId": "queued"}]}), ""
+            cancelled.append(args[1].removeprefix("--id="))
+            return 0, json.dumps({"entry": {"state": "cancelled"}}), ""
+
+        with mock.patch.object(runtime, "run_cli", run_cli), mock.patch.object(tools, "REQUESTS_AS", tools.RequestsAs()):
+            for request_id in ("offer", "queued"):
+                tools.REQUESTS_AS.note(request_id, "worker", "hermes:s1", time.monotonic())
+            tools.on_session_finalize(session_id="s1")
+        self.assertEqual(cancelled, ["queued", "own_offer", "offer"])
+
+    def test_a_request_answered_after_the_end_of_its_session_is_ended_too(self):
+        sent = []
+
+        def run_cli(args, env=None, **_):
+            sent.append(args)
+            if args[0] == "acquire":
+                tools.on_session_finalize(session_id="s1")
+                return 0, json.dumps({"state": "queued", "counted": True, "entry": {"requestId": "req_1"}}), ""
+            return 0, "--ended-session" if args[0] == "help" else "{}", ""
+
+        with mock.patch.object(runtime, "run_cli", run_cli), mock.patch.object(tools, "REQUESTS_AS", tools.RequestsAs()):
+            tools.h_acquire({"reason": "r", "op_key": "k", "agent_id": "worker"}, session_id="s1")
+            self.assertEqual(sent[-1], ["cancel", "--id=req_1", "--agent=worker", "--ended-session=hermes:s1"])
+            self.assertEqual(tools.REQUESTS_AS.end_session("hermes:s1"), {})
+
+
 class Slash(FakeCli):
     def test_pending_is_that_of_the_session(self):
         tools.slash_load_lock("pending", session_id="s1")

@@ -96,10 +96,12 @@ interface Waiter {
   timer: NodeJS.Timeout;
 }
 
-/** The `acquire` and `claim` calls that rely on a request. */
+/** The `acquire`, `rejoin` and `claim` calls that rely on a request. */
 interface Calls {
-  /** Those not given up, and one for the agent when it already had the request. */
+  /** Those not given up, and one for whoever already had the request when the count starts. */
   relying: number;
+  /** Those of them made for a session that named itself. */
+  bySession: Map<string, number>;
   /** Those of them told of its permit. */
   granted: number;
 }
@@ -627,7 +629,7 @@ export class Daemon {
     // on every response so the next tool result always carries them.
     if (agentId) result = { ...(result as object), pending: this.machine.pending(agentId) };
     this.send(sock, { id: msg.id, ok: true, result }, (delivered) => {
-      if (msg.method === "acquire" && !delivered) this.acquireUnread(result as AcquireResult);
+      if (msg.method === "acquire" && !delivered) this.acquireUnread(result as AcquireResult, msg.params?.session as string | undefined);
     });
     this.maybeScheduleSelfRestart(clientVersion);
   }
@@ -743,7 +745,7 @@ export class Daemon {
       if (found.state === "denied") return [found, params.agentId];
       const { requestId } = found.entry;
       const calls = this.callsOf(requestId, found.created ? "none" : found.state === "granted" ? "permit" : "request");
-      calls.relying++;
+      this.addCall(calls, params.session);
       try {
         let { state, entry } = this.claimOffered(found);
         const waitMs = Math.min(Math.max(0, params.waitMs ?? 0), m.config.maxWaitMs);
@@ -754,7 +756,7 @@ export class Daemon {
         if (state === "granted") calls.granted++;
         return [{ state, entry, counted: true } as AcquireResult, params.agentId];
       } catch (err) {
-        calls.relying--;
+        this.dropCall(calls, params.session);
         throw err;
       }
     },
@@ -772,8 +774,8 @@ export class Daemon {
       return [res, res.entry.agentId];
     },
 
-    release: ({ permitToken, givenUp, ...how }) => {
-      const kept = givenUp && this.keepGivenUpPermit(permitToken);
+    release: ({ permitToken, givenUp, session, ...how }) => {
+      const kept = givenUp && this.keepGivenUpPermit(permitToken, session);
       if (kept) return [{ entry: kept, releasedNow: false }, kept.agentId];
       const res = this.machine.release(permitToken, how);
       return [res, res.entry.agentId];
@@ -784,16 +786,17 @@ export class Daemon {
       return [DONE];
     },
 
-    cancel: ({ givenUp, ...params }) => {
-      const kept = givenUp && this.keepGivenUpRequest(params);
+    cancel: ({ givenUp, session, endedSession, ...params }) => {
+      const kept = endedSession ? this.keepAfterSession(params, endedSession) : givenUp && this.keepGivenUpRequest(params, session);
       if (kept) return [{ entry: kept }, kept.agentId];
       const res = this.machine.cancel(params);
       return [res, res.entry.agentId];
     },
 
-    rejoin: (params) => {
+    rejoin: ({ session, ...params }) => {
       const entry = this.machine.rejoin(params);
-      return [{ state: entry.state, entry }, entry.agentId];
+      this.addCall(this.callsOf(entry.requestId, "request"), session);
+      return [{ state: entry.state, entry, counted: true }, entry.agentId];
     },
 
     permit_info: ({ permitToken }) => [this.machine.permitInfo(permitToken)],
@@ -939,10 +942,25 @@ export class Daemon {
   private callsOf(requestId: string, known: "none" | "request" | "permit"): Calls {
     let calls = this.calls.get(requestId);
     if (!calls) {
-      calls = { relying: known === "none" ? 0 : 1, granted: known === "permit" ? 1 : 0 };
+      calls = { relying: known === "none" ? 0 : 1, bySession: new Map(), granted: known === "permit" ? 1 : 0 };
       this.calls.set(requestId, calls);
     }
     return calls;
+  }
+
+  private addCall(calls: Calls, session?: string): void {
+    calls.relying++;
+    if (session) calls.bySession.set(session, (calls.bySession.get(session) ?? 0) + 1);
+  }
+
+  /** A call of a session that has ended was taken back with it. */
+  private dropCall(calls: Calls, session?: string): void {
+    if (session) {
+      const made = calls.bySession.get(session);
+      if (!made) return;
+      calls.bySession.set(session, made - 1);
+    }
+    calls.relying--;
   }
 
   /**
@@ -951,13 +969,13 @@ export class Daemon {
    * request any more. A permit only that call was told of is offered again
    * when the request is still wanted.
    */
-  private keepGivenUpPermit(permitToken: string): EntrySnapshot | undefined {
+  private keepGivenUpPermit(permitToken: string, session?: string): EntrySnapshot | undefined {
     const m = this.machine;
     const entry = m.entryByPermit(permitToken);
     if (entry?.state !== "held") return undefined;
     const calls = this.calls.get(entry.id);
     if (calls) {
-      calls.relying--;
+      this.dropCall(calls, session);
       calls.granted--;
       if (entry.phase === "claimed" && calls.granted <= 0) {
         if (calls.relying <= 0) return undefined;
@@ -968,19 +986,31 @@ export class Daemon {
   }
 
   /** One of the calls told of this request was given up. The entry as it stays, or undefined when it is to be cancelled. */
-  private keepGivenUpRequest(params: RpcParams<"cancel">): EntrySnapshot | undefined {
+  private keepGivenUpRequest(params: RpcParams<"cancel">, session?: string): EntrySnapshot | undefined {
     const entry = this.machine.requestToCancel(params);
     const calls = this.calls.get(entry.id);
-    if (calls) calls.relying--;
+    if (calls) this.dropCall(calls, session);
     const wanted = !calls || calls.relying > 0 || entry.state === "held";
     return wanted ? this.machine.snapshot(entry) : undefined;
   }
 
+  /** A session that relied on this request has ended. The entry as it stays, or undefined when it is to be cancelled. */
+  private keepAfterSession(params: RpcParams<"cancel">, session: string): EntrySnapshot | undefined {
+    const entry = this.machine.requestToCancel(params);
+    const calls = this.calls.get(entry.id);
+    if (calls && entry.state !== "held") {
+      calls.relying -= calls.bySession.get(session) ?? 0;
+      calls.bySession.delete(session);
+      if (calls.relying <= 0) return undefined;
+    }
+    return this.machine.snapshot(entry);
+  }
+
   /** The client was gone when its `acquire` was answered: its permit is released unless the agent has the request by another call. */
-  private acquireUnread({ state, entry }: AcquireResult): void {
+  private acquireUnread({ state, entry }: AcquireResult, session?: string): void {
     const calls = entry && this.calls.get(entry.requestId);
     if (!calls || this.stopped) return;
-    calls.relying--;
+    this.dropCall(calls, session);
     if (state === "granted") calls.granted--;
     if (calls.relying > 0) return;
     this.calls.delete(entry.requestId);

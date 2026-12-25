@@ -1,6 +1,7 @@
 /** What a tool of the table is, and what an adapter gives it. */
 import type { LLClient } from "../shared/client.js";
 import type { InputSchema } from "../shared/input-schema.js";
+import type { EntrySnapshot } from "../shared/protocol.js";
 import type { PermitJob } from "../shared/run-job.js";
 
 /** The session a tool is called from, as its adapter knows it. */
@@ -19,6 +20,10 @@ export interface ToolHost {
   outlivingGroups: () => (number | undefined)[];
   /** The agent ids the adapter sends heartbeats for beside `agentId`: the tools add those they took a permit as. */
   renewed: Set<string>;
+  /** See AcquireParams.session. */
+  session?: string;
+  /** Given each request `acquire` or `rejoin` answers with; `counted` as in AcquireResult. */
+  onRequest?: (entry: EntrySnapshot, counted?: boolean) => void;
   /** Aborted when the harness cancels the call. */
   signal?: AbortSignal;
 }

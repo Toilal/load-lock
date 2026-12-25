@@ -92,10 +92,12 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
         opKey: input.op_key,
         reason: input.reason,
         waitMs: input.wait_ms,
+        session: host.session,
         subscribeIfBusy: input.subscribe_if_busy,
       };
       const res = await host.client.request("acquire", asked, { signal: host.signal });
       keepAlive(host, res.entry);
+      if (res.entry) host.onRequest?.(res.entry, res.counted);
       const e = res.entry ?? {};
       return answer(input, host, {
         state: res.state,
@@ -194,7 +196,8 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
     params: { request_id: requiredText("Paused request to requeue"), agent_id: ACT_AS },
     required: ["request_id"],
     async run(input, host) {
-      const res = await requestAs(input, host, "rejoin", { requestId: input.request_id });
+      const res = await requestAs(input, host, "rejoin", { requestId: input.request_id, session: host.session });
+      host.onRequest?.(res.entry, res.counted);
       return answer(
         input,
         host,

@@ -471,6 +471,8 @@ counting it as an active plugin.
   client spawns in place of the one of its own copy. Meant for tests.
 - Also honored by the shared client: `LOAD_LOCK_LABEL_PREFIX` (prefix for
   holder labels; see Sandboxes).
+- `LOAD_LOCK_SESSION`: the session an adapter runs `acquire` or `rejoin` for,
+  to name again in `cancel --ended-session`. Set by the Hermes plugin.
 - Files: `config.json` (settings + history), `journal.json` (held permits +
   queued requests), `daemon.json` (pid, plus since #52 the daemon's
   `packageRoot` and `version`), `runtimes.json` (known runtime copies, see
@@ -1058,7 +1060,10 @@ Recovery policy summary:
   requests that a session waits for are cancelled earlier when it ends, where
   the harness tells: Claude Code (`SessionEnd` hook), OpenCode (session
   deleted), Hermes (`on_session_finalize`, which cron runs and some subagents
-  never get). Held permits are left to the rules above.
+  never get). In OpenCode and Hermes, that includes those it made under another
+  `agent_id`, unless another session acquired or rejoined them too. Nothing is
+  known of what was acquired before a restart of the daemon or of the harness:
+  such a request stays, as those of the other harnesses. Held permits are left to the rules above.
 
 ## Troubleshooting
 

@@ -88,6 +88,51 @@ def agent_id(kwargs: Dict[str, Any]) -> str:
     return "hermes:pid-" + str(os.getpid())
 
 
+class RequestsAs:
+    """The requests that the sessions of this process acquired or rejoined under another agent id."""
+
+    def __init__(self, limit: int = 1024):
+        self._limit = limit
+        self._lock = threading.Lock()
+        self._sessions: Dict[str, Tuple[str, set]] = {}  # request id -> (agent id, sessions)
+        self._ended: Dict[str, float] = {}  # session -> when it was last finalized
+
+    def note(self, request_id: str, owner: str, session: str, asked_at: float) -> bool:
+        """False, noting nothing, when the session has ended since it asked."""
+        with self._lock:
+            if self._ended.get(session, -1.0) >= asked_at:
+                return False
+            known = self._sessions.pop(request_id, (owner, set()))
+            known[1].add(session)
+            self._sessions[request_id] = known
+            self._bound(self._sessions)
+            return True
+
+    def forget(self, request_id: Any) -> None:
+        with self._lock:
+            self._sessions.pop(request_id, None)
+
+    def end_session(self, session: str) -> Dict[str, set]:
+        """The requests of the session, by agent id."""
+        made: Dict[str, set] = {}
+        with self._lock:
+            self._ended.pop(session, None)
+            self._ended[session] = time.monotonic()
+            self._bound(self._ended)
+            for request_id, (owner, sessions) in list(self._sessions.items()):
+                if session not in sessions:
+                    continue
+                made.setdefault(owner, set()).add(request_id)
+                sessions.remove(session)
+                if not sessions:
+                    del self._sessions[request_id]
+        return made
+
+    def _bound(self, entries: Dict[str, Any]) -> None:
+        if len(entries) > self._limit:
+            del entries[next(iter(entries))]
+
+
 # ---------------------------------------------------------------------------
 # heartbeat: untracked-permit lease renewal (mark_started)
 # ---------------------------------------------------------------------------
@@ -580,6 +625,7 @@ class JobManager:
 # ---------------------------------------------------------------------------
 
 HEARTBEAT = Heartbeat()
+REQUESTS_AS = RequestsAs()
 JOBS = JobManager()
 
 
@@ -663,6 +709,34 @@ def _wait_answer(envelope: Dict[str, Any]) -> Dict[str, Any]:
     return envelope
 
 
+def _takes_ended_session() -> bool:
+    """Whether the CLI can end the part of one session in a request; another would cancel it for all."""
+    try:
+        return "--ended-session" in runtime.command_help("cancel")
+    except RuntimeNotFound:
+        return False
+
+
+def _end_request(request_id: str, owner: str, session: str) -> bool:
+    """Tell the daemon that a session which relied on a request has ended; whether that cancelled it. Starts no daemon."""
+    ended = runtime.call_cli(
+        ["cancel", flag("id", request_id), flag("agent", owner), flag("ended-session", session)], timeout_s=20.0, env=runtime.NO_SPAWN
+    )
+    return (ended.get("entry") or {}).get("state") == "cancelled"
+
+
+def _request_envelope(cli: List[str], args: Dict[str, Any], kwargs: Dict[str, Any], timeout_s: float) -> Dict[str, Any]:
+    """The same as _envelope for a call that makes the session rely on a request."""
+    session, owner, asked_at = agent_id(kwargs), _caller(args, kwargs), time.monotonic()
+    HEARTBEAT.touch(session)
+    envelope = runtime.call_cli(cli, timeout_s=timeout_s, env={"LOAD_LOCK_SESSION": session})
+    request_id = (envelope.get("entry") or {}).get("request_id")
+    if request_id and owner != session and envelope.get("counted"):
+        if not REQUESTS_AS.note(request_id, owner, session, asked_at) and _takes_ended_session():
+            _end_request(request_id, owner, session)
+    return envelope
+
+
 def _caller(args: Dict[str, Any], kwargs: Dict[str, Any]) -> str:
     return _as_str(args.get("agent_id")) or agent_id(kwargs)
 
@@ -690,7 +764,7 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     if args.get("subscribe_if_busy") is False:
         cli += ["--no-queue"]
     timeout = 60.0 if wait_ms is None else max(wait_ms / 1000.0 + 30.0, 30.0)
-    envelope = _envelope(cli, kwargs, timeout)
+    envelope = _request_envelope(cli, args, kwargs, timeout)
     _hoist_entry(envelope, "request_id", "pool", "position", "permit_token", "start_deadline", "reason")
     if envelope.get("position") is not None:
         envelope.setdefault("queue_position", envelope["position"])
@@ -728,6 +802,7 @@ def h_release(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     envelope = _permit_envelope("release", token, kwargs, cli)
     if envelope.get("ok"):
         HEARTBEAT.release(token)
+        REQUESTS_AS.forget((envelope.get("entry") or {}).get("request_id"))
     if isinstance(envelope.get("note"), str):
         envelope["note"] = _hermes_names(envelope["note"])
     return envelope
@@ -737,7 +812,10 @@ def h_cancel(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     request_id = _as_str(args.get("request_id"))
     if not request_id:
         return {"ok": False, "error": "cancel requires 'request_id'"}
-    return _envelope(["cancel", flag("id", request_id), flag("agent", _caller(args, kwargs))], kwargs, 60.0)
+    envelope = _envelope(["cancel", flag("id", request_id), flag("agent", _caller(args, kwargs))], kwargs, 60.0)
+    if envelope.get("ok"):
+        REQUESTS_AS.forget(request_id)
+    return envelope
 
 
 def h_decline(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
@@ -751,7 +829,7 @@ def h_rejoin(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     request_id = _as_str(args.get("request_id"))
     if not request_id:
         return {"ok": False, "error": "rejoin requires 'request_id'"}
-    envelope = _envelope(["rejoin", flag("id", request_id), flag("agent", _caller(args, kwargs))], kwargs, 60.0)
+    envelope = _request_envelope(["rejoin", flag("id", request_id), flag("agent", _caller(args, kwargs))], args, kwargs, 60.0)
     _hoist_entry(envelope, "request_id", "position", "offer_token")
     if envelope.get("position") is not None:
         envelope.setdefault("queue_position", envelope["position"])
@@ -1240,7 +1318,8 @@ def pre_tool_call(tool_name: str = "", args: Optional[Dict[str, Any]] = None, ta
 
 def on_session_finalize(**kwargs):
     """Best-effort cleanup: cancel this session's queued/offered/paused
-    requests so a finished conversation does not hold queue slots. Held
+    requests so a finished conversation does not hold queue slots, those it
+    made under another agent id included unless another session relies on them. Held
     permits are left to their normal lifecycle (tracked jobs release on
     exit; the lease of untracked permits is no longer renewed). Starts no
     daemon: without one, the requests stay in the journal."""
@@ -1249,15 +1328,27 @@ def on_session_finalize(**kwargs):
             return None
         agent = agent_id(kwargs)
         HEARTBEAT.end_session(agent)
-        probe = runtime.call_cli(["pending", "--agent", agent], timeout_s=20.0, env=runtime.NO_SPAWN)
+        made = REQUESTS_AS.end_session(agent)
+        if made and not _takes_ended_session():
+            made = {}
+        waiting, offered = [], []
+        for owner in (agent, *made):
+            probe = runtime.call_cli(["pending", flag("agent", owner)], timeout_s=20.0, env=runtime.NO_SPAWN)
+            for key, found in (("queue", waiting), ("paused", waiting), ("offers", offered)):
+                entries = probe.get(key)
+                for entry in entries if isinstance(entries, list) else []:
+                    request_id = entry.get("request_id") if isinstance(entry, dict) else None
+                    if request_id and (owner == agent or request_id in made[owner]):
+                        found.append((owner, request_id))
         cancelled = []
-        for key in ("offers", "queue", "paused"):
-            entries = probe.get(key)
-            for entry in entries if isinstance(entries, list) else []:
-                request_id = entry.get("request_id") if isinstance(entry, dict) else None
-                if request_id:
-                    runtime.call_cli(["cancel", "--id", request_id, "--agent", agent], timeout_s=20.0, env=runtime.NO_SPAWN)
-                    cancelled.append(request_id)
+        # Offers last: the capacity one frees goes to the head of the queue, which must not be of this session.
+        for owner, request_id in waiting + offered:
+            if owner != agent:
+                if not _end_request(request_id, owner, agent):
+                    continue
+            else:
+                runtime.call_cli(["cancel", flag("id", request_id), flag("agent", agent)], timeout_s=20.0, env=runtime.NO_SPAWN)
+            cancelled.append(request_id)
         with _INJECT_LOCK:
             _INJECT_STATE.pop(str(kwargs["session_id"]), None)
         return {"cancelled": cancelled} if cancelled else None
