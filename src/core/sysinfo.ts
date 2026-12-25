@@ -290,9 +290,11 @@ const BYTES_PER_UNIT = 8 * 1024 ** 3;
 const MEMORY_KEPT = 0.07;
 
 /** A rule of thumb from the size of the machine: a unit of capacity takes these cores and this memory. A limit is exact. */
-function suggestCapacity(effectiveCores: number, memInstalled: number, memLimit: number): number {
-  const memoryUnits = Math.min(memInstalled / (1 - MEMORY_KEPT), memLimit) / BYTES_PER_UNIT;
-  return Math.max(1, Math.floor(Math.min(effectiveCores / CORES_PER_UNIT, memoryUnits)));
+function suggestCapacity(effectiveCores: number, memReported: number, memLimit: number): number {
+  const reported = memReported / BYTES_PER_UNIT;
+  const next = Math.ceil(reported);
+  const installed = reported >= next * (1 - MEMORY_KEPT) ? next : reported;
+  return Math.max(1, Math.floor(Math.min(effectiveCores / CORES_PER_UNIT, installed, memLimit / BYTES_PER_UNIT)));
 }
 
 export function inspectMachine(

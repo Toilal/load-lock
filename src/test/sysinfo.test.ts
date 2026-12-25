@@ -152,6 +152,12 @@ test("inspect: in a container, the suggested capacity follows its limits, not th
   assert.equal(suggested({}, 16), 2, "the CPUs left by a cpuset");
 });
 
+test("inspect: the suggested capacity rounds a large memory up to the next multiple of 8 GiB at most", (t) => {
+  const suggested = (gib: number) => inspect(t, {}, { cores: 384, total: gib * GIB, free: GIB }).loadLock.suggestedCapacity;
+  assert.deepEqual([120, 125, 128, 251.6, 256, 1007, 1024].map(suggested), [15, 16, 16, 32, 32, 48, 48]);
+  assert.deepEqual([64, 62, 94, 96].map(suggested), [8, 8, 12, 12]);
+});
+
 test("inspect: the suggested capacity takes the total memory of a container of lxcfs for its limit, which is exact", (t) => {
   const mount = (path: string, type: string) => `26 1 0:24 / /proc rw,nosuid shared:5 - proc proc rw\n700 26 0:50 ${path} ${path} rw,nosuid - ${type} lxcfs rw`;
   const suggested = (gib: number, mounts?: string, files = v2("max 100000")) => inspect(t, files, { cores: 16, total: gib * GIB, free: GIB, mounts }).loadLock.suggestedCapacity;
