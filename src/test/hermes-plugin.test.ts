@@ -295,7 +295,8 @@ const deaths: [string, (hermes: ChildProcess) => unknown][] = [
 ];
 for (const [death, end] of deaths) {
   test(`hermes plugin: a job that keeps writing goes to its end when Hermes ${death}, and a later job removes its output (#142)`, { skip: noPython }, async (t) => {
-    const d = await startDaemon(t);
+    // Only the run releases the permit in time.
+    const d = await startDaemon(t, undefined, undefined, { LOAD_LOCK_SWEEP_MS: "60000" });
     const tmp = tempDir("ll-hermes-tmp-", t);
     const c = d.client();
     onCleanup(t, () => c.close());
