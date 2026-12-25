@@ -166,7 +166,10 @@ export function inspectMachine(
   const effectiveLimitBytes = cgMemLimit !== null ? Math.min(memTotal, cgMemLimit) : memTotal;
 
   const loadPerCore = loadavg[0] / effectiveCores;
-  const memUsedFrac = cgMemUsage !== null && cgMemLimit && cgMemLimit < memTotal ? cgMemUsage / cgMemLimit : 1 - memAvailable / memTotal;
+  const cgroupUsedFrac = cgMemUsage !== null && cgMemLimit && cgMemLimit < memTotal ? cgMemUsage / cgMemLimit : 0;
+  const machineUsedFrac = 1 - memAvailable / memTotal;
+  const memUsedFrac = Math.max(cgroupUsedFrac, machineUsedFrac);
+  const memUsedOf = effectiveLimitBytes < memTotal && machineUsedFrac > cgroupUsedFrac ? "the machine's memory" : "effective limit";
   const loadPressure = loadPerCore > 1.25 ? "high" : loadPerCore > 0.6 ? "moderate" : "low";
   const memPressure = memUsedFrac > 0.85 ? "high" : memUsedFrac > 0.6 ? "moderate" : "low";
 
@@ -203,7 +206,7 @@ export function inspectMachine(
     pressure: {
       note:
         `1-min load per effective core: ${cpu.loadPerEffectiveCore} (${loadPressure}); ` +
-        `memory used ≈ ${(memUsedFrac * 100).toFixed(0)}% of effective limit (${memPressure}).`,
+        `memory used ≈ ${(memUsedFrac * 100).toFixed(0)}% of ${memUsedOf} (${memPressure}).`,
       loadPressure,
       memPressure,
     },

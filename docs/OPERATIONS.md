@@ -822,10 +822,10 @@ suggestion. Agents are expected to consult it before proposing capacity.
   from elsewhere.
 - **Memory in use.** Under a memory limit, the usage of the cgroup that has it,
   less its inactive file cache (`inactive_file` of `memory.stat`), which the
-  kernel takes back when it needs memory. Otherwise the memory of the machine that
-  is not available: `MemAvailable` on Linux; on macOS the free, speculative, inactive and
-  purgeable pages of `vm_stat` are available, or the free ones alone when it
-  cannot be read.
+  kernel takes back when it needs memory. The memory pressure is that of the
+  fuller of this cgroup and the machine, whose available memory is `MemAvailable`
+  on Linux and, on macOS, the free, speculative, inactive and purgeable pages of
+  `vm_stat`, or the free ones alone when it cannot be read.
 
 ## Dashboard: watching the budget live
 

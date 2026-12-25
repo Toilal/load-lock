@@ -87,6 +87,14 @@ test("inspect: the memory counts against the limit of the cgroup, else against t
   assert.match(inspect(t, v2("max 100000", "1000", "860")).pressure.note, /memory used ≈ 86% of effective limit \(high\)/);
 });
 
+test("inspect: the memory pressure is that of the fuller of the cgroup and the machine", (t) => {
+  const memory = (usage: number, free: number) => inspect(t, v2("max 100000", String(16 * GIB), String(usage * GIB)), { free: free * GIB }).pressure;
+  assert.match(memory(1, 1).note, /memory used ≈ 97% of the machine's memory \(high\)/);
+  assert.match(memory(15, 24).note, /memory used ≈ 94% of effective limit \(high\)/);
+  assert.match(memory(15, 1).note, /memory used ≈ 97% of the machine's memory \(high\)/);
+  assert.equal(memory(1, 24).memPressure, "low");
+});
+
 /** `files` of a cgroup v2 at `path` below the root. */
 const at = (path: string, files: Record<string, string>) => Object.fromEntries(Object.entries(files).map(([name, content]) => [`${path}/${name}`, content]));
 /** `files` of a cgroup v1 at `path` below the root of each controller. */
@@ -147,7 +155,7 @@ test("inspect: the inactive file cache of a limited cgroup is not memory in use"
     (cache: number) => ({ ...v1("-1", String(2 * GIB), usage), "memory/memory.stat": `inactive_file 0\n${stat("total_inactive_file", cache)}` }),
   ];
   for (const container of containers) {
-    const { memory, pressure } = inspect(t, container(1.5 * GIB));
+    const { memory, pressure } = inspect(t, container(1.5 * GIB), { free: 32 * GIB });
     assert.equal(memory.cgroupMemoryUsageBytes, USED - 1.5 * GIB);
     assert.equal(pressure.memPressure, "low");
     assert.match(pressure.note, /memory used ≈ 19% of effective limit/);
