@@ -21,6 +21,7 @@ import { existsSync, lstatSync, mkdirSync, unlinkSync, readFileSync, realpathSyn
 import { readdirSync } from "node:fs";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 
 import { Machine, type FoundRequest } from "./state.js";
 import { DaemonLock } from "./daemon-lock.js";
@@ -545,6 +546,7 @@ export class Daemon {
   /** `trusted` is false for connections through the sandbox socket. */
   private onConnection(sock: Socket, trusted: boolean): void {
     this.conns.add(sock);
+    const decoder = new StringDecoder("utf8");
     let buf = "";
     let unterminatedBytes = 0;
     sock.on("data", (chunk) => {
@@ -555,7 +557,7 @@ export class Daemon {
         return;
       }
       unterminatedBytes = newline === -1 ? unterminatedBytes + chunk.length : chunk.length - 1 - chunk.lastIndexOf(0x0a);
-      buf += chunk.toString("utf8");
+      buf += decoder.write(chunk);
       let idx: number;
       while ((idx = buf.indexOf("\n")) !== -1) {
         const line = buf.slice(0, idx);

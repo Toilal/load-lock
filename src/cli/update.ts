@@ -180,8 +180,8 @@ function npmOutput(args: string[], timeoutMs: number): Promise<{ code: number | 
       resolve(null);
     }, timeoutMs);
     timer.unref?.();
-    child.stdout?.on("data", (b) => (stdout += b));
-    child.stderr?.on("data", (b) => (stderr += b));
+    child.stdout?.setEncoding("utf8").on("data", (b) => (stdout += b));
+    child.stderr?.setEncoding("utf8").on("data", (b) => (stderr += b));
     child.once("error", () => {
       clearTimeout(timer);
       resolve(null);
