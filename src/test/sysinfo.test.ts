@@ -125,7 +125,7 @@ test("inspect: the suggested capacity is a unit for each 8 cores and 8 GiB, the 
 test("inspect: the sentence advises no capacity for a heavy pool that is paused or gone", (t) => {
   const config = (pools: Record<string, { capacity: number }>) => ({ pools }) as unknown as MachineConfig;
   const advised = (pools: Record<string, { capacity: number }>) => /rule of thumb/.test(inspect(t, {}, { config: config(pools) }).loadLock.suggestion);
-  assert.deepEqual([{ heavy: { capacity: 3 } }, { heavy: { capacity: 0 } }, { gpu: { capacity: 1 } }].map(advised), [true, false, false]);
+  assert.deepEqual([advised({ heavy: { capacity: 3 } }), advised({ heavy: { capacity: 0 } }), advised({ gpu: { capacity: 1 } })], [true, false, false]);
 });
 
 test("inspect: in a container, the suggested capacity follows its limits, not the host", (t) => {
