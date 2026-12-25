@@ -52,7 +52,21 @@ TOOLSET = "load-lock"
 # ---------------------------------------------------------------------------
 
 
-_FIRST_ID: Dict[str, str] = {}  # agent id of a session that a compaction made -> the one its conversation began with
+_FIRST_ID: Dict[str, str] = {}  # agent id of a session -> the one its conversation began with, settled at its first use
+
+HERMES: Any = None  # the context Hermes registered this plugin with
+
+
+def _first_session(session_id: str) -> str:
+    """The session that the compactions leading to this one started from, itself when Hermes cannot tell.
+
+    Hermes 1.1.0+ lists them oldest first, and gives a branch, a reset or a
+    subagent a list of its own.
+    """
+    try:
+        return HERMES.sessions.lineage(session_id)[0]
+    except Exception:
+        return session_id
 
 
 def agent_id(kwargs: Dict[str, Any]) -> str:
@@ -68,7 +82,9 @@ def agent_id(kwargs: Dict[str, Any]) -> str:
         value = kwargs.get(key)
         if isinstance(value, str) and value.strip():
             agent = "hermes:" + value.strip()
-            return _FIRST_ID.get(agent, agent)
+            if agent not in _FIRST_ID:
+                _FIRST_ID[agent] = "hermes:" + _first_session(value.strip())
+            return _FIRST_ID[agent]
     return "hermes:pid-" + str(os.getpid())
 
 

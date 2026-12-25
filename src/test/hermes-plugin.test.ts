@@ -325,6 +325,7 @@ test("hermes plugin: the end of a stopped job is told once the daemon has seen i
 
   await call("h_job_stop", { job_id: job.job_id });
   await until("nothing of the job is left", () => !processAlive(-pgid!));
+  await until("load-lock run has exited", async () => !(await call("h_job_status", { job_id: job.job_id })).running);
   assert.equal((await c.request("status")).pools[0].holders.length, 1, "the daemon has not seen it");
   const checked = await call("h_wait_for_completion", { job_id: job.job_id, timeout_ms: 0 });
   assert.doesNotMatch(checked.next_action, /still run/);
