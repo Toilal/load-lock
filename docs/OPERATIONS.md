@@ -864,8 +864,22 @@ suggestion. Agents are expected to consult it before proposing capacity.
   seen: how much work waits for these CPUs, so just full reads as overloaded. In
   the first second of a daemon, or where `/proc` cannot be read, the pressure is
   that of the load average, as if the CPUs were not restricted, over the effective
-  cores when there is no quota: it may be off either way. The same goes for a
-  container whose `/proc/stat` lists its own CPUs only, as lxcfs makes it.
+  cores when there is no quota: it may be off either way.
+- **CPU pressure in an LXC, LXD or Incus container.** lxcfs replaces `/proc/stat`
+  there with one that lists the CPUs of the container only, under the numbers of the
+  host or from 0. All the CPUs it lists are then measured, as above, and the load
+  average, which may be that of the host, does not count. With cgroup v1, lxcfs
+  counts the work of the container only: that of others on the same CPUs is not seen.
+  With its CPU view (`--enable-cfs`) and a quota below the CPUs of the container,
+  lxcfs lists as many CPUs as the quota: with cgroup v2 these are not those where the
+  container works, and are not measured. Nor are those of a daemon left some of the
+  CPUs of its container only (`taskset`), when they are numbered from 0: the numbers
+  may not be those of the host. With nothing measured, as in the first second of a
+  daemon or after the CPUs of the container change too, the pressure is moderate,
+  or high when work waits under the quota (`cpu.pressure`), and the note says that it
+  cannot be measured. A container left all the CPUs of its host that are online is
+  taken for the host. This comes from the source of lxcfs 4.0 to 7.0, and was not
+  tried in a real container.
 - **Memory in use.** Under a memory limit, the usage of the cgroup that has it,
   less its inactive file cache (`inactive_file` of `memory.stat`), which the
   kernel takes back when it needs memory. The memory pressure is that of the
