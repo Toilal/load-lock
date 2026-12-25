@@ -1091,7 +1091,7 @@ setting is off. What they do not tell:
   share are counted for each of them: four Node processes read as 390 MiB when they use
   240 together. The page cache is not counted.
 - After a restart of the daemon, or when the setting is turned on, a job already
-  running is measured from then on.
+  running is measured from then on. Turned off before a job ends, it gives no figure for it.
 
 On another platform, `stats` says that it is not sampled.
 

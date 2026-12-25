@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { formatStats } from "../cli/stats.js";
 import { FootprintSampler, footprintSupported } from "../core/footprint.js";
 import { loadState } from "../core/persist.js";
+import { Machine, defaultConfig } from "../core/state.js";
 import { EndedPermits, type EndedPermit } from "../core/stats.js";
 import type { Footprint, StatsResult } from "../shared/protocol.js";
 
@@ -204,6 +205,26 @@ test("nothing is sampled until the setting is on; it outlives a restart and is t
   assert.equal((await runBusy(d)).code, 0);
   const after = await statsOf(d);
   assert.deepEqual([after.operations[0].completed.count, after.operations[0].footprint?.count, after.footprints!.on], [2, 1, false]);
+});
+
+test("a job has no figure once the sampling is turned off before its end, turned on again or not", () => {
+  const m = new Machine(Date.now, defaultConfig());
+  const set = (sampleFootprint: boolean) => m.configure({ expectedVersion: m.config.version, changes: { sampleFootprint }, reason: "r", author: "t" });
+  let jobs = 0;
+  const countOf = (...then: (() => void)[]) => {
+    const { entry } = m.acquire({ agentId: "a", opKey: `op${jobs++}`, reason: "r" });
+    m.recordFootprint(entry!.requestId, { cores: 1, memoryBytes: 1 });
+    then.forEach((step) => step());
+    m.release(entry!.permitToken!);
+    return m.stats().operations[0].footprint?.count;
+  };
+  set(true);
+  assert.equal(countOf(), 1);
+  assert.equal(countOf(() => m.configure({ expectedVersion: m.config.version, changes: { maxWaitMs: 1 }, reason: "r", author: "t" })), 1, "another setting");
+  assert.equal(countOf(() => set(true)), 1, "already on");
+  assert.equal(countOf(() => set(false)), undefined);
+  set(true);
+  assert.equal(countOf(() => set(false), () => set(true)), undefined);
 });
 
 test("grants, queueing and offers are the same with the sampling on", async (t) => {

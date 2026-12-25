@@ -1101,6 +1101,8 @@ export class Machine {
     save(next, history);
     this.config = next;
     this.history = history;
+    // A figure of the first part of a job would pass for that of the whole job.
+    if (!next.sampleFootprint) for (const e of this.entries.values()) e.footprint = undefined;
 
     this.pushEvent({
       type: "config_changed",
