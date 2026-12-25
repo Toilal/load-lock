@@ -43,6 +43,8 @@ export interface OpenCodePlugin {
   tmp: string;
   /** Sends an event of OpenCode to the plugin. */
   emit: (event: unknown) => void;
+  /** Sends the plugin's heartbeats, as its interval does. */
+  beat: () => void;
 }
 
 /** Calls a tool of the OpenCode plugin and parses its answer. */
@@ -73,7 +75,15 @@ export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<C
     },
     skill: { transform: (edit: (editor: unknown) => void) => edit({ add: (skill: OpenCodePlugin["skills"][number]) => skills.push(skill) }) },
   };
-  const dispose = await (plugin as any).setup(ctx);
+  const { setInterval } = globalThis;
+  let beat = () => {};
+  globalThis.setInterval = ((fn: () => void, ms: number) => setInterval((beat = fn), ms)) as typeof setInterval;
+  let dispose: () => void;
+  try {
+    dispose = (plugin as any).setup(ctx);
+  } finally {
+    globalThis.setInterval = setInterval;
+  }
   onCleanup(t, () => dispose());
   const textFor = async (sessionID: string, name: string, input: unknown) => (await tools.get(name)!.execute(input, { sessionID })).content[0].text;
   const text: OpenCodePlugin["text"] = (name, input = {}) => textFor("ses_1", name, input);
@@ -85,5 +95,5 @@ export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<C
     return system.map((part) => part.text).join("\n");
   };
   const emit = (event: unknown) => void events.emit("event", event);
-  return Object.assign(call, { names: [...tools.keys()], registered: [...tools.values()], text, from, wakeups, woken, skills, context, tmp, emit });
+  return Object.assign(call, { names: [...tools.keys()], registered: [...tools.values()], text, from, wakeups, woken, skills, context, tmp, emit, beat });
 }

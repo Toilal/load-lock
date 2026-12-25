@@ -30,6 +30,8 @@ import { type Tool, ToolRefusedError, type ToolResult } from "../../tools/tool.j
 
 const client = new LLClient();
 const knownSessions = new Set<string>();
+/** The agents whose untracked permits are kept alive: the sessions, and those they act as. */
+const renewed = new Set<string>();
 /** The session that queued a request under another agent id, by request id: it gets the wakeup. */
 const sessionOfRequest = new Map<string, string>();
 const jobs = new Map<string, PermitJob>();
@@ -53,6 +55,7 @@ const toolContent = (result: ToolResult) => ({
 async function runTool(tool: Tool, input: any, context: any, cwd: string): Promise<ToolResult> {
   const sessionID: string = context.sessionID;
   knownSessions.add(sessionID);
+  renewed.add(sessionID);
   checkInput(tool.input, input, tool.name);
   try {
     const result: any = await tool.run(input, {
@@ -61,7 +64,7 @@ async function runTool(tool: Tool, input: any, context: any, cwd: string): Promi
       agentLabel: "opencode:" + (context.agent?.name ?? "agent"),
       cwd,
       jobs,
-      renewed: knownSessions,
+      renewed,
       outlivingGroups: () => [processGroup(process.pid)],
       signal: context.signal,
     });
@@ -152,8 +155,8 @@ const plugin: Plugin.Plugin = {
 
     // -------------------------------------------- automatic heartbeats
     const hb = setInterval(() => {
-      for (const s of knownSessions) {
-        void client.request("heartbeat", { agentId: s }).catch(() => {});
+      for (const agentId of renewed) {
+        void client.request("heartbeat", { agentId }).catch(() => {});
       }
     }, 30_000);
     hb.unref?.();

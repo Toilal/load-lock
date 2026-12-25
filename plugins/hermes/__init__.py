@@ -14,7 +14,7 @@ runtime copy, or pinned npx — see runtime.py). Provides:
   run_with_permit command Hermes flags as dangerous through the same
   human-approval gate the terminal tool uses;
 - a background heartbeat that keeps mark_started (untracked) permits of
-  living sessions alive, so a dead agent never strands a permit;
+  running turns alive, so a dead agent never strands a permit;
 - the ``/load-lock`` slash command and the ``load-lock:agent-guide`` skill.
 
 Every handler is total: it returns a JSON string on every path and never
