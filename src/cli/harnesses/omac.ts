@@ -8,12 +8,12 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { gitRoot, realpathOr } from "../../shared/paths.js";
+import { gitRoot, realpathOr, within } from "../../shared/paths.js";
 import { PKG_NAME } from "../../shared/pkginfo.js";
 import { resolveStateDir, sandboxDir } from "../../shared/transport.js";
 import { ConfigFileError, readJsonConfig } from "../md-section.js";
-import { isObject, isPackageDir, readJson, sameFile } from "./entries.js";
-import { runningPackage, type Package } from "./package.js";
+import { isObject, isPackageDir, readJson } from "./entries.js";
+import { inPrunableCache, runningPackage, type Package } from "./package.js";
 import { arrayAt, objectAt, prepareJson, writeJsonWithout } from "./parts.js";
 import { configHome, type Ctx, type HarnessDescriptor, type Part } from "./types.js";
 
@@ -47,8 +47,10 @@ function omacReadGrant(pkg: Package): string | null {
 
 const omacDir = (c: Ctx) => path.join(configHome(c), "omac");
 
+/** Install grants no git checkout: a grant on one is the user's. */
 const isPackageTree = (entry: string, readTree: string | null) =>
-  entry === readTree || entry.endsWith(path.join("node_modules", PKG_NAME)) || isPackageDir(entry);
+  !fs.existsSync(path.join(entry, ".git")) &&
+  (entry === readTree || entry.endsWith(path.join("node_modules", PKG_NAME)) || isPackageDir(entry));
 
 /** The grants install writes, or wrote: the whole state dir is a wider one a profile may still hold. */
 const GRANTS: [section: string, key: string, isOurs: (entry: string, stateDir: string, readTree: string | null) => boolean][] = [
@@ -67,6 +69,39 @@ function grantsIn(profile: Record<string, any>, c: Ctx) {
     const kept = list.filter((e) => !isOurs(e, stateDir, readTree));
     return kept.length === list.length ? [] : [{ section, key, kept, wide: key === "allow_unix_dir" && list.includes(stateDir) }];
   });
+}
+
+/**
+ * The directories that entries of the profile grant, `~`, `$VAR` and `${VAR}`
+ * replaced as omac does: it skips a `~/…` that comes down to the home. One
+ * that depends on the workdir of the sandbox is left out.
+ */
+function grantedDirs(entries: string[], c: Ctx): string[] {
+  return entries.flatMap((entry) => {
+    if (/\$(PWD\b|\{PWD\})/.test(entry)) return [];
+    const dir = entry.replace(/^~(?=\/|$)/, () => c.home).replace(/\$(?:\{(\w+)\}|(\w+))/g, (_, braced, bare) => c.env[braced ?? bare] ?? "");
+    const skipped = entry.startsWith("~/") && path.resolve(dir) === path.resolve(c.home);
+    return path.isAbsolute(dir) && !skipped ? [dir] : [];
+  });
+}
+
+/**
+ * The tree of the running copy, when install would grant it and the profile
+ * does not; nothing with a list that install refuses. A cache copy only takes the
+ * place of copies that are all gone.
+ */
+function ungrantedTree(profile: Record<string, any>, c: Ctx): string | undefined {
+  const tree = omacReadGrant(runningPackage());
+  if (!tree) return undefined;
+  const list: unknown = profile.filesystem?.read ?? [];
+  if (!Array.isArray(list) || !list.every((e) => typeof e === "string")) return undefined;
+  const { allow } = profile.filesystem ?? {};
+  const readable = Array.isArray(allow) ? [...list, ...allow.filter((e) => typeof e === "string")] : list;
+  const granted = grantedDirs(readable, c);
+  if (granted.some((e) => within(tree, realpathOr(e)))) return undefined;
+  if (!inPrunableCache(tree, c.platform, c.env)) return tree;
+  const copies = granted.filter((e) => isPackageTree(e, null) || isPackageDir(e));
+  return copies.length && !copies.some(isPackageDir) ? tree : undefined;
 }
 
 /** Read grants on a path that is gone, which may have been a copy of load-lock. */
@@ -94,7 +129,18 @@ function grantsPart(c: Ctx): Part {
       const grants = isObject(profile) ? grantsIn(profile, c) : [];
       if (!grants.length) return [];
       const detail = grants.map((g) => `${g.section}.${g.key}`).join(", ");
-      return [{ kind: "grants", scope: "user", file, detail, owner: "installer", ...(grants.some((g) => g.wide) ? { wide: true } : {}) }];
+      const ungranted = ungrantedTree(profile, c);
+      return [
+        {
+          kind: "grants",
+          scope: "user",
+          file,
+          detail,
+          owner: "installer",
+          ...(grants.some((g) => g.wide) ? { wide: true } : {}),
+          ...(ungranted ? { ungranted } : {}),
+        },
+      ];
     },
     prepare(pkg) {
       const existed = fs.existsSync(file);
@@ -103,7 +149,7 @@ function grantsPart(c: Ctx): Part {
       const readTree = omacReadGrant(pkg);
       let grants: string[] = [];
       let narrowed = false;
-      let otherTrees: string[] = [];
+      let goneCopies: string[] = [];
       const write = prepareJson(file, (profile) => {
         const filesystem = objectAt(file, profile, "filesystem");
         grants = addGrant(file, filesystem, "allow_unix_dir", socketDir);
@@ -111,8 +157,8 @@ function grantsPart(c: Ctx): Part {
         if (narrowed) filesystem.allow_unix_dir = filesystem.allow_unix_dir.filter((e: string) => e !== stateDir);
         if (readTree) {
           grants.push(...addGrant(file, filesystem, "read", readTree));
-          otherTrees = filesystem.read.filter((e: string) => isPackageTree(e, readTree) && !sameFile(e, readTree));
-          if (otherTrees.length) filesystem.read = filesystem.read.filter((e: string) => !otherTrees.includes(e));
+          goneCopies = filesystem.read.filter((e: string) => isPackageTree(e, null) && path.isAbsolute(e) && !fs.existsSync(e));
+          if (goneCopies.length) filesystem.read = filesystem.read.filter((e: string) => !goneCopies.includes(e));
         }
         grants.push(...addGrant(file, objectAt(file, profile, "environment"), "allow_vars", ENV_ENTRY));
       });
@@ -120,7 +166,7 @@ function grantsPart(c: Ctx): Part {
         write();
         const actions: string[] = [];
         if (!existed) actions.push(`created ${file} (omac's user-global sandbox profile)`);
-        else if (grants.length || narrowed || otherTrees.length) actions.push(`grants merged into ${file}`);
+        else if (grants.length || narrowed || goneCopies.length) actions.push(`grants merged into ${file}`);
         else actions.push(`all grants already present in ${file} — nothing to do`);
         for (const g of grants) {
           if (g === ENV_ENTRY) {
@@ -132,7 +178,7 @@ function grantsPart(c: Ctx): Part {
           }
         }
         if (narrowed) actions.push(`filesystem.allow_unix_dir -= ${stateDir} (replaced by ${socketDir})`);
-        for (const tree of otherTrees) actions.push(`filesystem.read -= ${tree} (another copy of load-lock, replaced by ${readTree})`);
+        for (const tree of goneCopies) actions.push(`filesystem.read -= ${tree} (a copy of load-lock that is gone, replaced by ${readTree})`);
         if (!readTree) actions.push(`skipped filesystem.read: load-lock lives in a repo checkout (${pkg.root}) — the omac workdir grant already covers it`);
         return actions;
       };

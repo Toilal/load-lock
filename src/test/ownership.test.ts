@@ -736,7 +736,7 @@ test("goose: an entry goes whole, up to its last line, and the blank lines after
 
 const PROFILE = ".config/omac/sandbox-profiles/default.json";
 
-test("omac: the read grant of an earlier copy goes with install and uninstall, those of the user stay (#89)", async (t) => {
+test("omac: the read grant of an earlier copy goes with uninstall, those of the user stay (#89)", async (t) => {
   const { home, ok, write, read } = sandbox(t);
   const [first, second] = ["one", "two"].map((dir) => realpathSync(otherCopy(home, dir)));
   const cli = (root: string) => join(root, "dist", "cli", "main.js");
@@ -746,15 +746,14 @@ test("omac: the read grant of an earlier copy goes with install and uninstall, t
 
   await ok(["install", "--harness", "omac"], cli(first));
   assert.deepEqual(reads(), [first]);
-  const out = await ok(["install", "--harness", "omac"], cli(second));
-  assert.deepEqual(reads(), [second]);
-  assert.ok(out.includes(`filesystem.read -= ${first}`), out);
+  await ok(["install", "--harness", "omac"], cli(second));
+  assert.deepEqual(reads(), [first, second], "a harness may run the first one");
   await ok(["uninstall", "--harness", "omac"], cli(second));
   assert.ok(!existsSync(join(home, PROFILE)), "nothing else was in it");
 
   write(PROFILE, { filesystem: { read: [...theirs, first, second] } });
   await ok(["install", "--harness", "omac"], cli(second));
-  assert.deepEqual(reads(), [...theirs, second]);
+  assert.deepEqual(reads(), [...theirs, first, second]);
   write(PROFILE, { filesystem: { read: [first, ...theirs, second] } });
   await ok(["uninstall", "--harness", "omac"], cli(second));
   assert.deepEqual(reads(), theirs);
@@ -763,12 +762,110 @@ test("omac: the read grant of an earlier copy goes with install and uninstall, t
   symlinkSync(second, link);
   write(PROFILE, { filesystem: { read: [link, `${second}/`, first, second] } });
   await ok(["install", "--harness", "omac"], cli(second));
-  assert.deepEqual(reads(), [link, `${second}/`, second], "other spellings of the running copy");
+  assert.deepEqual(reads(), [link, `${second}/`, first, second], "other spellings of the running copy");
 
   const gone = join(home, "gone");
   write(PROFILE, { filesystem: { read: [gone, second] } });
   assert.match(await ok(["uninstall", "--harness", "omac"], cli(second)), new RegExp(`kept filesystem\\.read ${gone} in `));
   assert.deepEqual(reads(), [gone]);
+});
+
+test("omac: setup grants the running copy in place of a removed one, beside one that still exists, and plans nothing once it is granted (#117)", async (t) => {
+  const { home, ok, write, read } = sandbox(t);
+  const [first, second] = ["one", "two"].map((dir) => realpathSync(otherCopy(home, join(dir, "node_modules", "@aron98", "load-lock"))));
+  const cli = (root: string) => join(root, "dist", "cli", "main.js");
+  const reads = () => JSON.parse(read(PROFILE)).filesystem.read;
+  const setup = async (root: string) => {
+    const { inventory, plan } = JSON.parse(await ok(["setup", "--json"], cli(root)));
+    return {
+      findings: inventory.harnesses.find((h: any) => h.harness === "omac").findings,
+      steps: plan.steps.filter((s: any) => s.harness === "omac").map((s: any) => s.action),
+    };
+  };
+
+  await ok(["install", "--harness", "omac"], cli(first));
+  const profile = JSON.parse(read(PROFILE));
+  const withReads = (...list: string[]) => write(PROFILE, { ...profile, filesystem: { ...profile.filesystem, read: list } });
+  assert.deepEqual(await setup(first), { findings: [], steps: [] });
+
+  const planned = await setup(second);
+  assert.deepEqual(planned.steps, ["install"]);
+  assert.ok(planned.findings.some((f: string) => f.includes(second)), planned.findings.join("\n"));
+  await ok(["setup", "--yes"], cli(second));
+  assert.deepEqual(reads(), [first, second], "another copy that still exists");
+  assert.deepEqual(await setup(second), { findings: [], steps: [] });
+
+  const link = join(home, "link");
+  symlinkSync(second, link);
+  for (const list of [[link], [`${second}/`], [first, second], [join(home, "two")], ["~/two"], ["~"], ["$HOME/two/node_modules"], ["${HOME}/two"]]) {
+    withReads(...list);
+    assert.deepEqual((await setup(second)).steps, [], list.join(", "));
+  }
+
+  write(PROFILE, { ...profile, filesystem: { ...profile.filesystem, read: [], allow: ["~/two"] } });
+  assert.deepEqual((await setup(second)).steps, [], "granted with its writes");
+
+  for (const malformed of ["/docs", [1]]) {
+    write(PROFILE, { ...profile, filesystem: { ...profile.filesystem, read: malformed } });
+    assert.deepEqual((await setup(second)).steps, [], "a list that install refuses");
+  }
+  for (const other of [`${second}/dist`, ".", "$PWD", "$HOME/${PWD}", "~/", "~/.", "~/$LL_UNSET", "$LL_UNSET", "~/one", "~two", "$HOMETWO/two"]) {
+    withReads(other);
+    assert.deepEqual((await setup(second)).steps, ["install"], other);
+  }
+
+  const byHome = "~/other/node_modules/@aron98/load-lock";
+  withReads(first, byHome);
+  rmSync(first, { recursive: true });
+  assert.deepEqual((await setup(second)).steps, ["install"]);
+  const out = await ok(["setup", "--yes"], cli(second));
+  assert.deepEqual(reads(), [byHome, second], "a removed copy; whether the other one exists is not known");
+  assert.match(out, /omac: ran load-lock install/);
+
+  withReads(first, second);
+  assert.ok((await ok(["install", "--harness", "omac"], cli(second))).includes(`filesystem.read -= ${first}`));
+  assert.deepEqual(reads(), [second]);
+});
+
+test("omac: setup from a cache copy asks for a global install only when no granted copy is left (#117)", async (t) => {
+  const { home, ok, write, read } = sandbox(t, { npm_config_cache: "" });
+  const global = realpathSync(otherCopy(home));
+  const cached = otherCopy(home, join(".npm", "_npx", "abc", "node_modules", "@aron98", "load-lock"));
+  const cli = (root: string) => join(root, "dist", "cli", "main.js");
+  const actions = async () =>
+    JSON.parse(await ok(["setup", "--json"], cli(cached))).plan.steps.filter((s: any) => s.harness === "omac").map((s: any) => s.action);
+
+  await ok(["install", "--harness", "omac"]);
+  assert.deepEqual(await actions(), [], "installed from a checkout: no read grant");
+  await ok(["install", "--harness", "omac"], cli(global));
+  assert.deepEqual(await actions(), []);
+  const profile = read(PROFILE);
+  write(PROFILE, profile.replace(global, "~/my prefix/node_modules/@aron98/load-lock"));
+  assert.deepEqual(await actions(), [], "a copy that is still there, by its home");
+  write(PROFILE, profile);
+  rmSync(global, { recursive: true });
+  assert.deepEqual(await actions(), ["manual"]);
+});
+
+test("omac: install and uninstall keep the read grant of a git clone of load-lock (#117)", async (t) => {
+  const { home, ok, write, read } = sandbox(t);
+  const [clone, worktree, global] = ["clone", "worktree", "global"].map((dir) => realpathSync(otherCopy(home, dir)));
+  mkdirSync(join(clone, ".git"));
+  writeFileSync(join(worktree, ".git"), "gitdir: elsewhere\n");
+  const cli = (root: string) => join(root, "dist", "cli", "main.js");
+  const linked = join(home, "node_modules", "@aron98", "load-lock");
+  mkdirSync(dirname(linked), { recursive: true });
+  symlinkSync(clone, linked);
+  const theirs = [clone, worktree, linked];
+  const reads = () => JSON.parse(read(PROFILE)).filesystem.read;
+
+  for (const root of [global, clone]) {
+    write(PROFILE, { filesystem: { read: theirs } });
+    await ok(["install", "--harness", "omac"], cli(root));
+    assert.deepEqual(reads(), root === global ? [...theirs, global] : theirs);
+    await ok(["uninstall", "--harness", "omac"], cli(root));
+    assert.deepEqual(JSON.parse(read(PROFILE)), { filesystem: { read: theirs } });
+  }
 });
 
 test("codex: a config.toml with a bracket never closed above our table is refused, not given one more table (#89)", async (t) => {
