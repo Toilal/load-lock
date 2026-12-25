@@ -7,9 +7,9 @@ would not work here; everything is imported by absolute path or module name).
 
 The layer is intentionally thin: every handler shells out to the local
 ``load-lock`` CLI with ``--json`` and passes the parsed payload through.
-The CLI talks to the machine-wide load-lock daemon (auto-spawning it on
-first use, exactly like the agent-half tools do), so the dashboard can
-never disagree with what the agents see.
+The CLI talks to the machine-wide load-lock daemon, so the dashboard can
+never disagree with what the agents see. It never starts that daemon: one
+that is stopped is shown as down until a tool call or a command starts it.
 
 Routes (all read-only — the dashboard never mutates pool state):
 
@@ -74,6 +74,14 @@ def _runtime() -> Any:
     return _RUNTIME
 
 
+_DAEMON_DOWN = "the daemon is not running: it starts with the next load-lock tool call, or with `load-lock service start`"
+
+
+def _client_only() -> bool:
+    """Whether the user forbids the load-lock clients of this Hermes to start a daemon."""
+    return _runtime().child_env().get("LOAD_LOCK_NO_SPAWN", "0") not in ("", "0")
+
+
 def _cli_json(args: List[str], timeout_s: float = 15.0) -> Dict[str, Any]:
     """Run the load-lock CLI with --json; return its parsed payload.
 
@@ -83,7 +91,7 @@ def _cli_json(args: List[str], timeout_s: float = 15.0) -> Dict[str, Any]:
     """
     try:
         code, stdout, stderr = _runtime().run_cli(
-            args, json_output=True, timeout_s=timeout_s
+            args, json_output=True, timeout_s=timeout_s, env=_runtime().NO_SPAWN
         )
     except Exception as exc:  # runtime missing, import failed, OSError, ...
         return {"ok": False, "error": f"runtime unavailable: {exc}"}
@@ -100,6 +108,8 @@ def _cli_json(args: List[str], timeout_s: float = 15.0) -> Dict[str, Any]:
             err = stderr.strip().splitlines()[-1]
         if not err and text:
             err = text.splitlines()[0][:200]
+        if "auto-spawn is disabled" in err and not _client_only():
+            err = _DAEMON_DOWN
         return {
             "ok": False,
             "error": err or f"load-lock exited with code {code}",
@@ -161,7 +171,7 @@ def _start_tail() -> subprocess.Popen:
         stderr=subprocess.DEVNULL,
         text=True,
         bufsize=1,
-        env=_runtime().child_env(),
+        env={**_runtime().child_env(), **_runtime().NO_SPAWN},
     )
 
 

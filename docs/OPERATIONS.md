@@ -457,8 +457,10 @@ counting it as an active plugin.
   [share the daemon with a group](#sharing-the-daemon-with-a-group). Any other
   value counts as `0600`, with a warning in `status`. It applies to the
   sandbox socket only.
-- **Auto-spawns** on first client connection, heartbeats excepted; no service
-  unit needed. Set
+- **Auto-spawns** on the first tool call, command or session start that needs
+  it; no service unit needed. A daemon that is stopped or has crashed stays so
+  until then: heartbeats, the status added to an OpenCode model call, the
+  cleanup at the end of a session and the dashboards never start one. Set
   `LOAD_LOCK_NO_SPAWN` to any non-empty value except `0` to forbid
   spawning (client-only mode for sandboxes — see
   [Sandboxes](#sandboxes)).
@@ -850,10 +852,12 @@ ids start again at 1 in each daemon, which its `epoch` tells apart).
 Both dashboards say in words when they have no live data:
 
 - `CONNECTING`, then `RECONNECTING` while a lost or failed connection is
-  retried. After 3 failed attempts in a row, or the first one where the client
-  may not start a daemon (`LOAD_LOCK_NO_SPAWN`, sandboxes), `DAEMON DOWN` with
-  the reason. The dashboard keeps retrying, and goes live by itself; `r`
+  retried. After 3 failed attempts in a row, in about a second, `DAEMON DOWN`
+  with the reason. The dashboard keeps retrying, and goes live by itself; `r`
   retries at once.
+- A dashboard never starts a daemon, `load-lock dashboard` included: where none
+  runs, it is down until a load-lock tool call, or `load-lock service start`,
+  starts one. A force-release from the OpenCode panel does start one.
 - The last figures stay on screen under their age (`last update 40s ago`),
   with their durations stopped. Before a first answer, no pool is shown.
 
@@ -1315,8 +1319,7 @@ pid you do (host-run jobs, or containers started with `--pid=host`).
    heartbeat — for a CLI-held
    untracked permit the lease is a hard ceiling, so finish within
    `untrackedLeaseMs` or release promptly. A heartbeat never starts a daemon,
-   `load-lock heartbeat` included. Tool calls, the other commands, session
-   hooks and open dashboards still start one.
+   `load-lock heartbeat` included.
 4. `release` → capacity freed immediately, whatever remains on the lease.
 5. **Lease expiry:** if no heartbeat arrives before the deadline, the
    daemon reclaims the permit and admits queued waiters, journaling

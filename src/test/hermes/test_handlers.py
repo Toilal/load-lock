@@ -453,6 +453,19 @@ class Heartbeats(FakeCli):
         self.assertEqual(sent, [(["heartbeat", "--agent", "hermes:s1"], {"LOAD_LOCK_NO_SPAWN": "1"})])
 
 
+class SessionEnd(FakeCli):
+    def test_the_cleanup_starts_no_daemon(self):
+        sent = []
+
+        def run_cli(args, env=None, **_):
+            sent.append((args[0], env))
+            return 0, json.dumps({"queue": [{"requestId": "req_1"}]}), ""
+
+        with mock.patch.object(runtime, "run_cli", run_cli):
+            self.assertEqual(tools.on_session_finalize(session_id="s1"), {"cancelled": ["req_1"]})
+        self.assertEqual(sent, [("pending", {"LOAD_LOCK_NO_SPAWN": "1"}), ("cancel", {"LOAD_LOCK_NO_SPAWN": "1"})])
+
+
 class Slash(FakeCli):
     def test_pending_is_that_of_the_session(self):
         tools.slash_load_lock("pending", session_id="s1")
@@ -593,6 +606,22 @@ class DashboardApi(FakeCli):
             self.api = load("load_lock_plugin_api", PLUGIN / "dashboard" / "plugin_api.py")
         self.api._RUNTIME = runtime
         self.api._PUSH_STARTED = True
+
+    def test_no_command_of_the_dashboard_may_start_a_daemon(self):
+        envs = []
+
+        def run_cli(args, env=None, **_):
+            envs.append((args[0], env))
+            return 0, "{}", ""
+
+        with mock.patch.object(runtime, "run_cli", run_cli), mock.patch.object(self.api.subprocess, "Popen") as popen:
+            self.api.snapshot()
+            self.api.machine()
+            self.api.events()
+            self.api._start_tail()
+        no_spawn = {"LOAD_LOCK_NO_SPAWN": "1"}
+        self.assertEqual(envs, [("status", no_spawn), ("inspect", no_spawn), ("events", no_spawn)])
+        self.assertEqual(popen.call_args.kwargs["env"], {**runtime.child_env(), **no_spawn})
 
     def test_events_say_which_daemon_numbered_them(self):
         self.answers(events={"stdout": {"events": [{"id": 2}], "latestEventId": 2, "epoch": 7}})

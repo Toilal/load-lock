@@ -38,7 +38,7 @@ const jobs = new Map<string, PermitJob>();
 
 async function statusBrief(): Promise<string> {
   try {
-    return poolsBrief((await client.request("status", {})).pools);
+    return poolsBrief((await client.request("status", {}, { spawnDaemon: false })).pools);
   } catch (err) {
     return unreachableBrief(err);
   }

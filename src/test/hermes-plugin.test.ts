@@ -1,4 +1,4 @@
-import { type CleanupScope, cliMainPath, type DaemonHandle, delay, onCleanup, spawnSleep, startDaemon, startShortLeaseDaemon, tempDir, trackChild, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, type DaemonHandle, daemonsIn, delay, onCleanup, runCli, spawnSleep, startDaemon, startShortLeaseDaemon, tempDir, trackChild, until } from "./testutil.js";
 import type { EntrySnapshot } from "../shared/protocol.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -181,9 +181,9 @@ for line in sys.stdin:
 `;
 
 /** Calls the plugin's handlers, in one Python process, against the daemon. */
-function hermesTools(d: DaemonHandle, t: CleanupScope): (name: string, args: unknown, context?: Record<string, string>) => Promise<any> {
+function hermesTools(d: DaemonHandle, t: CleanupScope, noSpawn = "1"): (name: string, args: unknown, context?: Record<string, string>) => Promise<any> {
   const python = trackChild(
-    spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cliMainPath], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: "1" }, stdio: ["pipe", "pipe", "inherit"] }),
+    spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cliMainPath], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: noSpawn }, stdio: ["pipe", "pipe", "inherit"] }),
     t,
   );
   const lines = createInterface({ input: python.stdout! })[Symbol.asyncIterator]();
@@ -531,6 +531,19 @@ test("hermes plugin: the end of a turn neither ends the renewal of a permit nor 
   await until("the permit is reclaimed", async () => (await holder()) === undefined, 30_000);
 });
 
+test("hermes plugin: the end of a turn or of a session starts no daemon, a tool does (#126)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const tool = hermesTools(d, t, "0");
+  assert.equal((await tool("h_acquire", { reason: "test", op_key: "k" }, { session_id: "s1" })).ok, true);
+  await d.stop();
+  await tool("end_turn", { session_id: "s1" });
+  await tool("end_session", { session_id: "s1" });
+  await tool("end_session", { session_id: "never-used" });
+  assert.deepEqual(daemonsIn([d.dir]), []);
+  assert.equal((await tool("h_status", {})).ok, true);
+  assert.equal(daemonsIn([d.dir]).length, 1);
+});
+
 test("hermes plugin: the permit of a session that is never finalized is reclaimed after its last call (#76)", { skip: noPython }, async (t) => {
   const d = await startShortLeaseDaemon(t);
   const c = d.client();
@@ -691,8 +704,9 @@ function processAlive(pid: number): boolean {
   }
 }
 
-const PUSH_DRIVER = `
-import json, sys, types
+/** The dashboard's backend as `api`, without Hermes. */
+const API_DRIVER = `
+import json, os, sys, types
 path, node, cli = sys.argv[1:4]
 fastapi = types.ModuleType("fastapi")
 class APIRouter:
@@ -701,10 +715,54 @@ fastapi.APIRouter = APIRouter; sys.modules["fastapi"] = fastapi
 api = types.ModuleType("plugin_api"); api.__file__ = path
 exec(compile(open(path).read(), path, "exec"), api.__dict__)
 api._runtime().resolve_runtime = lambda *a, **k: ([node, cli], "test")
-api._runtime().child_env = lambda: None
+api._runtime().child_env = lambda: dict(os.environ)
+`;
+
+const PUSH_DRIVER = `${API_DRIVER}
 api._broadcast = lambda id, type: print(type, flush=True)
 api._push_loop()
 `;
+
+/** Answers each route named on stdin, while the tail that pushes the changes runs. */
+const ROUTES_DRIVER = `${API_DRIVER}
+api._PUSH_BACKOFF_MAX = 0.1
+for line in sys.stdin:
+    print(json.dumps(getattr(api, line.strip())()), flush=True)
+`;
+
+test("hermes plugin: the dashboard starts no daemon, shows it as down, and recovers (#126)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const env = { ...d.env, LOAD_LOCK_NO_SPAWN: "0" };
+  const routes = (noSpawn: string) => {
+    const python = trackChild(
+      spawn("python3", ["-B", "-c", ROUTES_DRIVER, join(pluginDir, "dashboard", "plugin_api.py"), process.execPath, cliMainPath], {
+        env: { ...d.env, LOAD_LOCK_NO_SPAWN: noSpawn },
+        stdio: ["pipe", "pipe", "inherit"],
+      }),
+      t,
+    );
+    const lines = createInterface({ input: python.stdout! })[Symbol.asyncIterator]();
+    return async (route: string) => {
+      python.stdin!.write(route + "\n");
+      return JSON.parse((await lines.next()).value as string);
+    };
+  };
+  const get = routes("0");
+  assert.equal((await get("snapshot")).ok, true);
+
+  await d.stop();
+  for (const route of ["snapshot", "machine", "events"]) {
+    const { ok, error } = await get(route);
+    assert.equal(ok, false, route);
+    assert.match(error, /^the daemon is not running: .*next load-lock tool call.*load-lock service start/, route);
+  }
+  await delay(1_500);
+  assert.deepEqual(daemonsIn([d.dir]), []);
+  assert.match((await routes("1")("snapshot")).error, /LOAD_LOCK_NO_SPAWN is set/, "a client-only Hermes keeps the explanation of the CLI");
+
+  assert.equal((await runCli({ env }, ["status"])).code, 0);
+  assert.equal((await get("snapshot")).ok, true);
+});
 
 test("hermes plugin: the dashboard pushes the changes, not the events before them", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
