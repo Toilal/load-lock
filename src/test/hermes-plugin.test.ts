@@ -84,13 +84,13 @@ test("hermes plugin: hooks and skill are declared and present", () => {
   const declaredHooks = yamlStringList(manifest, "provides_hooks");
   assert.deepEqual(
     declaredHooks.sort(),
-    ["on_session_end", "post_compaction", "pre_llm_call", "pre_tool_call"],
+    ["on_session_finalize", "post_compaction", "pre_llm_call", "pre_tool_call"],
     "unexpected provides_hooks",
   );
   const tools = read("tools.py");
   assert.match(tools, /\bdef pre_llm_call\(/, "pre_llm_call handler missing");
   assert.match(tools, /\bdef post_compaction\(/, "post_compaction handler missing");
-  assert.match(tools, /\bdef on_session_end\(/, "on_session_end handler missing");
+  assert.match(tools, /\bdef on_session_finalize\(/, "on_session_finalize handler missing");
   assert.match(tools, /\bdef pre_tool_call\(/, "pre_tool_call handler missing");
   assert.match(read("__init__.py"), /register_skill\(/, "skill registration missing");
 });
@@ -127,7 +127,7 @@ test("hermes plugin: run_with_permit recognizes what `load-lock run` says", () =
 
 /** Runs h_* calls, one [name, args, context] per line on stdin, one JSON answer per line on stdout. */
 const DRIVER = `
-import json, sys, threading, time, types
+import importlib.util, json, sys, threading, time, types
 root, node, cli = sys.argv[1:4]
 package = types.ModuleType("hermes"); package.__path__ = [root]; sys.modules["hermes"] = package
 from hermes import runtime, tools
@@ -139,7 +139,8 @@ tools.fail_pending = fail_pending
 runtime.terminal_backend = lambda: "local"
 def start_heartbeat(args):
     tools.HEARTBEAT.interval_s = 0.2
-    tools.HEARTBEAT.window_s = args["window_s"]
+    tools.HEARTBEAT.window_s = 0
+    if "held_window_s" in args: tools.HEARTBEAT.held_window_s = args["held_window_s"]
     tools.HEARTBEAT.start()
 tools.start_heartbeat = start_heartbeat
 def stop_once_exited(args):
@@ -156,7 +157,20 @@ def stop_once_exited(args):
     return {"stop": stop, "end": end}
 tools.stop_once_exited = stop_once_exited
 tools.slash = lambda args: json.loads(tools.slash_load_lock(**args))
-tools.end_session = lambda args: tools.on_session_end(**args)
+hooks = {}
+class Context:
+    def register_hook(self, event, callback): hooks[event] = callback
+    def __getattr__(self, name): return lambda *a, **k: None
+settings = runtime.get_settings
+runtime.get_settings = lambda: {**settings(), "heartbeat": False}
+plugin = importlib.util.module_from_spec(importlib.util.spec_from_file_location("hermes", root + "/__init__.py"))
+plugin.__spec__.loader.exec_module(plugin)
+plugin.register(Context())
+runtime.get_settings = settings
+def fire(event):
+    return lambda args: hooks[event](**args) if event in hooks else None
+tools.end_turn = fire("on_session_end")
+tools.end_session = fire("on_session_finalize")
 tools.compact = lambda args: tools.post_compaction(**args)
 for line in sys.stdin:
     name, args, *context = json.loads(line)
@@ -383,8 +397,9 @@ test("hermes plugin: claim, cancel and rejoin act as the agent that acquired", {
 
   const own = await call("h_acquire", { reason: "test", op_key: "own" });
   assert.equal((await call("h_cancel", { request_id: own.request_id })).entry.state, "cancelled");
-  const left = await call("h_acquire", { reason: "test", op_key: "left" });
-  assert.deepEqual((await call("end_session", {})).cancelled, [left.request_id]);
+  const left = await call("h_acquire", { reason: "test", op_key: "left" }, { session_id: "A" });
+  assert.equal(await call("end_session", { session_id: null }), null, "Hermes had no session");
+  assert.deepEqual((await call("end_session", { session_id: "A" })).cancelled, [left.request_id]);
   assert.deepEqual((await c.request("status")).pools[0].queue, []);
 });
 
@@ -395,49 +410,75 @@ const leaseMoves = async (lease: () => Promise<number | undefined>, ms = 1_500):
   return (await lease()) !== before;
 };
 
-test("hermes plugin: after its turn, a permit taken as another agent is renewed as long as the session (#20)", { skip: noPython }, async (t) => {
-  const d = await startDaemon(t);
+test("hermes plugin: the end of a turn neither ends the renewal of a permit nor cancels a request, the end of the session does (#76)", { skip: noPython }, async (t) => {
+  const d = await startShortLeaseDaemon(t);
   const c = d.client();
   onCleanup(t, () => c.close());
   const call = hermesTools(d, t);
-  const lease = async () => (await c.request("status")).pools[0].holders[0]?.leaseDeadline;
+  const s1 = { session_id: "s1" };
+  const pool = async () => (await c.request("status")).pools[0];
+  const holder = async (): Promise<EntrySnapshot | undefined> => (await pool()).holders[0];
+  const queue = async () => (await pool()).queue.map((e: EntrySnapshot) => e.requestId);
 
-  await call("start_heartbeat", { window_s: 900 });
-  const { permit_token } = await call("h_acquire", { reason: "test", op_key: "k", agent_id: "worker" });
-  await call("h_mark_started", { permit_token });
-  await call("end_session", {});
+  const { permit_token, request_id } = await call("h_acquire", { reason: "test", op_key: "k", agent_id: "worker" }, s1);
+  await call("h_mark_started", { permit_token }, s1);
+  const next = await call("h_acquire", { reason: "test", op_key: "next" }, s1);
+  await call("start_heartbeat", {});
+  await call("end_turn", s1);
+  assert.deepEqual(await queue(), [next.request_id], "the request keeps its place");
   await delay(1_000); // a beat of the turn may be under way
-  const ended = await lease();
-  await until("the lease is renewed after the turn", async () => (await lease())! > ended!);
+  const lease = (await holder())!.leaseDeadline!;
+  await until("the lease of the turn is over", () => Date.now() > lease + 1_000, 30_000);
+  assert.equal((await holder())?.requestId, request_id);
+  assert.deepEqual(await queue(), [next.request_id]);
 
-  await call("start_heartbeat", { window_s: 0 });
-  await until("the lease is renewed no more once the session is", async () => !(await leaseMoves(lease)), 8_000, 0);
+  assert.deepEqual((await call("end_session", s1)).cancelled, [next.request_id]);
+  assert.equal((await holder())?.requestId, request_id, "a held permit is never released");
+  await until("the permit is reclaimed", async () => (await holder()) === undefined, 30_000);
 });
 
-test("hermes plugin: a permit follows its session through a compaction, to the end of the turn (#20)", { skip: noPython }, async (t) => {
+test("hermes plugin: the permit of a session that is never finalized is reclaimed after its last call (#76)", { skip: noPython }, async (t) => {
+  const d = await startShortLeaseDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const holders = async (): Promise<EntrySnapshot[]> => (await c.request("status")).pools[0].holders;
+
+  const { permit_token } = await call("h_acquire", { reason: "test", op_key: "k" }, { session_id: "cron" });
+  await call("h_mark_started", { permit_token }, { session_id: "cron" });
+  const lease = (await holders())[0].leaseDeadline!;
+  await call("start_heartbeat", {});
+  await until("the lease is renewed", async () => (await holders())[0].leaseDeadline! > lease);
+  await call("start_heartbeat", { held_window_s: 0 });
+  await until("the permit is reclaimed", async () => (await holders()).length === 0, 30_000);
+});
+
+test("hermes plugin: a permit follows its session through a compaction, to the end of the session (#20)", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
   onCleanup(t, () => c.close());
   const call = hermesTools(d, t);
   const lease = async () => (await c.request("status")).pools[0].holders[0]?.leaseDeadline;
 
-  await call("start_heartbeat", { window_s: 0 });
+  await call("start_heartbeat", {});
   const { permit_token } = await call("h_acquire", { reason: "test", op_key: "k" }, { session_id: "A" });
   await call("h_mark_started", { permit_token }, { session_id: "A" });
+  const { request_id } = await call("h_acquire", { reason: "test", op_key: "next" }, { session_id: "A" });
   await call("compact", { old_session_id: "A", session_id: "B" });
   await delay(1_000); // a beat from before the compaction may be under way
   const compacted = await lease();
   await until("the lease is renewed after the compaction", async () => (await lease())! > compacted!);
 
-  await call("end_session", { session_id: "B" });
-  await until("the lease is renewed no more after the turn", async () => !(await leaseMoves(lease)), 8_000, 0);
+  assert.deepEqual((await call("end_session", { session_id: "B" })).cancelled, [request_id], "queued before the compaction");
+  await until("the lease is renewed no more after the session", async () => !(await leaseMoves(lease)), 8_000, 0);
 });
 
 test("hermes plugin: an untracked permit outlives its lease until its release or the end of the session (#20)", { skip: noPython }, async (t) => {
   const d = await startShortLeaseDaemon(t, 3);
   const c = d.client();
   onCleanup(t, () => c.close());
-  const call = hermesTools(d, t);
+  const tool = hermesTools(d, t);
+  const call = (name: string, args: unknown) => tool(name, args, { session_id: "s1" });
   const holders = async (): Promise<EntrySnapshot[]> => (await c.request("status")).pools[0].holders;
   const leaseOf = async (agentId: string) => (await holders()).find((h) => h.agentId === agentId)?.leaseDeadline;
   const markedBy = async (mark: (permit: string) => Promise<unknown>, agentId?: string) => {
@@ -447,7 +488,7 @@ test("hermes plugin: an untracked permit outlives its lease until its release or
   };
   const inPlugin = (permit_token: string) => call("h_mark_started", { permit_token });
 
-  await call("start_heartbeat", { window_s: 0 });
+  await tool("start_heartbeat", {});
   const own = await markedBy(inPlugin);
   const worker = await markedBy(inPlugin, "worker");
   await markedBy((permitToken) => c.request("mark_started", { permitToken }), "elsewhere");
@@ -459,7 +500,7 @@ test("hermes plugin: an untracked permit outlives its lease until its release or
   const stops = (agentId: string) =>
     until(`the lease of ${agentId} is renewed no more`, async () => !(await leaseMoves(() => leaseOf(agentId))), 8_000, 0);
   await stops("worker");
-  await call("end_session", {});
+  await tool("end_session", { session_id: "s1" });
   await stops(own.agentId);
 });
 

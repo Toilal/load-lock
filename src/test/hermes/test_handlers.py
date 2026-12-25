@@ -360,6 +360,48 @@ class Resolution(unittest.TestCase):
             self.assertEqual(runtime.resolve_runtime(), ([sys.executable], "path"))
 
 
+class HeartbeatWindows(unittest.TestCase):
+    def setUp(self):
+        self.now = 1000.0
+        patch = mock.patch.object(tools.time, "monotonic", lambda: self.now)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.heartbeat = tools.Heartbeat()
+        self.heartbeat.touch("s1")
+
+    def test_a_held_permit_is_renewed_for_4_hours_after_the_last_call(self):
+        self.heartbeat.hold("prm", "s1", "worker")
+        self.now += 4 * 3600 - 1
+        self.assertEqual(self.heartbeat.renewed(), ["worker"])
+        self.heartbeat.touch("s1")
+        self.now += 4 * 3600 - 1
+        self.assertEqual(self.heartbeat.renewed(), ["worker"])
+        self.now += 1
+        self.assertEqual(self.heartbeat.renewed(), [])
+
+    def test_a_session_that_holds_nothing_is_renewed_for_15_minutes(self):
+        self.now += 899
+        self.assertEqual(self.heartbeat.renewed(), ["s1"])
+        self.now += 1
+        self.assertEqual(self.heartbeat.renewed(), [])
+
+    def test_many_other_sessions_do_not_end_the_renewal(self):
+        self.heartbeat.hold("prm", "s1", "s1")
+        self.now += 3600
+        for n in range(600):
+            self.heartbeat.touch(f"other{n}")
+        self.assertIn("s1", self.heartbeat.renewed())
+
+    def test_a_finalized_session_is_renewed_again_once_it_calls(self):
+        self.heartbeat.hold("prm", "s1", "worker")
+        self.heartbeat.move_session("s1", "s2")
+        self.heartbeat.move_session("s2", "s3")
+        self.assertEqual(self.heartbeat.end_session("s3"), ["s3", "s2", "s1"])
+        self.assertEqual(self.heartbeat.renewed(), [])
+        self.heartbeat.touch("s3")
+        self.assertEqual(self.heartbeat.renewed(), ["s3", "worker"])
+
+
 class DashboardApi(FakeCli):
     def setUp(self):
         super().setUp()
