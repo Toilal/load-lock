@@ -16,10 +16,10 @@ import type { Plugin } from "@opencode/plugin";
 import { setImmediate } from "node:timers/promises";
 import { LLClient, unreachableBrief } from "../../shared/client.js";
 import { standingOffer } from "../../shared/offers.js";
-import type { MachineEvent } from "../../shared/protocol.js";
+import type { EntrySnapshot, MachineEvent } from "../../shared/protocol.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../../policy/text.js";
 import type { PermitJob } from "../../shared/run-job.js";
-import { cancelWaiting } from "../../shared/cancel-waiting.js";
+import { cancelWaiting, type RequestAs } from "../../shared/cancel-waiting.js";
 import { processGroup } from "../../shared/identity.js";
 import { checkInput } from "../../shared/input-schema.js";
 import { agentGuidePath } from "../../shared/agent-guide.js";
@@ -32,9 +32,41 @@ import { type Tool, ToolRefusedError, type ToolResult } from "../../tools/tool.j
 const client = new LLClient();
 /** By session that called a tool, the agents whose untracked permits it keeps alive: itself, and those it acts as. */
 const renewedBy = new Map<string, Set<string>>();
-/** The session that queued a request under another agent id, by request id: it gets the wakeup. */
-const sessionOfRequest = new Map<string, string>();
+/** By request id, the requests that sessions acquired or rejoined under another agent id. */
+const requestsAs = new Map<string, SharedRequest>();
 const jobs = new Map<string, PermitJob>();
+
+interface SharedRequest {
+  agentId: string;
+  /** The last one gets the wakeup. */
+  sessions: Set<string>;
+  /** Whether the daemon counts one `acquire` of this process for it. */
+  counted: boolean;
+}
+
+const ENDED = new Set<MachineEvent["type"]>(["released", "auto_released", "reclaimed", "cancelled"]);
+
+function noteRequest(sessionID: string, { requestId, agentId }: EntrySnapshot, counted = false): void {
+  if (agentId === sessionID) return;
+  const request = requestsAs.get(requestId) ?? { agentId, sessions: new Set(), counted: false };
+  requestsAs.set(requestId, request);
+  request.sessions.delete(sessionID);
+  request.sessions.add(sessionID);
+  // One `acquire` stands for all the sessions of this process: the last to end gives it up.
+  if (counted && request.counted) void client.request("cancel", { requestId, agentId, givenUp: true }, { spawnDaemon: false }).catch(() => {});
+  request.counted ||= counted;
+}
+
+/** Forgets the requests of a session, and returns those that no other session of this process shares. */
+function forgetRequests(sessionID: string): RequestAs[] {
+  const alone: RequestAs[] = [];
+  for (const [requestId, { agentId, sessions, counted }] of requestsAs) {
+    if (!sessions.delete(sessionID) || sessions.size) continue;
+    requestsAs.delete(requestId);
+    if (counted) alone.push({ requestId, agentId });
+  }
+  return alone;
+}
 
 async function statusBrief(): Promise<string> {
   try {
@@ -54,7 +86,7 @@ async function runTool(tool: Tool, input: any, context: any, cwd: string): Promi
   renewedBy.set(sessionID, renewed);
   checkInput(tool.input, input, tool.name);
   try {
-    const result: any = await tool.run(input, {
+    return await tool.run(input, {
       client,
       agentId: sessionID,
       agentLabel: "opencode:" + (context.agent?.name ?? "agent"),
@@ -62,13 +94,9 @@ async function runTool(tool: Tool, input: any, context: any, cwd: string): Promi
       jobs,
       renewed,
       outlivingGroups: () => [processGroup(process.pid)],
+      onRequest: (entry, counted) => noteRequest(sessionID, entry, counted),
       signal: context.signal,
     });
-    if (tool.name === "acquire" || tool.name === "rejoin") {
-      const { requestId, agentId } = result.entry ?? {};
-      if (requestId && agentId !== sessionID) sessionOfRequest.set(requestId, sessionID);
-    }
-    return result;
   } catch (err) {
     if (err instanceof ToolRefusedError) return err.result;
     throw err;
@@ -118,14 +146,15 @@ const plugin: Plugin.Plugin = {
     void client
       .watch("*", async (raw) => {
         const ev = raw as unknown as MachineEvent;
+        if (ENDED.has(ev.type)) requestsAs.delete(ev.entry?.requestId ?? "");
         if (ev.type !== "offered" || !ev.targetAgent) return;
         try {
           const own = renewedBy.has(ev.targetAgent);
           // The event of an offer made by a rejoin precedes the answer to it: once the
-          // daemon has answered a later call, sessionOfRequest knows who rejoined.
+          // daemon has answered a later call, requestsAs knows who rejoined.
           const offer = await standingOffer(client, own ? ev : { ...ev, offerToken: undefined });
           if (!own) await setImmediate();
-          const sessionID = own ? ev.targetAgent : sessionOfRequest.get(ev.entry?.requestId ?? "");
+          const sessionID = own ? ev.targetAgent : [...(requestsAs.get(ev.entry?.requestId ?? "")?.sessions ?? [])].at(-1);
           if (!offer || !sessionID) return;
           const seconds = Math.max(0, Math.round(((offer.offerExpiresAt ?? Date.now()) - Date.now()) / 1000));
           await ctx.session.synthetic({
@@ -147,7 +176,7 @@ const plugin: Plugin.Plugin = {
       for await (const ev of ctx.event.subscribe({ signal: unloaded.signal })) {
         if (ev.type !== "session.deleted") continue;
         renewedBy.delete(ev.data.sessionID);
-        void cancelWaiting(client, { agentId: ev.data.sessionID }).catch(() => {});
+        void cancelWaiting(client, { agentId: ev.data.sessionID }, forgetRequests(ev.data.sessionID)).catch(() => {});
       }
     })().catch(() => {});
 

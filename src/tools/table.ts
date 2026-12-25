@@ -96,6 +96,7 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
       };
       const res = await host.client.request("acquire", asked, { signal: host.signal });
       keepAlive(host, res.entry);
+      if (res.entry) host.onRequest?.(res.entry, res.counted);
       const e = res.entry ?? {};
       return answer(input, host, {
         state: res.state,
@@ -195,6 +196,7 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
     required: ["request_id"],
     async run(input, host) {
       const res = await requestAs(input, host, "rejoin", { requestId: input.request_id });
+      host.onRequest?.(res.entry);
       return answer(
         input,
         host,

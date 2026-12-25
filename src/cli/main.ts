@@ -345,7 +345,7 @@ async function main(): Promise<void> {
 
     case "cancel": {
       const id = S("id") || fail("cancel: --id <request-id> required");
-      const r = await withClient((c) => c.request("cancel", { requestId: id, ...caller(), admin: B("admin") }));
+      const r = await withClient((c) => c.request("cancel", { requestId: id, ...caller(), admin: B("admin"), givenUp: B("given-up") }));
       out(r);
       return;
     }

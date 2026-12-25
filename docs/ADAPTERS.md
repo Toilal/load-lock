@@ -73,7 +73,9 @@ the Python copy of the Hermes plugin to the same names and parameters.
   send it again on each new one, then pull `events` from your cursor and epoch.
 - Inject `POLICY_BRIEF` on session start and after every compaction.
 - When the harness tells that a session is over, cancel what it still waits
-  for: `cancelWaiting` (`src/shared/cancel-waiting.ts`).
+  for: `cancelWaiting` (`src/shared/cancel-waiting.ts`). A request it made under
+  another agent id may be shared: give up the `acquire` (`givenUp`, below)
+  instead of cancelling every request of that id.
 - For heavy work, implement a `run_with_permit` helper following the
   lifecycle contract below — or teach agents to use the CLI
   (`load-lock run --permit ... -- <cmd>`), which already implements it.
@@ -142,7 +144,8 @@ What it registers:
   re-injecting after compaction (the `post_compaction` hook on 0.23+,
   with a shrinking-history heuristic as the fallback for older builds),
   plus a best-effort machine status line.
-- `on_session_finalize` cancelling the session's waiting requests, and a
+- `on_session_finalize` cancelling the session's waiting requests (those it
+  made under another `agent_id` with `load-lock cancel --given-up`), and a
   background heartbeat thread (every 15 s) so the untracked permits of an
   open session aren't reclaimed. Hermes finalizes no cron run, and not every
   subagent: a permit is renewed for 4 hours at most after the last load-lock

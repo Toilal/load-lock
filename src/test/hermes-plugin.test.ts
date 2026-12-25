@@ -531,6 +531,29 @@ test("hermes plugin: the end of a turn neither ends the renewal of a permit nor 
   await until("the permit is reclaimed", async () => (await holder()) === undefined, 30_000);
 });
 
+test("hermes plugin: a finalized session leaves no request it made under another agent id, and those of others stay (#122)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const as = (session_id: string, op_key: string) => call("h_acquire", { reason: "test", op_key, agent_id: "build" }, { session_id });
+  const queued = async () => (await c.request("status")).pools[0].queue.map((e: EntrySnapshot) => e.opKey);
+
+  const held = await as("s1", "held");
+  const alone = await as("s1", "alone");
+  for (const op of ["alone", "joined", "joined", "elsewhere", "elsewhere"]) await as("s1", op);
+  const joined = await as("s2", "joined");
+  await as("s2", "own");
+  await c.request("acquire", { agentId: "build", opKey: "elsewhere", reason: "test" });
+  await c.request("acquire", { agentId: "build", opKey: "never seen here", reason: "test" });
+
+  assert.deepEqual((await call("end_session", { session_id: "s1" })).cancelled, [alone.request_id]);
+  assert.deepEqual(await queued(), ["joined", "elsewhere", "own", "never seen here"]);
+  assert.equal((await c.request("status")).pools[0].holders[0].requestId, held.request_id, "a held permit is never released");
+  assert.ok((await call("end_session", { session_id: "s2" })).cancelled.includes(joined.request_id), "the last session cancels it");
+  assert.deepEqual(await queued(), ["elsewhere", "never seen here"]);
+});
+
 test("hermes plugin: the end of a turn or of a session starts no daemon, a tool does (#126)", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const tool = hermesTools(d, t, "0");

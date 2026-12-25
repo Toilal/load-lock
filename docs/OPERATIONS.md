@@ -1058,7 +1058,9 @@ Recovery policy summary:
   requests that a session waits for are cancelled earlier when it ends, where
   the harness tells: Claude Code (`SessionEnd` hook), OpenCode (session
   deleted), Hermes (`on_session_finalize`, which cron runs and some subagents
-  never get). Held permits are left to the rules above.
+  never get). In OpenCode and Hermes, that includes those it made under another
+  `agent_id`, unless another session acquired them too, or the daemon restarted
+  since: it no longer knows who did. Held permits are left to the rules above.
 
 ## Troubleshooting
 
