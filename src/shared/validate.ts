@@ -149,7 +149,7 @@ function checkPools(pools: unknown): void {
   const entries = Object.entries(pools as JsonObject);
   if (entries.length === 0) throw invalid("pools names no pool");
   for (const [name, value] of entries) {
-    if (!isMapKey(name)) throw badPoolName(name);
+    if (name !== "") checkMapKey("pool name", name);
     const { capacity, create, remove } = strictObject(`pool "${name}"`, value, ["capacity", "create", "remove"]);
     if (create !== undefined) expectKind(`pool "${name}": create`, create, flag);
     if (remove !== undefined) expectKind(`pool "${name}": remove`, remove, flag);
@@ -160,11 +160,7 @@ function checkPools(pools: unknown): void {
 
 /** Throws unless a new pool can be named `name`; a stored one may have another name. */
 export function checkNewPoolName(name: string): void {
-  if (!isPoolName(name)) throw badPoolName(name);
-}
-
-function badPoolName(name: string): ProtocolError {
-  return invalid(`a new pool cannot be named "${name}"; a pool name is made of ${POOL_NAME_FORM}`);
+  if (!isPoolName(name)) throw invalid(`a new pool cannot be named "${name}"; a pool name is made of ${POOL_NAME_FORM}`);
 }
 
 function checkGuidance(guidance: unknown): void {
