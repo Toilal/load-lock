@@ -224,18 +224,26 @@ _resolve_lock = threading.Lock()
 _resolved: Optional[Tuple[List[str], str]] = None
 
 
+def _home() -> str:
+    """The user's home; an empty HOME, which expanduser takes for "/", counts as unset."""
+    if os.name != "nt" and not os.environ.get("HOME"):
+        import pwd
+
+        try:
+            return pwd.getpwuid(os.getuid()).pw_dir
+        except KeyError:  # a user id without an account, as in some containers
+            pass
+    return os.path.expanduser("~")
+
+
 def state_dir() -> Path:
     """Same precedence as src/shared/transport.ts resolveStateDir."""
     if os.environ.get("LOAD_LOCK_STATE_DIR"):
         return Path(os.environ["LOAD_LOCK_STATE_DIR"])
     if os.name == "nt":
-        base = os.environ.get("LOCALAPPDATA") or os.path.join(
-            os.path.expanduser("~"), "AppData", "Local"
-        )
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(_home(), "AppData", "Local")
         return Path(base) / "load-lock"
-    base = os.environ.get("XDG_STATE_HOME") or os.path.join(
-        os.path.expanduser("~"), ".local", "state"
-    )
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(_home(), ".local", "state")
     return Path(base) / "load-lock"
 
 
@@ -277,8 +285,8 @@ def _path_copy() -> Optional[str]:
     # bun shim): ask it directly; slow path only, cached by the caller.
     try:
         proc = subprocess.run(
-            [str(exe), "--version"], capture_output=True, text=True, timeout=10,
-            env=child_env(),
+            [str(exe), "--version"], capture_output=True, encoding="utf-8", errors="replace",
+            timeout=10, env=child_env(),
         )
         if proc.returncode == 0:
             return proc.stdout.strip().splitlines()[-1].strip() or None
@@ -407,6 +415,11 @@ def snake_keys(obj: Any) -> Any:
     return obj
 
 
+def flag(name: str, value: str) -> str:
+    """A flag of the CLI with its value in one word, so that a value that starts with ``--`` is not read as a flag."""
+    return f"--{name}={value}"
+
+
 def run_cli(
     args: Sequence[str],
     json_output: bool = True,
@@ -428,7 +441,7 @@ def run_cli(
         merged_env.update(env)
     try:
         proc = subprocess.run(
-            argv, capture_output=True, text=True, errors="replace",
+            argv, capture_output=True, encoding="utf-8", errors="replace",
             timeout=max(timeout_s, 1.0), env=merged_env,
         )
         return proc.returncode, proc.stdout, proc.stderr
@@ -505,7 +518,7 @@ def call_with_permit(command: str, permit_token: str, args: Sequence[str] = (), 
         return {"ok": False, "exit_code": EXIT_INTERNAL, "error": str(exc), "result": None}
     if in_env:
         return call_cli([command, *args], timeout_s=timeout_s, env={"LOAD_LOCK_PERMIT": permit_token})
-    return call_cli([command, "--permit", permit_token, *args], timeout_s=timeout_s)
+    return call_cli([command, flag("permit", permit_token), *args], timeout_s=timeout_s)
 
 
 def command_source() -> str:

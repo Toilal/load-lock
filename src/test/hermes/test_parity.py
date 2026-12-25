@@ -1,4 +1,4 @@
-"""The cases of ../parity-cases.json, on the copies runtime.py holds.
+"""The cases of ../parity-cases.json, on the copies runtime.py holds; `~` is the home the user database gives.
 
 python3 -m unittest discover -s src/test/hermes
 """
@@ -28,9 +28,12 @@ class Parity(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "the paths are POSIX")
     def test_state_dir(self):
+        import pwd
+
+        home = pwd.getpwuid(os.getuid()).pw_dir
         for env, expected in CASES["stateDirs"]:
             with self.subTest(env), mock.patch.dict(os.environ, env, clear=True):
-                self.assertEqual(runtime.state_dir().as_posix(), expected)
+                self.assertEqual(runtime.state_dir().as_posix(), expected.replace("~", home))
 
     def test_known_copies(self):
         for case in CASES["knownCopies"]:
