@@ -423,7 +423,10 @@ def _signal_group(pgid: int, signum: int) -> None:
 
 
 def _group_alive(pgid: int) -> bool:
-    """Whether a process of the group runs; one that has ended and waits for its parent does not."""
+    """Whether a process of the group runs; one that has ended and waits for its parent does not.
+
+    With threads left, only the main one has ended: the rule of hasExited in src/shared/proc-stat.ts.
+    """
     if not hasattr(os, "killpg"):
         return True
     try:
@@ -435,10 +438,11 @@ def _group_alive(pgid: int) -> bool:
     stats = list(Path("/proc").glob("[0-9]*/stat"))
     for path in stats:
         try:
-            state, _ppid, pgrp = path.read_text(errors="replace").rpartition(")")[2].split()[:3]
-        except (OSError, ValueError):
+            fields = path.read_text(errors="replace").rpartition(")")[2].split()  # from the state on
+            state, pgrp, threads = fields[0], int(fields[2]), int(fields[17])
+        except (OSError, ValueError, IndexError):
             continue  # ended meanwhile
-        if int(pgrp) == pgid and state not in ("Z", "X"):
+        if pgrp == pgid and (state not in ("Z", "X") or threads > 1):
             return True
     return not stats
 

@@ -499,6 +499,21 @@ class Jobs(FakeCli):
         os.waitpid(pid, 0)
         self.assertFalse(tools._group_alive(pid))
 
+    @unittest.skipUnless(Path("/proc/self/stat").exists(), "the threads of a process are read in /proc")
+    def test_a_job_runs_until_the_last_thread_of_its_last_process_ends(self):
+        lone_thread = "import ctypes, threading, time; threading.Thread(target=time.sleep, args=(60,)).start(); ctypes.CDLL(None).pthread_exit(None)"
+        job_id = self.start(f"exec '{sys.executable}' -c '{lone_thread}'")
+        self.wait_for("pgid")
+        pid = self.group()
+        deadline = time.monotonic() + 20
+        while Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+        self.assertTrue(tools._group_alive(pid))
+        self.assertIn("processes still run under it", tools._permit_holder("prm_fake")[0])
+        tools.h_job_stop({"job_id": job_id})
+        self.released(job_id)
+
     def test_a_process_that_lives_holds_the_permit_at_once(self):
         job_id = self.start("sleep 60 >/dev/null 2>&1 & sleep 0.5")
         got = self.end(job_id)
