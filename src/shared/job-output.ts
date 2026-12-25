@@ -92,7 +92,11 @@ class FileOutput implements JobOutput {
   finish(): void {
     if (this.kept !== undefined) return;
     this.kept = this.read();
-    closeSync(this.fd);
+    try {
+      closeSync(this.fd);
+    } catch {
+      /* what it could not write is lost: the permit is still to be released */
+    }
     this.remove();
   }
 

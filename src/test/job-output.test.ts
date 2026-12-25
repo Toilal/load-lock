@@ -3,7 +3,7 @@ import { type CleanupScope, type DaemonHandle, deadPids, isRunning, onCleanup, s
 import { connectMcp } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { LLClient } from "../shared/client.js";
@@ -196,3 +196,19 @@ for (const [why, stateDir] of unusable) {
     assert.deepEqual(existsSync(dir) && readdirSync(dir), before);
   });
 }
+
+test("an output that cannot be closed or removed keeps no permit (#115)", { skip: posix.skip || (!process.getuid?.() && "root removes any file") }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const unclosed = await start(t, c, "sleep 0.3");
+  closeSync((unclosed.output!.stdio as number[])[1]);
+  await ended(unclosed);
+  assert.equal(unclosed.permitReleased, true);
+  assert.deepEqual(outputs(d), []);
+
+  const unremoved = await start(t, c, "echo kept; sleep 0.3");
+  onCleanup(t, () => chmodSync(join(d.dir, "jobs"), 0o700));
+  chmodSync(join(d.dir, "jobs"), 0o500);
+  assert.equal(await ended(unremoved), "kept\n");
+  assert.equal(unremoved.permitReleased, true);
+});
