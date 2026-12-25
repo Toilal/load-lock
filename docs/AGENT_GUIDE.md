@@ -303,7 +303,8 @@ takes.
 - `status(pool?)` — snapshot of the pools, not of the machine's load: holders
   (with phase, reason, age), outstanding offers, queue depth, paused requests.
 - `pending()` — *your* requests and offers (with claim tokens).
-- `inspect_machine()` — cores/memory incl. cgroup limits, pressure.
+- `inspect_machine()` — cores/memory incl. cgroup limits, pressure, suggested
+  capacity (a rule of thumb: nothing applies it by itself).
 - `get_config()` / `configure(expected_version, changes, reason, author)` —
   versioned CAS budget changes; every change is recorded with author and
   rationale. A new pool needs `create: true` beside its capacity, and a name of

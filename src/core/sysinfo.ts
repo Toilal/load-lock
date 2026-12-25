@@ -278,6 +278,14 @@ function macAvailableMemory(vmStat: string | undefined): number | undefined {
   return Number.isNaN(bytes) ? undefined : bytes;
 }
 
+const CORES_PER_UNIT = 8;
+const BYTES_PER_UNIT = 8 * 1024 ** 3;
+
+/** A rule of thumb from the size of the machine: a unit of capacity takes these cores and this memory. */
+function suggestCapacity(effectiveCores: number, effectiveLimitBytes: number): number {
+  return Math.max(1, Math.floor(Math.min(effectiveCores / CORES_PER_UNIT, effectiveLimitBytes / BYTES_PER_UNIT)));
+}
+
 export function inspectMachine(
   config?: MachineConfig,
   { root = "/sys/fs/cgroup", procCgroup = "/proc/self/cgroup", os: system = os, platform = process.platform, vmStat = runVmStat, cpuUse }: MachineSources = {},
@@ -317,10 +325,12 @@ export function inspectMachine(
 
   const pools: Record<string, PoolConfig> = config?.pools ?? { heavy: { capacity: 1 } };
   const capacities = Object.entries(pools).map(([name, { capacity }]) => `${name} ${capacity}`);
+  const suggestedCapacity = suggestCapacity(effectiveCores, effectiveLimitBytes);
   const suggestion =
     `Machines vary: this one exposes ~${effectiveCores} effective core(s) and ~` +
     `${(effectiveLimitBytes / 1024 ** 3).toFixed(1)} GiB effective memory (including cgroup/container limits). ` +
-    `Lock capacity per pool, each a budget of its own: ${capacities.join(", ")}. Judge heavy vs light by expected ` +
+    `Lock capacity per pool, each a budget of its own: ${capacities.join(", ")}. As a rule of thumb, a capacity of ${suggestedCapacity} suits the ` +
+    `heavy pool on a machine of this size: one unit for each ${CORES_PER_UNIT} cores and ${BYTES_PER_UNIT / 1024 ** 3} GiB. Judge heavy vs light by expected ` +
     `CPU/memory/IO impact; adjust capacity via load-lock configure when warranted — this is a ` +
     `cooperative budget, not an enforced one.`;
 
@@ -352,6 +362,6 @@ export function inspectMachine(
       loadPressure,
       memPressure,
     },
-    loadLock: { pools, suggestion },
+    loadLock: { pools, suggestion, suggestedCapacity },
   };
 }

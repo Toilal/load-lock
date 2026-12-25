@@ -158,7 +158,8 @@ agent's: give the same id to `load_lock_claim`, `load_lock_cancel`,
 ## Machine awareness and config
 
 - `load_lock_inspect_machine` — cores, memory, cgroup/container limits,
-  current pressure.
+  current pressure, suggested capacity (a rule of thumb: nothing applies it by
+  itself).
 - `load_lock_get_config` / `load_lock_configure(expected_version, changes,
   reason, author)` — compare-and-swap capacity and timing changes; read the version
   first, always explain why.
