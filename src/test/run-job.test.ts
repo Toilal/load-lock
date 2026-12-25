@@ -325,7 +325,7 @@ test("run-job: stopping reaches a background process that ignores SIGTERM and ou
   const d = await startDaemon(t);
   const c = await connected(t, d);
   const job = await startJobUnderPermit(c, await acquire(c, "stubborn"), "sh -c 'trap \"\" TERM; echo ready; sleep 60; true' & wait");
-  await until("the child ignores SIGTERM", () => job.output.join("").includes("ready"), 5_000, 20);
+  await until("the child ignores SIGTERM", () => job.output!.tail().includes("ready"), 5_000, 20);
   assert.equal(await stopJob(job), true);
   await job.exitPromise;
   await job.releasePromise;

@@ -431,7 +431,6 @@ test("waitForLocalJob: adapter-parented job wakes on the child exit event with e
     id: "job_unit",
     startedAt: Date.now(),
     exited: false,
-    output: [],
     // Adapter contract: exitPromise resolves only AFTER releasePromise exists.
     exitPromise: new Promise<number | null>((r) => (resolveExit = r)),
   };
@@ -444,7 +443,7 @@ test("waitForLocalJob: adapter-parented job wakes on the child exit event with e
     job.exited = true;
     job.exitedAt = Date.now();
     job.exitCode = 0;
-    job.output.push("building...\n", "done\n");
+    job.output = { tail: () => "building...\ndone\n" };
     resolveRelease();
     job.permitReleased = true;
     resolveExit(0);
@@ -467,7 +466,7 @@ test("waitForLocalJob: already-exited job resolves immediately (waits for the re
     exited: true,
     exitedAt: Date.now() - 100,
     exitCode: 0,
-    output: ["done\n"],
+    output: { tail: () => "done\n" },
     permitReleased: false,
   };
   const t0 = Date.now();
@@ -485,7 +484,6 @@ test("waitForLocalJob: budget elapsing is a still_running checkpoint; abort reso
     id: "job_slow",
     startedAt: Date.now(),
     exited: false,
-    output: [],
     exitPromise: new Promise<number | null>(() => {}),
   };
   const r = await waitForLocalJob(slow, { timeoutMs: 250 });
@@ -511,7 +509,6 @@ test("waitForLocalJob: job_stop before exit classifies stopped_by_request; missi
     id: "job_stop",
     startedAt: Date.now(),
     exited: false,
-    output: [],
     stopRequested: false,
     exitPromise: new Promise<number | null>((r) => (resolveExit = r)),
   };
@@ -529,7 +526,7 @@ test("waitForLocalJob: job_stop before exit classifies stopped_by_request; missi
   job.permitReleased = true;
   assert.match((await waitForLocalJob(job, { timeoutMs: 0 })).nextAction, /the permit is released/);
 
-  const broken: WaitableAdapterJob = { id: "job_broken", startedAt: Date.now(), exited: false, output: [] };
+  const broken: WaitableAdapterJob = { id: "job_broken", startedAt: Date.now(), exited: false };
   const u = await waitForLocalJob(broken, { timeoutMs: 100 });
   assert.equal(u.state, "job_unknown");
   assert.match(u.detail ?? "", /exitPromise/);
