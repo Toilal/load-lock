@@ -18,7 +18,7 @@ export interface MachineSources {
   root?: string;
   /** The file that gives the cgroup of the process. */
   procCgroup?: string;
-  os?: Pick<typeof os, "cpus" | "loadavg" | "totalmem" | "freemem">;
+  os?: Pick<typeof os, "cpus" | "availableParallelism" | "loadavg" | "totalmem" | "freemem">;
   platform?: NodeJS.Platform;
   /** The output of `vm_stat`, asked on macOS only. */
   vmStat?: () => string | undefined;
@@ -154,9 +154,10 @@ export function inspectMachine(
   const ownCgroups = readIfExists(procCgroup);
   const { quota, period } = cgroupCpuLimit(root, ownCgroups);
   const logical = cpus.length || 1;
-  let effectiveCores = logical;
+  // The CPU affinity, that of a cpuset included.
+  let effectiveCores = Math.min(logical, system.availableParallelism());
   if (quota !== null && period && period > 0) {
-    effectiveCores = Math.min(logical, Math.max(1, Math.floor(quota / period)));
+    effectiveCores = Math.min(effectiveCores, Math.max(1, Math.floor(quota / period)));
   }
   const loadavg = system.loadavg();
   const memTotal = system.totalmem();

@@ -813,7 +813,8 @@ suggestion. Agents are expected to consult it before proposing capacity.
 
 - **Limits.** Every cgroup from that of the daemon (`/proc/self/cgroup`) up to
   the root is looked at, so the limits of a systemd unit, scope or slice count:
-  the tightest one wins, for the CPU and for the memory each. When that path is
+  the tightest one wins, for the CPU and for the memory each. The CPUs that the
+  daemon may run on (`AllowedCPUs=`, `--cpuset-cpus`, `taskset`) bound the cores too. When that path is
   not under `/sys/fs/cgroup`, as in some containers, the figures of the root are used.
 - **Whose limits.** Those of the daemon, which runs in the cgroup of the client
   that started it. An agent under a tighter limit of its own is not covered: it

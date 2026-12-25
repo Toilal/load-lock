@@ -12,6 +12,8 @@ const USED = 1.875 * GIB;
 
 interface Planted {
   load?: number;
+  /** The CPUs the affinity of the process allows. */
+  allowed?: number;
   free?: number;
   /** The content of `/proc/self/cgroup`; no such file without it. */
   own?: string;
@@ -20,7 +22,7 @@ interface Planted {
 }
 
 /** Inspects a machine of 8 cores and 32 GiB, 24 of them available, whose cgroup file system holds `files`. */
-function inspect(t: TestContext, files: Record<string, string>, { load = 0, free = 24 * GIB, own, platform = "linux", vmStat }: Planted = {}) {
+function inspect(t: TestContext, files: Record<string, string>, { load = 0, allowed = 8, free = 24 * GIB, own, platform = "linux", vmStat }: Planted = {}) {
   const root = tempDir("ll-cgroup-", t);
   const procCgroup = join(tempDir("ll-proc-", t), "cgroup");
   if (own !== undefined) writeFileSync(procCgroup, own + "\n");
@@ -29,7 +31,7 @@ function inspect(t: TestContext, files: Record<string, string>, { load = 0, free
     writeFileSync(join(root, name), content + "\n");
   }
   const cpu = { model: " Test CPU " } as os.CpuInfo;
-  const system: MachineSources["os"] = { cpus: () => Array(8).fill(cpu), loadavg: () => [load, 0, 0], totalmem: () => 32 * GIB, freemem: () => free };
+  const system: MachineSources["os"] = { cpus: () => Array(8).fill(cpu), availableParallelism: () => allowed, loadavg: () => [load, 0, 0], totalmem: () => 32 * GIB, freemem: () => free };
   return inspectMachine(undefined, { root, procCgroup, os: system, platform, vmStat: () => vmStat });
 }
 
@@ -126,6 +128,13 @@ for (const [version, files, own] of [["v2", nestedV2, "0::/app.slice/job.service
     assert.deepEqual([pressure.loadPressure, pressure.memPressure], ["high", "high"]);
   });
 }
+
+test("inspect: the CPUs that the process may run on bound its effective cores, as the quota does", (t) => {
+  const cores = (allowed: number, files: Record<string, string>) => inspect(t, files, { allowed }).cpu;
+  assert.deepEqual([cores(2, {}).effectiveCores, cores(2, {}).logicalCores], [2, 8]);
+  assert.equal(cores(2, v2("400000 100000")).effectiveCores, 2);
+  assert.equal(cores(6, v2("400000 100000")).effectiveCores, 4);
+});
 
 test("inspect: a limit at the root of the cgroups applies to those below", (t) => {
   const files = { ...v2("100000 100000", String(GIB)), ...at("job", v2("200000 100000", String(2 * GIB))) };
