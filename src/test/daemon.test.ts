@@ -202,6 +202,27 @@ test("a call given up gives its request or permit back for its owner only, and n
   await assert.rejects(a.request("start_job", { permitToken: claimed.entry.permitToken, pid: process.pid }), { code: "stale_token" });
 });
 
+test("the end of a session takes back all its calls and no other (#122)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const acquire = (session?: string) => c.request("acquire", { agentId: "build", opKey: "k", reason: "test", session });
+  const cancel = async (more: object) => (await c.request("cancel", { requestId, agentId: "build", ...more })).entry.state;
+  const held = await c.request("acquire", { agentId: "other", opKey: "h", reason: "test" });
+  const { requestId } = (await acquire("a")).entry;
+  await acquire("a");
+  await acquire("b");
+  assert.equal(await cancel({ endedSession: "unknown" }), "queued");
+  assert.equal(await cancel({ givenUp: true, session: "a" }), "queued");
+  assert.equal(await cancel({ endedSession: "a" }), "queued", "b relies on it");
+  assert.equal(await cancel({ endedSession: "a" }), "queued");
+  await assert.rejects(c.request("cancel", { requestId, agentId: "other", endedSession: "b" }), { code: "denied" });
+  assert.equal(await cancel({ endedSession: "b" }), "cancelled");
+
+  const own = { requestId: held.entry.requestId, agentId: "other" };
+  assert.equal((await c.request("cancel", { ...own, endedSession: "a" })).entry.state, "held", "a permit is left as it is");
+});
+
 test("a permit granted to two calls is released once both are given up, and stays held until then", async (t) => {
   const { a, blocked, free, pendingB } = await blockedAcquires(t, 2);
   await free();

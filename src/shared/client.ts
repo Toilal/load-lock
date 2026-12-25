@@ -336,7 +336,7 @@ export class LLClient {
         settled();
         if (method === "acquire" || (method === "claim" && signal?.aborted)) {
           const done = new Promise<void>((resolve) =>
-            this.pending.set(id, { resolve: (late: AcquireResult | ClaimResult) => resolve(this.giveBack(method, late)), reject: () => resolve() }),
+            this.pending.set(id, { resolve: (late: AcquireResult | ClaimResult) => resolve(this.giveBack(method, late, params.session)), reject: () => resolve() }),
           ).finally(() => this.givenUp.delete(done));
           this.givenUp.add(done);
         } else this.pending.delete(id);
@@ -369,14 +369,14 @@ export class LLClient {
   }
 
   /** Tell the daemon that nobody reads this answer: it takes back what no other call relies on. */
-  private async giveBack(method: "acquire" | "claim", late: AcquireResult | ClaimResult): Promise<void> {
+  private async giveBack(method: "acquire" | "claim", late: AcquireResult | ClaimResult, session: unknown): Promise<void> {
     const { entry } = late;
     // A daemon that does not count the calls would take the permit from another client.
     if (!entry || (method === "acquire" && !("counted" in late))) return;
     if (this.retired && !entry.permitToken) return;
     const undo = entry.permitToken
-      ? this.request("release", { permitToken: entry.permitToken, givenUp: true })
-      : this.request("cancel", { requestId: entry.requestId, agentId: entry.agentId, givenUp: true });
+      ? this.request("release", { permitToken: entry.permitToken, givenUp: true, session })
+      : this.request("cancel", { requestId: entry.requestId, agentId: entry.agentId, givenUp: true, session });
     await undo.catch(() => {});
   }
 

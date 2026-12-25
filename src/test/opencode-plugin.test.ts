@@ -347,6 +347,51 @@ test("opencode: the capacity goes past the offer of a deleted session, and a req
   await until("its session is woken", () => call.woken.at(-1) === "ses_2");
 });
 
+test("opencode: after a deletion, a request rejoined elsewhere or by the session whose id it has stays (#122)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = await openCodeTools(t, d);
+  const queued = async () => (await c.request("status")).pools[0].queue.map((e: any) => e.opKey);
+  const { permitToken } = (await c.request("acquire", { agentId: "other", opKey: "h", reason: "test" })).entry;
+  const acquire = (op_key: string, agent_id: string) => call.from("ses_child", "acquire", { reason: "test", op_key, agent_id });
+  const elsewhere = await acquire("elsewhere", "build");
+  const parents = await acquire("parent's", "ses_parent");
+  await acquire("alone", "build");
+  await c.request("acquire", { agentId: "last", opKey: "last", reason: "test" });
+  await c.request("release", { permitToken });
+  for (const agentId of ["build", "ses_parent"]) {
+    await c.request("decline", { offerToken: (await c.request("pending", { agentId })).offers[0].offerToken });
+  }
+  await c.request("rejoin", { requestId: elsewhere.request_id, agentId: "build" });
+  await call.from("ses_parent", "rejoin", { request_id: parents.request_id });
+
+  call.emit({ type: "session.deleted", data: { sessionID: "ses_child" } });
+  await until("the capacity goes to the next agent", async () => (await c.request("pending", { agentId: "last" })).offers.length === 1);
+  assert.deepEqual(await queued(), ["elsewhere", "parent's"]);
+});
+
+test("opencode: after a daemon restart, the end of a session keeps a request that another process may wait for (#122)", async (t) => {
+  const d = await startDaemon(t);
+  const call = await openCodeTools(t, d);
+  const as = (session: string, op_key: string) => call.from(session, "acquire", { reason: "test", op_key, agent_id: "build" });
+  let c = d.client();
+  await c.request("acquire", { agentId: "other", opKey: "h", reason: "test" });
+  await as("ses_1", "x");
+  await c.request("acquire", { agentId: "build", opKey: "x", reason: "test" });
+  c.close();
+  await d.stop();
+  await d.respawn();
+  c = d.client();
+  onCleanup(t, () => c.close());
+  for (let i = 0; i < 2; i++) await as("ses_1", "x");
+  await as("ses_1", "new");
+  call.emit({ type: "session.deleted", data: { sessionID: "ses_1" } });
+  const queued = async () => (await c.request("status")).pools[0].queue.map((e: any) => e.opKey);
+  await until("the request made since is cancelled", async () => !(await queued()).includes("new"));
+  assert.deepEqual(await queued(), ["x"]);
+});
+
 test("opencode: the untracked permits of a deleted session end with their lease, those of another are renewed (#83)", async (t) => {
   const d = await startShortLeaseDaemon(t, 4);
   const c = d.client();

@@ -20,6 +20,8 @@ export interface ToolHost {
   outlivingGroups: () => (number | undefined)[];
   /** The agent ids the adapter sends heartbeats for beside `agentId`: the tools add those they took a permit as. */
   renewed: Set<string>;
+  /** See AcquireParams.session. */
+  session?: string;
   /** Given each request `acquire` or `rejoin` answers with; `counted` as in AcquireResult. */
   onRequest?: (entry: EntrySnapshot, counted?: boolean) => void;
   /** Aborted when the harness cancels the call. */

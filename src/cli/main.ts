@@ -118,6 +118,9 @@ function caller(): { agentId: string; harness?: string } {
   return named === undefined ? { agentId: defaultAgent(), harness: sessionId().harness } : { agentId: named };
 }
 
+/** The session an adapter runs this command for; older copies ignore the variable. */
+const callingSession = (): string | undefined => process.env.LOAD_LOCK_SESSION?.trim() || undefined;
+
 /** Readable holder label for a session-derived id (explicit ids label themselves). */
 function defaultLabel(): string | undefined {
   if (S("agent")) return undefined;
@@ -315,12 +318,15 @@ async function main(): Promise<void> {
       const r = await withClient((c) =>
         c.request<AcquireResult>(
           "acquire",
-          acquireParams({
-            agentLabel: S("label") || defaultLabel(),
-            opKey: S("op-key") || fail("acquire: --op-key is required"),
-            reason: S("reason") || fail("acquire: --reason is required"),
-            waitMs: N("wait-ms") ?? 0,
-          }),
+          {
+            ...acquireParams({
+              agentLabel: S("label") || defaultLabel(),
+              opKey: S("op-key") || fail("acquire: --op-key is required"),
+              reason: S("reason") || fail("acquire: --reason is required"),
+              waitMs: N("wait-ms") ?? 0,
+            }),
+            session: callingSession(),
+          },
         ),
       );
       out(r);
@@ -345,7 +351,7 @@ async function main(): Promise<void> {
 
     case "cancel": {
       const id = S("id") || fail("cancel: --id <request-id> required");
-      const r = await withClient((c) => c.request("cancel", { requestId: id, ...caller(), admin: B("admin"), givenUp: B("given-up") }));
+      const r = await withClient((c) => c.request("cancel", { requestId: id, ...caller(), admin: B("admin"), endedSession: S("ended-session") || undefined }));
       out(r);
       return;
     }
@@ -361,7 +367,7 @@ async function main(): Promise<void> {
 
     case "rejoin": {
       const id = S("id") || fail("rejoin: --id <request-id> required");
-      out(await withClient((c) => c.request("rejoin", { requestId: id, ...caller() })));
+      out(await withClient((c) => c.request("rejoin", { requestId: id, ...caller(), session: callingSession() })));
       return;
     }
 

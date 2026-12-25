@@ -16,7 +16,8 @@ export interface RequestAs {
  * Cancels the queued, paused and offered requests of an agent, never a held
  * permit, nor what another harness process acquired under the same agent id:
  * a session can be open in two, and a harness started from it inherits its id.
- * Of `made`, a request that another `acquire` relies on keeps its place.
+ * Of `made`, whose calls named this agent id as their session, a request that
+ * another session relies on keeps its place.
  * Starts no daemon: without one, the requests stay in the journal.
  */
 export async function cancelWaiting(client: Requester, owner: { agentId: string; harness?: string }, made: RequestAs[] = []): Promise<void> {
@@ -29,7 +30,7 @@ export async function cancelWaiting(client: Requester, owner: { agentId: string;
   const others = [...new Set(made.map((r) => r.agentId))].map(async (agentId) => {
     const { queue, paused, offers } = await pending({ agentId });
     const ids = new Set(made.filter((r) => r.agentId === agentId).map((r) => r.requestId));
-    const cancels = (entries: OwnerEntrySnapshot[]) => entries.filter((e) => ids.has(e.requestId)).map(({ requestId }) => ({ agentId, requestId, givenUp: true }));
+    const cancels = (entries: OwnerEntrySnapshot[]) => entries.filter((e) => ids.has(e.requestId)).map(({ requestId }) => ({ agentId, requestId, endedSession: owner.agentId }));
     return { waiting: cancels([...queue, ...paused]), offered: cancels(offers) };
   });
   const found = await Promise.all([own, ...others]);

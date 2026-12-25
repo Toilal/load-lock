@@ -40,7 +40,7 @@ interface SharedRequest {
   agentId: string;
   /** The last one gets the wakeup. */
   sessions: Set<string>;
-  /** Whether the daemon counts one `acquire` of this process for it. */
+  /** Whether the daemon knows which sessions rely on it. */
   counted: boolean;
 }
 
@@ -52,20 +52,18 @@ function noteRequest(sessionID: string, { requestId, agentId }: EntrySnapshot, c
   requestsAs.set(requestId, request);
   request.sessions.delete(sessionID);
   request.sessions.add(sessionID);
-  // One `acquire` stands for all the sessions of this process: the last to end gives it up.
-  if (counted && request.counted) void client.request("cancel", { requestId, agentId, givenUp: true }, { spawnDaemon: false }).catch(() => {});
-  request.counted ||= counted;
+  request.counted = counted;
 }
 
-/** Forgets the requests of a session, and returns those that no other session of this process shares. */
+/** Forgets that a session made its requests, and returns them. */
 function forgetRequests(sessionID: string): RequestAs[] {
-  const alone: RequestAs[] = [];
+  const made: RequestAs[] = [];
   for (const [requestId, { agentId, sessions, counted }] of requestsAs) {
-    if (!sessions.delete(sessionID) || sessions.size) continue;
-    requestsAs.delete(requestId);
-    if (counted) alone.push({ requestId, agentId });
+    if (!sessions.delete(sessionID)) continue;
+    if (!sessions.size) requestsAs.delete(requestId);
+    if (counted) made.push({ requestId, agentId });
   }
-  return alone;
+  return made;
 }
 
 async function statusBrief(): Promise<string> {
@@ -94,6 +92,7 @@ async function runTool(tool: Tool, input: any, context: any, cwd: string): Promi
       jobs,
       renewed,
       outlivingGroups: () => [processGroup(process.pid)],
+      session: sessionID,
       onRequest: (entry, counted) => noteRequest(sessionID, entry, counted),
       signal: context.signal,
     });
