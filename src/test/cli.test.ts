@@ -464,3 +464,24 @@ test("doctor ends with 69 on a daemon that listens without answering", { skip: p
   assert.deepEqual([report.socketExists, "hello" in report], [true, false]);
   assert.match(report.warnings[0], /^the daemon is unreachable: timeout waiting/);
 });
+
+test("each error of the daemon exits with the code the help gives for it", async (t) => {
+  const { env } = stopped(t);
+  let code = "";
+  const server = createServer((s) => {
+    s.on("error", () => s.destroy());
+    createInterface({ input: s }).on("line", (line) => s.write(JSON.stringify({ id: JSON.parse(line).id, ok: false, error: { code, message: `it is ${code}` } }) + "\n"));
+  });
+  await new Promise<void>((resolve) => server.listen(env.LOAD_LOCK_SOCKET, resolve));
+  onCleanup(t, () => server.close());
+  const expected = {
+    invalid: 65, not_found: 65, version_conflict: 65, unknown_method: 65, one_of_a_later_daemon: 65,
+    offer_expired: 69, stale_token: 69, wrong_state: 69, denied: 69,
+    internal: 70, unavailable: 70,
+  };
+  for (const [name, exit] of Object.entries(expected)) {
+    code = name;
+    const r = await runCli({ env }, ["release", "--permit", "p"]);
+    assert.deepEqual([r.code, r.stderr], [exit, `load-lock: it is ${name}\n`]);
+  }
+});

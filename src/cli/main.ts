@@ -771,13 +771,17 @@ function alreadyRunning(entry: OwnerEntrySnapshot): string {
   return `permit already in use: request ${entry.requestId} has the same --op-key and is ${entry.phase}; the command was not started; ${next}`;
 }
 
-/** The exit code of what the daemon answers, when it is not 65. */
-const PROTOCOL_EXIT: Partial<Record<ErrorCode, number>> = {
+const PROTOCOL_EXIT: Record<ErrorCode, number> = {
+  invalid: 65,
+  not_found: 65,
+  version_conflict: 65,
+  unknown_method: 65,
   offer_expired: 69,
   stale_token: 69,
   wrong_state: 69,
   denied: 69,
   unavailable: 70,
+  internal: 70,
 };
 
 main().catch((e) => {
