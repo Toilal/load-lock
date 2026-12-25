@@ -17,7 +17,7 @@ import { MAX_REASON, boundedOpKey, printable, printableJson, printableLines } fr
 import { waitForTurn, waitForTurnAnswer } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
-import { requestPermit } from "../shared/weight.js";
+import { refuseTooHeavy, requestPermit } from "../shared/weight.js";
 import { killProcessGroup } from "../shared/transport.js";
 import { packageVersion, compareVersions, protocolNote, skewHint } from "../shared/version.js";
 import { type BooleanFlag, COMMAND_GROUPS, type Command, EXIT_CODES, type NumberFlag, RUN_EXIT_CODES, type StringFlag, UsageError, describe, findCommand, parseArgs } from "./args.js";
@@ -712,10 +712,11 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
         session: `run/${randomUUID()}`,
         unnamed: !named,
       };
+      await step(refuseTooHeavy(client, request));
       asked = { ...request, at: Date.now() };
       let acquired: AcquireResult;
       try {
-        acquired = await step(requestPermit(client, request));
+        acquired = await step(client.request<AcquireResult>("acquire", request));
       } catch (err) {
         if (!(err instanceof ProtocolError && err.code === "unavailable")) throw err;
         const left = await giveBack();
