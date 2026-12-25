@@ -114,11 +114,12 @@ const procStat = (cpus: [busy: number, idle: number][], numbers = cpus.map((_, i
   ["cpu  1 1 1 1 1 1 1 1 1 1", ...cpus.map(([busy, idle], i) => `cpu${numbers[i]} ${busy - 4} 1 1 ${idle / 2} ${idle / 2} 1 1 0 ${busy - 4} 0`), "intr 1 2"].join("\n");
 
 /** The CPUs that a process may run on, sampled on a planted `/proc`. */
-function plantedUse(t: TestContext, allowed: string, { usable = 1, present = "0-15", mounts = "", numbers }: { usable?: number; present?: string; mounts?: string; numbers?: number[] } = {}) {
+function plantedUse(t: TestContext, allowed: string, { usable = 1, present = "0-15", offline = "", mounts = "", numbers }: { usable?: number; present?: string; offline?: string; mounts?: string; numbers?: number[] } = {}) {
   const dir = tempDir("ll-proc-", t);
-  const [status, stat, mountInfo, presentCpus] = ["status", "stat", "mountinfo", "present"].map((name) => join(dir, name));
+  const [status, stat, mountInfo, presentCpus, offlineCpus] = ["status", "stat", "mountinfo", "present", "offline"].map((name) => join(dir, name));
   writeFileSync(mountInfo, `26 1 0:24 / /proc rw,nosuid shared:5 - proc proc rw\n${mounts}`);
   writeFileSync(presentCpus, `${present}\n`);
+  writeFileSync(offlineCpus, `${offline}\n`);
   let now = 0;
   const set = (list: string) => writeFileSync(status, `Name:\tnode\nCpus_allowed:\tff\nCpus_allowed_list:\t${list}\nMems_allowed_list:\t0\n`);
   set(allowed);
@@ -126,7 +127,7 @@ function plantedUse(t: TestContext, allowed: string, { usable = 1, present = "0-
     now = ms;
     writeFileSync(stat, procStat(cpus, numbers));
   };
-  return { use: new CpuUse({ procStatus: status, procStat: stat, mountInfo, present: presentCpus, usable: () => usable, now: () => now }), at, set };
+  return { use: new CpuUse({ procStatus: status, procStat: stat, mountInfo, present: presentCpus, offline: offlineCpus, usable: () => usable, now: () => now }), at, set };
 }
 
 test("inspect: with some of the CPUs only, the CPU pressure is that of these CPUs", (t) => {
@@ -222,6 +223,14 @@ test("inspect: a container left all the CPUs of its host has the pressure of the
   const pressure = container(t, "0-1", [0, 0], { present: "0-1" });
   assert.equal(pressure.loadPressure, "high");
   assert.doesNotMatch(pressure.note, /busy|measured/);
+});
+
+test("inspect: the offline CPUs of the host count neither as missing from its container nor as its own", (t) => {
+  const offline = "2-15";
+  const whole = container(t, "0-15", [0, 0], { offline });
+  assert.equal(whole.loadPressure, "high", "all the CPUs online of the host: the load average");
+  assert.doesNotMatch(whole.note, /busy|measured/);
+  assert.match(container(t, "0,4-15", [0], { offline }).note, /usable CPUs 0% busy over the last 10 s \(low\)/, "the list names CPUs that are offline");
 });
 
 test("cpu use: it is that of the last minute, on the CPUs allowed now", (t) => {

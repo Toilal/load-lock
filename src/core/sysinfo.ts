@@ -111,6 +111,7 @@ function cgroupCpuLimit(root: string, procCgroup: string | undefined): CpuLimit 
 
 /** The numbers of a list such as `0-3,8`. */
 function parseCpuList(list: string): number[] {
+  if (!list) return [];
   return list.split(",").flatMap((range) => {
     const [first, last = first] = range.split("-").map(Number);
     return Array.from({ length: last - first + 1 }, (_, i) => first + i);
@@ -141,6 +142,7 @@ export interface CpuUseSources {
   mountInfo?: string;
   /** The CPUs of the machine: a container sees those of its host there. */
   present?: string;
+  offline?: string;
   usable?: () => number;
   now?: () => number;
 }
@@ -161,6 +163,7 @@ export class CpuUse {
       procStat: "/proc/stat",
       mountInfo: "/proc/self/mountinfo",
       present: "/sys/devices/system/cpu/present",
+      offline: "/sys/devices/system/cpu/offline",
       usable: () => os.availableParallelism(),
       now: () => performance.now(),
       ...sources,
@@ -168,11 +171,10 @@ export class CpuUse {
     this.statReplaced = /^(\S+ ){4}\/proc\/stat .* - fuse(\.\S+)? /m.test(readIfExists(this.sources.mountInfo) ?? "");
   }
 
-  /** Whether `/proc/stat` lists fewer CPUs than the machine has, because it is that of a container. */
-  private lacksCpus(listed: number): boolean {
-    if (!this.statReplaced) return false;
-    const present = readIfExists(this.sources.present);
-    return !present || listed < parseCpuList(present).length;
+  /** The CPUs of the machine that are online, those of the host in a container. */
+  private online(): number[] | undefined {
+    const [present, offline] = [this.sources.present, this.sources.offline].map((path) => parseCpuList(readIfExists(path) ?? ""));
+    return present.length ? present.filter((cpu) => !offline.includes(cpu)) : undefined;
   }
 
   private read() {
@@ -184,8 +186,10 @@ export class CpuUse {
     const allowed = inList.filter((cpu) => times.has(cpu));
     const at = this.sources.now();
     const renumbered = times.size > 0 && allowed.length < this.sources.usable();
-    if (renumbered || this.lacksCpus(times.size)) {
-      return { at, allowed: [...times.keys()], times, container: { cut: times.size < inList.length } };
+    const online = this.statReplaced ? this.online() : undefined;
+    if (renumbered || (this.statReplaced && times.size < (online?.length ?? Infinity))) {
+      const own = online ? inList.filter((cpu) => online.includes(cpu)) : inList;
+      return { at, allowed: [...times.keys()], times, container: { cut: times.size < own.length } };
     }
     return allowed.length < times.size ? { at, allowed, times, container: null } : undefined;
   }
