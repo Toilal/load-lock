@@ -23,7 +23,9 @@
   "stateDirs": [
     [{ "LOAD_LOCK_STATE_DIR": "/x", "XDG_STATE_HOME": "/xdg", "HOME": "/h" }, "/x"],
     [{ "LOAD_LOCK_STATE_DIR": "", "XDG_STATE_HOME": "/xdg", "HOME": "/h" }, "/xdg/load-lock"],
-    [{ "XDG_STATE_HOME": "", "HOME": "/h" }, "/h/.local/state/load-lock"]
+    [{ "XDG_STATE_HOME": "", "HOME": "/h" }, "/h/.local/state/load-lock"],
+    [{ "HOME": "" }, "~/.local/state/load-lock"],
+    [{}, "~/.local/state/load-lock"]
   ],
   "knownCopies": [
     { "runtimes": ["99.0.0", "99.10.0", "99.9.0"], "daemon": null, "found": "99.10.0" },

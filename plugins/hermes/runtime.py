@@ -221,18 +221,26 @@ _resolve_lock = threading.Lock()
 _resolved: Optional[Tuple[List[str], str]] = None
 
 
+def _home() -> str:
+    """The user's home; an empty HOME, which expanduser takes for "/", counts as unset."""
+    if os.name != "nt" and not os.environ.get("HOME"):
+        import pwd
+
+        try:
+            return pwd.getpwuid(os.getuid()).pw_dir
+        except KeyError:  # a user id without an account, as in some containers
+            pass
+    return os.path.expanduser("~")
+
+
 def state_dir() -> Path:
     """Same precedence as src/shared/transport.ts resolveStateDir."""
     if os.environ.get("LOAD_LOCK_STATE_DIR"):
         return Path(os.environ["LOAD_LOCK_STATE_DIR"])
     if os.name == "nt":
-        base = os.environ.get("LOCALAPPDATA") or os.path.join(
-            os.path.expanduser("~"), "AppData", "Local"
-        )
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(_home(), "AppData", "Local")
         return Path(base) / "load-lock"
-    base = os.environ.get("XDG_STATE_HOME") or os.path.join(
-        os.path.expanduser("~"), ".local", "state"
-    )
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(_home(), ".local", "state")
     return Path(base) / "load-lock"
 
 
