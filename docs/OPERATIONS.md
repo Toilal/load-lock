@@ -701,7 +701,8 @@ harness itself restarts, so the notice fires from the new copy at its init
 The same check covers **npx-vs-PATH skew** (#57): an MCP server launched
 via a pinned `npx -y @aron98/load-lock@<pin>` runs from the npx cache, and
 when that copy is newer than the PATH CLI the notice names it as the npx
-copy. (The reverse — a pin older than the PATH CLI — is not flagged here.)
+copy. The `node_modules/.bin` directories of `PATH`, which npx and npm put
+first, do not count as the installed CLI. (The reverse — a pin older than the PATH CLI — is not flagged here.)
 
 Limits, stated honestly: the daemon moves by itself only when its launching
 copy was updated *in place* (the normal `npm i -g` case) or the PATH install

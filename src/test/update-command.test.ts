@@ -34,7 +34,7 @@ import {
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { findInstalledCopies } from "../cli/copies.js";
@@ -271,6 +271,26 @@ test("detectCliDrift: newer npx-cache copy vs older PATH CLI -> notice names the
   const other = detectCliDrift("9.9.9", { PATH: binDir, npm_config_cache: cache }, "linux", join(base, "elsewhere"));
   assert.equal(other!.ownSource, "adapter");
   assert.ok(!other!.message.includes("npx"));
+});
+
+test("detectCliDrift: a server that npx started, its own node_modules/.bin first on PATH, names the global CLI (#162)", (t) => {
+  const base = realpathSync(tempDir("drift-npx-path-", t));
+  const cache = join(base, "npm-cache");
+  const modules = join(cache, "_npx", "0123abcd", "node_modules");
+  const ownPath = join(modules, "@aron98", "load-lock");
+  const ownBin = plantBinCopy(ownPath, "9.9.9");
+  mkdirSync(join(modules, ".bin"));
+  symlinkSync(join(ownBin, "load-lock"), join(modules, ".bin", "load-lock"));
+  symlinkSync(join(modules, ".bin"), join(base, "linked-bin"));
+  const globalBin = plantBinCopy(join(base, "global"), "0.9.0");
+  const drift = (...path: string[]) => detectCliDrift("9.9.9", { PATH: path.join(":"), npm_config_cache: cache }, "linux", ownPath);
+
+  for (const local of [join(modules, ".bin"), join(base, "linked-bin")]) {
+    const d = drift(local, globalBin);
+    assert.deepEqual([d?.cliPath, d?.cliVersion, d?.ownSource], [join(base, "global"), "0.9.0", "npx-cache"], local);
+    assert.match(d!.message, /installed CLI \(v0\.9\.0\)/);
+    assert.equal(drift(local), null, "no installed CLI");
+  }
 });
 
 test("detectCliDrift: same/newer PATH copy, no PATH entry, foreign bin -> no drift", (t) => {
