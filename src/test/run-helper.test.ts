@@ -252,14 +252,47 @@ test("run: the permit comes from LOAD_LOCK_PERMIT when --permit is absent, and t
   assert.match(empty.stderr, /LOAD_LOCK_PERMIT is empty/);
 });
 
-test("run: a daemon it starts does not see LOAD_LOCK_PERMIT", { skip: process.platform !== "linux" && "reads /proc" }, async (t) => {
-  const dir = tempDir("ll-run-env-", t);
-  const env = daemonEnv(dir);
-  await runCli({ env: { ...env, LOAD_LOCK_PERMIT: "prm_unknown" } }, ["run", "--", "true"]);
-  const { pid } = JSON.parse(readFileSync(join(dir, "daemon.json"), "utf8"));
-  const environ = readFileSync(`/proc/${pid}/environ`, "utf8");
-  assert.ok(environ.includes(dir));
-  assert.ok(!environ.includes("LOAD_LOCK_PERMIT"));
+const PERMIT_COMMANDS = [["release"], ["mark-started"], ["attach-pid", "--pid", String(process.pid)]];
+
+test("a daemon started by a command on a permit does not see LOAD_LOCK_PERMIT", { skip: process.platform !== "linux" && "reads /proc" }, async (t) => {
+  for (const command of [["run", "--", "true"], ...PERMIT_COMMANDS]) {
+    const dir = tempDir("ll-run-env-", t);
+    const env = daemonEnv(dir);
+    await runCli({ env: { ...env, LOAD_LOCK_PERMIT: "prm_unknown" } }, command);
+    const { pid } = JSON.parse(readFileSync(join(dir, "daemon.json"), "utf8"));
+    const environ = readFileSync(`/proc/${pid}/environ`, "utf8");
+    assert.ok(environ.includes(dir));
+    assert.ok(!environ.includes("LOAD_LOCK_PERMIT"), command[0]);
+  }
+});
+
+test("release, mark-started, attach-pid: the permit comes from LOAD_LOCK_PERMIT when --permit is absent", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const phase = async () => (await c.request("status")).pools[0].holders[0]?.phase;
+  const after: Record<string, string | undefined> = { release: undefined, "mark-started": "running_untracked", "attach-pid": "running_tracked" };
+  for (const command of PERMIT_COMMANDS) {
+    const [name] = command;
+    const run = (permit: string | undefined, ...flags: string[]) =>
+      runCli({ env: { ...d.env, ...(permit === undefined ? {} : { LOAD_LOCK_PERMIT: permit }) } }, [...command, ...flags]);
+    for (const by of ["variable", "flag"]) {
+      const { permitToken } = (await c.request("acquire", { agentId: "a", opKey: `${name} ${by}`, reason: "r" })).entry;
+      for (const [wrong, message] of [
+        [await run(undefined), /--permit <token> or LOAD_LOCK_PERMIT required/],
+        [await run(""), /LOAD_LOCK_PERMIT is empty/],
+        [await run(permitToken, "--permit="), /--permit is empty/],
+      ] as const) {
+        assert.equal(wrong.code, 64, `${name}: ${wrong.stderr}`);
+        assert.match(wrong.stderr, message);
+      }
+      assert.equal(await phase(), "claimed", `${name}: nothing was done`);
+      const r = await (by === "variable" ? run(permitToken) : run("prm_other", "--permit", permitToken));
+      assert.equal(r.code, 0, `${name} by ${by}: ${r.stderr}`);
+      assert.equal(await phase(), after[name], `${name} by ${by}`);
+      await c.request("release", { permitToken });
+    }
+  }
 });
 
 test("run: a request paused by a missed offer is not run, and the output names rejoin", async (t) => {

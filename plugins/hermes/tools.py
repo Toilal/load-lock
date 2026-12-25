@@ -38,7 +38,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import policy, runtime
 from .runtime import EXIT_CANNOT_START, EXIT_INTERNAL, EXIT_PROTOCOL, EXIT_WAIT_FAIL, RuntimeNotFound
@@ -465,6 +465,12 @@ def _envelope(args: List[str], kwargs: Dict[str, Any], timeout_s: float) -> Dict
     return runtime.call_cli(args, timeout_s=timeout_s)
 
 
+def _permit_envelope(command: str, token: str, kwargs: Dict[str, Any], args: Sequence[str] = ()) -> Dict[str, Any]:
+    """The same for a command on a permit."""
+    HEARTBEAT.touch(agent_id(kwargs))
+    return runtime.call_with_permit(command, token, args)
+
+
 def _as_int(value: Any) -> Optional[int]:
     try:
         if value is None or value is True or value is False:
@@ -591,12 +597,12 @@ def h_release(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     token = _as_str(args.get("permit_token"))
     if not token:
         return {"ok": False, "error": "release requires 'permit_token'"}
-    cli = ["release", "--permit", token]
+    cli = []
     for name in ("outcome", "reason"):
         value = _as_str(args.get(name))
         if value:
             cli.append(f"--{name}={value}")
-    envelope = _envelope(cli, kwargs, 60.0)
+    envelope = _permit_envelope("release", token, kwargs, cli)
     if envelope.get("ok"):
         HEARTBEAT.release(token)
     if isinstance(envelope.get("note"), str):
@@ -757,14 +763,14 @@ def h_attach_pid(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     pid = _as_int(args.get("pid"))
     if not token or pid is None or pid <= 0:
         return {"ok": False, "error": "attach_pid requires 'permit_token' and a positive integer 'pid'"}
-    return _envelope(["attach-pid", "--permit", token, "--pid", str(pid)], kwargs, 60.0)
+    return _permit_envelope("attach-pid", token, kwargs, ["--pid", str(pid)])
 
 
 def h_mark_started(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     token = _as_str(args.get("permit_token"))
     if not token:
         return {"ok": False, "error": "mark_started requires 'permit_token'"}
-    envelope = _envelope(["mark-started", "--permit", token], kwargs, 60.0)
+    envelope = _permit_envelope("mark-started", token, kwargs)
     if envelope.get("ok"):
         session = agent_id(kwargs)
         owner = (envelope.get("entry") or {}).get("agent_id") or session

@@ -439,20 +439,25 @@ def run_cli(
         return EXIT_INTERNAL, "", f"load-lock: failed to run launcher: {exc}"
 
 
-def run_reads_permit_env() -> bool:
-    """Whether ``load-lock run`` takes its permit from LOAD_LOCK_PERMIT.
+def reads_permit_env(command: str) -> bool:
+    """Whether this command of the CLI takes its permit from LOAD_LOCK_PERMIT.
 
-    A runtime that does not would acquire a second permit, so its help is asked
-    each time: the copy may be replaced while Hermes runs.
+    Its help is asked each time: the copy may be replaced while Hermes runs.
     """
-    code, stdout, _stderr = run_cli(["help", "run"], json_output=False, timeout_s=30.0)
+    code, stdout, _stderr = run_cli(["help", command], json_output=False, timeout_s=30.0)
     return code == 0 and "LOAD_LOCK_PERMIT" in stdout
+
+
+def run_reads_permit_env() -> bool:
+    """The same for ``load-lock run``, which would acquire a second permit if it does not."""
+    return reads_permit_env("run")
 
 
 def call_cli(
     args: Sequence[str],
     timeout_s: float = 60.0,
     json_output: bool = True,
+    env: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Run the CLI and return a snake_cased envelope: ok/exit_code + merged fields.
 
@@ -464,7 +469,7 @@ def call_cli(
     (queued results DO print JSON); non-JSON text stays under "result".
     """
     try:
-        code, stdout, stderr = run_cli(args, json_output=json_output, timeout_s=timeout_s)
+        code, stdout, stderr = run_cli(args, json_output=json_output, timeout_s=timeout_s, env=env)
     except RuntimeNotFound as exc:
         return {"ok": False, "exit_code": EXIT_INTERNAL, "error": str(exc), "result": None}
     text = stdout.strip()
@@ -488,6 +493,17 @@ def call_cli(
     if code != 0 and stderr.strip():
         envelope["stderr"] = stderr.strip().splitlines()[-1]
     return envelope
+
+
+def call_with_permit(command: str, permit_token: str, args: Sequence[str] = (), timeout_s: float = 60.0) -> Dict[str, Any]:
+    """``call_cli`` for a command on a permit, whose token stays out of the arguments when the CLI allows it."""
+    try:
+        in_env = reads_permit_env(command)
+    except RuntimeNotFound as exc:
+        return {"ok": False, "exit_code": EXIT_INTERNAL, "error": str(exc), "result": None}
+    if in_env:
+        return call_cli([command, *args], timeout_s=timeout_s, env={"LOAD_LOCK_PERMIT": permit_token})
+    return call_cli([command, "--permit", permit_token, *args], timeout_s=timeout_s)
 
 
 def command_source() -> str:
