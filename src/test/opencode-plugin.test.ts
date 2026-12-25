@@ -211,8 +211,11 @@ test("opencode: a heartbeat renews the untracked permits taken as other agents (
   const renews = async (agentId: string) => {
     const lease = async () => (await c.request("pending", { agentId })).held[0].leaseDeadline!;
     const before = await lease();
-    call.beat();
-    await until(`the lease of ${agentId} is renewed`, async () => (await lease()) > before, 5_000, 20);
+    // A heartbeat in the millisecond of the start leaves the deadline as it was.
+    await until(`the lease of ${agentId} is renewed`, async () => {
+      call.beat();
+      return (await lease()) > before;
+    }, 5_000, 20);
   };
 
   const { permit_token } = await call("acquire", { op_key: "o", reason: "test" });
