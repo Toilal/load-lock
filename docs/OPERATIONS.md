@@ -1276,8 +1276,8 @@ pid you do (host-run jobs, or containers started with `--pid=host`).
    `on_session_end`), then as long as its session. The CLI has **no** automatic heartbeat — for a CLI-held
    untracked permit the lease is a hard ceiling, so finish within
    `untrackedLeaseMs` or release promptly. A heartbeat never starts a daemon,
-   `load-lock heartbeat` included: one stopped on purpose stays stopped until a
-   tool call or another command needs it.
+   `load-lock heartbeat` included. Tool calls, the other commands, session
+   hooks and open dashboards still start one.
 4. `release` → capacity freed immediately, whatever remains on the lease.
 5. **Lease expiry:** if no heartbeat arrives before the deadline, the
    daemon reclaims the permit and admits queued waiters, journaling
