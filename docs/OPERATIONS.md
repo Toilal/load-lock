@@ -1042,7 +1042,8 @@ load-lock recover force-release --id <request-id>
 
 `doctor` starts the daemon when none runs. It exits 69 when it cannot reach one,
 and 0 with warnings only. A `capacity` line gives the capacity of the pool `heavy`
-and the one that `inspect_machine` suggests when they differ: it is not a warning.
+and the one that `inspect_machine` suggests when they differ: it is not a warning. The figure follows the limits of the
+daemon, which may be tighter than those of the machine (see "Whose limits" above).
 A pool paused with a capacity of 0 gets none.
 
 ### Exit codes

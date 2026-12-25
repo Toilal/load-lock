@@ -204,7 +204,7 @@ export function formatDoctor(r: DoctorReport): string {
   if (r.capacity && r.capacity !== r.suggestedCapacity) {
     rows.push([
       "capacity",
-      `heavy ${r.capacity}, ${r.suggestedCapacity} suggested for the size of this machine, as a rule of thumb: ` +
+      `heavy ${r.capacity}, ${r.suggestedCapacity} suggested for the cores and memory that the daemon may use, as a rule of thumb: ` +
         `\`load-lock configure --capacity ${r.suggestedCapacity} --reason "..."\` sets it`,
     ]);
   }

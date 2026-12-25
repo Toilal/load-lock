@@ -438,7 +438,7 @@ test("doctor tells the capacity suggested when the configured one differs, and i
     assert.equal(code, 0);
     return /^capacity +(.*)$/m.exec(stdout)?.[1];
   };
-  assert.match((await line(1, 2)) ?? "", /^heavy 1, 2 suggested .*`load-lock configure --capacity 2 --reason /);
+  assert.match((await line(1, 2)) ?? "", /^heavy 1, 2 suggested for the cores and memory that the daemon may use, .*`load-lock configure --capacity 2 --reason /);
   assert.match((await line(4, 2)) ?? "", /^heavy 4, 2 suggested /);
   const report = JSON.parse((await runCli(fake, ["doctor", "--json"])).stdout);
   assert.deepEqual([report.capacity, report.suggestedCapacity], [4, 2]);
