@@ -752,8 +752,11 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
         }),
       );
     } catch (err) {
-      await giveBack();
-      if (err instanceof JobStartError) fail(err.message, err.code === "cannot_start" ? 127 : 69, err.code);
+      const left = await giveBack();
+      if (err instanceof JobStartError) {
+        const cannotStart = err.code === "cannot_start";
+        fail(cannotStart && typeof left === "object" ? `${err.message}\n${whatIsLeft(left, asked!.agentId)}` : err.message, cannotStart ? 127 : 69, err.code);
+      }
       throw err;
     }
     const code = await job.exitPromise;

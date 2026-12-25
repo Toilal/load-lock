@@ -89,7 +89,7 @@ export async function startJobUnderPermit(
     // Another call may have started a job under the same token meanwhile: its permit stays.
     if (!(await permitInfo(client, permitToken).catch(() => info))?.startable) throw new JobStartError("cannot_start", cause);
     const released = await release(client, permitToken, "failure", opts.givenUp);
-    throw new JobStartError("cannot_start", `${cause}; ${whatBecame(released, opts.givenUp !== undefined)}`);
+    throw new JobStartError("cannot_start", `${cause}; ${whatBecame(released)}`);
   }
 
   output?.started(child);
@@ -316,10 +316,10 @@ async function outlivesShell(pgid: number, graceMs = GROUP_EXIT_GRACE_MS): Promi
 }
 
 /** What became of the permit of a command that cannot start. */
-function whatBecame(released: ReleaseResult | Error | undefined, givenUp: boolean): string {
+function whatBecame(released: ReleaseResult | Error | undefined): string {
   if (released instanceof Error) return `the permit could not be released (${released.message})`;
   const state = released?.entry?.state;
-  if (givenUp && (state === "held" || state === "offered")) return `another call relies on its request, which stays ${state}`;
+  if (state === "held" || state === "offered") return "its request stays, as another call asked for it";
   return "the permit was released, acquire again once it is fixed";
 }
 

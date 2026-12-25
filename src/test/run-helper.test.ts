@@ -692,7 +692,7 @@ test("run: a command that cannot start leaves the permit to another call of its 
   const shared = await proxied(t, d, (method) => (method === "permit_info" ? other.join() : undefined));
   const res = await runCli(shared, ["run", "--agent", "me", "--op-key", "K", "--", join(d.dir, "missing"), "arg"]);
   assert.equal(res.code, 127, res.stderr);
-  assert.match(res.stderr, /cannot start command: .*; another call relies on its request, which stays held/);
+  assert.match(res.stderr, /cannot start command: .*; its request stays, as another call asked for it\n.*as another call may use it/);
   await keptForTheOther(c, other.permit());
 
   const alone = await runCli(d, ["run", "--agent", "me", "--op-key", "K", "--", join(d.dir, "missing"), "arg"]);
@@ -724,6 +724,20 @@ for (const shared of [true, false]) {
     else assert.deepEqual((await poolOf(c)).holders, []);
   });
 }
+
+test("run: a command that cannot start tells how to follow the request that an earlier run queued (#145)", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const holder = await fill(c);
+  const run = (...cmd: string[]) => runCli(d, ["run", "--agent", "me", "--op-key", "K", "--wait-ms", "0", "--", ...cmd]);
+  assert.equal((await run("true")).code, 68);
+  await c.request("release", { permitToken: holder });
+  const res = await run(join(d.dir, "missing"), "arg");
+  assert.equal(res.code, 127, res.stderr);
+  const [{ requestId }] = (await c.request("pending", { agentId: "me" })).offers;
+  assert.ok(res.stderr.includes(`request ${requestId} has an offer`) && res.stderr.includes(`load-lock wait --id ${requestId} --agent 'me'`), res.stderr);
+  assert.equal((await run("true")).code, 0, "the corrected command runs under it");
+});
 
 test("run: a permit given back while an earlier call still waits for it is offered to that call (#145)", async (t) => {
   const d = await startDaemon(t);
