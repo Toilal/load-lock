@@ -164,6 +164,7 @@ class Heartbeat:
         self._held: Dict[str, Tuple[str, str]] = {}  # permit token -> (session, owner)
         self._to_list: set = set()  # sessions whose held permits are to ask for
         self._listed: set = set()  # those whose held permits are known
+        self.releases = 0  # so far: a listing asked for before one may still show its permit
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -184,12 +185,18 @@ class Heartbeat:
         with self._lock:
             self._held[permit_token] = (session, owner)
 
-    def recall(self, session: str, held: List[Dict[str, Any]]) -> None:
-        """Hold the permits marked as started among those the daemon lists for a session, once."""
+    def recall(self, session: str, held: List[Dict[str, Any]], releases: int) -> None:
+        """Hold the permits marked as started among those the daemon listed for a session, once.
+
+        ``releases`` is their count when the listing was asked for: after another one, it is asked for again.
+        """
         with self._lock:
-            self._to_list.discard(session)
             if session in self._listed:
                 return
+            if releases != self.releases:
+                self._to_list.add(session)
+                return
+            self._to_list.discard(session)
             self._listed.add(session)
             for entry in held:
                 if entry.get("phase") == "running_untracked" and entry.get("permit_token"):
@@ -198,6 +205,7 @@ class Heartbeat:
     def release(self, permit_token: str) -> None:
         with self._lock:
             self._held.pop(permit_token, None)
+            self.releases += 1
 
     def end_session(self, session: str) -> None:
         """Stop the renewal of a session, unless it calls again."""
@@ -742,9 +750,10 @@ def _permit_envelope(command: str, token: str, kwargs: Dict[str, Any], args: Seq
 
 def _list_held(session: str, owner: str, **options: Any) -> Dict[str, Any]:
     """The requests of an agent; the heartbeat learns from those of the session itself."""
+    releases = HEARTBEAT.releases
     listing = runtime.call_cli(["pending", flag("agent", owner)], **options)
     if owner == session and listing["ok"] and isinstance(listing.get("held"), list):
-        HEARTBEAT.recall(session, listing["held"])
+        HEARTBEAT.recall(session, listing["held"], releases)
     return listing
 
 

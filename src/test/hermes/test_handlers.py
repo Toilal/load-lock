@@ -721,6 +721,22 @@ class Restart(FakeCli):
         self.beat.beat()
         self.assertEqual([call[1] for call in self.listings()], ["--agent=worker", "--agent=hermes:s1"])
 
+    def test_a_permit_released_while_it_is_listed_is_not_renewed(self):
+        call_cli = runtime.call_cli
+
+        def released_meanwhile(args, **options):
+            listing = call_cli(args, **options)
+            self.held()
+            self.beat.release("prm")
+            return listing
+
+        self.beat.touch("hermes:s1")
+        with mock.patch.object(runtime, "call_cli", released_meanwhile):
+            self.beat.beat()
+        self.beat.beat()
+        self.now += 900
+        self.assertEqual((self.beat.renewed(), len(self.listings())), ([], 2))
+
     def test_a_daemon_that_does_not_answer_is_asked_again_at_the_next_call(self):
         self.answers(pending={"exit": 70, "stderr": "load-lock: daemon unreachable"}, status={"stdout": {}})
         tools.h_status({}, session_id="s1")
