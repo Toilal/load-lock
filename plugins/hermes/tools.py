@@ -50,17 +50,23 @@ TOOLSET = "load-lock"
 # ---------------------------------------------------------------------------
 
 
+_FIRST_ID: Dict[str, str] = {}  # agent id of a session that a compaction made -> the one its conversation began with
+
+
 def agent_id(kwargs: Dict[str, Any]) -> str:
     """Session-derived agent identity: one load-lock agent per Hermes session.
 
     ``session_id`` is preferred; ``task_id`` (subagent dispatches) keeps
     parent and child distinguishable, which is exactly what a machine-wide
-    budget wants when a session spawns parallel workers.
+    budget wants when a session spawns parallel workers. A session that a
+    compaction made keeps the identity of the one it continues, whose
+    requests and permits it goes on with.
     """
     for key in ("agent_id", "session_id", "task_id"):
         value = kwargs.get(key)
         if isinstance(value, str) and value.strip():
-            return "hermes:" + value.strip()
+            agent = "hermes:" + value.strip()
+            return _FIRST_ID.get(agent, agent)
     return "hermes:pid-" + str(os.getpid())
 
 
@@ -76,20 +82,22 @@ class Heartbeat:
     CLI calls — it can keep ``mark_started`` permits alive while the session
     lives. Every ``interval_s``, ``load-lock heartbeat`` renews the sessions
     seen in the last ``window_s``, and the owner of each permit marked as
-    started here, until its release: up to the ``on_session_end`` of the
-    session that marked it (Hermes sends it at the end of each turn), then as
-    long as that session is renewed. When a session (or this plugin/agent
+    started here, until its release or the ``on_session_finalize`` of the
+    session that marked it. Hermes never finalizes some sessions (cron runs,
+    some subagents), so that renewal also stops ``held_window_s`` after the
+    last load-lock call of the session. When a session (or this plugin/agent
     process) dies, renewal stops and the daemon reclaims the
     lease: a dead agent never strands a permit. Heartbeats are idempotent
     and harmless for agents that hold nothing.
     """
 
-    def __init__(self, interval_s: float = 15.0, window_s: float = 900.0):
+    def __init__(self, interval_s: float = 15.0, window_s: float = 900.0, held_window_s: float = 4 * 3600.0):
         self.interval_s = interval_s
         self.window_s = window_s
+        self.held_window_s = held_window_s
         self._lock = threading.Lock()
         self._seen: Dict[str, float] = {}
-        self._held: Dict[str, Tuple[str, str, bool]] = {}  # permit token -> (session, owner, in its turn)
+        self._held: Dict[str, Tuple[str, str]] = {}  # permit token -> (session, owner)
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -99,39 +107,31 @@ class Heartbeat:
             if len(self._seen) > 512:  # prune dead sessions occasionally
                 now = time.monotonic()
                 self._seen = {
-                    a: t for a, t in self._seen.items() if now - t < self.window_s
+                    a: t for a, t in self._seen.items() if now - t < self.held_window_s
                 }
 
     def hold(self, permit_token: str, session: str, owner: str) -> None:
         with self._lock:
-            self._held[permit_token] = (session, owner, True)
+            self._held[permit_token] = (session, owner)
 
     def release(self, permit_token: str) -> None:
         with self._lock:
             self._held.pop(permit_token, None)
 
     def end_session(self, session: str) -> None:
+        """Stop the renewal of a session, unless it calls again."""
         with self._lock:
-            for permit, (holder, owner, _) in self._held.items():
-                if holder == session:
-                    self._held[permit] = (session, owner, False)
-
-    def move_session(self, old: str, new: str) -> None:
-        with self._lock:
-            if old in self._seen:
-                self._seen[new] = max(self._seen[old], self._seen.get(new, 0.0))
-            for permit, (holder, owner, in_turn) in self._held.items():
-                if holder == old:
-                    self._held[permit] = (new, owner, in_turn)
+            self._seen.pop(session, None)
 
     def renewed(self) -> List[str]:
         now = time.monotonic()
         with self._lock:
-            agents = {a for a, t in self._seen.items() if now - t < self.window_s}
-            agents.update([
-                owner for session, owner, in_turn in self._held.values()
-                if in_turn or session in agents
-            ])
+            age = {a: now - t for a, t in self._seen.items()}
+            agents = {a for a, quiet_s in age.items() if quiet_s < self.window_s}
+            agents.update(
+                owner for session, owner in self._held.values()
+                if session in age and age[session] < self.held_window_s
+            )
         return sorted(agents)
 
     def start(self) -> None:
@@ -774,7 +774,7 @@ def h_mark_started(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         HEARTBEAT.hold(token, session, owner)
         envelope["note"] = (
             "The Hermes plugin renews this permit's lease automatically until "
-            "your turn ends, then for 15 minutes after your last load-lock "
+            "your session ends, for 4 hours at most after your last load-lock "
             "call; after that, or if the session dies, the daemon reclaims it. "
             "Prefer run_with_permit for full lifecycle ownership."
         )
@@ -1048,15 +1048,16 @@ def post_compaction(**kwargs):
     Hermes 0.23+ calls this hook after compaction; clearing the session's
     inject state makes the next pre_llm_call re-inject the brief (the
     length-shrink heuristic in pre_llm_call covers older Hermes builds).
-    A compaction may move the conversation to a new session, whose
-    on_session_end then ends the turn: its permits go with it.
+    A compaction may move the conversation to a new session, which keeps
+    the load-lock identity of the old one (see agent_id).
     """
     try:
-        old_session = kwargs.get("old_session_id")
-        if old_session:
-            HEARTBEAT.move_session(
-                agent_id({"session_id": old_session}), agent_id(kwargs)
-            )
+        old_session, new_session = kwargs.get("old_session_id"), kwargs.get("session_id")
+        if old_session and new_session:
+            first = agent_id({"session_id": old_session})
+            new = "hermes:" + str(new_session).strip()
+            if new != first:
+                _FIRST_ID[new] = first
         session_id = str(
             kwargs.get("session_id") or kwargs.get("old_session_id") or ""
         )
@@ -1102,30 +1103,27 @@ def pre_tool_call(tool_name: str = "", args: Optional[Dict[str, Any]] = None, ta
     }
 
 
-def on_session_end(**kwargs):
+def on_session_finalize(**kwargs):
     """Best-effort cleanup: cancel this session's queued/offered/paused
     requests so a finished conversation does not hold queue slots. Held
     permits are left to their normal lifecycle (tracked jobs release on
-    exit; untracked permits lapse once the heartbeat window and then their
-    lease have passed)."""
+    exit; the lease of untracked permits is no longer renewed)."""
     try:
+        if not kwargs.get("session_id"):  # Hermes had no active session
+            return None
         agent = agent_id(kwargs)
         HEARTBEAT.end_session(agent)
         probe = runtime.call_cli(["pending", "--agent", agent], timeout_s=20.0)
-        pending = {}
-        for key in ("offers", "queue", "paused"):
-            value = probe.get(key)
-            if isinstance(value, list):
-                pending[key] = value
         cancelled = []
-        for entries in pending.values():
-            for entry in entries:
+        for key in ("offers", "queue", "paused"):
+            entries = probe.get(key)
+            for entry in entries if isinstance(entries, list) else []:
                 request_id = entry.get("request_id") if isinstance(entry, dict) else None
                 if request_id:
                     runtime.call_cli(["cancel", "--id", request_id, "--agent", agent], timeout_s=20.0)
                     cancelled.append(request_id)
         with _INJECT_LOCK:
-            _INJECT_STATE.pop(str(kwargs.get("session_id") or ""), None)
+            _INJECT_STATE.pop(str(kwargs["session_id"]), None)
         return {"cancelled": cancelled} if cancelled else None
     except Exception:
         return None

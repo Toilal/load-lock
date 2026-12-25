@@ -18,12 +18,12 @@ This plugin brings that budget into Hermes:
 - **Policy at session start** — the 7-rule budget brief is injected into
   the first turn (and re-injected after compaction) so the agent knows the
   rules before it touches a compiler.
-- **Permit heartbeats** — the untracked permits of a running turn are kept
-  alive automatically, and those of a quiet session for 15 minutes after its
-  last load-lock call; a dead session's permits are reclaimed by the daemon
+- **Permit heartbeats** — the untracked permits of an open session are kept
+  alive automatically, for 4 hours at most after its last load-lock call; a
+  dead session's permits are reclaimed by the daemon
   instead of leaking.
 - **Session-end cleanup** — queued requests left behind by a finished
-  session are cancelled best-effort.
+  session are cancelled best-effort; the end of a turn cancels nothing.
 - **`/load-lock` slash command** — quick status / pending / machine /
   config / guide views for the human at the wheel.
 - **Bundled skill** — `load-lock:agent-guide`, the full operating playbook
