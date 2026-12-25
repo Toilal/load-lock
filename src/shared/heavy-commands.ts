@@ -76,7 +76,7 @@ function boundedCommand(command: string): string {
 function parseCommands(json: string): { command: string; weight: number; op_key?: string }[] {
   let content: unknown;
   try {
-    content = JSON.parse(json);
+    content = JSON.parse(json.replace(/^\ufeff/, ""));
   } catch {
     throw new FileProblem("it is not valid JSON");
   }

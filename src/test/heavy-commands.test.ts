@@ -36,6 +36,8 @@ test("heavy commands: the file nearest to the working directory, up to the root 
   assert.deepEqual(listed(heavyCommandsBrief(nested)), ['{"command":"nearer","weight":1}']);
   assert.deepEqual(listed(heavyCommandsBrief(root)), LISTED);
 
+  assert.deepEqual(listed(heavyCommandsBrief(repository(t, `\ufeff${DECLARED}`))), LISTED, "a byte order mark is no content");
+
   const worktree = join(root, "worktree");
   mkdirSync(worktree);
   writeFileSync(join(worktree, ".git"), "gitdir: elsewhere");
