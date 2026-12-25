@@ -221,7 +221,7 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
     name: "wait_for_turn",
     title: "Sleep until it is your turn",
     description: `Bounded blocking sleep for one of your queued/offered/paused requests: "sleep until it is my turn". Returns a STRUCTURED result on every path — never an error for a normal resolution:
-- granted: capacity reached you and the offer was AUTO-CLAIMED on your behalf (permit_token in entry, auto_claimed: true) — start the heavy work now;
+- granted: you hold the permit (permit_token included; auto_claimed: true when this call claimed the offer on your behalf) — follow next_action: start the heavy work now, but never start again work that already runs;
 - still_queued: timed out; you are still queued — queue_position, queue_length and holders (who is ahead of you) included; call wait_for_turn again to keep sleeping;
 - paused: the offer expired or was declined meanwhile; next_action has rejoin instructions;
 - cancelled: the request was cancelled meanwhile;

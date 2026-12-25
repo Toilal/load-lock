@@ -1,6 +1,6 @@
 """A load-lock CLI for the tests of the Hermes plugin.
 
-It notes its arguments in $LOAD_LOCK_FAKE_DIR/calls and answers what
+It notes its arguments in $LOAD_LOCK_FAKE_DIR/calls, $LOAD_LOCK_SESSION in its session, and answers what
 $LOAD_LOCK_FAKE_DIR/answers.json holds for the command: {"sleep", "exit",
 "stdout", "stderr", "status"}, the last one for the --status-file. `run` really runs its command unless its answer has an
 "exit", in a process group that `status` and `pending` then show as the holder
@@ -61,6 +61,8 @@ def held():
 
 with (DIR / "calls").open("a") as calls:
     calls.write(json.dumps(ARGS) + "\n")
+if "LOAD_LOCK_SESSION" in os.environ:
+    (DIR / "session").write_text(json.dumps(os.environ["LOAD_LOCK_SESSION"]))
 answers = json.loads((DIR / "answers.json").read_text())
 if ARGS[0] in answers:
     answer = answers[ARGS[0]]
