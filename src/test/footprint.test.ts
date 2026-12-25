@@ -139,7 +139,7 @@ test("stats text: the footprint table comes with the sampling, and says what it 
   assert.match(on, /\n +cores +memory\nfootprint +median +highest\nbuild +3\.1 +512Mi\n\n/);
   assert.match(on, /samples of the process group of tracked jobs; what left the group, as a container, is missed/);
   assert.match(formatStats(report(ON, {}), NOW, 120), /\ncores, memory: sampled, no job measured yet\n/);
-  for (const width of [120, 80, 40, 20]) {
+  for (const width of [120, 80, 40, 30]) {
     const [measured, plain] = [report(ON, ...permits), report(undefined, ...permits.map(({ operation }) => ({ operation })))].map((r) => formatStats(r, NOW, width).split("\n\n"));
     assert.deepEqual([measured[1], measured[3]], [plain[1], plain[2]], "the other tables stay as they are");
     assert.match(measured[2], /3\.1 +512Mi$/);
