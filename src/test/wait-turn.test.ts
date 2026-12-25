@@ -465,6 +465,60 @@ for (const shared of [false, true]) {
   });
 }
 
+/** A blocked `acquire` of waitB, on a connection of its own, is granted the permit while waitB also relies on it by another call. */
+async function grantedToBlocked(t: TestContext) {
+  const s = await heldAndQueued(t);
+  await s.cA.request("configure", { expectedVersion: 2, changes: { maxWaitMs: 10_000 }, reason: "test timings", author: "test" });
+  const other = s.d.client();
+  t.after(() => other.close());
+  const blocked = other.request("acquire", ACQ("waitB", "opB", { waitMs: 10_000 }));
+  await other.request("hello");
+  const free = async (): Promise<string> => {
+    await s.cA.request("release", { permitToken: s.permitToken });
+    const { state, entry } = await blocked;
+    assert.equal(state, "granted");
+    return entry.permitToken;
+  };
+  return { ...s, other, free };
+}
+
+test("wait_for_turn: the permit it answers with is valid when a blocked acquire is given up just after its grant (#170)", async (t) => {
+  const { cA, cB, other, requestId, free } = await grantedToBlocked(t);
+  const client = Object.create(cB) as LLClient;
+  let givenUp: string | undefined;
+  client.request = async (method, params, opts) => {
+    const result: any = await cB.request(method, params, opts);
+    if (method === "pending" && result.held.length && !givenUp) {
+      givenUp = result.held[0].permitToken as string;
+      await other.request("release", { permitToken: givenUp, givenUp: true });
+    }
+    return result;
+  };
+  const wait = waitForTurn({ client, agentId: "waitB", requestId, timeoutMs: 15_000 });
+  const first = await free();
+  const r = await wait;
+  assert.equal(givenUp, first, "the wait saw the permit of the other call");
+  assert.deepEqual([r.state, r.autoClaimed], ["granted", true]);
+  const info = await cA.request("permit_info", { permitToken: r.entry!.permitToken });
+  assert.deepEqual([info.held, info.startable], [true, true]);
+});
+
+test("wait_for_turn: a permit that another call keeps is granted, by the end of the wait, and at once when work started or for a check (#170)", async (t) => {
+  const { cA, cB, requestId, free } = await grantedToBlocked(t);
+  const wait = (timeoutMs: number) => waitForTurn({ client: cB, agentId: "waitB", requestId, timeoutMs });
+  const sleeping = wait(15_000);
+  const permitToken = await free();
+  const granted = (r: Awaited<typeof sleeping>, withinMs: number) => {
+    assert.deepEqual([r.state, r.autoClaimed, r.entry?.permitToken], ["granted", false, permitToken]);
+    assert.ok(r.waitedMs < withinMs, `${r.waitedMs} ms`);
+  };
+  granted(await sleeping, 10_000);
+  granted(await wait(0), 1_000);
+  granted(await wait(500), 2_000);
+  await cA.request("mark_started", { permitToken });
+  granted(await wait(15_000), 1_000);
+});
+
 test("wait_for_turn: a permit whose claim timed out is granted with a token that stays valid", async (t) => {
   const { d, cA, cB, permitToken, requestId } = await heldAndQueued(t);
   await offerToB(cA, permitToken);

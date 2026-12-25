@@ -345,7 +345,9 @@ mechanisms, and labels exactly which apply per harness:
    the CLI `wait` command, the MCP `wait_for_turn` tool and the OpenCode
    plugin's `load_lock_wait_for_turn` tool: it polls light
    events+pending pulls on the local socket, auto-claims inside the
-   offer window, returns structured results on every path (granted /
+   offer window, looks again for up to 3 s at a permit that another call
+   claimed and no work started under, since that call may give it back
+   (`src/shared/give-back.ts`, the rule of the `await-offer` watcher too), returns structured results on every path (granted /
    still_queued with position / paused / cancelled / reclaimed / not_found / aborted), is
    bounded by `timeout_ms` (capped by the `maxTurnWaitMs` config), and —
    being purely client-side — holds no permit, consumes no capacity, and

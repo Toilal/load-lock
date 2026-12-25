@@ -602,6 +602,20 @@ So the launcher adds about 20 ms (one extra Node start plus PATH/package.json
 lookups). A warm npx (`--offline`) run adds about 0.2 s; a cold one fails in
 about 0.2 s.
 
+## A permit another call may give back
+
+When two calls of one agent rely on the same request, `wait_for_turn` (or
+`load-lock wait`) may find the permit claimed by the other call, with no work
+started under it. If that call is given up, the permit is offered again and its
+token is refused. The wait therefore looks again for up to 3 s, never past its
+own `timeout_ms`, and claims the permit if it is offered again. It answers at
+once when it claimed the permit itself or when work has started.
+
+A token can still be refused (`stale_token`) when the other call is given up
+after those 3 s, or after a wait that ended sooner: near its `timeout_ms`, or a
+check with `timeout_ms: 0`. Ask for the permit again with `acquire` and the same
+`op_key`, or wait again: the request keeps its turn.
+
 ## Claude Code idle wakeup
 
 The `await-offer` watcher wakes an idle Claude Code session when its offer

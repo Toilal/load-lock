@@ -29,6 +29,7 @@ import {
 } from "./protocol.js";
 import { LLClient } from "./client.js";
 import { heldNextAction, START_WORK } from "./next-action.js";
+import { GIVE_BACK_POLL_MS, GiveBackWindow } from "./give-back.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { printableJson } from "./text.js";
 import { DEFAULT_WAIT_MS, POLL_MS, requestAtWaitStart, sleep, waitBudget, WaitAbortedError } from "./wait-start.js";
@@ -226,7 +227,9 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   };
 
   let failure: unknown;
+  const giveBack = new GiveBackWindow();
   while (true) {
+    let unsettled: WaitForTurnResult | undefined;
     if (signal?.aborted) throw new WaitAbortedError();
 
     try {
@@ -237,7 +240,9 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     }
     try {
       const resolved = await resolvedByState();
-      if (resolved) return resolved;
+      const claimedByAnother = resolved?.autoClaimed === false && resolved.entry?.phase === "claimed";
+      if (!giveBack.lookAgain(claimedByAnother) && resolved) return resolved;
+      unsettled = resolved;
       failure = undefined;
     } catch (err) {
       if (err instanceof WaitAbortedError) throw err;
@@ -245,8 +250,11 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     }
 
     const remain = deadline - Date.now();
-    if (checkOnly || remain <= 0) break;
-    await sleep(Math.min(pollMs, remain), signal);
+    if (checkOnly || remain <= 0) {
+      if (unsettled) return unsettled;
+      break;
+    }
+    await sleep(Math.min(unsettled ? GIVE_BACK_POLL_MS : pollMs, remain), signal);
   }
 
   // ---- timed out (or check-only) ----
