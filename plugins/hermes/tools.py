@@ -146,9 +146,10 @@ class Heartbeat:
     lives. Every ``interval_s``, ``load-lock heartbeat`` renews the sessions
     seen in the last ``window_s``, and the owner of each permit marked as
     started here, until its release or the ``on_session_finalize`` of the
-    session that marked it. Hermes never finalizes some sessions (cron runs,
-    some subagents), so that renewal also stops ``held_window_s`` after the
-    last load-lock call of the session. When a session (or this plugin/agent
+    session that marked it. The permits that a session marked before this
+    process are those the daemon lists for it, asked once. Hermes never
+    finalizes some sessions (cron runs, some subagents), so that renewal also
+    stops ``held_window_s`` after the last load-lock call of the session. When a session (or this plugin/agent
     process) dies, renewal stops and the daemon reclaims the
     lease: a dead agent never strands a permit. Heartbeats are idempotent
     and harmless for agents that hold nothing.
@@ -161,30 +162,56 @@ class Heartbeat:
         self._lock = threading.Lock()
         self._seen: Dict[str, float] = {}
         self._held: Dict[str, Tuple[str, str]] = {}  # permit token -> (session, owner)
+        self._to_list: set = set()  # sessions whose held permits are to ask for
+        self._listed: set = set()  # those whose held permits are known
+        self.releases = 0  # so far: a listing asked for before one may still show its permit
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
     def touch(self, agent: str) -> None:
         with self._lock:
             self._seen[agent] = time.monotonic()
+            if agent not in self._listed:
+                self._to_list.add(agent)
             if len(self._seen) > 512:  # prune dead sessions occasionally
                 now = time.monotonic()
                 self._seen = {
                     a: t for a, t in self._seen.items() if now - t < self.held_window_s
                 }
+                self._to_list &= self._seen.keys()
+                self._listed &= self._seen.keys()
 
     def hold(self, permit_token: str, session: str, owner: str) -> None:
         with self._lock:
             self._held[permit_token] = (session, owner)
 
+    def recall(self, session: str, held: List[Dict[str, Any]], releases: int) -> None:
+        """Hold the permits marked as started among those the daemon listed for a session, once.
+
+        ``releases`` is their count when the listing was asked for: after another one, it is asked for again.
+        """
+        with self._lock:
+            if session in self._listed:
+                return
+            if releases != self.releases:
+                self._to_list.add(session)
+                return
+            self._to_list.discard(session)
+            self._listed.add(session)
+            for entry in held:
+                if entry.get("phase") == "running_untracked" and entry.get("permit_token"):
+                    self._held.setdefault(entry["permit_token"], (session, session))
+
     def release(self, permit_token: str) -> None:
         with self._lock:
             self._held.pop(permit_token, None)
+            self.releases += 1
 
     def end_session(self, session: str) -> None:
         """Stop the renewal of a session, unless it calls again."""
         with self._lock:
             self._seen.pop(session, None)
+            self._to_list.discard(session)
 
     def renewed(self) -> List[str]:
         now = time.monotonic()
@@ -208,14 +235,18 @@ class Heartbeat:
     def stop(self) -> None:
         self._stop_evt.set()
 
+    def beat(self) -> None:
+        for agent in self.renewed():
+            runtime.run_cli(["heartbeat", flag("agent", agent)], timeout_s=15.0, env=runtime.NO_SPAWN)
+        with self._lock:
+            sessions, self._to_list = sorted(self._to_list), set()
+        for session in sessions:  # one that gets no answer is asked for again at its next call
+            _list_held(session, session, timeout_s=15.0, env=runtime.NO_SPAWN)
+
     def _run(self) -> None:
         while not self._stop_evt.wait(self.interval_s):
             try:
-                for agent in self.renewed():
-                    runtime.run_cli(
-                        ["heartbeat", flag("agent", agent)], timeout_s=15.0,
-                        env={"LOAD_LOCK_NO_SPAWN": "1"},
-                    )
+                self.beat()
             except Exception:
                 # daemon unreachable / runtime missing: the next tool call
                 # reconnects; a failing heartbeat just means the lease lapses.
@@ -243,10 +274,16 @@ _STATUS_FILE = "status.json"
 _KILL_AFTER_S = 5.0
 # How many times the daemon is asked which processes those are, when it does not answer.
 _KILL_ATTEMPTS = 60
+# How the answer about a permit starts when the daemon gave none.
+_NOT_ASKED = "the daemon could not be asked"
 # How long a stop waits for the daemon to say whether a run that has exited left processes.
 _SETTLE_S = 5.0
 # How often the background processes that still write to the output of a job are looked at.
 _GROUP_WATCH_S = 5.0
+
+
+class SeveralRuns(Exception):
+    """Several runs may have started what holds a permit."""
 
 
 class Job:
@@ -423,7 +460,10 @@ def _signal_group(pgid: int, signum: int) -> None:
 
 
 def _group_alive(pgid: int) -> bool:
-    """Whether a process of the group runs; one that has ended and waits for its parent does not."""
+    """Whether a process of the group runs; one that has ended and waits for its parent does not.
+
+    With threads left, only the main one has ended: the rule of hasExited in src/shared/proc-stat.ts.
+    """
     if not hasattr(os, "killpg"):
         return True
     try:
@@ -435,10 +475,11 @@ def _group_alive(pgid: int) -> bool:
     stats = list(Path("/proc").glob("[0-9]*/stat"))
     for path in stats:
         try:
-            state, _ppid, pgrp = path.read_text(errors="replace").rpartition(")")[2].split()[:3]
-        except (OSError, ValueError):
+            fields = path.read_text(errors="replace").rpartition(")")[2].split()  # from the state on
+            state, pgrp, threads = fields[0], int(fields[2]), int(fields[17])
+        except (OSError, ValueError, IndexError):
             continue  # ended meanwhile
-        if int(pgrp) == pgid and state not in ("Z", "X"):
+        if pgrp == pgid and (state not in ("Z", "X") or threads > 1):
             return True
     return not stats
 
@@ -462,7 +503,7 @@ def _permit_holder(token: str) -> Tuple[str, str]:
             ), ""
         return f"{request} has it in phase {entry.get('phase')}; release it if nothing runs under it", ""
     except Exception as exc:
-        return f"the daemon could not be asked ({exc}); check load_lock_status", ""
+        return f"{_NOT_ASKED} ({exc}); check load_lock_status", ""
 
 
 def _ask(args: List[str]) -> Dict[str, Any]:
@@ -495,13 +536,13 @@ class JobManager:
     def start(
         self, permit_token: str, command: str, cwd: Optional[str] = None, agent: str = ""
     ) -> Job:
-        prefix, _source = runtime.resolve_runtime()
-        argv = ["run"]
-        env = runtime.child_env(job=True)
+        prefix, source = runtime.resolve_runtime()
+        argv: List[Any] = ["run"]
+        env: Dict[str, Any] = runtime.child_env(job=True)
         run_help = runtime.command_help("run")
         # A run that ignored LOAD_LOCK_PERMIT would acquire a second permit.
         if "LOAD_LOCK_PERMIT" in run_help:
-            env["LOAD_LOCK_PERMIT"] = permit_token
+            env["LOAD_LOCK_PERMIT"] = runtime.encoded(permit_token)
         else:
             argv.append(flag("permit", permit_token))
         if cwd:
@@ -510,17 +551,16 @@ class JobManager:
         if "--status-file" in run_help:
             try:
                 status_dir = tempfile.mkdtemp(prefix="load-lock-run-")
-                argv += ["--status-file", os.path.join(status_dir, _STATUS_FILE)]
+                argv += ["--status-file", os.fsencode(os.path.join(status_dir, _STATUS_FILE))]
                 if "--capture" in run_help:
                     argv.append("--capture")
             except OSError:
                 pass  # no usable temporary directory: the refusal is read in the output
         argv += ["--", command]
-        argv = prefix + argv
         spawned_ms = time.time() * 1000
         try:
             proc = subprocess.Popen(
-                argv,
+                runtime.child_argv(prefix, source, argv),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 stdin=subprocess.DEVNULL,
@@ -628,15 +668,16 @@ class JobManager:
         if job not in runs:
             return None
         if len(runs) > 1:
-            raise LookupError("several runs may have started it")
+            raise SeveralRuns("several runs may have started them")
         return entry["pgid"]
 
-    def stop(self, job: Job) -> bool:
+    def stop(self, job: Job) -> Tuple[bool, str]:
         """SIGTERM what the job runs, then SIGKILL after _KILL_AFTER_S what is
-        left of it. False when there is nothing new to stop."""
+        left of it. Whether it is being stopped, and, when it is not known
+        whether processes of it are left to stop, why."""
         if job.proc.poll() is None:
             if job.stop_sent:
-                return False
+                return True, ""
             job.stop_sent = True
             job.stop_requested = not job.command_ended
             try:
@@ -645,22 +686,25 @@ class JobManager:
                 pass
         else:
             # The command has exited: only its background processes may be left.
-            job.done.wait(_SETTLE_S)
+            if not job.done.wait(_SETTLE_S):
+                return (True, "") if job.stop_sent else (False, "the daemon has not answered yet; call load_lock_job_stop again")
             job.refresh_permit()
-            if not job.permit_held:
-                return False
+            if not job.permit_held or job.refusal:
+                return False, ""
             try:
                 group = self._own_group(job)
-            except Exception:
-                return False
+            except SeveralRuns as exc:
+                return False, f"{exc}; {job.permit_held}"
+            except Exception as exc:
+                return False, f"{_NOT_ASKED} ({exc}); call load_lock_job_stop again"
             if group is None:
-                return False
+                return False, ""
             _signal_group(group, signal.SIGTERM)
         threading.Thread(
             target=self._escalate, args=(job,), daemon=True,
             name=f"load-lock-kill-{job.id}",
         ).start()
-        return True
+        return True, ""
 
     def _escalate(self, job: Job) -> None:
         """SIGKILL what is left of a job.
@@ -702,6 +746,15 @@ def _permit_envelope(command: str, token: str, kwargs: Dict[str, Any], args: Seq
     """The same for a command on a permit."""
     HEARTBEAT.touch(agent_id(kwargs))
     return runtime.call_with_permit(command, token, args)
+
+
+def _list_held(session: str, owner: str, **options: Any) -> Dict[str, Any]:
+    """The requests of an agent; the heartbeat learns from those of the session itself."""
+    releases = HEARTBEAT.releases
+    listing = runtime.call_cli(["pending", flag("agent", owner)], **options)
+    if owner == session and listing["ok"] and isinstance(listing.get("held"), list):
+        HEARTBEAT.recall(session, listing["held"], releases)
+    return listing
 
 
 def _as_int(value: Any) -> Optional[int]:
@@ -923,10 +976,11 @@ def _pick_request(pending: Dict[str, Any]) -> Optional[str]:
 
 
 def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
-    agent = _caller(args, kwargs)
+    session, agent = agent_id(kwargs), _caller(args, kwargs)
+    HEARTBEAT.touch(session)
     request_id = _as_str(args.get("request_id"))
     if not request_id:
-        probe = runtime.call_cli(["pending", flag("agent", agent)], timeout_s=30.0)
+        probe = _list_held(session, agent, timeout_s=30.0)
         if not probe["ok"]:
             return probe
         request_id = _pick_request(probe)
@@ -947,8 +1001,9 @@ def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
 
 
 def h_pending(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
-    agent = _caller(args, kwargs)
-    return _envelope(["pending", flag("agent", agent)], kwargs, 60.0)
+    session = agent_id(kwargs)
+    HEARTBEAT.touch(session)
+    return _list_held(session, _caller(args, kwargs), timeout_s=60.0)
 
 
 def h_status(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
@@ -1175,13 +1230,15 @@ def h_job_stop(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     job = JOBS.get(job_id) if job_id else None
     if job is None:
         return {"ok": False, "error": "unknown job_id"}
-    stopping = JOBS.stop(job)
-    still_stopping = stopping or (job.stop_sent and job.running)
-    if not still_stopping:
+    stopping, unknown = JOBS.stop(job)
+    if not stopping and not unknown:
         job.refresh_permit()
     envelope = _refusal_answer(job) or {**job.snapshot(), "ok": True}
-    envelope["stopping"] = still_stopping
-    if not still_stopping:
+    envelope["stopping"] = stopping
+    if unknown:
+        envelope["permit_released"] = False
+        envelope["note"] = f"load-lock run has exited, but it is not known yet whether processes of the job are left: {unknown}."
+    elif not stopping:
         envelope["permit_released"] = job.permit_released
         envelope["note"] = "The job had already exited." + (f" Its permit is not released: {job.permit_held}." if job.permit_held else "")
     return envelope
@@ -1195,7 +1252,7 @@ def h_wait_for_completion(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
             "next_action": "Pass job_id (a load_lock_run_with_permit job) or request_id (a daemon-tracked permit).",
         }
     envelope = _wait_for_completion(args, kwargs)
-    offers = runtime.call_cli(["pending", flag("agent", _caller(args, kwargs))], timeout_s=5.0).get("offers")
+    offers = _list_held(agent_id(kwargs), _caller(args, kwargs), timeout_s=5.0).get("offers")
     if offers:
         envelope["offers"] = offers
     return envelope

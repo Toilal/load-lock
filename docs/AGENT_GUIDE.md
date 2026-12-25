@@ -158,7 +158,8 @@ true` in the response).
 
 Every resolution is a structured result, never an opaque error:
 
-- `granted` — your turn came; the permit is already claimed for you.
+- `granted` — you hold the permit; follow `next_action`, and do not start
+  again work that already runs.
 - `still_queued` — the bound expired; you get your queue position, queue
   length and who is holding the capacity. Call it again to keep sleeping.
 - `paused` — your offer expired or was declined meanwhile; `next_action`
