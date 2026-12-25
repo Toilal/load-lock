@@ -215,7 +215,7 @@ async function holderElsewhere(dir: string, sock: string): Promise<{ pid: number
 /** The daemon's `hello`, or why there is none; `running` is null when one listens, or may, without answering. Never starts one. */
 export async function serviceStatus(): Promise<{ running: true; hello: HelloResult } | { running: false | null; socket: string; reason: string }> {
   try {
-    return { running: true, hello: await withClient((c) => c.request<HelloResult>("hello", {}, 5_000), { spawnDaemon: false }) };
+    return { running: true, hello: await withClient((c) => c.request<HelloResult>("hello", {}, { timeoutMs: 5_000 }), { spawnDaemon: false }) };
   } catch (e) {
     if (!(e instanceof ProtocolError && e.code === "unavailable")) throw e;
     const socket = await answeringSocket();
