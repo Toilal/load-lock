@@ -66,7 +66,7 @@ function scalarOf(text: string): string | undefined {
   if (word.startsWith("'")) return word.slice(1, -1).replaceAll("''", "'");
   if (!word.startsWith('"')) return word;
   try {
-    return JSON.parse(word) as string;
+    return JSON.parse(word.replace(/\\(?:x([0-9a-fA-F]{2})|[^])/g, (escape, hex?: string) => (hex ? `\\u00${hex}` : escape))) as string;
   } catch {
     return undefined;
   }

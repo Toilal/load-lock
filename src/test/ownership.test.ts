@@ -425,6 +425,7 @@ test("goose: uninstall removes our entry without its comments, whatever wrote th
     `  load-lock:\n    args:\n    - ${MCP}\n    bundled: null\n    cmd: ${NODE}\n    enabled: true\n    env_keys: []\n    envs:\n      A: b\n    name: load-lock\n    timeout: 300\n    type: stdio\n`,
     `  load-lock:   # mine\n    type: stdio\n\n    args:\n      - '${MCP}' # path\n    cmd: "${NODE}"\n    # slow\n`,
     `  "load-lock":\n      args: [ ${MCP}, ]\n      description: |\n        cmd: other\n      'cmd': '${NODE}'\n`,
+    '  load-lock:\n    args:\n    - "/home/r\\xE9mi/dist/mcp/main.js"\n    cmd: "/home/r\\xe9mi/a\\\\xb/node"\n',
   ]) {
     for (const eol of ["\n", "\r\n"]) {
       for (const [above, below] of [[DEVELOPER, MEMORY], ["", DEVELOPER + MEMORY], [DEVELOPER + MEMORY.split("\n\n")[0] + "\n", "GOOSE_MODE: auto\n"], ["# my tools\n", MEMORY]]) {
