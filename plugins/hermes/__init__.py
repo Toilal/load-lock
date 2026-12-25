@@ -57,6 +57,7 @@ def register(ctx) -> None:
     collision, a missing skill file) logs and skips that item instead of
     taking the whole plugin down.
     """
+    tools.HERMES = ctx
     registered = 0
     for name, (handler, emoji) in tools.HANDLERS.items():
         schema = schemas.SCHEMAS.get(name)

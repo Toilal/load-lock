@@ -166,7 +166,9 @@ dashboard tab) cover the same jobs.
 - **Reads outside own data**: the CLI reads its own state dir
   (`~/.local/state/load-lock`) and, for `load_lock_inspect_machine`,
   system facts (core count, memory, load average, cgroup limits) to
-  summarize machine pressure.
+  summarize machine pressure. On Hermes 1.1.0+, the plugin asks Hermes which
+  session a compacted one started from, to find its requests and permits
+  again after a restart.
 - **Background processes**: the local `load-lock` daemon (auto-managed,
   `load-lock service stop` to stop); a heartbeat thread and a job
   registry inside the Hermes plugin process; on builds with plugin
