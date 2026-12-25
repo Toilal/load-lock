@@ -133,14 +133,18 @@ test("stats: the median cores and the highest memory of the completed permits th
   assert.ok(!("footprint" in report(ON, {}).operations[0]));
 });
 
-test("stats text: the footprint columns come with the sampling, and say what they are", () => {
+test("stats text: the footprint table comes with the sampling, and says what it is", () => {
   const permits = [{ operation: "build", ...used(3.14, 512) }, { operation: "claimed" }];
   const on = formatStats(report(ON, ...permits), NOW, 120);
-  assert.match(on, /cores +memory\n/);
-  assert.match(on, /\nbuild .* 3\.1 +512Mi\n/);
-  assert.match(on, /\nclaimed .* - +-\n/);
+  assert.match(on, /\n +cores +memory\nfootprint +median +highest\nbuild +3\.1 +512Mi\n\n/);
   assert.match(on, /samples of the process group of tracked jobs; what left the group, as a container, is missed/);
-  assert.match(formatStats(report(ON, ...permits), NOW, 40), /\n {4}cores {6}3\.1\n {4}memory {5}at most 512Mi\n/);
+  assert.match(formatStats(report(ON, {}), NOW, 120), /\ncores, memory: sampled, no job measured yet\n/);
+  for (const width of [120, 80, 40, 20]) {
+    const [measured, plain] = [report(ON, ...permits), report(undefined, ...permits.map(({ operation }) => ({ operation })))].map((r) => formatStats(r, NOW, width).split("\n\n"));
+    assert.deepEqual([measured[1], measured[3]], [plain[1], plain[2]], "the other tables stay as they are");
+    assert.match(measured[2], /3\.1 +512Mi$/);
+    assert.ok(measured[2].split("\n").every((l) => l.length <= width), measured[2]);
+  }
   assert.match(formatStats(report({ on: false, supported: true }, ...permits), NOW, 120), /3\.1 +512Mi/, "figures taken before it was turned off");
 
   for (const footprints of [undefined, { on: false, supported: true }, { on: false, supported: false }]) {

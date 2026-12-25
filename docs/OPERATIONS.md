@@ -1074,7 +1074,7 @@ writes none of it: a restart empties the figures. `stats` starts no daemon, and
 exits 69 when none runs.
 
 With `load-lock configure --sample-footprint on --reason "..."`, a prototype for Linux,
-`stats` also gives two figures per operation: `cores`, the median over its permits of
+`stats` also gives two figures per operation, in a table of their own: `cores`, the median over its permits of
 the average number of cores in use, and `memory`, the highest total of resident memory
 met in a sample. The daemon samples the process group of each tracked job at its start,
 then every 5 s. Nothing else uses these figures, and nothing is sampled while the

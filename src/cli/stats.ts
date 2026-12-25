@@ -47,7 +47,7 @@ function table(title: string, rows: Row[], width: number, figuresShown = FIGURES
   });
   const figures = [0, 1, ...rows.map((_, i) => i + 2)].map((line) => columns.map((cells) => GAP + cells[line]).join(""));
   const room = width - figures[0].length;
-  if (room < MIN_NAME) return [title, ...rows.flatMap((row) => stacked(row, width))];
+  if (room < MIN_NAME && figuresShown === FIGURES) return [title, ...rows.flatMap((row) => stacked(row, width))];
   const names = ["", title, ...rows.map((r) => trunc(r.name, room))];
   const size = Math.max(...names.map((n) => n.length));
   return names.map((name, line) => (name.padEnd(size) + figures[line]).trimEnd());
@@ -59,7 +59,6 @@ function stacked(row: Row, width: number): string[] {
     GAP + trunc(row.name, width - GAP.length),
     `    permits    ${count}`,
     ...(count ? [`    wait       ${median(wait)}, at most ${longest(wait)}`, `    held       ${median(held)}, at most ${longest(held)}`] : []),
-    ...(row.footprint ? [`    cores      ${FOOTPRINT[0].of(row)}`, `    memory     at most ${FOOTPRINT[1].of(row)}`] : []),
     ...(row.reclaimed.count ? [`    reclaimed  ${reclaimedText(row)}`] : []),
   ];
 }
@@ -68,22 +67,26 @@ export function formatStats({ since, operations, agents, kept, footprints }: Sta
   const counted = `since the daemon started at ${fmtClock(since)}, ${fmtDuration(Math.max(0, now - since))} ago`;
   const unsupported = footprints?.on && !footprints.supported ? ["cores, memory: not sampled on this platform, Linux only"] : [];
   if (operations.length === 0) return [`no permit has ended ${counted}`, ...unsupported].join("\n");
-  const sampled = operations.some((o) => o.footprint) || (footprints?.on && footprints.supported);
+  const named = operations.map((o) => ({ ...o, name: printable(o.operation) }));
+  const measured = named.filter((o) => o.footprint);
   return [
     `permits ended ${counted}`,
     "",
-    ...table("operation", operations.map((o) => ({ ...o, name: printable(o.operation) })), width, sampled ? [...FIGURES, ...FOOTPRINT] : FIGURES),
+    ...table("operation", named, width),
+    ...(measured.length ? ["", ...table("footprint", measured, width, FOOTPRINT)] : []),
     "",
     ...table("agent", agents.map((a) => ({ ...a, name: printable(a.agentId) })), width),
     "",
     "wait: from the request to the permit; held: from the permit to its end",
     "reclaimed: permits taken back, counted apart (median time held)",
-    ...(sampled
+    ...(measured.length
       ? [
           "cores, memory: samples of the process group of tracked jobs; what left the group, as a container, is missed",
           "cores: the average of a job; memory: the most in one sample, pages that processes share counted for each",
         ]
-      : unsupported),
+      : footprints?.on && footprints.supported
+        ? ["cores, memory: sampled, no job measured yet"]
+        : unsupported),
     `figures: the last ${kept.permitsPerOperation} permits of each of the last ${kept.operations} operations`,
   ].join("\n");
 }
