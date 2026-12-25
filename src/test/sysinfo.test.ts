@@ -115,11 +115,22 @@ test("inspect: the effective cores are no more than the CPUs that the process ma
 test("inspect: the suggested capacity is a unit for each 8 cores and 8 GiB, the scarcer deciding", (t) => {
   const suggested = (cores: number, gib: number, planted: Planted = {}) => inspect(t, {}, { cores, total: gib * GIB, free: gib * GIB, ...planted }).loadLock;
   const sizes: [cores: number, gib: number, capacity: number][] = [
-    [16, 27, 2], [16, 128, 2], [64, 27, 3], [15, 64, 1], [64, 15.9, 1], [32, 32, 4], [1, 64, 1], [64, 1, 1], [1, 0.5, 1],
+    [16, 27, 2], [16, 128, 2], [64, 27, 3], [15, 64, 1], [32, 32, 4], [1, 64, 1], [64, 1, 1], [1, 0.5, 1],
   ];
   for (const [cores, gib, capacity] of sizes) assert.equal(suggested(cores, gib).suggestedCapacity, capacity, `${cores} cores, ${gib} GiB`);
   assert.equal(suggested(16, 27, { load: 100, free: GIB }).suggestedCapacity, 2, "whatever the load of the moment");
-  assert.match(suggested(16, 27).suggestion, /As a rule of thumb, a capacity of 2 suits the heavy pool .* 8 cores and 8 GiB, at least 1\./);
+  assert.match(suggested(16, 27).suggestion, /As a rule of thumb, a capacity of 2 suits the heavy pool .* 8 cores and 8 GiB of memory installed, at least 1\./);
+});
+
+test("inspect: the suggested capacity counts the memory installed, of which the system reports a little less (#190)", (t) => {
+  const suggested = (cores: number, gib: number, files = {}) => inspect(t, files, { cores, total: Math.ceil(gib * GIB), free: GIB }).loadLock.suggestedCapacity;
+  assert.deepEqual([suggested(16, 15.3), suggested(32, 31), suggested(16, 7.5)], [2, 4, 1]);
+  assert.deepEqual([suggested(16, 14.88), suggested(16, 14.87), suggested(16, 12)], [2, 1, 1], "up to 7% short");
+  assert.equal(suggested(15, 15.3), 1, "the cores have no tolerance");
+  for (const limited of [(gib: number) => v2("max 100000", String(gib * GIB)), (gib: number) => v1("-1", String(gib * GIB))]) {
+    assert.deepEqual([suggested(16, 64, limited(15)), suggested(16, 64, limited(16))], [1, 2], "a limit is exact");
+    assert.deepEqual([suggested(16, 15.3, limited(15)), suggested(16, 15.3, limited(15.5)), suggested(16, 15.3, limited(16))], [1, 1, 2], "a limit close to the memory reported");
+  }
 });
 
 test("inspect: the sentence advises no capacity for a heavy pool that is paused or gone", (t) => {

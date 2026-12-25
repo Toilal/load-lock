@@ -280,10 +280,13 @@ function macAvailableMemory(vmStat: string | undefined): number | undefined {
 
 const CORES_PER_UNIT = 8;
 const BYTES_PER_UNIT = 8 * 1024 ** 3;
+/** The firmware, the kernel and an integrated GPU keep some of the memory installed: the system reports up to this share less. */
+const MEMORY_KEPT = 0.07;
 
-/** A rule of thumb from the size of the machine: a unit of capacity takes these cores and this memory. */
-function suggestCapacity(effectiveCores: number, effectiveLimitBytes: number): number {
-  return Math.max(1, Math.floor(Math.min(effectiveCores / CORES_PER_UNIT, effectiveLimitBytes / BYTES_PER_UNIT)));
+/** A rule of thumb from the size of the machine: a unit of capacity takes these cores and this memory. A cgroup limit is exact. */
+function suggestCapacity(effectiveCores: number, memTotal: number, cgMemLimit: number | null): number {
+  const memoryUnits = Math.min(memTotal / (1 - MEMORY_KEPT), cgMemLimit ?? Infinity) / BYTES_PER_UNIT;
+  return Math.max(1, Math.floor(Math.min(effectiveCores / CORES_PER_UNIT, memoryUnits)));
 }
 
 export function inspectMachine(
@@ -325,11 +328,11 @@ export function inspectMachine(
 
   const pools: Record<string, PoolConfig> = config?.pools ?? { heavy: { capacity: 1 } };
   const capacities = Object.entries(pools).map(([name, { capacity }]) => `${name} ${capacity}`);
-  const suggestedCapacity = suggestCapacity(effectiveCores, effectiveLimitBytes);
+  const suggestedCapacity = suggestCapacity(effectiveCores, memTotal, cgMemLimit);
   // Capacity 0 pauses the pool on purpose.
   const ruleOfThumb = pools.heavy?.capacity
     ? `As a rule of thumb, a capacity of ${suggestedCapacity} suits the heavy pool for these cores and this memory: one unit for each ` +
-      `${CORES_PER_UNIT} cores and ${BYTES_PER_UNIT / 1024 ** 3} GiB, at least 1. `
+      `${CORES_PER_UNIT} cores and ${BYTES_PER_UNIT / 1024 ** 3} GiB of memory installed, at least 1. `
     : "";
   const suggestion =
     `Machines vary: this one exposes ~${effectiveCores} effective core(s) and ~` +
