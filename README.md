@@ -97,11 +97,13 @@ Global CLI + installer (any supported harness):
 
 ```sh
 npm install -g @aron98/load-lock
-load-lock install --harness opencode     # or claude-code | codex | cursor | gemini-cli |
-                                         # copilot-cli | cline | roo-code | goose |
-                                         # omac (sandbox grants) | generic
-load-lock setup                          # what is installed where, per harness
-load-lock setup --yes                    # converge wired harnesses to their highest rung
+# or claude-code | codex | cursor | gemini-cli | copilot-cli | cline |
+# roo-code | goose | omac (sandbox grants) | generic
+load-lock install --harness opencode
+# what is installed where, per harness
+load-lock setup
+# converge wired harnesses to their highest rung
+load-lock setup --yes
 load-lock doctor
 ```
 
@@ -114,10 +116,14 @@ OpenCode plugin (`load_lock_*` tools), Claude Code / Codex MCP tools
 use the generic stdio server; plain shells use the CLI:
 
 ```sh
-load-lock run --reason "nightly build" -- npm run build   # acquire→run→release
-load-lock status                                          # machine-wide view
-load-lock dashboard                                       # live read-only dashboard (q quits)
-load-lock help                                            # one-screen usage of every command
+# acquire→run→release
+load-lock run --reason "nightly build" -- npm run build
+# machine-wide view
+load-lock status
+# live read-only dashboard (q quits)
+load-lock dashboard
+# one-screen usage of every command
+load-lock help
 load-lock configure --capacity 2 --reason "16-core host" --author me
 ```
 

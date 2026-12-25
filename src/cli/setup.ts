@@ -115,7 +115,7 @@ function scanHarness(h: Harness, c: Ctx): HarnessInventory {
     integrations = []; // best-effort: a scanner never fails the inventory
   }
   const unreadable = unreadableConfigs(DESCRIPTORS[h], c);
-  const findings = [...unreadable.map((u) => `${u.file} ${u.reason}: load-lock can neither read nor edit it`), ...findingsOf(h, integrations)];
+  const findings = [...unreadable.map((u) => `${u.file} ${u.reason}: load-lock does not edit it`), ...findingsOf(h, integrations)];
   return { harness: h, rung: rungOf(integrations), integrations, unreadable, findings };
 }
 
