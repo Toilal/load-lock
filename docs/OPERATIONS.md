@@ -277,7 +277,8 @@ For each harness it reports:
 - **findings**: loose hooks next to an active plugin, the MCP server
   registered more than once (a Claude Code plugin's bundled server counts),
   hooks from more than one copy, duplicate hook entries, several skill
-  copies, stale entries, disabled plugins, a config file `install` would
+  copies, stale entries, disabled plugins, an omac profile that grants the
+  whole state dir or not the running copy, a config file `install` would
   refuse to rewrite.
 
 It ends with the runtime copies: those on disk (as in `doctor`), the copy
@@ -1478,7 +1479,9 @@ the entries an install of any copy added):
   `uninstall` removes them all, and only reports a granted path that
   no longer exists. A grant on a git checkout of load-lock (a directory that
   holds a `.git`) is the user's: both keep it. `setup` plans an install when the
-  running copy needs this grant and the profile does not have it.
+  running copy needs this grant and the profile does not have it. Run from the
+  npx or opencode cache, it only asks for a global install, and only when every
+  copy granted is gone.
 
 **What was verified, and what was not.** The omac runs recorded below (0.11.0
 and 0.14.0) used a grant on the whole state dir and the main socket. The grant
