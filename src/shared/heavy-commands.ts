@@ -7,7 +7,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { gitRoot, realpathOr, within } from "./paths.js";
-import { boundedText } from "./text.js";
+import { boundedOpKey, boundedText, printable } from "./text.js";
 import { isJsonObject } from "./validate.js";
 
 export const HEAVY_COMMANDS_FILE = ".load-lock.json";
@@ -61,11 +61,14 @@ function readBounded(path: string, root: string): string {
 /** Line separators, and characters that show nothing or reorder the others. */
 const UNSEEN = /[\p{Cf}\p{Zl}\p{Zp}]/gu;
 
+const visible = (text: string) => printable(text.replace(UNSEEN, " "));
+
 function textOf(value: unknown, what: string): string {
-  const text = typeof value === "string" ? boundedText(value.replace(UNSEEN, " ").trim(), MAX_COMMAND_TEXT).trim() : "";
-  if (!text) throw new FileProblem(`${what} must be a text that is not empty`);
-  return text;
+  if (typeof value !== "string" || !visible(value).trim()) throw new FileProblem(`${what} must be a text that is not empty`);
+  return value;
 }
+
+const boundedCommand = (command: string) => boundedText(visible(command).trim(), MAX_COMMAND_TEXT);
 
 function parseCommands(json: string): { command: string; weight: number; op_key?: string }[] {
   let content: unknown;
@@ -80,10 +83,11 @@ function parseCommands(json: string): { command: string; weight: number; op_key?
     if (!isJsonObject(entry)) throw new FileProblem(`${which} must be an object`);
     const { command, weight = 1, opKey } = entry;
     if (!Number.isSafeInteger(weight) || (weight as number) < 1) throw new FileProblem(`the "weight" of ${which} must be a whole number, 1 or more`);
+    const key = opKey === undefined ? undefined : textOf(opKey, `the "opKey" of ${which}`);
     return {
-      command: textOf(command, `the "command" of ${which}`),
+      command: boundedCommand(textOf(command, `the "command" of ${which}`)),
       weight: weight as number,
-      ...(opKey === undefined ? {} : { op_key: textOf(opKey, `the "opKey" of ${which}`) }),
+      ...(key === undefined ? {} : { op_key: boundedOpKey(key, visible(key)) }),
     };
   });
 }
