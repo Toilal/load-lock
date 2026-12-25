@@ -2,10 +2,10 @@
  * The life of the `await-offer` watcher (#10): the hooks of the Claude Code
  * plugin, run on the events that Claude Code fires, against a real daemon.
  */
-import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, onCleanup, runNode, startDaemon, tempDir, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, inOtherHarness, onCleanup, runNode, startDaemon, tempDir, until } from "./testutil.js";
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -15,8 +15,10 @@ import { sessionIdentity } from "../shared/identity.js";
 const HOOKS_JSON = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "plugins", "claude-code", "hooks", "hooks.json");
 const AGENT = "claude-code:s1";
 
-/** What the watchers of this process hold their key under: it stands for Claude Code. */
-const KEY = sessionIdentity({ env: {}, startPid: process.pid, fallback: "s1" }).id;
+const ANNOUNCE = new URL("./announce.js", import.meta.url).href;
+
+/** This process stands for Claude Code: its watchers hold their key under it. */
+const noProcess = sessionIdentity({ env: {}, startPid: process.pid, fallback: "none" }).source === "fallback" && "no process to go by";
 
 type Hook = (args: string[]) => string[];
 const here: Hook = (args) => args;
@@ -41,8 +43,18 @@ function fire(d: DaemonHandle, event: string, input: Record<string, unknown> = {
 
 /** A daemon, and requests of the session queued behind a holder. */
 async function sessionOn(t: CleanupScope) {
-  const d = await startDaemon(t);
+  const daemon = await startDaemon(t);
   const cwd = tempDir("ll-await-", t);
+  const hookCalls = tempDir("ll-calls-", t);
+  const waitCalls = tempDir("ll-calls-", t);
+  const d = { ...daemon, env: { ...daemon.env, NODE_OPTIONS: `--import=${ANNOUNCE}`, ANNOUNCE_DIR: hookCalls } };
+  /** Resolves once `count` processes had an answer to each of `calls`. */
+  const answered = (dir: string, count: number, calls: string[]) =>
+    until(`${calls} answered to ${count}`, () => {
+      const files = readdirSync(dir);
+      const pids = new Set(files.map((name) => name.split(".")[1]));
+      return [...pids].filter((pid) => calls.every((call) => files.includes(`${call}.${pid}`))).length === count;
+    }, undefined, 20);
   const c = d.client();
   onCleanup(t, () => c.close());
   return {
@@ -56,16 +68,16 @@ async function sessionOn(t: CleanupScope) {
       return { requestId: entry.requestId as string, offer: () => c.request("release", { permitToken: holder.entry.permitToken }) };
     },
     offered: async () => (await c.request("pending", { agentId: AGENT })).offers[0],
-    /** Resolves once a watcher is live. A probe that comes first takes its key, and ends it. */
-    watching: () =>
-      delay(700).then(() => until("a watcher is live", async () => {
-        const probe = d.client();
-        try {
-          return !(await probe.request("hook_once", { harness: "claude-code", sessionId: KEY, event: "await-offer", hold: true })).first;
-        } finally {
-          probe.close();
-        }
-      })),
+    /**
+     * Resolves once `count` watchers hold their key and have looked for an offer.
+     * Asking the daemon for a key would take it from a watcher still starting.
+     */
+    watching: (count = 1) => answered(hookCalls, count, ["hold", "pending"]),
+    /** Runs `load-lock wait` for a request. */
+    wait: (requestId: string) =>
+      runNode([cliMainPath, "wait", "--id", requestId, "--agent", AGENT], { env: { ...d.env, ANNOUNCE_DIR: waitCalls } }),
+    /** Resolves once that wait has looked at the request. */
+    waitBegun: () => answered(waitCalls, 1, ["pending"]),
     async claimAndRelease() {
       const { entry } = await c.request("claim", { offerToken: (await this.offered()).offerToken, agentId: AGENT });
       await c.request("release", { permitToken: entry.permitToken });
@@ -112,6 +124,8 @@ test("a session is woken when capacity frees after it gave up asking again for i
   await s.watching();
   const again = s.c.request("acquire", { agentId: AGENT, opKey: "w", reason: "waiting", waitMs: 5_000 }, { signal: AbortSignal.timeout(100) });
   await assert.rejects(again, { name: "TimeoutError" });
+  // Its wait has ended in the daemon, which would else claim the offer for it.
+  for (let i = 0; i < 2; i++) await s.c.request("hello");
   await offer();
   const { code, stderr } = await watcher;
   assert.equal(code, 2);
@@ -175,8 +189,8 @@ test("an offer that a wait of the session claims wakes nobody", async (t) => {
   const { offer, requestId } = await s.queue("w");
   const watcher = fire(s.d, "Stop")["await-offer"];
   await s.watching();
-  const wait = runNode([cliMainPath, "wait", "--id", requestId, "--agent", AGENT], { env: s.d.env });
-  await delay(1_000);
+  const wait = s.wait(requestId);
+  await s.waitBegun();
   await offer();
   assert.equal((await wait).code, 0);
   silent(await watcher);
@@ -205,15 +219,13 @@ test("a watcher ends when the request is gone once the daemon has restarted", as
   silent(await watcher);
 });
 
-const noProcess = KEY === "s1" && "no process to go by";
-
 test("a watcher left by a killed Claude Code does not silence the session resumed from it", { skip: noProcess }, async (t) => {
   const s = await sessionOn(t);
   const { offer } = await s.queue("w");
   const left = fire(s.d, "Stop", {}, { as: inOtherHarness })["await-offer"];
-  await delay(1_000);
-  const resumed = fire(s.d, "SessionStart", { source: "resume" })["await-offer"];
   await s.watching();
+  const resumed = fire(s.d, "SessionStart", { source: "resume" })["await-offer"];
+  await s.watching(2);
   await offer();
   assert.deepEqual([(await left).code, (await resumed).code], [2, 2]);
 });
@@ -239,7 +251,7 @@ test("a headless run of one prompt keeps no watcher; one fed by a stream, or a t
     assert.ok(Date.now() - from < 8_000);
   }
   const waiting = [stop("sdk-cli", "-p", "--input-format", "stream-json"), stop("cli", "run", "mkdir", "-p", "build")];
-  await delay(1_500);
+  await s.watching(waiting.length);
   await offer();
   assert.deepEqual((await Promise.all(waiting)).map((r) => r.code), [2, 2]);
 });
