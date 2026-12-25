@@ -3,7 +3,7 @@ import type { EntrySnapshot } from "../shared/protocol.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -156,6 +156,9 @@ def stop_once_exited(args):
     tools._permit_holder = ask
     return {"stop": stop, "end": end}
 tools.stop_once_exited = stop_once_exited
+def preload_run(args):
+    runtime.resolve_runtime = lambda *a, **k: ([node, *(["--require", args["file"]] if args["file"] else []), cli], "test")
+tools.preload_run = preload_run
 tools.slash = lambda args: json.loads(tools.slash_load_lock(**args))
 hooks = {}
 class Context:
@@ -275,6 +278,58 @@ test("hermes plugin: job results say what became of the command and its permit",
   assert.match(unreachable.next_action, /could not be asked/);
   assert.deepEqual([unreachable.state, unreachable.exit_code], ["failed", 70], "the command was not started");
   assert.deepEqual(readdirSync(tmp), [], "no status file is left");
+});
+
+test("hermes plugin: a job stopped before its command starts gives its permit back (#107)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const call = hermesTools(d, t);
+  const acquire = async (opKey: string) => (await c.request("acquire", { agentId: "hermes", opKey, reason: "test" })).entry;
+  const held = async () => (await c.request("status")).pools[0].holders.map((h: EntrySnapshot) => [h.requestId, h.phase]);
+  const ran = join(d.dir, "ran");
+  const slow = {
+    "before it handles signals": (marker: string) => `require("node:fs").writeFileSync(${marker}, ""); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);`,
+    "before it reaches the daemon": (marker: string) => `
+      const { connect } = require("node:net").Socket.prototype;
+      require("node:net").Socket.prototype.connect = function (...args) { setTimeout(() => connect.apply(this, args), 30_000); return this; };
+      process.on("newListener", (event) => event === "SIGINT" && setImmediate(() => require("node:fs").writeFileSync(${marker}, "")));`,
+  };
+  for (const [when, script] of Object.entries(slow)) {
+    const marker = join(d.dir, `${when}.marker`);
+    const file = join(d.dir, `${when}.cjs`);
+    writeFileSync(file, `if (process.argv[2] === "run") { ${script(JSON.stringify(marker))} }`);
+    const { requestId, permitToken } = await acquire(when);
+    await call("preload_run", { file });
+    const job = await call("h_run_with_permit", { permit_token: permitToken, command: `touch '${ran}'` });
+    await until("the run is on its way", () => existsSync(marker));
+    assert.deepEqual(await held(), [[requestId, "claimed"]], when);
+    await call("preload_run", { file: null });
+    await call("h_job_stop", { job_id: job.job_id });
+    const end = await call("h_wait_for_completion", { job_id: job.job_id, timeout_ms: 20_000 });
+    assert.deepEqual([end.state, end.cause, end.permit_released], ["stopped_by_request", "stopped", true], `${when}: ${end.next_action}`);
+    assert.deepEqual(await held(), [], when);
+  }
+  assert.equal(existsSync(ran), false);
+});
+
+test("hermes plugin: the end of a stopped job is told once the daemon has seen it (#107)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t, undefined, undefined, { LOAD_LOCK_SWEEP_MS: "4000" });
+  const c = d.client();
+  const call = hermesTools(d, t);
+  const ready = join(d.dir, "ready");
+  const { permitToken } = (await c.request("acquire", { agentId: "hermes", opKey: "K", reason: "test" })).entry;
+  const job = await call("h_run_with_permit", { permit_token: permitToken, command: `(trap 'sleep 1; exit' TERM; touch '${ready}'; while :; do sleep 0.05; done) & wait` });
+  await until("the background process runs", () => existsSync(ready));
+  const [{ pgid }] = (await c.request("status")).pools[0].holders;
+  onCleanup(t, () => processAlive(-pgid!) && process.kill(-pgid!, "SIGKILL"));
+
+  await call("h_job_stop", { job_id: job.job_id });
+  await until("nothing of the job is left", () => !processAlive(-pgid!));
+  assert.equal((await c.request("status")).pools[0].holders.length, 1, "the daemon has not seen it");
+  const checked = await call("h_wait_for_completion", { job_id: job.job_id, timeout_ms: 0 });
+  assert.doesNotMatch(checked.next_action, /still run/);
+  const end = await call("h_wait_for_completion", { job_id: job.job_id, timeout_ms: 20_000 });
+  assert.deepEqual([end.state, end.permit_released], ["stopped_by_request", true], end.next_action);
 });
 
 test("hermes plugin: a stop that follows the end of the command does not say that it stopped it (#129)", { skip: noPython }, async (t) => {

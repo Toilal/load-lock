@@ -349,6 +349,42 @@ class Jobs(FakeCli):
         tools.h_job_stop({"job_id": first})
         self.released(first)
 
+    def test_a_group_ends_with_its_last_process_reaped_or_not(self):
+        read, write = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.setsid()
+            os.write(write, b"x")
+            signal.pause()
+        os.read(read, 1)
+        self.assertTrue(tools._group_alive(pid))
+        os.kill(pid, signal.SIGKILL)
+        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+        if Path("/proc/self/stat").exists():
+            self.assertFalse(tools._group_alive(pid))
+        os.waitpid(pid, 0)
+        self.assertFalse(tools._group_alive(pid))
+
+    def test_a_process_that_lives_holds_the_permit_at_once(self):
+        job_id = self.start("sleep 60 >/dev/null 2>&1 & sleep 0.5")
+        got = self.end(job_id)
+        self.assertEqual(got["permit_released"], False)
+        self.assertIn("processes still run under it", got["next_action"])
+        self.assertFalse([call for call in self.calls() if call[0] == "wait"])
+
+    def test_a_permit_another_run_may_start_under_is_not_given_back(self):
+        """The permit is claimed, its two runs on their way, and one of them is stopped."""
+        self.answers(
+            run={"sleep": 3, "exit": 0},
+            status={"stdout": {"pools": [{"pool": "heavy", "holders": [{"agentId": "hermes:s1"}]}]}},
+            pending={"stdout": {"held": [{"requestId": "r", "phase": "claimed", "permitToken": "prm_fake"}]}},
+        )
+        first, second = self.start("true"), self.start("true")
+        for job_id, releases in ((first, 0), (second, 1)):
+            tools.h_job_stop({"job_id": job_id})
+            self.end(job_id)
+            self.assertEqual(len([call for call in self.calls() if call[0] == "release"]), releases)
+
     def test_the_run_survives_a_daemon_that_cannot_be_asked(self):
         job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
         self.wait_for("ready")
