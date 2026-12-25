@@ -49,7 +49,7 @@ import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxD
 import { createStateDir, restrictStateDir, setMode, socketDirMode, sandboxSocketMode, PRIVATE_FILE_MODE } from "../shared/permissions.js";
 import { hostInstalls } from "../shared/installs.js";
 import { parentPid, processGroup, psProcessTable, psReader, runPs, type ProcRow, type PsRunner } from "../shared/identity.js";
-import { type ProcStat, procStat, someProcess } from "../shared/proc-stat.js";
+import { hasExited, procStat, someProcess } from "../shared/proc-stat.js";
 import { packageVersion, packageRoot, compareVersions } from "../shared/version.js";
 import { DaemonInfo, RuntimeCopy, daemonElsewhere, inspectPackageRoot, loadRuntimes, mergeRuntime, saveDaemonInfo, saveRuntimes } from "../shared/runtimes.js";
 
@@ -1310,14 +1310,6 @@ function byEntry(check: JobLiveness): (e: JobRef) => boolean | null {
  */
 export function isProcessAlive(pid: number, expectedStartTime?: string, platform: NodeJS.Platform = process.platform, ps?: PsRunner): boolean {
   return livenessChecker({ platform, ps })(pid, undefined, expectedStartTime) === true;
-}
-
-/**
- * Whether a process of /proc exited but was never reaped, which a container's
- * init may leave for good. With threads left, only the main one has exited.
- */
-function hasExited({ state, threads }: ProcStat): boolean {
-  return (state === "Z" || state === "X") && threads <= 1;
 }
 
 /**

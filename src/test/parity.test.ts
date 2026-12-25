@@ -1,12 +1,13 @@
 /**
  * What the launcher and the Hermes plugin copy from src/shared/, on the cases
  * of parity-cases.json. `src/test/hermes/test_parity.py` runs the same ones on
- * the Python copy.
+ * the Python copy. In them, `~` is the home the user database gives.
  */
-import { tempDir } from "./testutil.js";
+import { onCleanup, tempDir } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveStateDir } from "../shared/transport.js";
@@ -29,8 +30,13 @@ for (const [name, compare] of [["shared", compareVersions], ["launcher", launche
   });
 }
 
-test("the state dir is the same for the clients and the launcher", { skip: process.platform === "win32" }, () => {
-  for (const [env, dir] of cases.stateDirs) {
+test("the state dir is the same for the clients and the launcher", { skip: process.platform === "win32" }, (t) => {
+  const { HOME } = process.env;
+  onCleanup(t, () => (process.env.HOME = HOME));
+  for (const [env, expected] of cases.stateDirs) {
+    if (env.HOME === undefined) delete process.env.HOME;
+    else process.env.HOME = env.HOME;
+    const dir = expected.replace("~", userInfo().homedir);
     assert.equal(resolveStateDir("linux", env), dir);
     assert.equal(launcher.stateDir(env, "linux"), dir);
   }

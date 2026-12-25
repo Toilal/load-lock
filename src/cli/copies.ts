@@ -13,7 +13,7 @@
  */
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { packageOfBin, pathBinCandidates } from "../shared/installs.js";
+import { installOf, pathBinCandidates } from "../shared/installs.js";
 import { realpathOr } from "../shared/paths.js";
 import { enclosingPackage, npxCacheRoot, opencodeCacheDir, PKG_NAME } from "../shared/pkginfo.js";
 import { ownPackage } from "../shared/version.js";
@@ -64,7 +64,7 @@ export function findInstalledCopies(platform: NodeJS.Platform = process.platform
   };
 
   for (const binPath of pathBinCandidates(platform, env)) {
-    const found = packageOfBin(binPath);
+    const found = installOf(binPath, platform);
     if (found) add({ source: "path", ...found });
   }
 

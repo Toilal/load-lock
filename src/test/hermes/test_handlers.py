@@ -3,11 +3,15 @@
 python3 -m unittest discover -s src/test/hermes
 """
 
+import codecs
+import functools
 import importlib.util
 import json
+import locale
 import os
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -30,6 +34,22 @@ def load(name, path, **options):
 
 plugin = load("load_lock_plugin", PLUGIN / "__init__.py", submodule_search_locations=[str(PLUGIN)])
 runtime, tools = plugin.runtime, plugin.tools
+
+
+def under_the_c_locale(test):
+    """Runs the test in a Python of its own, whose text encoding is ASCII: it is chosen when Python starts."""
+
+    @functools.wraps(test)
+    def run(self):
+        if os.environ.get("LOAD_LOCK_TEST_C_LOCALE"):
+            self.assertEqual(codecs.lookup(locale.getpreferredencoding(False)).name, "ascii")
+            return test(self)
+        env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LOAD_LOCK_TEST_C_LOCALE": "1"}
+        name = f"{Path(__file__).stem}.{type(self).__name__}.{test.__name__}"
+        proc = subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=HERE, env=env, capture_output=True, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+
+    return run
 
 
 class FakeCli(unittest.TestCase):
@@ -121,7 +141,7 @@ class Requests(FakeCli):
         self.answers(pending={"stdout": {"offers": [], "queue": [{"requestId": "r", "position": 1}], "paused": [], "held": []}})
         got = tools.h_pending({}, session_id="s1")
         self.assertEqual((got["ok"], got["queue"]), (True, [{"request_id": "r", "position": 1}]))
-        self.assertEqual(self.calls(), [["pending", "--agent", "hermes:s1", "--json"]])
+        self.assertEqual(self.calls(), [["pending", "--agent=hermes:s1", "--json"]])
 
     def test_refused_requests_get_no_advice_to_go_on(self):
         refused = {"exit": 65, "stderr": "load-lock: refused"}
@@ -134,7 +154,49 @@ class Requests(FakeCli):
         self.answers(acquire={"stdout": {"state": "granted"}})
         for args in ({}, {"pool": "io"}):
             tools.h_acquire({"reason": "r", "op_key": "k", **args}, session_id="s1")
-        self.assertEqual([call[call.index("--pool") + 1] for call in self.calls()], ["gpu", "io"])
+        self.assertEqual([arg for call in self.calls() for arg in call if arg.startswith("--pool")], ["--pool=gpu", "--pool=io"])
+
+    def test_a_value_that_starts_with_two_hyphens_is_that_of_its_flag(self):
+        self.settings["pool"] = "--set"
+        self.answers()
+        for handler, args, flags in (
+            (tools.h_acquire, {"reason": "--fast", "op_key": "--key", "label_prefix": "--label", "agent_id": "--me"},
+             ["--reason=--fast", "--op-key=--key", "--label-prefix=--label", "--agent=--me", "--pool=--set"]),
+            (tools.h_acquire, {"reason": "-h", "op_key": "--help", "pool": "--a=b"}, ["--reason=-h", "--op-key=--help", "--pool=--a=b"]),
+            (tools.h_claim, {"offer_token": "--offer", "agent_id": "--me"}, ["--offer=--offer", "--agent=--me"]),
+            (tools.h_decline, {"offer_token": "--offer"}, ["--offer=--offer"]),
+            (tools.h_release, {"permit_token": "p", "outcome": "--odd", "reason": "--bail"}, ["--outcome=--odd", "--reason=--bail"]),
+            (tools.h_cancel, {"request_id": "--r", "agent_id": "--me"}, ["--id=--r", "--agent=--me"]),
+            (tools.h_rejoin, {"request_id": "--r", "agent_id": "--me"}, ["--id=--r", "--agent=--me"]),
+            (tools.h_pending, {"agent_id": "--me"}, ["--agent=--me"]),
+            (tools.h_wait_for_turn, {"request_id": "--r", "agent_id": "--me"}, ["--id=--r", "--agent=--me"]),
+            (tools.h_wait_for_completion, {"request_id": "--r", "agent_id": "--me"}, ["--job=--r", "--agent=--me"]),
+            (tools.h_status, {"pool": "--gpu"}, ["--pool=--gpu"]),
+            (tools.h_configure, {"reason": "--why", "author": "--me", "expected_version": 1, "changes": {
+                "pools": {"--gpu": {"capacity": 2}}, "guidance": {"heavy_work_heuristic": "--all"}}},
+             ["--reason=--why", "--author=--me", "--pool=--gpu", "--heavy-work-heuristic=--all"]),
+        ):
+            with self.subTest(handler.__name__, args=args):
+                (self.dir / "calls").unlink(missing_ok=True)
+                handler(args, session_id="s1")
+                passed = [arg for call in self.calls() for arg in call]
+                self.assertEqual([flag for flag in flags if flag not in passed], [], passed)
+
+    @under_the_c_locale
+    def test_text_is_read_as_utf_8_whatever_the_locale(self):
+        pools = [{"pool": "p\u00f4le", "holders": [{"reason": "/tmp/\u00e9t\u00e9 \U0001f512"}]}]
+        self.answers(status={"stdout": {"pools": pools}}, inspect={"exit": 70, "stderr": "load-lock: /tmp/\u00e9t\u00e9"})
+        self.assertEqual(tools.h_status({})["pools"], pools)
+        self.assertEqual(tools.h_inspect_machine({})["stderr"], "load-lock: /tmp/\u00e9t\u00e9")
+
+    @unittest.skipIf(os.name == "nt", "the shim is a shell script")
+    @under_the_c_locale
+    def test_the_version_of_a_shim_is_read_whatever_the_locale(self):
+        shim = self.dir / "load-lock"
+        shim.write_text("#!/bin/sh\nprintf 'pr\\303\\252t\\n9.9.9\\n'\n")
+        shim.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{self.dir}{os.pathsep}{os.environ['PATH']}"}):
+            self.assertEqual(runtime._path_copy(), "9.9.9")
 
     def test_names_given_by_the_user_are_kept(self):
         self.answers(config={"stdout": {"config": {"pools": {"gpuA": {"capacity": 1}}, "guidance": {"agents": {"claude:Ab": {"updatedBy": "x"}}}}}})
@@ -450,7 +512,7 @@ class Heartbeats(FakeCli):
 
         with mock.patch.object(runtime, "run_cli", run_cli):
             beat._run()
-        self.assertEqual(sent, [(["heartbeat", "--agent", "hermes:s1"], {"LOAD_LOCK_NO_SPAWN": "1"})])
+        self.assertEqual(sent, [(["heartbeat", "--agent=hermes:s1"], {"LOAD_LOCK_NO_SPAWN": "1"})])
 
 
 class SessionEnd(FakeCli):
@@ -475,7 +537,7 @@ class SessionEnd(FakeCli):
                 return 0, help_text, ""
             if args[0] == "acquire":
                 return 0, json.dumps({"state": "queued", "counted": True, "entry": {"requestId": "req_1"}}), ""
-            return 0, json.dumps({"queue": [{"requestId": "req_1"}] if "worker" in args else [], "entry": {"state": "cancelled"}}), ""
+            return 0, json.dumps({"queue": [{"requestId": "req_1"}] if "--agent=worker" in args else [], "entry": {"state": "cancelled"}}), ""
 
         with mock.patch.object(runtime, "run_cli", run_cli), mock.patch.object(tools, "REQUESTS_AS", tools.RequestsAs()):
             tools.h_acquire({"reason": "r", "op_key": "k", "agent_id": "worker"}, session_id="s1")
@@ -500,9 +562,9 @@ class SessionEnd(FakeCli):
             if args[0] == "help":
                 return 0, "--ended-session", ""
             if args[0] == "pending":
-                own = "hermes:s1" in args
+                own = "--agent=hermes:s1" in args
                 return 0, json.dumps({"offers": [{"requestId": "own_offer" if own else "offer"}], "queue": [] if own else [{"requestId": "queued"}]}), ""
-            cancelled.append(args[args.index("--id") + 1])
+            cancelled.append(args[1].removeprefix("--id="))
             return 0, json.dumps({"entry": {"state": "cancelled"}}), ""
 
         with mock.patch.object(runtime, "run_cli", run_cli), mock.patch.object(tools, "REQUESTS_AS", tools.RequestsAs()):
@@ -523,7 +585,7 @@ class SessionEnd(FakeCli):
 
         with mock.patch.object(runtime, "run_cli", run_cli), mock.patch.object(tools, "REQUESTS_AS", tools.RequestsAs()):
             tools.h_acquire({"reason": "r", "op_key": "k", "agent_id": "worker"}, session_id="s1")
-            self.assertEqual(sent[-1], ["cancel", "--id", "req_1", "--agent", "worker", "--ended-session", "hermes:s1"])
+            self.assertEqual(sent[-1], ["cancel", "--id=req_1", "--agent=worker", "--ended-session=hermes:s1"])
             self.assertEqual(tools.REQUESTS_AS.end_session("hermes:s1"), {})
 
 
@@ -688,6 +750,18 @@ class DashboardApi(FakeCli):
         self.answers(events={"stdout": {"events": [{"id": 2}], "latestEventId": 2, "epoch": 7}})
         self.assertEqual(self.api.events(since=5), {"ok": True, "events": [{"id": 2}], "latest_event_id": 2, "epoch": 7})
         self.assertEqual(self.calls(), [["events", "--since", "5", "--json"]])
+
+    @under_the_c_locale
+    def test_the_tail_reads_utf_8_whatever_the_locale_and_goes_on(self):
+        text = "/tmp/\u00e9t\u00e9 \U0001f512"
+        lines = [json.dumps({"id": 1, "reason": text}, ensure_ascii=False).encode(), b'{"id": 2, "reason": "\xff"}', b'{"id": 3}']
+        output = self.dir / "events"
+        output.write_bytes(b"\n".join(lines) + b"\n")
+        cat = "import shutil, sys; shutil.copyfileobj(open(sys.argv[1], 'rb'), sys.stdout.buffer)"
+        with mock.patch.object(runtime, "resolve_runtime", lambda: ([sys.executable, "-c", cat, str(output)], "test")):
+            tail = self.api._start_tail()
+        self.addCleanup(self.api._end_tail, tail)
+        self.assertEqual([json.loads(line) for line in tail.stdout], [{"id": 1, "reason": text}, {"id": 2, "reason": "\ufffd"}, {"id": 3}])
 
     def test_a_missing_runtime_is_told_once(self):
         def missing():
