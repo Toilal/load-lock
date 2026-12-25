@@ -1314,10 +1314,18 @@ _HERMES_NOTE = (
 _POOL_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
+# The text of src/shared/client.ts.
+_NO_DAEMON = "No load-lock daemon is running. The next load-lock tool call or `load-lock service start` starts one."
+
+
 def _machine_line() -> str:
-    """Best-effort one-line status for the injected brief."""
+    """Best-effort one-line status for the injected brief. Starts no daemon."""
     try:
-        code, stdout, _ = runtime.run_cli(["status"], timeout_s=15.0)
+        code, stdout, stderr = runtime.run_cli(["status"], timeout_s=15.0, env=runtime.NO_SPAWN)
+        if code != 0 and "auto-spawn is disabled" in stderr:
+            if not runtime.client_only():
+                return _NO_DAEMON
+            return f"{stderr.strip().splitlines()[-1]}\nEach load-lock tool call tries again."
         if code != 0 or not stdout.strip():
             return ""
         data = runtime.snake_keys(json.loads(stdout))

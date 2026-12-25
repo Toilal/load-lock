@@ -41,8 +41,9 @@ adapters of this repository. Elsewhere, follow what it does through
    the harness tells. Never start a daemon for a heartbeat: skip it when none
    runs (`spawnDaemon: false`, or `load-lock heartbeat`, with
    `LOAD_LOCK_NO_SPAWN=1` for older CLIs). A daemon that starts gives the
-   untracked permits a fresh lease. The same goes for a status shown at each
-   model call, the cleanup at the end of a session and a dashboard: a daemon
+   untracked permits a fresh lease. The same goes for the policy at session
+   start and after a compaction, a status shown at each model call, the cleanup
+   at the end of a session, the start of an MCP server and a dashboard: a daemon
    stopped on purpose stays so until a tool call or a command.
 
 Pick the tier your harness allows:
@@ -57,15 +58,16 @@ that table, and each brings its session identity, its wakeups and its
 rendering. Add or change a tool there; `src/test/hermes-plugin.test.ts` holds
 the Python copy of the Hermes plugin to the same names and parameters.
 
-- One module-level `LLClient` (it auto-spawns the daemon on first use; a
+- One module-level `LLClient` (it auto-spawns the daemon on the first tool call; a
   machine typically runs one client per plugin host).
 - Register tools that translate your harness's tool-call format into
   `client.request(...)`: in this repository, the shared table, with a
   `ToolHost` per call. Give the agent a stable identity (harness session
   id) and pass the session's cwd at acquire time.
-- Subscribe `client.watch("*")` and route `offered` events to the owning
+- Subscribe `client.watch("*", onEvent, { spawnDaemon: false })` and route `offered` events to the owning
   session via the harness's wake/synthetic-message API. One call is enough:
-  until `close()`, `LLClient` reconnects by itself after a daemon restart,
+  `LLClient` subscribes as soon as a tool call has started the daemon, and
+  until `close()` it reconnects by itself after a daemon restart,
   subscribes again and delivers the events it missed. Those carry no
   `offerToken` with `"*"`: `standingOffer` (`src/shared/offers.ts`) looks the
   offer up, and tells one that no longer stands.
@@ -147,7 +149,7 @@ What it registers:
 - `pre_llm_call` hook injecting `POLICY_BRIEF` on the first turn and
   re-injecting after compaction (the `post_compaction` hook on 0.23+,
   with a shrinking-history heuristic as the fallback for older builds),
-  plus a best-effort machine status line.
+  plus a best-effort machine status line, or that no daemon runs.
 - `on_session_finalize` cancelling the session's waiting requests (those it
   made under another `agent_id` with `load-lock cancel --ended-session`), and a
   background heartbeat thread (every 15 s) so the untracked permits of an

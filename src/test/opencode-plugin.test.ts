@@ -286,7 +286,7 @@ test("opencode: a model call and a deleted session start no daemon, a tool call 
   await call("acquire", { op_key: "k", reason: "test" });
 
   await d.stop();
-  assert.match(await call.context(), /No load-lock daemon is running\. The next load-lock tool call starts one\./);
+  assert.match(await call.context(), /No load-lock daemon is running\./);
   call.emit({ type: "session.deleted", data: { sessionID: "ses_1" } });
   call.emit({ type: "session.deleted", data: { sessionID: "ses_never_used" } });
   await delay(1_500);

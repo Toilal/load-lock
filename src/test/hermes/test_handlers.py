@@ -263,6 +263,15 @@ class Brief(FakeCli):
             self.assertNotIn(text, context)
         self.assertTrue(self.injected({**pool, "holders": holders[:1]}).endswith(", 1 holder."))
 
+    def test_a_missing_daemon_is_told_and_not_started(self):
+        refusal = "load-lock: not reachable and auto-spawn is disabled (LOAD_LOCK_NO_SPAWN is set)"
+        for value, line in (("0", tools._NO_DAEMON), ("1", f"{refusal}\nEach load-lock tool call tries again.")):
+            with self.subTest(value), mock.patch.dict(os.environ, {"LOAD_LOCK_NO_SPAWN": value}), \
+                    mock.patch.object(runtime, "run_cli", return_value=(70, "", refusal + "\n")) as cli:
+                context = tools.pre_llm_call(session_id=f"down-{value}", is_first_turn=True)["context"]
+                self.assertTrue(context.endswith("\n\n" + line), context)
+                self.assertEqual(cli.call_args.kwargs["env"], runtime.NO_SPAWN)
+
     def test_a_pool_is_named_only_when_its_name_has_the_form_of_new_ones(self):
         figures = {"used": 0, "capacity": 1, "holders": [], "queue": []}
         for name in ("heavy", "GPU-0_a.b", "a" * 64):

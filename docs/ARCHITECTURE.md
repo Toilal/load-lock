@@ -216,9 +216,10 @@ same request ids (idempotent re-acquire keeps working), entries offered at
 crash time restart as queued and are re-offered with fresh tokens — so a
 restart no longer silently drops a queue position. Paused requests stay paused,
 since the time they were; a daemon up to 1.7.4 skips them. The daemon auto-spawns on
-the next client connection, but for a heartbeat, a subscription that
-reconnects, a dashboard, the status of an OpenCode model call or the cleanup of an
-ended session, which wait for another call to start it, and a *self-ordered* restart (version handshake:
+the next client connection, but for a heartbeat, the subscription of the OpenCode
+plugin or one that reconnects, a dashboard, the start of a session, a compaction, the
+status of an OpenCode model call or the cleanup of an ended session, which wait for
+another call to start it, and a *self-ordered* restart (version handshake:
 a newer client than the daemon) persists the journal and respawns onto the daemon's
 own updated copy or the PATH install, when one is at least that new — see the update lifecycle in
 [OPERATIONS.md](OPERATIONS.md#update-lifecycle).
@@ -452,8 +453,8 @@ instead *holds* its key for its connection's lifetime, so a session has at
 most one live watcher and the key frees when the watcher exits. A Claude Code
 process has one session, whose id changes on `/clear`: the watcher and the Stop
 hook use the process instead of `session_id` when it is known. Hooks fail
-open: no session id, a daemon without `hook_once` (`unknown method`), or
-any error means the hook acts exactly as before.
+open: no session id, no daemon running, a daemon without `hook_once`
+(`unknown method`), or any error means the hook acts exactly as before.
 
 ## Failure modes covered
 

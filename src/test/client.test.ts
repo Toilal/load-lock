@@ -96,6 +96,22 @@ test("watch: a stopped daemon stays stopped until a request, which starts one", 
   await until("subscribed again", () => subscriptions === 2);
 });
 
+test("watch: a subscription that waits for a daemon is made as soon as a request starts one (#156)", async (t) => {
+  const dir = tempDir("ll-early-watch-", t);
+  setEnv({ LOAD_LOCK_DAEMON_BIN: daemonMainPath, LOAD_LOCK_NO_SPAWN: "0" }, t);
+  const c = new LLClient({ socket: join(dir, "daemon.sock"), stateDir: dir });
+  onCleanup(t, () => c.close());
+  let subscribed = false;
+  const watching = c.watch("*", () => {}, { spawnDaemon: false }).then(() => (subscribed = true));
+  await delay(2_000); // attempts at 0, 0.25, 0.75 and 1.75 s, then at 3.75 s
+  assert.equal(subscribed, false);
+  assert.deepEqual(daemonsIn([dir]), []);
+  await c.request("status");
+  const connectedAt = Date.now();
+  await watching;
+  assert.ok(Date.now() - connectedAt < 500, `${Date.now() - connectedAt} ms`);
+});
+
 test("client: a request made during a background reconnection starts the daemon", async (t) => {
   const dir = tempDir("ll-join-", t);
   setEnv({ LOAD_LOCK_DAEMON_BIN: daemonMainPath, LOAD_LOCK_NO_SPAWN: "0" }, t);

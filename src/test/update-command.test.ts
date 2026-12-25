@@ -678,51 +678,41 @@ test("service restart: unidentifiable socket owner -> exit 70 naming the STOP ph
 
 test("mcp init: older PATH CLI -> drift notice in stderr and initialize instructions", async (t) => {
   const base = tempDir("drift-mcp-", t);
-  let d: DaemonHandle | null = null;
-  try {
-    const binDir = plantBinCopy(join(base, "copy"), "0.9.0");
-    // runStdioMcp connects a real daemon at startup; give it one in a
-    // temp state dir (never the user's), with the planted old copy on PATH.
-    d = await startDaemon(t);
-    const env = {
-      ...d.env,
-      PATH: binDir + ":" + (d.env.PATH ?? ""),
-    };
-    const child = trackChild(spawn(process.execPath, [mcpMainPath], { env, stdio: ["pipe", "pipe", "pipe"] }), t);
-    let stderr = "";
-    child.stderr!.on("data", (b) => (stderr += b));
-    const resp = await new Promise<any>((resolve, reject) => {
-      let buf = "";
-      const timer = setTimeout(() => reject(new Error("mcp server did not answer initialize")), 15_000);
-      child.stdout!.on("data", (chunk) => {
-        buf += chunk.toString("utf8");
-        const idx = buf.indexOf("\n");
-        if (idx === -1) return;
-        clearTimeout(timer);
-        try {
-          resolve(JSON.parse(buf.slice(0, idx)));
-        } catch (e) {
-          reject(e);
-        }
-      });
-      child.once("exit", () => reject(new Error("mcp server exited before answering")));
-      child.stdin!.write(
-        JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "initialize",
-          params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } },
-        }) + "\n",
-      );
+  const binDir = plantBinCopy(join(base, "copy"), "0.9.0");
+  const env = daemonEnv(join(base, "state"));
+  env.PATH = binDir + ":" + (env.PATH ?? "");
+  const child = trackChild(spawn(process.execPath, [mcpMainPath], { env, stdio: ["pipe", "pipe", "pipe"] }), t);
+  let stderr = "";
+  child.stderr!.on("data", (b) => (stderr += b));
+  const resp = await new Promise<any>((resolve, reject) => {
+    let buf = "";
+    const timer = setTimeout(() => reject(new Error("mcp server did not answer initialize")), 15_000);
+    child.stdout!.on("data", (chunk) => {
+      buf += chunk.toString("utf8");
+      const idx = buf.indexOf("\n");
+      if (idx === -1) return;
+      clearTimeout(timer);
+      try {
+        resolve(JSON.parse(buf.slice(0, idx)));
+      } catch (e) {
+        reject(e);
+      }
     });
-    assert.ok(resp.result, `initialize succeeded: ${JSON.stringify(resp)}`);
-    assert.equal(resp.error, undefined, `initialize had no error: ${JSON.stringify(resp)}`);
-    const instructions = resp.result?.instructions ?? "";
-    assert.ok(instructions.includes("load-lock update"), "instructions carry the drift notice with the exact command");
-    await until("stderr carries the drift notice at init", () => stderr.includes("load-lock update"));
-  } finally {
-    await d?.stop();
-  }
+    child.once("exit", () => reject(new Error("mcp server exited before answering")));
+    child.stdin!.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } },
+      }) + "\n",
+    );
+  });
+  assert.ok(resp.result, `initialize succeeded: ${JSON.stringify(resp)}`);
+  assert.equal(resp.error, undefined, `initialize had no error: ${JSON.stringify(resp)}`);
+  const instructions = resp.result?.instructions ?? "";
+  assert.ok(instructions.includes("load-lock update"), "instructions carry the drift notice with the exact command");
+  await until("stderr carries the drift notice at init", () => stderr.includes("load-lock update"));
 });
 
 // ---------------------------------------------------- adapter-init drift (plugin)
