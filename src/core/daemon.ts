@@ -92,7 +92,7 @@ interface Waiter {
   requestId: string;
   socket: Socket;
   callId: unknown;
-  resolve: () => void;
+  resolve: (givenUp: boolean) => void;
   timer: NodeJS.Timeout;
 }
 
@@ -750,8 +750,10 @@ export class Daemon {
         let { state, entry } = this.claimOffered(found);
         const waitMs = Math.min(Math.max(0, params.waitMs ?? 0), m.config.maxWaitMs);
         if (state === "queued" && waitMs > 0) {
-          await this.waitForAdmission(requestId, waitMs, client);
-          ({ state, entry } = this.claimOffered(m.acquireResult(requestId)));
+          const givenUp = await this.waitForAdmission(requestId, waitMs, client);
+          const now = m.acquireResult(requestId);
+          // The offer is left to the other calls of the request.
+          ({ state, entry } = givenUp && now.state === "offered" ? { state: "queued", entry: now.entry } : this.claimOffered(now));
         }
         if (state === "granted") calls.granted++;
         return [{ state, entry, counted: true } as AcquireResult, params.agentId];
@@ -762,7 +764,7 @@ export class Daemon {
     },
 
     end_wait: ({ callId }, { sock }) => {
-      for (const w of [...this.waiters]) if (w.socket === sock && w.callId === callId) this.endWait(w);
+      for (const w of [...this.waiters]) if (w.socket === sock && w.callId === callId) this.endWait(w, true);
       return [DONE];
     },
 
@@ -924,18 +926,19 @@ export class Daemon {
    * longer queued, after waitMs, on `end_wait`, or when the client disconnects,
    * which leaves the request in the queue. This is the honest fallback for harnesses
    * without push notifications — no model-authored busy-polling required.
+   * Resolves to whether `end_wait` ended it.
    */
-  private waitForAdmission(requestId: string, waitMs: number, { sock: socket, callId }: Client): Promise<void> {
+  private waitForAdmission(requestId: string, waitMs: number, { sock: socket, callId }: Client): Promise<boolean> {
     return new Promise((resolve) => {
       const waiter: Waiter = { requestId, socket, callId, resolve, timer: setTimeout(() => this.endWait(waiter), waitMs) };
       this.waiters.add(waiter);
     });
   }
 
-  private endWait(waiter: Waiter): void {
+  private endWait(waiter: Waiter, givenUp = false): void {
     clearTimeout(waiter.timer);
     this.waiters.delete(waiter);
-    waiter.resolve();
+    waiter.resolve(givenUp);
   }
 
   /** The calls of a request. `known`: what the agent already had when the daemon starts to count them. */
