@@ -336,7 +336,8 @@ mechanisms, and labels exactly which apply per harness:
 2. **Bounded blocking wait.** `acquire(wait_ms)` blocks briefly (default
    0, capped at `maxWaitMs`) inside the tool call and auto-claims if capacity frees during the
    wait. A client that disconnects meanwhile ends its wait, not its
-   request, which stays queued; a call that the harness cancels, or that
+   request, which stays queued (one that nobody can name again, as that of a
+   `run` without `--op-key`, is cancelled); a call that the harness cancels, or that
    times out, gives back what it made or was granted, unless another call
    relies on it. For longer sleeps there is one shared client-side
    implementation, `waitForTurn` (`src/shared/wait-turn.ts`), surfaced as

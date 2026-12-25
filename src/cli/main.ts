@@ -700,9 +700,9 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
           reason: S("reason") || described,
           waitMs: B("no-queue") ? 0 : (N("wait-ms") ?? 5_000),
         }),
-        ...(named ? { session: `run/${randomUUID()}` } : {}),
+        ...(named ? { session: `run/${randomUUID()}` } : { unnamed: true }),
       };
-      asked = { ...request, unnamed: !named, at: Date.now() };
+      asked = { ...request, at: Date.now() };
       let acquired: AcquireResult;
       try {
         acquired = await step(client.request<AcquireResult>("acquire", request));

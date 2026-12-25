@@ -36,8 +36,8 @@ async function fill(c: LLClient): Promise<string> {
  * A socket in front of the daemon of `d`; `intercept` answers a request itself, or drops the connection, before or after
  * the daemon gets it. "drop unread": the daemon has written an answer that the client never gets.
  */
-async function proxied(t: CleanupScope, d: DaemonHandle, intercept: (method: string) => { error: object } | "drop" | "drop once done" | "drop unread" | undefined | Promise<undefined>): Promise<Pick<DaemonHandle, "env">> {
-  const path = join(d.dir, "proxy.sock");
+async function proxied(t: CleanupScope, d: DaemonHandle, intercept: (method: string) => { error: object } | "drop" | "drop once done" | "drop unread" | undefined | Promise<undefined>, name = "proxy.sock"): Promise<Pick<DaemonHandle, "env">> {
+  const path = join(d.dir, name);
   const proxy = createServer((from) => {
     const to = connect(d.sock);
     to.pipe(from);
@@ -462,12 +462,12 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) {
 }
 
 /** Runs `load-lock run ...flags` and signals it while it waits for the answer of the daemon. */
-async function interrupted(t: CleanupScope, d: DaemonHandle, flags: string[]): Promise<{ code: number | null; stderr: string }> {
+async function interrupted(t: CleanupScope, d: DaemonHandle, flags: string[], socket?: string): Promise<{ code: number | null; stderr: string }> {
   let asked = false;
   const { env } = await proxied(t, d, (method) => {
     asked ||= method === "acquire";
     return undefined;
-  });
+  }, socket);
   const run = trackChild(
     spawn(process.execPath, [cliMainPath, "run", "--agent", "me", "--wait-ms", "10000", ...flags, "--", "true"], { env, stdio: ["ignore", "ignore", "pipe"] }),
     t,
@@ -738,6 +738,30 @@ test("run: a permit given back while an earlier call still waits for it is offer
   const { offers, held } = await c.request("pending", { agentId: "me" });
   assert.deepEqual([offers.map((o: any) => o.requestId), held], [[entry.requestId], []]);
 });
+
+for (const [name, flags] of [["blocked", []], ["not blocked", ["--wait-ms", "0"]]] as const) {
+  test(`run: gone before a stalled daemon reads its acquire, a generated request is cancelled and a named one stays (${name}, #146)`, posix, async (t) => {
+    const d = await startDaemon(t);
+    const c = await connected(t, d);
+    await fill(c);
+    const eventsOf = async (opKey: RegExp) =>
+      (await c.request("events")).events.filter((e: any) => opKey.test(e.entry?.opKey ?? "")).map((e: any) => e.type);
+    d.child.kill("SIGSTOP");
+    try {
+      const gone = await Promise.all([interrupted(t, d, [...flags], "a.sock"), interrupted(t, d, [...flags, "--op-key", "K"], "b.sock")]);
+      for (const { code, stderr } of gone) {
+        assert.equal(code, 143, stderr);
+        assert.match(stderr, /state of its request is unknown/);
+      }
+    } finally {
+      d.child.kill("SIGCONT");
+    }
+    await until("the generated request is cancelled", async () => (await eventsOf(/^run\//)).at(-1) === "cancelled", 5_000, 20);
+    await until("the named request is read", async () => (await eventsOf(/^K$/)).length > 0, 5_000, 20);
+    await delay(300);
+    assert.deepEqual((await poolOf(c)).queue.map((e) => e.opKey), ["K"]);
+  });
+}
 
 test("run: --status-file says whether the command started, and why not", async (t) => {
   const d = await startDaemon(t);

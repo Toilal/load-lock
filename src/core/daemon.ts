@@ -1020,10 +1020,10 @@ export class Daemon {
   }
 
   /**
-   * The client was gone when its `acquire` was answered: its permit is released unless the agent has the request by
-   * another call.
+   * The client was gone when its `acquire` was answered: unless the agent has the request by another call, its permit
+   * is released, and a request nobody can name again is cancelled.
    */
-  private acquireUnread({ state, entry }: AcquireResult, { session }: AcquireParams): void {
+  private acquireUnread({ state, entry }: AcquireResult, { session, unnamed }: AcquireParams): void {
     const calls = entry && this.calls.get(entry.requestId);
     if (!calls || this.stopped) return;
     calls.relying.drop(session);
@@ -1031,8 +1031,9 @@ export class Daemon {
     if (calls.relying.total > 0) return;
     this.calls.delete(entry.requestId);
     const current = this.machine.ownerSnapshotById(entry.requestId);
-    if (current?.state !== "held" || current.phase !== "claimed") return;
-    this.machine.release(current.permitToken!);
+    if (current?.state === "held" && current.phase === "claimed") this.machine.release(current.permitToken!);
+    else if (unnamed && current && current.state !== "held") this.machine.cancel({ requestId: current.requestId });
+    else return;
     this.afterOp();
   }
 
