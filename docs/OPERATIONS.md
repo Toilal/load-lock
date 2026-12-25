@@ -929,9 +929,9 @@ working in it gets the same answer. Put a `.load-lock.json` at its root:
 `weight` (1 by default) and `opKey` are optional. The list is added to the
 policy of a session at its start and after a compaction by the hooks of Claude
 Code and Codex CLI and by the Hermes plugin (Hermes 0.18 or later, terminal on
-this machine), and at every model call by the OpenCode plugin. A harness wired
-with the MCP server only does not get it: name the commands in its
-instructions file.
+this machine), and at every model call by the OpenCode plugin. The other
+harnesses, and any wired with the MCP server only, do not get it, Cursor with its
+hook included: name the commands in their instructions file.
 
 - **Which file**: the nearest one from the working directory of the session up
   to the root of its git repository, never above. Each worktree reads its own.

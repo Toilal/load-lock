@@ -70,8 +70,8 @@ Three agents, one budget — the queue drains FIFO while everyone keeps coding:
   its real mechanism (plugin context hook, SessionStart hooks incl.
   compact matchers, global instruction files), plus a detailed skill/guide.
 - **Heavy commands per repository** — a `.load-lock.json` lists the heavy
-  commands of a repository with their weight, and the plugins and hooks give
-  that list to every agent that works in it
+  commands of a repository with their weight, and the agents of Claude Code, Codex CLI,
+  OpenCode and Hermes get that list with the policy
   ([docs/OPERATIONS.md](docs/OPERATIONS.md#heavy-commands-of-a-repository)).
 - **Resource-aware** — `inspect_machine` reports cgroup/container CPU and
   memory limits, current pressure and a suggested capacity; never assumes
