@@ -43,6 +43,9 @@ export interface DoctorReport {
   warnings: string[];
 }
 
+/** How long the daemon has to say who it is, which it does at once unless it hangs. */
+const HELLO_MS = 5_000;
+
 export async function doctorReport(): Promise<DoctorReport> {
   const dir = stateDir();
   const installed = packageVersion();
@@ -55,7 +58,7 @@ export async function doctorReport(): Promise<DoctorReport> {
     // older daemon self-restart, they must finish before it
     // drains and exits.
     const { hello, insp, status } = await withClient(async (c) => ({
-      hello: await c.request<HelloResult>("hello", {}),
+      hello: await c.request<HelloResult>("hello", {}, HELLO_MS),
       insp: await c.request<InspectResult>("inspect", {}),
       status: await c.request<StatusResult>("status", {}),
     }));

@@ -454,3 +454,13 @@ test("recover force-release prints the holder and its job, then releases", async
   const doc = JSON.parse((await release(again, "--json")).stdout);
   assert.deepEqual([doc.released, doc.holder.entry.reason], [again, "the build"]);
 });
+
+test("doctor ends with 69 on a daemon that listens without answering", { skip: process.platform === "win32" }, async (t) => {
+  const hung = await startDaemon(t);
+  hung.child.kill("SIGSTOP");
+  const r = await runCli(hung, ["doctor", "--json"], undefined, 30_000);
+  assert.equal(r.code, 69, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.deepEqual([report.socketExists, "hello" in report], [true, false]);
+  assert.match(report.warnings[0], /^the daemon is unreachable: timeout waiting/);
+});
