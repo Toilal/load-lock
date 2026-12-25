@@ -125,7 +125,7 @@ export class LLClient {
     return this.opts.socket || defaultSocket();
   }
 
-  private stateDirPath(): string {
+  stateDirPath(): string {
     return this.opts.stateDir || defaultStateDir();
   }
 

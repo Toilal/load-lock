@@ -151,8 +151,8 @@ const GIVE_BACK_MS = 1_000;
 
 /**
  * Serves the harness on stdio, and exits once it is gone: when stdin ends, or
- * after the jobs of `run_with_permit` that still run, whose output this process
- * reads. The leases then end by themselves, and the queued requests keep their
+ * after the jobs of `run_with_permit` that still run: it releases their permits
+ * and removes their output. The leases then end by themselves, and the queued requests keep their
  * place until the daemon expires them.
  */
 export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "heartbeatMs"> = {}): Promise<never> {

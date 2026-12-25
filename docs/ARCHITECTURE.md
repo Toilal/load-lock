@@ -141,6 +141,17 @@ result says so, and the daemon's sweep releases the permit once the group is
 gone. Windows has no process groups: the permit is released when the command
 exits.
 
+**A job needs no reader.** The output of a `run_with_permit` job goes to a file
+of `<state dir>/jobs`, for the MCP server and the OpenCode plugin
+(`src/shared/job-output.ts`), so a job that writes goes on when the process that
+started it dies. The tools read the last 16 KiB of it. The file is removed by
+the process that started the job, once the job is over, or when that process
+exits if the command has exited. A process that is killed leaves the file: a
+later job removes it once no process of its job runs and nothing was written to
+it for a day. Where no file can be made there, as in a sandbox that does not see the state
+dir, the output goes through pipes that the starting process reads, and a job
+that writes ends with it. `load-lock run` passes its own output on instead.
+
 **Identity.** Per-agent identity is derived from the harness session
 (issues #49/#50): an explicit `agent_id` / `--agent` / `LOAD_LOCK_AGENT`
 wins, else a harness session id (OpenCode `sessionID`, Claude Code
@@ -446,7 +457,7 @@ any error means the hook acts exactly as before.
 | Client gone when its `acquire` is answered | The permit of a request that the call made is released at once; a queued request keeps its place, and a request made earlier is left as it is |
 | `acquire`, `claim` or `wait_for_turn` cancelled by the harness, or `acquire` timed out | A permit granted to nobody else is released, or offered again when the request is still wanted; a request that no other call relies on is cancelled, except by `wait_for_turn`, which leaves it in its place |
 | Agent process crashes | Tracked permit auto-releases on confirmed process death; untracked reclaims after lease expiry |
-| Harness gone without stopping its MCP server | The server exits when its stdin ends. With a `run_with_permit` job still running, it stops its heartbeats and its waits at once, goes on reading the output of the job, and exits once nothing writes to it any more. Untracked permits end with their lease, queued requests keep their place until they expire, and the server gives back a permit obtained by a call still under way when its stdin ended |
+| Harness gone without stopping its MCP server | The server exits when its stdin ends. With a `run_with_permit` job still running, it stops its heartbeats and its waits at once, and exits once the command of the job has exited and its permit is released, or left to the daemon with the background processes that hold it (when the output goes through pipes, once nothing writes to them any more). Killed before that, it leaves the job running, and the daemon releases the permit when the job ends. Untracked permits end with their lease, queued requests keep their place until they expire, and the server gives back a permit obtained by a call still under way when its stdin ended |
 | Background job outlives the tool call | pgid tracking retains the permit until the whole group exits |
 | Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens; paused ones stay paused |
 | Session over with requests waiting | Cancelled at once where the harness tells (Claude Code, OpenCode, Hermes for the sessions it finalizes); elsewhere the offer expires and the paused request is cancelled after 1 hour |
@@ -495,6 +506,7 @@ respawned onto, keeps a restart from repeating.
   daemon.sock      main socket
   config.json  journal.json  daemon.json  runtimes.json  daemon.log
   daemon.lock      held by the running daemon
+  jobs/            output of the jobs of run_with_permit
   sandbox/
     daemon.sock    sandbox socket, alone in its directory
 ```

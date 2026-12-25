@@ -51,7 +51,8 @@ export interface WaitableAdapterJob {
   exitCode?: number | null;
   /** The signal that killed the child, if one did. */
   signal?: string;
-  output: string[];
+  /** Gives the end of what the child wrote; undefined when it is not captured. */
+  output?: { tail(): string };
   /** Set by job_stop before killing — a later wake reports stopped_by_request, cause "stopped". */
   stopRequested?: boolean;
   /** True once the daemon confirmed the release RPC. */
@@ -376,7 +377,7 @@ export async function waitForLocalJob(job: WaitableAdapterJob, opts: WaitForLoca
       requestId: job.requestId,
       exitCode: job.exitCode ?? null,
       signal: job.signal,
-      outputTail: job.output.slice(-20).join(""),
+      outputTail: job.output?.tail() ?? "",
       durationMs: exitedAt - job.startedAt,
       permitReleased,
       waitedMs: Date.now() - start,
