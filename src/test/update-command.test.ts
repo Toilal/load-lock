@@ -367,12 +367,12 @@ test("update --check: npm-global copy reports update-available, touches nothing"
 
 test("update --check: a global root whose accented letter comes in two chunks, the last one after npm's exit, is recognised (#50)", async (t) => {
   const base = tempDir("upd-utf8-", t);
-  const plantedCli = plantCopy(join(base, "é", "node_modules", "@aron98", "load-lock"), packageVersion());
+  const plantedCli = plantCopy(join(base, "café", "node_modules", "@aron98", "load-lock"), packageVersion());
   const binDir = join(base, "bin");
   mkdirSync(binDir);
   writeFileSync(
     join(binDir, "npm"),
-    `#!/bin/sh\n[ "$1" = view ] && echo 9.9.9 && exit\nprintf '%s/\\303' "$STUB_BASE"; (sleep 0.2; printf '\\251/node_modules\\n') &\n`,
+    `#!/bin/sh\n[ "$1" = view ] && echo 9.9.9 && exit\nprintf '%s/caf\\303' "$STUB_BASE"; (sleep 0.2; printf '\\251/node_modules\\n') &\n`,
     { mode: 0o755 },
   );
   const d = await startDaemon(t);
