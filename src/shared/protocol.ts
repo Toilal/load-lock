@@ -489,6 +489,8 @@ export interface ReleaseParams {
   givenUp?: boolean;
   /** The `session` of the `acquire` given up: a call already taken back is not counted twice. */
   session?: string;
+  /** No work started under the permit: the stats leave it out, as one `givenUp`. Daemons up to 1.7.4 ignore it. */
+  unused?: boolean;
 }
 export interface ReleaseResult {
   entry: EntrySnapshot;

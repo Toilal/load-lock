@@ -840,6 +840,7 @@ async function giveBackRequest(client: LLClient, asked: AskedRequest): Promise<G
         const { releasedNow } = await client.request<ReleaseResult>("release", {
           permitToken: entry.permitToken,
           reason: "given back: no command started under it",
+          unused: true,
           ...givenUpBy(asked),
         });
         if (releasedNow) return "nothing left";

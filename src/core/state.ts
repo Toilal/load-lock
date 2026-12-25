@@ -675,7 +675,7 @@ export class Machine {
   // ------------------------------------------------------------------ release
 
   /** Idempotent release: a second release returns the terminal state. */
-  release(permitToken: string, { outcome = "", reason = "" }: Omit<ReleaseParams, "permitToken"> = {}): ReleaseResult {
+  release(permitToken: string, { outcome = "", reason = "", unused = false }: Omit<ReleaseParams, "permitToken"> = {}): ReleaseResult {
     const id = this.permitTokens.get(permitToken);
     if (!id) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     const e = this.entries.get(id)!;
@@ -686,7 +686,7 @@ export class Machine {
     this.finish(e, "released", "released", {
       outcome: boundedText(outcome.trim(), MAX_OUTCOME).trim() || undefined,
       detail: boundedText(reason.trim(), MAX_REASON).trim() || undefined,
-    });
+    }, unused);
     return { entry: this.snapshot(e), releasedNow: true };
   }
 
@@ -701,16 +701,18 @@ export class Machine {
     this.finish(e, "auto_released", "job_ended", { detail: cause });
   }
 
-  private finish(e: Entry, eventType: EventType, cause: EndCause, says: Pick<MachineEvent, "outcome" | "detail">): void {
+  private finish(e: Entry, eventType: EventType, cause: EndCause, says: Pick<MachineEvent, "outcome" | "detail">, unused = false): void {
     const pool = e.pool;
-    this.endedPermits.add({
-      operation: operationOf(e),
-      agentId: e.agentId,
-      agentLabel: e.agentLabel,
-      waitMs: e.requestedAt === undefined ? undefined : Math.max(0, e.since - e.requestedAt),
-      heldMs: Math.max(0, this.now() - e.since),
-      reclaimed: RECLAIMED[cause],
-    });
+    if (!unused) {
+      this.endedPermits.add({
+        operation: operationOf(e),
+        agentId: e.agentId,
+        agentLabel: e.agentLabel,
+        waitMs: e.requestedAt === undefined ? undefined : Math.max(0, e.since - e.requestedAt),
+        heldMs: Math.max(0, this.now() - e.since),
+        reclaimed: RECLAIMED[cause],
+      });
+    }
     e.state = "released";
     e.endCause = cause;
     e.since = this.now();

@@ -1055,7 +1055,8 @@ load-lock recover force-release --id <request-id>
 `stats` helps to choose the capacity. It gives the count, the median and the
 longest wait (from the request to the permit) and hold (from the permit to its
 end) of the permits that ended since the daemon started. Permits taken back
-(never started, lease expired, force-released) are counted apart. An operation is
+(never started, lease expired, force-released) are counted apart, and those
+given back because no command could start are left out. An operation is
 the op key, or the reason for a `load-lock run` without `--op-key`. The daemon
 keeps in memory the last 100 permits of each of the 200 operations used last, and
 writes none of it: a restart empties the figures. `stats` starts no daemon, and

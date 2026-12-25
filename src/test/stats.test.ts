@@ -272,6 +272,28 @@ test("load-lock stats says that a daemon without them must be updated", async (t
   assert.match(stderr, /the daemon v1\.7\.4 keeps no stats and must be updated: /);
 });
 
+test("stats leave out a permit given back before any work started under it, and count one released by its agent", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const missing = join(d.dir, "missing");
+  for (const named of [[], ["--op-key", "build"]]) {
+    assert.equal((await runCli(d, ["run", ...named, "--", missing, "x"])).code, 127);
+    assert.equal((await runCli(d, ["run", ...named, "--cwd", missing, "--", "true"])).code, 127);
+  }
+  const mcp = await connectMcp(t, d);
+  const mine = await c.request("acquire", { agentId: "a", opKey: "mcp", reason: "r" });
+  await mcp.callTool({ name: "run_with_permit", arguments: { permit_token: mine.entry.permitToken, command: "true", cwd: missing } });
+  assert.deepEqual((await c.request("status")).pools[0].holders, []);
+
+  const given = await c.request("acquire", { agentId: "a", opKey: "given up", reason: "r" });
+  await c.request("release", { permitToken: given.entry.permitToken, givenUp: true });
+  assert.deepEqual((await statsOf(d)).operations, []);
+
+  const kept = await c.request("acquire", { agentId: "a", opKey: "kept", reason: "r" });
+  await c.request("release", { permitToken: kept.entry.permitToken });
+  assert.deepEqual((await statsOf(d)).operations.map((o: { operation: string }) => o.operation), ["kept"]);
+});
+
 const ESTIMATE = /^Estimate: the work ahead usually takes ~\d+m?s, and has held its permit for \d+m?s\.$/;
 
 /** A holder whose operation has ended once before. */

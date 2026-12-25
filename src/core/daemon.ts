@@ -808,10 +808,10 @@ export class Daemon {
       return [res, res.entry.agentId];
     },
 
-    release: ({ permitToken, givenUp, session, ...how }) => {
+    release: ({ permitToken, givenUp, session, unused = givenUp, ...how }) => {
       const kept = givenUp && this.keepGivenUpPermit(permitToken, session);
       if (kept) return [{ entry: kept, releasedNow: false }, kept.agentId];
-      const res = this.machine.release(permitToken, how);
+      const res = this.machine.release(permitToken, { ...how, unused });
       return [res, res.entry.agentId];
     },
 
@@ -1050,7 +1050,7 @@ export class Daemon {
       return;
     }
     this.calls.delete(entry.requestId);
-    if (claimed) this.machine.release(claimed);
+    if (claimed) this.machine.release(claimed, { unused: true });
     else if (unnamed && current && current.state !== "held") this.machine.cancel({ requestId: current.requestId });
     else return;
     this.afterOp();

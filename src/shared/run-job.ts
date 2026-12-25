@@ -88,7 +88,7 @@ export async function startJobUnderPermit(
     if (!info) throw new JobStartError("cannot_start", `${cause}; fix it and run again with the same permit, or release it`);
     // Another call may have started a job under the same token meanwhile: its permit stays.
     if (!(await permitInfo(client, permitToken).catch(() => info))?.startable) throw new JobStartError("cannot_start", cause);
-    const released = await release(client, permitToken, "failure", opts.givenUp);
+    const released = await release(client, permitToken, "failure", { ...opts.givenUp, unused: true });
     throw new JobStartError("cannot_start", `${cause}; ${whatBecame(released)}`);
   }
 
@@ -328,10 +328,10 @@ async function release(
   client: LLClient,
   permitToken: string,
   outcome: "success" | "failure",
-  givenUp: StartJobOpts["givenUp"] = {},
+  how: Pick<ReleaseParams, "givenUp" | "session" | "unused"> = {},
 ): Promise<ReleaseResult | Error | undefined> {
   try {
-    return await client.request<ReleaseResult>("release", { permitToken, outcome, ...givenUp });
+    return await client.request<ReleaseResult>("release", { permitToken, outcome, ...how });
   } catch (err) {
     return err instanceof ProtocolError && err.code === "stale_token" ? undefined : (err as Error);
   }
