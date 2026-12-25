@@ -27,7 +27,6 @@ import { compareVersions, packageVersion } from "../shared/version.js";
 import { gitRoot, realpathOr, within } from "../shared/paths.js";
 import { npxCacheRoot, opencodeCacheRoot, PKG_NAME } from "../shared/pkginfo.js";
 import { thisCopy } from "./copies.js";
-import { fail } from "./fail.js";
 import { serviceRestart, ServiceError } from "./service.js";
 
 // ------------------------------------------------------- pure classification
@@ -192,6 +191,11 @@ async function npmGlobalRoot(timeoutMs: number): Promise<string | null> {
   return line || null;
 }
 
+function fail(msg: string): never {
+  process.stderr.write(`load-lock: ${msg}\n`);
+  process.exit(70);
+}
+
 /**
  * The `load-lock update` command. Prints a structured report (JSON with
  * --json, prose otherwise) and returns the exit code:
@@ -211,7 +215,7 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
   const self = thisCopy();
   const own = packageVersion();
   if (!self) {
-    fail(`cannot resolve this copy's package root — run \`load-lock doctor\``, 70);
+    fail(`cannot resolve this copy's package root — run \`load-lock doctor\``);
   }
   const root = await npmGlobalRoot(timeoutMs);
   const loc = classifySelf(self.path, {
@@ -226,7 +230,6 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
   if (latest === null) {
     fail(
       `could not determine the latest published version of ${PKG_NAME} (npm view failed — is the registry reachable?)`,
-      70,
     );
   }
 
@@ -291,13 +294,13 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
     try {
       child = spawn(plan.argv[0], plan.argv.slice(1), { stdio: ["inherit", opts.json ? 2 : "inherit", "inherit"] });
     } catch (e) {
-      fail(`cannot run ${plan.argv[0]}: ${(e as Error).message}`, 70);
+      fail(`cannot run ${plan.argv[0]}: ${(e as Error).message}`);
     }
-    child.once("error", (e) => fail(`cannot run ${plan.argv[0]}: ${e.message}`, 70));
+    child.once("error", (e) => fail(`cannot run ${plan.argv[0]}: ${e.message}`));
     child.once("exit", (c) => resolve(c));
   });
   if (code !== 0) {
-    fail(`update not applied: ${plan.argv.join(" ")} exited with code ${code} — the daemon keeps running the current code`, 70);
+    fail(`update not applied: ${plan.argv.join(" ")} exited with code ${code} — the daemon keeps running the current code`);
   }
 
   // 7. Restart the service so the daemon moves onto the new code now

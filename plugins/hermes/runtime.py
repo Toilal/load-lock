@@ -438,18 +438,18 @@ def run_cli(
         return EXIT_INTERNAL, "", f"load-lock: failed to run launcher: {exc}"
 
 
-def reads_permit_env(command: str) -> bool:
-    """Whether this command of the CLI takes its permit from LOAD_LOCK_PERMIT.
+def command_help(command: str) -> str:
+    """The help of a command of the CLI, which names what this runtime supports; "" when it gives none.
 
-    Its help is asked each time: the copy may be replaced while Hermes runs.
+    Asked each time: the copy may be replaced while Hermes runs.
     """
     code, stdout, _stderr = run_cli(["help", command], json_output=False, timeout_s=30.0)
-    return code == 0 and "LOAD_LOCK_PERMIT" in stdout
+    return stdout if code == 0 else ""
 
 
-def run_reads_permit_env() -> bool:
-    """The same for ``load-lock run``, which would acquire a second permit if it does not."""
-    return reads_permit_env("run")
+def reads_permit_env(command: str) -> bool:
+    """Whether this command of the CLI takes its permit from LOAD_LOCK_PERMIT."""
+    return "LOAD_LOCK_PERMIT" in command_help(command)
 
 
 def call_cli(

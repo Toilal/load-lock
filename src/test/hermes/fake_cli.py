@@ -2,7 +2,7 @@
 
 It notes its arguments in $LOAD_LOCK_FAKE_DIR/calls and answers what
 $LOAD_LOCK_FAKE_DIR/answers.json holds for the command: {"sleep", "exit",
-"stdout", "stderr"}. `run` really runs its command unless its answer has an
+"stdout", "stderr", "status"}, the last one for the --status-file. `run` really runs its command unless its answer has an
 "exit", in a process group that `status` and `pending` then show as the holder
 of the permit for as long as it lives.
 """
@@ -69,6 +69,8 @@ if ARGS[0] in answers:
         run()
     if "stdout" in answer:
         print(json.dumps(answer["stdout"]))
+    if "status" in answer:
+        Path(ARGS[ARGS.index("--status-file") + 1]).write_text(json.dumps(answer["status"]))
     if "stderr" in answer:
         print(answer["stderr"], file=sys.stderr)
     sys.exit(answer.get("exit", 0))

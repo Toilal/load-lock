@@ -1,9 +1,9 @@
-import { type CleanupScope, cliMainPath, type DaemonHandle, delay, onCleanup, spawnSleep, startDaemon, startShortLeaseDaemon, trackChild, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, type DaemonHandle, delay, onCleanup, spawnSleep, startDaemon, startShortLeaseDaemon, tempDir, trackChild, until } from "./testutil.js";
 import type { EntrySnapshot } from "../shared/protocol.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -118,7 +118,7 @@ test("hermes plugin: run_with_permit refuses a non-local terminal backend", () =
 test("hermes plugin: run_with_permit recognizes what `load-lock run` says", () => {
   const tools = read("tools.py");
   const cli = ["shared/run-job.ts", "cli/main.ts"].map((rel) => readFileSync(join(here, "..", "..", "src", rel), "utf8")).join("\n");
-  for (const text of ["cannot start command", "permit no longer startable", "permit already in use", "permit not associated"]) {
+  for (const text of ["cannot start command", "permit no longer startable", "permit already in use", "permit not associated", "run: cannot write --status-file"]) {
     assert.ok(tools.includes(`"${text}"`), `tools.py does not look for "${text}"`);
     assert.ok(cli.includes(text), `load-lock run does not say "${text}"`);
   }
@@ -192,13 +192,14 @@ function hermesTools(d: DaemonHandle, t: CleanupScope): (name: string, args: unk
 
 test("hermes plugin: job results say what became of the command and its permit", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
+  const tmp = tempDir("ll-hermes-tmp-", t);
   const c = d.client();
   onCleanup(t, () => c.close());
   const acquire = async (opKey: string): Promise<string> =>
     (await c.request("acquire", { agentId: "hermes", opKey, reason: "test" })).entry.permitToken;
   const holders = async (): Promise<any[]> => (await c.request("status")).pools[0].holders;
 
-  const call = hermesTools(d, t);
+  const call = hermesTools({ ...d, env: { ...d.env, TMPDIR: tmp } }, t);
   const run = async (permit: string, command: string, more = {}) =>
     call("h_run_with_permit", { permit_token: permit, command, wait: true, wait_timeout_ms: 20_000, ...more });
   const outcome = (r: any) => [r.state, r.ok, r.exit_code, r.permit_released];
@@ -250,8 +251,10 @@ test("hermes plugin: job results say what became of the command and its permit",
     assert.equal((await call(tool, input)).permit_released, true, `${tool} asks again`);
   }
 
-  const cut = await run(await acquire("cut"), "printf 'compilingload-lock: permit no longer startable (gone)' >&2; exit 69");
-  assert.deepEqual([cut.state, cut.error], ["failed", "load-lock: permit no longer startable (gone)"], "no line break before the refusal");
+  for (const code of [65, 69, 127]) {
+    const own = await run(await acquire(`own ${code}`), `echo 'load-lock: permit no longer startable (gone)' >&2; exit ${code}`);
+    assert.deepEqual([...outcome(own), own.error], ["finished", true, code, true, undefined], "the command ran, whatever it says and exits with");
+  }
 
   const inner = "echo 'load-lock: permit already in use (permit is running_tracked; cannot start)' >&2";
   assert.deepEqual(outcome(await run(await acquire("inner"), `${inner}; true`)), ["finished", true, 0, true], "the command's own notes");
@@ -270,6 +273,8 @@ test("hermes plugin: job results say what became of the command and its permit",
   const unreachable = await run(lost, "true");
   assert.equal(unreachable.permit_released, false);
   assert.match(unreachable.next_action, /could not be asked/);
+  assert.deepEqual([unreachable.state, unreachable.exit_code], ["failed", 70], "the command was not started");
+  assert.deepEqual(readdirSync(tmp), [], "no status file is left");
 });
 
 test("hermes plugin: acquire advises to rejoin a paused request only", { skip: noPython }, async (t) => {
@@ -577,7 +582,7 @@ test("hermes plugin: the permit token stays out of the arguments of the CLI", { 
   };
 
   const current = await runWith({});
-  assert.match(current.args, /^\["run","--","exit 3"\]$/m);
+  assert.match(current.args, /^\["run","--status-file","[^"]+","--","exit 3"\]$/m);
   for (const name of ["attach-pid", "mark-started", "release"]) assert.ok(current.args.includes(`["${name}"`), name);
   for (const token of [current.permit, current.tracked, current.untracked]) assert.ok(!current.args.includes(token), current.args);
 

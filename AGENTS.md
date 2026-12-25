@@ -80,7 +80,7 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   `doctor.ts`), `claude-hooks.ts` and `md-section.ts` (what they write in),
   `hook.ts` (harness hook handlers), `service.ts` (start, stop and restart of
   the daemon), `update.ts` (`load-lock update`), `copies.ts` (the copies of
-  load-lock on the machine), `top.ts`, `fail.ts`.
+  load-lock on the machine), `top.ts`.
 - `src/policy/text.ts` — the policy text injected into agent contexts and
   written by the installers; keep it in sync with actual tool semantics. The
   skills, `docs/AGENT_GUIDE.md` and the Hermes brief hold copies of its shared

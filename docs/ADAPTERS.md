@@ -124,7 +124,9 @@ What it registers:
 - A local Python job registry for `run_with_permit` mirroring the MCP
   server's semantics: spawn via `load-lock run --permit ... -- <cmd>`,
   output ring buffer, watcher/reaper threads, auto-release on exit,
-  `job_status` / `job_stop` / `wait_for_completion(job_id)`. `job_stop` kills
+  `job_status` / `job_stop` / `wait_for_completion(job_id)`. A command that was
+  refused is told from one that ran by the `--status-file` of `load-lock run`,
+  or by the text of the refusal when the CLI has no such flag. `job_stop` kills
   after 5 s the process group the daemon tracks for the permit.
 - `pre_llm_call` hook injecting `POLICY_BRIEF` on the first turn and
   re-injecting after compaction (the `post_compaction` hook on 0.23+,
