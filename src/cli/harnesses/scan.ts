@@ -27,14 +27,17 @@ export function configsOf(d: HarnessDescriptor, c: Ctx): string[] {
 export function unreadableConfigs(d: HarnessDescriptor, c: Ctx): UnreadableConfig[] {
   const mentions = d.mentions ?? ((text: string) => /load-lock|LOAD_LOCK_/.test(text));
   const out: UnreadableConfig[] = [];
-  for (const file of configsOf(d, c)) {
-    try {
-      if (/\.(toml|yaml)$/.test(file)) readConfigText(file);
-      else readJsonConfig(file);
-    } catch (e) {
-      if (!(e instanceof ConfigFileError)) throw e;
-      const text = readText(file);
-      out.push({ file, reason: e.reason, mentionsLoadLock: text === undefined || mentions(text) });
+  for (const part of d.parts(c)) {
+    for (const file of part.configs) {
+      try {
+        if (/\.(toml|yaml)$/.test(file)) readConfigText(file);
+        else readJsonConfig(file);
+        part.checkConfigs?.();
+      } catch (e) {
+        if (!(e instanceof ConfigFileError)) throw e;
+        const text = readText(file);
+        out.push({ file, reason: e.reason, mentionsLoadLock: text === undefined || mentions(text) });
+      }
     }
   }
   return out;

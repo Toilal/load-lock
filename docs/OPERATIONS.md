@@ -213,8 +213,12 @@ to a node that path no longer exists for, re-run `load-lock install`.
 - **goose** — merges an `extensions.load-lock` stdio block (marker-tagged
   block-mapping YAML; refuses flow-style `extensions:`) into
   `~/.config/goose/config.yaml` (XDG_CONFIG_HOME respected) and adds a
-  marked section to `~/.config/goose/.goosehints`. MCP-fallback tier: no
-  hooks, no async push — no idle wakeup.
+  marked section to `~/.config/goose/.goosehints`. The block sits between
+  `# load-lock:begin …` and `# load-lock:end`; when one of the two is missing,
+  or something else sits between them, `install`, `uninstall` and
+  `setup --yes` leave `config.yaml` untouched, name the line and exit 65:
+  restore the block, or remove it by hand. MCP-fallback tier: no hooks, no
+  async push — no idle wakeup.
 - **cursor** — project-level (pass `--project`, defaults to cwd): merges
   `mcpServers.load-lock` into `<project>/.cursor/mcp.json`, merges a flat
   hooks-v1 stop entry into `<project>/.cursor/hooks.json` (`version` added

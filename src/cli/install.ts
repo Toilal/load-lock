@@ -112,22 +112,23 @@ export async function uninstallCommand(opts: UninstallOptions): Promise<Outcome>
   const c = ctxOf(opts);
   const steps: string[] = [];
   const manual: string[] = [];
-  let complete = true;
+  const leftFiles = new Set<string>();
   for (const part of d.parts(c)) {
     try {
       steps.push(...part.remove(manual));
     } catch (e) {
       if (!(e instanceof ConfigFileError)) throw e;
-      complete = false;
+      leftFiles.add(e.file);
       manual.push(`${e.message}. Fix it and run this again, or remove any load-lock entry from it by hand`);
     }
   }
   if (steps.length === 0 && manual.length === 0) steps.push("nothing to remove");
   const configs = configsOf(d, c);
   for (const i of integrationsOf(d, c)) {
-    if (i.owner === "other" && configs.includes(i.file)) steps.push(`kept ${i.detail} in ${i.file}: not written by load-lock install, remove it by hand if you want to`);
+    if (i.owner === "other" && configs.includes(i.file) && !leftFiles.has(i.file)) steps.push(`kept ${i.detail} in ${i.file}: not written by load-lock install, remove it by hand if you want to`);
   }
   steps.push(...(d.uninstallNotes?.(c) ?? []), ...manual);
+  const complete = leftFiles.size === 0;
   const title = complete ? `load-lock uninstalled for ${opts.harness}` : `load-lock uninstall for ${opts.harness} is incomplete`;
   return { report: { harness: d.id, action: "uninstall", steps }, text: listed(title, steps), manual, complete };
 }

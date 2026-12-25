@@ -543,6 +543,88 @@ test("goose: refuses flow-style extensions instead of guessing", async (t) => {
   assert.equal(readFileSync(join(gooseDir, "config.yaml"), "utf8"), before, "file untouched on refusal");
 });
 
+const GOOSE_BEGIN = "# load-lock:begin (managed by `load-lock install`)";
+const GOOSE_END = "# load-lock:end";
+const GOOSE_REST = "  developer:\n    enabled: true\nGOOSE_MODE: auto\n";
+
+for (const [what, damage, says] of [
+  ["no end marker", (s) => s.replace(`  ${GOOSE_END}\n`, ""), /begin marker on line 2 has no end marker, "# load-lock:end", after it/],
+  ["no end marker, CRLF", (s) => s.replace(`  ${GOOSE_END}\n`, "").replaceAll("\n", "\r\n"), /begin marker on line 2 has no end marker/],
+  ["no begin marker", (s) => s.replace(`  ${GOOSE_BEGIN}\n`, ""), /end marker on line 8 has no begin marker/],
+  ["a second begin marker before the end one", (s) => s.replace(`  ${GOOSE_END}\n`, `  ${GOOSE_BEGIN}\n  ${GOOSE_END}\n`), /begin marker on line 2 has no end marker/],
+  ["a second end marker", (s) => s + `  ${GOOSE_END}\n`, /end marker on line 13 has no begin marker/],
+  ["another extension before the end marker", (s) => s.replace(`  ${GOOSE_END}\n`, `  other:\n    enabled: true\n  ${GOOSE_END}\n`), /line 9, between its markers, is not part of it/],
+  ["another extension after the begin marker", (s) => s.replace(`  ${GOOSE_BEGIN}\n`, `  ${GOOSE_BEGIN}\n  other:\n    enabled: true\n`), /line 3, between its markers, is not part of it/],
+  ["the end marker at its end", (s) => s.replace(`  ${GOOSE_END}\n`, "") + `  ${GOOSE_END}\n`, /line 9, between its markers, is not part of it/],
+] as [string, (block: string) => string, RegExp][]) {
+  test(`goose: a config.yaml with ${what} is left as it is by install, uninstall and setup (#46)`, async (t) => {
+    const home = tempHome(t);
+    const env = configEnv(home);
+    const file = join(home, ".config", "goose", "config.yaml");
+    const hints = join(home, ".config", "goose", ".goosehints");
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `extensions:\n${GOOSE_REST}`);
+    assert.equal((await runCli(home, ["install", "--harness", "goose"], env)).code, 0);
+    const text = damage(readFileSync(file, "utf8"));
+    writeFileSync(file, text);
+
+    for (const cmd of [["uninstall", "--harness", "goose"], ["install", "--harness", "goose"], ["setup", "--yes", "--project", home]]) {
+      const r = await runCli(home, cmd, env);
+      const out = r.stdout + r.stderr;
+      assert.equal(readFileSync(file, "utf8"), text, `${cmd[0]} leaves the file`);
+      assert.equal(r.code, 65, `${cmd[0]}: ${out}`);
+      assert.match(out, says, cmd[0]);
+      assert.ok(out.includes(file) && out.includes("the file was left unchanged"), out);
+      if (cmd[0] !== "uninstall") assert.match(out, /by hand:\n[^]*load-lock:\n/, "with the entry to add");
+      assert.doesNotMatch(out, /not written by load-lock install/);
+      assert.ok(!existsSync(hints), "uninstall removes the hints, a refused install writes none");
+    }
+  });
+}
+
+test("goose: a block with keys, comments and blank lines added to its entry, or without its entry, is still replaced and removed whole (#46)", async (t) => {
+  for (const edit of [
+    (s: string) => s.replace(`  ${GOOSE_END}\n`, `\n    # slow\n  # mine\n    timeout: 300\n  ${GOOSE_END}\n`),
+    (s: string) => s.replace("  load-lock:\n", '  "load-lock":\n'),
+    (s: string) => s.replace(/ {2}load-lock:\n( {4}.*\n)+/, ""),
+  ]) {
+    const home = tempHome(t);
+    const env = configEnv(home);
+    const file = join(home, ".config", "goose", "config.yaml");
+    mkdirSync(dirname(file), { recursive: true });
+    const before = `extensions:\n${GOOSE_REST}`;
+    writeFileSync(file, before);
+    assert.equal((await runCli(home, ["install", "--harness", "goose"], env)).code, 0);
+    const installed = readFileSync(file, "utf8");
+    for (const [cmd, after] of [["install", installed], ["uninstall", before]]) {
+      writeFileSync(file, edit(installed));
+      assert.notEqual(readFileSync(file, "utf8"), installed);
+      const r = await runCli(home, [cmd, "--harness", "goose"], env);
+      assert.equal(r.code, 0, r.stdout + r.stderr);
+      assert.equal(readFileSync(file, "utf8"), after, cmd);
+    }
+  }
+});
+
+test("goose: with both markers, text after the block survives install and uninstall (#46)", async (t) => {
+  for (const eol of ["\n", "\r\n"]) {
+    const home = tempHome(t);
+    const env = configEnv(home);
+    const file = join(home, ".config", "goose", "config.yaml");
+    mkdirSync(dirname(file), { recursive: true });
+    const before = `extensions:\n${GOOSE_REST}`.replaceAll("\n", eol);
+    writeFileSync(file, before);
+    assert.equal((await runCli(home, ["install", "--harness", "goose"], env)).code, 0);
+    writeFileSync(file, readFileSync(file, "utf8").replace(/\r?\n/g, eol));
+    for (const cmd of ["install", "uninstall"]) {
+      const r = await runCli(home, [cmd, "--harness", "goose"], env);
+      assert.equal(r.code, 0, r.stdout + r.stderr);
+      assert.equal(count(readFileSync(file, "utf8"), "load-lock:begin"), cmd === "install" ? 1 : 0);
+    }
+    assert.equal(readFileSync(file, "utf8"), before);
+  }
+});
+
 test("goose: bare HOME install creates files; uninstall cleans them completely", async (t) => {
   const home = tempHome(t);
   const xdg = join(home, ".config");
