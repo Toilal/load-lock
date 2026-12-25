@@ -26,6 +26,8 @@ export interface PermitJob extends WaitableAdapterJob {
   refreshHold: () => Promise<void>;
   /** Resolves once the command has exited and nothing writes to its captured output any more. */
   closed: Promise<void>;
+  /** A SIGTERM was sent, a SIGKILL follows. */
+  stopping?: boolean;
 }
 
 export interface StartJobOpts {
@@ -141,6 +143,7 @@ export async function stopJob(job: PermitJob): Promise<boolean> {
   if (!(await stillRuns(job))) return false;
   if (!job.exited) job.stopRequested = true;
   killProcessGroup(job.pid, "SIGTERM");
+  job.stopping = true;
   setTimeout(() => {
     stillRuns(job).then(
       (runs) => runs && killProcessGroup(job.pid, "SIGKILL"),
@@ -150,10 +153,11 @@ export async function stopJob(job: PermitJob): Promise<boolean> {
   return true;
 }
 
-/** Resolves once the job needs this process no more: its output is closed, and its permit released or left to the daemon. */
+/** Resolves once the job needs this process no more: its output is closed, its permit released or left to the daemon, and what job_stop ends has ended. */
 export async function jobSettled(job: PermitJob): Promise<void> {
   await job.closed;
   await job.releasePromise;
+  if (job.stopping) await outlivesShell(job.pid, KILL_AFTER_MS + GROUP_EXIT_GRACE_MS);
 }
 
 /**
@@ -282,8 +286,8 @@ async function refreshHold(client: LLClient, job: PermitJob): Promise<void> {
   job.permitReleased = true;
 }
 
-async function outlivesShell(pgid: number): Promise<boolean> {
-  const deadline = Date.now() + GROUP_EXIT_GRACE_MS;
+async function outlivesShell(pgid: number, graceMs = GROUP_EXIT_GRACE_MS): Promise<boolean> {
+  const deadline = Date.now() + graceMs;
   while (processGroupAlive(pgid)) {
     if (Date.now() >= deadline) return true;
     await new Promise((resolve) => setTimeout(resolve, 25));

@@ -724,6 +724,24 @@ test("mcp: an acquire blocked as a job starts and the stdin of the server ends t
   assert.deepEqual([offers.map((o: EntrySnapshot) => o.opKey), held], [["next"], []]);
 });
 
+test("mcp: what job_stop ends is killed even when the stdin of the server ends meanwhile (#53)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const { entry } = await c.request("acquire", { agentId: "gone", opKey: "job", reason: "build" });
+  const { child, send, abandon, exited } = bareMcp(t, d, "gone");
+  const answer = async (name: string, args: Record<string, unknown>) => {
+    const answered = once(child.stdout!, "data");
+    send(name, args);
+    return JSON.parse(JSON.parse(String((await answered)[0])).result.content[0].text);
+  };
+  const { job_id } = await answer("run_with_permit", { permit_token: entry.permitToken, command: "(trap '' TERM; sleep 60) >/dev/null 2>&1 &", wait: true });
+  assert.equal((await answer("job_stop", { job_id })).stopping, true);
+  abandon();
+  await exited();
+  assert.equal(child.exitCode, 0);
+  await until("the permit is released", async () => (await c.request("status")).pools[0].used === 0, 2_000, 20);
+});
+
 const lateWriters: [string, (done: string) => string, boolean][] = [
   ["running", (done) => `${WRITES} "${done}"`, true],
   ["still starting", (done) => `${WRITES} "${done}"`, false],
