@@ -5,10 +5,11 @@
 import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, inOtherHarness, onCleanup, runNode, startDaemon, tempDir, until } from "./testutil.js";
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { sessionIdentity } from "../shared/identity.js";
 
@@ -79,6 +80,8 @@ async function sessionOn(t: CleanupScope) {
       await change();
       await this.watching();
     },
+    /** How many times the watchers have looked for an offer. */
+    looks: () => readdirSync(hookCalls).filter((name) => name.startsWith("pending.")).reduce((sum, name) => sum + statSync(join(hookCalls, name)).size, 0),
     /** What happened to a request. */
     eventsOf: async (requestId: string) =>
       (await c.request("events", { agentId: AGENT })).events.filter((ev: any) => ev.entry?.requestId === requestId).map((ev: any) => ev.type),
@@ -187,6 +190,26 @@ test("a watcher ends silently when the session claims its offer, started or not 
     assert.ok(Date.now() - from < 20_000);
     assert.equal((await s.c.request("permit_info", { permitToken: entry.permitToken })).held, true);
   }
+});
+
+test("a watcher looks no more often for the events of others while a claimed permit may be given back (#139)", async (t) => {
+  const s = await sessionOn(t);
+  const { offer } = await s.queue("w");
+  const watcher = fire(s.d, "Stop", {}, { ms: 60_000 })["await-offer"];
+  await s.watching();
+  await offer();
+  await s.lookedAfter(async () => s.c.request("claim", { offerToken: (await s.offered()).offerToken, agentId: AGENT }));
+  const from = Date.now();
+  const events = 20;
+  for (let i = 0; i < events; i++) {
+    const { entry } = await s.c.request("acquire", { agentId: "other", opKey: `o${i}`, reason: "waiting" });
+    await s.c.request("cancel", { requestId: entry.requestId, agentId: "other" });
+  }
+  await delay(1_500);
+  const looks = s.looks();
+  assert.ok(looks > 0 && looks < events * 2, `${looks} looks`);
+  silent(await watcher);
+  assert.ok(Date.now() - from < 20_000);
 });
 
 test("a watcher ends at once, or as soon as, the session has nothing queued or offered", async (t) => {

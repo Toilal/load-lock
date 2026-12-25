@@ -1,9 +1,9 @@
 /**
  * Preloaded in a load-lock command (NODE_OPTIONS=--import): keeps a file `<call>.<pid>`
- * in ANNOUNCE_DIR for each kind of daemon call answered to it, until it exits.
+ * in ANNOUNCE_DIR for each kind of daemon call answered to it, one byte a call, until it exits.
  * A key taken for the life of a connection is the call `hold`.
  */
-import { rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { LLClient } from "../shared/client.js";
 
@@ -13,7 +13,7 @@ process.once("exit", () => announced.forEach((file) => rmSync(file, { force: tru
 function announce(call: string): void {
   const file = join(process.env.ANNOUNCE_DIR!, `${call}.${process.pid}`);
   announced.add(file);
-  writeFileSync(file, "");
+  appendFileSync(file, ".");
 }
 
 const { request } = LLClient.prototype;

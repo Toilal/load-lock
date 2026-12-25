@@ -282,22 +282,33 @@ async function awaitOffer(harness: string, event: string, input: HookInput, cwd:
       resolve();
     };
     const done = setTimeout(finish, awaitOfferMs());
-    const lookSettled = async () => {
-      const until = Date.now() + GIVE_BACK_MS;
+    let latest = 0;
+    let giveBackBy: number | undefined;
+    /** Undefined once a later look has taken over. */
+    const lookSettled = async (): Promise<SessionWait | undefined> => {
+      const mine = ++latest;
       for (;;) {
         const seen = await sessionWait(c, harness, sessionId, cwd);
-        if (seen.waiting || !seen.claimed || Date.now() >= until) return seen;
+        if (seen.waiting || !seen.claimed) {
+          giveBackBy = undefined;
+          return seen;
+        }
+        giveBackBy ??= Date.now() + GIVE_BACK_MS;
+        if (Date.now() >= giveBackBy) return seen;
         await delay(GIVE_BACK_POLL_MS);
+        if (mine !== latest) return undefined;
       }
     };
     const look = async () => {
       const seen = await lookSettled();
+      if (!seen) return;
       if (!seen.waiting) return finish();
       if (!seen.offers.length) return;
       await delay(SETTLE_MS);
-      const { offers, waiting } = await lookSettled();
-      if (!waiting) return finish();
-      for (const offer of offers) {
+      const settled = await lookSettled();
+      if (!settled) return;
+      if (!settled.waiting) return finish();
+      for (const offer of settled.offers) {
         if (woken || !(await firstToTell(c, harness, key, offer))) continue;
         woken = true;
         process.stderr.write(
