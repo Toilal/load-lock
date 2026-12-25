@@ -76,10 +76,34 @@
       "types": "./dist/adapters/opencode/tui.d.ts",
       "default": "./dist/adapters/opencode/tui.js"
     },
-    "./dist/*": "./dist/*"
+    "./dist/core/daemon-main.js": {
+      "types": "./dist/core/daemon-main.d.ts",
+      "default": "./dist/core/daemon-main.js"
+    },
+    "./dist/cli/main.js": {
+      "types": "./dist/cli/main.d.ts",
+      "default": "./dist/cli/main.js"
+    },
+    "./dist/mcp/main.js": {
+      "types": "./dist/mcp/main.d.ts",
+      "default": "./dist/mcp/main.js"
+    },
+    "./dist/adapters/opencode/plugin.js": {
+      "types": "./dist/adapters/opencode/plugin.d.ts",
+      "default": "./dist/adapters/opencode/plugin.js"
+    },
+    "./dist/adapters/opencode/tui.js": {
+      "types": "./dist/adapters/opencode/tui.d.ts",
+      "default": "./dist/adapters/opencode/tui.js"
+    },
+    "./dist/shared/client.js": {
+      "types": "./dist/shared/client.d.ts",
+      "default": "./dist/shared/client.js"
+    }
   },
   "files": [
     "dist",
+    "!dist/test",
     "docs",
     "skills",
     "demo",

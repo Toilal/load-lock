@@ -21,12 +21,10 @@
  * Pure and synchronous (PATH scan + package.json reads only) so both the
  * OpenCode plugin setup and the MCP server startup can call it inline.
  */
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, sep as pathSep } from "node:path";
-import { fileURLToPath } from "node:url";
-import { isWindows } from "./transport.js";
-import { enclosingPackage, npxCacheRoot, PKG_NAME } from "./pkginfo.js";
-import { compareVersions } from "./version.js";
+import { packageOfBin, pathBinCandidates } from "./installs.js";
+import { within } from "./paths.js";
+import { npxCacheRoot, PKG_NAME } from "./pkginfo.js";
+import { compareVersions, ownPackage } from "./version.js";
 
 export interface CliDrift {
   /** Version of this (adapter) copy — the newer one. */
@@ -52,15 +50,6 @@ export function driftMessage(ownVersion: string, cliVersion: string, ownSource: 
   );
 }
 
-/** Package root of the copy this module runs from, or null. */
-function ownPackageRoot(): string | null {
-  try {
-    return enclosingPackage(dirname(dirname(fileURLToPath(import.meta.url))))?.path ?? null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Compare `ownVersion` (this adapter copy) with the version of the
  * `load-lock` binary that PATH resolves to, by reading that copy's
@@ -73,42 +62,23 @@ export function detectCliDrift(
   ownVersion: string,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
-  ownPath: string | null = ownPackageRoot(),
+  ownPath: string | null = ownPackage()?.path ?? null,
 ): CliDrift | null {
   try {
     const npxRoot = npxCacheRoot(platform, env);
-    const ownSource: CliDrift["ownSource"] =
-      ownPath && npxRoot && (ownPath + pathSep).startsWith(npxRoot.endsWith(pathSep) ? npxRoot : npxRoot + pathSep) ? "npx-cache" : "adapter";
-    const sep = isWindows(platform) ? ";" : ":";
-    const binNames = isWindows(platform) ? ["load-lock.cmd", "load-lock.exe", "load-lock"] : ["load-lock"];
-    const dirs = (env.PATH ?? "").split(sep).filter(Boolean);
-    for (const dir of dirs) {
-      for (const bin of binNames) {
-        const binPath = join(dir, bin);
-        if (!existsSync(binPath) || !statSync(binPath).isFile()) continue;
-        // Resolve through symlinks/shims to the copy that owns the bin.
-        let realBin: string;
-        try {
-          realBin = realpathSync(binPath);
-        } catch {
-          realBin = binPath;
-        }
-        const found = enclosingPackage(dirname(realBin)) ?? enclosingPackage(dir);
-        if (!found || found.version === null) return null; // first PATH hit wins; cannot compare honestly
-        if (compareVersions(found.version, ownVersion) < 0) {
-          return {
-            ownVersion,
-            cliVersion: found.version,
-            cliPath: found.path,
-            ownSource,
-            message: driftMessage(ownVersion, found.version, ownSource),
-          };
-        }
-        return null; // PATH CLI is same/newer — no drift
-      }
-    }
+    const ownSource: CliDrift["ownSource"] = ownPath && npxRoot && within(ownPath, npxRoot) ? "npx-cache" : "adapter";
+    // The first PATH hit is the CLI, whether or not its copy can be told.
+    const [binPath] = pathBinCandidates(platform, env);
+    const found = binPath === undefined ? null : packageOfBin(binPath);
+    if (!found || found.version === null || compareVersions(found.version, ownVersion) >= 0) return null;
+    return {
+      ownVersion,
+      cliVersion: found.version,
+      cliPath: found.path,
+      ownSource,
+      message: driftMessage(ownVersion, found.version, ownSource),
+    };
   } catch {
-    /* best-effort: unreadable PATH entries are skipped, never fatal */
+    return null;
   }
-  return null; // no load-lock on PATH — nothing to compare against
 }

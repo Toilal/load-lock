@@ -52,27 +52,26 @@ class RuntimeNotFound(Exception):
 
 
 def compare_versions(a: str, b: str) -> int:
-    """Same dotted comparison as src/shared/version.ts compareVersions."""
+    """Same order as src/shared/version.ts compareVersions."""
 
-    def parse(v: str) -> List[int]:
-        out = []
-        for part in str(v).split("."):
-            num = ""
-            for ch in part.strip():
-                if ch.isdigit():
-                    num += ch
-                else:
-                    break
-            out.append(int(num) if num else 0)
-        return out
+    def parse(v: str) -> Tuple[List[int], List[str]]:
+        core, _, prerelease = str(v).split("+", 1)[0].partition("-")
+        numbers = [re.match(r"\s*([0-9]*)", part).group(1) for part in core.split(".")]
+        return [int(n or 0) for n in numbers], prerelease.split(".") if prerelease else []
 
-    pa, pb = parse(a), parse(b)
-    for i in range(max(len(pa), len(pb))):
-        x = pa[i] if i < len(pa) else 0
-        y = pb[i] if i < len(pb) else 0
-        if x != y:
-            return -1 if x < y else 1
-    return 0
+    (na, pa), (nb, pb) = parse(a), parse(b)
+    length = max(len(na), len(nb))
+    na += [0] * (length - len(na))
+    nb += [0] * (length - len(nb))
+    if na != nb:
+        return -1 if na < nb else 1
+    if not pa or not pb:
+        return bool(pb) - bool(pa)
+    # Numeric identifiers sort below the others; a shorter prerelease below a longer one it starts.
+    ka, kb = (
+        [(0, int(i), "") if re.fullmatch(r"[0-9]+", i) else (1, 0, i) for i in ids] for ids in (pa, pb)
+    )
+    return (ka > kb) - (ka < kb)
 
 
 # ---------------------------------------------------------------------------

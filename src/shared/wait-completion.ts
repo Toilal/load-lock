@@ -24,7 +24,6 @@
 import {
   EntrySnapshot,
   EventsResult,
-  GetConfigResult,
   MachineEvent,
   ProtocolError,
   StatusResult,
@@ -34,7 +33,7 @@ import {
 import { completionOutcome, endCauseOf, JOB_DONE_NEXT_ACTION, stillRunning } from "./completion.js";
 import { LLClient } from "./client.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
-import { requestAtWaitStart } from "./wait-start.js";
+import { DEFAULT_WAIT_MS, POLL_MS, sleep, waitBudget } from "./wait-start.js";
 
 /**
  * What adapters expose for a run_with_permit job so it can be waited on.
@@ -95,29 +94,10 @@ export interface WaitForLocalJobOpts {
   signal?: AbortSignal;
 }
 
-const DEFAULT_TIMEOUT_MS = 600_000;
-const DEFAULT_POLL_MS = 200;
 /** Slack on top of the wait budget for the daemon RPC round-trip itself. */
 const RPC_SLACK_MS = 15_000;
 /** Retry cadence while the daemon is unreachable mid-wait. */
 const RETRY_MS = 500;
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(t);
-      reject(new Error("wait aborted by caller"));
-    };
-    if (signal) {
-      if (signal.aborted) return onAbort();
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
-  });
-}
 
 /** Race an RPC against caller cancellation. Never rejects on abort. */
 async function withAbort<T>(p: Promise<T>, signal?: AbortSignal): Promise<{ aborted: true } | { aborted: false; value: T }> {
@@ -174,47 +154,18 @@ function abortedResult(job: { id?: string; requestId?: string; startedAt?: numbe
  */
 export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<WaitForCompletionResult> {
   const { client, requestId, signal } = opts;
-  const pollMs = opts.pollMs ?? DEFAULT_POLL_MS;
+  const pollMs = opts.pollMs ?? POLL_MS;
   const start = Date.now();
 
   // ---- clamp the wait budget to the machine config (as wait_for_turn does)
-  let budget = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  let clamped = false;
-  try {
-    const cfg = await requestAtWaitStart<GetConfigResult>(client, "get_config", {}, signal);
-    const cap = cfg.config?.maxTurnWaitMs;
-    if (typeof cap === "number" && budget > cap) {
-      budget = cap;
-      clamped = true;
-    }
-  } catch (err) {
-    if (err instanceof ProtocolError && err.code === "unavailable") throw err;
-    /* config unreadable right now — proceed with the caller's budget */
-  }
+  const { budget, clamped: effective } = await waitBudget(client, opts.timeoutMs ?? DEFAULT_WAIT_MS, signal);
   const deadline = budget > 0 ? start + budget : 0; // budget 0 = check-only
-  const effective = clamped ? { effectiveWaitMs: budget } : {};
 
   while (true) {
     const remaining = deadline ? Math.max(0, deadline - Date.now()) : 0;
-    let rpc: Promise<unknown>;
-    try {
-      rpc = client.request("wait_for_completion", { requestId, timeoutMs: remaining }, { timeoutMs: remaining + RPC_SLACK_MS });
-    } catch (err) {
-      // Synchronous connect failures surface here too — same retry path.
-      if (isUnavailable(err)) {
-        if (Date.now() >= deadline) break;
-        try {
-          await sleep(RETRY_MS, signal);
-        } catch {
-          return { ...abortedResult({ requestId }, Date.now() - start), ...effective };
-        }
-        continue;
-      }
-      throw err;
-    }
     let raced: { aborted: true } | { aborted: false; value: unknown };
     try {
-      raced = await withAbort(rpc, signal);
+      raced = await withAbort(client.request("wait_for_completion", { requestId, timeoutMs: remaining }, { timeoutMs: remaining + RPC_SLACK_MS }), signal);
     } catch (err) {
       if (isUnknownMethod(err)) {
         // Old daemon without the server-side hold: degrade to the honest
@@ -393,17 +344,15 @@ async function waitForTrackedJobViaPoll(
  * adapters' exit handlers).
  */
 export async function waitForLocalJob(job: WaitableAdapterJob, opts: WaitForLocalJobOpts = {}): Promise<WaitForCompletionResult> {
-  const budget = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const budget = opts.timeoutMs ?? DEFAULT_WAIT_MS;
   const signal = opts.signal;
   const start = Date.now();
 
   const summarize = (): WaitForCompletionResult => {
     const exitedAt = job.exitedAt ?? Date.now();
-    let permitReleased = job.permitReleased === true;
+    const permitReleased = job.permitReleased === true;
     let detail = job.exited ? undefined : "job had no exit promise to await";
-    if (job.releasePromise) {
-      // Awaited by the caller below; reflect what we know now.
-    } else if (!permitReleased) {
+    if (!job.releasePromise && !permitReleased) {
       detail = "job exited; the permit-release round-trip had not completed when the wait resolved — verify with status if in doubt";
     }
     const stopped = job.stopRequested === true;

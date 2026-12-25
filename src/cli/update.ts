@@ -20,13 +20,14 @@
  * apply mode, or restart failed after an applied update).
  */
 import { spawn } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
-import { dirname, join, sep } from "node:path";
+import { join } from "node:path";
 import { homedir } from "node:os";
 
 import { compareVersions, packageVersion } from "../shared/version.js";
+import { gitRoot, realpathOr, within } from "../shared/paths.js";
 import { npxCacheRoot, opencodeCacheRoot, PKG_NAME } from "../shared/pkginfo.js";
 import { thisCopy } from "./copies.js";
+import { fail } from "./fail.js";
 import { serviceRestart, ServiceError } from "./service.js";
 
 // ------------------------------------------------------- pure classification
@@ -54,20 +55,6 @@ export interface ClassifyCtx {
   npxRoot?: string | null;
 }
 
-/** Path containment with separator awareness ("a" contains "a" and "a/b"). */
-function isUnderLexically(dir: string, root: string): boolean {
-  if (dir === root) return true;
-  return dir.startsWith(root.endsWith(sep) ? root : root + sep);
-}
-
-function realpathOr(p: string): string {
-  try {
-    return realpathSync(p);
-  } catch {
-    return p;
-  }
-}
-
 /**
  * Containment that survives symlinks on either side (issue #108): the copy's
  * root comes realpath'd from thisCopy(), while `npm root -g`, the npx/opencode
@@ -78,7 +65,7 @@ function realpathOr(p: string): string {
 function isUnder(dir: string, root: string): boolean {
   const dirs = [dir, realpathOr(dir)];
   const roots = [root, realpathOr(root)];
-  return dirs.some((d) => roots.some((r) => isUnderLexically(d, r)));
+  return dirs.some((d) => roots.some((r) => within(d, r)));
 }
 
 /**
@@ -107,14 +94,8 @@ export function classifySelf(pkgRoot: string, ctx: ClassifyCtx): SelfLocation {
   if (ctx.npxRoot && isUnder(pkgRoot, ctx.npxRoot)) {
     return { kind: "npx-cache", path: pkgRoot, detail: `npx cache copy under ${ctx.npxRoot}` };
   }
-  for (let dir = pkgRoot; ; ) {
-    if (existsSync(join(dir, ".git"))) {
-      return { kind: "repo-checkout", path: pkgRoot, detail: `git checkout (.git at ${dir})` };
-    }
-    const parent = dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
+  const checkout = gitRoot(pkgRoot);
+  if (checkout) return { kind: "repo-checkout", path: pkgRoot, detail: `git checkout (.git at ${checkout})` };
   return { kind: "unknown", path: pkgRoot, detail: "not a recognized bun/npm global, opencode/npx cache, or git checkout location" };
 }
 
@@ -211,11 +192,6 @@ async function npmGlobalRoot(timeoutMs: number): Promise<string | null> {
   return line || null;
 }
 
-function fail(msg: string, code = 70): never {
-  process.stderr.write(`load-lock: ${msg}\n`);
-  process.exit(code);
-}
-
 /**
  * The `load-lock update` command. Prints a structured report (JSON with
  * --json, prose otherwise) and returns the exit code:
@@ -235,7 +211,7 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
   const self = thisCopy();
   const own = packageVersion();
   if (!self) {
-    fail(`cannot resolve this copy's package root — run \`load-lock doctor\``);
+    fail(`cannot resolve this copy's package root — run \`load-lock doctor\``, 70);
   }
   const root = await npmGlobalRoot(timeoutMs);
   const loc = classifySelf(self.path, {
@@ -250,6 +226,7 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
   if (latest === null) {
     fail(
       `could not determine the latest published version of ${PKG_NAME} (npm view failed — is the registry reachable?)`,
+      70,
     );
   }
 
@@ -314,13 +291,13 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
     try {
       child = spawn(plan.argv[0], plan.argv.slice(1), { stdio: ["inherit", opts.json ? 2 : "inherit", "inherit"] });
     } catch (e) {
-      fail(`cannot run ${plan.argv[0]}: ${(e as Error).message}`);
+      fail(`cannot run ${plan.argv[0]}: ${(e as Error).message}`, 70);
     }
-    child.once("error", (e) => fail(`cannot run ${plan.argv[0]}: ${e.message}`));
+    child.once("error", (e) => fail(`cannot run ${plan.argv[0]}: ${e.message}`, 70));
     child.once("exit", (c) => resolve(c));
   });
   if (code !== 0) {
-    fail(`update not applied: ${plan.argv.join(" ")} exited with code ${code} — the daemon keeps running the current code`);
+    fail(`update not applied: ${plan.argv.join(" ")} exited with code ${code} — the daemon keeps running the current code`, 70);
   }
 
   // 7. Restart the service so the daemon moves onto the new code now

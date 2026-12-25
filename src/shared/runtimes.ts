@@ -13,7 +13,7 @@
  */
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { PKG_NAME } from "./pkginfo.js";
+import { enclosingPackage } from "./pkginfo.js";
 import { rawHello } from "./raw-hello.js";
 import { replaceFile } from "./replace-file.js";
 
@@ -62,10 +62,8 @@ export function runtimesPath(stateDir: string): string {
  */
 export function inspectPackageRoot(root: string): { path: string; version: string } | null {
   try {
-    const real = realpathSync(root);
-    const pkg = JSON.parse(readFileSync(join(real, "package.json"), "utf8"));
-    if (pkg?.name !== PKG_NAME || typeof pkg.version !== "string") return null;
-    return { path: real, version: pkg.version };
+    const found = enclosingPackage(realpathSync(root), 1);
+    return found && found.version !== null ? { path: found.path, version: found.version } : null;
   } catch {
     return null;
   }

@@ -72,7 +72,6 @@ test("compat: newer config.json loads and unknown fields survive a config change
   const dir = tmpDir(t);
   writeFileSync(join(dir, "config.json"), JSON.stringify(newerConfigFile()));
   const st = loadState(dir);
-  assert.equal(st.formatVersion, FUTURE);
   assert.equal(st.config.pools.heavy.capacity, 2);
   const m = new Machine(Date.now, st.config);
   m.history.push(...st.history);
@@ -91,12 +90,11 @@ test("compat: newer config.json loads and unknown fields survive a config change
   assert.equal(raw.history.length, 2);
 });
 
-test("compat: pre-versioning config.json reads as format 0; our writes keep the old shape", (t) => {
+test("compat: pre-versioning config.json loads; our writes keep the old shape", (t) => {
   const dir = tmpDir(t);
   const old = newerConfigFile();
   writeFileSync(join(dir, "config.json"), JSON.stringify({ config: old.config, history: [] }));
   const st = loadState(dir);
-  assert.equal(st.formatVersion, 0);
   saveState(dir, st.config, st.history);
   const raw = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
   // older daemons read exactly `config` + `history`

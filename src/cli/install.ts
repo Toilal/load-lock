@@ -10,7 +10,7 @@ import fs from "node:fs";
 import { AGENT_TOOLS } from "../policy/text.js";
 import { UsageError } from "./args.js";
 import { findHarness } from "./harnesses/index.js";
-import { packageOf, type Package } from "./harnesses/package.js";
+import { runningPackage, type Package } from "./harnesses/package.js";
 import { configsOf, integrationsOf } from "./harnesses/scan.js";
 import { HARNESSES, ctxOf, type HarnessDescriptor, type HarnessOptions, type OpenCodePin } from "./harnesses/types.js";
 import { ConfigFileError } from "./md-section.js";
@@ -18,7 +18,6 @@ import { ConfigFileError } from "./md-section.js";
 export interface InstallOptions extends HarnessOptions {
   harness: string;
   project: string;
-  binDir?: string; // dist/ of the copy to install
   /** Read and merge every config, refusing as an install would, but write nothing. */
   check?: boolean;
 }
@@ -91,7 +90,7 @@ function genericOutcome(pkg: Package): Outcome {
 
 export async function installCommand(opts: InstallOptions): Promise<Outcome> {
   const d = harnessOf("install", opts.harness, [GENERIC]);
-  const pkg = packageOf(opts.binDir);
+  const pkg = runningPackage();
   if (!fs.existsSync(pkg.mcp)) {
     throw new Error(`compiled entry not found at ${pkg.mcp} — run \`npm run build\` inside the load-lock package first`);
   }

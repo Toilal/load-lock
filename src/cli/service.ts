@@ -17,33 +17,23 @@
  * to exit so composition can annotate ("restart failed in the STOP
  * phase: ...").
  */
-import { existsSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { existsSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { answeringSocket, noSpawnReason, nothingAnswers, withClient } from "../shared/client.js";
-import { isWindows, probeTransport } from "../shared/transport.js";
+import { isWindows, probeTransport, stateDir } from "../shared/transport.js";
 import { compareVersions, packageVersion, skewHint } from "../shared/version.js";
 import { type HelloResult, ProtocolError } from "../shared/protocol.js";
 import { rawHello, rawStatus } from "../shared/raw-hello.js";
 import { lockHolder } from "../core/daemon-lock.js";
 import { isProcessAlive } from "../core/daemon.js";
-import { stateDir } from "../core/persist.js";
-import { daemonElsewhere } from "../shared/runtimes.js";
+import { daemonElsewhere, readDaemonInfo } from "../shared/runtimes.js";
 
 /** A service-phase failure with the exit code the CLI should use. */
 export class ServiceError extends Error {
   constructor(message: string, readonly exitCode: number = 70) {
     super(message);
-  }
-}
-
-/** daemon.json contents, or null when missing/unreadable. */
-export function readDaemonInfo(dir: string): { pid?: number; startedAt?: number; socket?: string } | null {
-  try {
-    return JSON.parse(readFileSync(join(dir, "daemon.json"), "utf8"));
-  } catch {
-    return null;
   }
 }
 

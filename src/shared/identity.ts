@@ -23,6 +23,7 @@
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, join } from "node:path";
+import { procStat } from "./proc-stat.js";
 
 export type IdentitySource = "override" | "env" | "harness-env" | "ancestor" | "fallback";
 
@@ -234,12 +235,7 @@ export function parentPid(pid: number): number | undefined {
 export function processGroup(pid: number, platform: NodeJS.Platform = process.platform, ps: PsRunner = runPs): number | undefined {
   if (platform === "win32") return undefined;
   if (platform === "darwin") return psProcessTable(ps)?.get(pid)?.pgid || undefined;
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]) || undefined;
-  } catch {
-    return undefined;
-  }
+  return procStat(pid)?.pgid || undefined;
 }
 
 /** Process group of the harness this process runs under, init's when there is none; undefined when it cannot be read. */
@@ -250,20 +246,9 @@ export function harnessGroup(startPid = process.ppid): number | undefined {
 }
 
 export function readProc(pid: number, procRoot = "/proc"): ProcInfo | null {
-  try {
-    const stat = readFileSync(join(procRoot, String(pid), "stat"), "utf8");
-    // comm is parenthesized and may itself contain spaces or parens.
-    const open = stat.indexOf("(");
-    const close = stat.lastIndexOf(")");
-    if (open < 0 || close < open) return null;
-    const rest = stat.slice(close + 2).split(" ");
-    const ppid = Number(rest[1]);
-    const startTime = rest[19];
-    if (!Number.isInteger(ppid) || !startTime) return null;
-    return { pid, ppid, comm: stat.slice(open + 1, close), startTime };
-  } catch {
-    return null;
-  }
+  const stat = procStat(pid, procRoot);
+  if (!stat || !Number.isInteger(stat.ppid) || !stat.startTime) return null;
+  return { pid, ppid: stat.ppid, comm: stat.comm, startTime: stat.startTime };
 }
 
 function isWrapper(p: ProcInfo, reader: ProcReader): boolean {

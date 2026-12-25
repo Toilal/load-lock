@@ -1,9 +1,9 @@
 /**
- * load-lock core: a pure, synchronous state machine for the machine-wide
- * counting semaphore. No I/O here — the daemon drives timers, process
- * liveness checks, journaling and persistence. All mutations are serialized
- * by construction (single-threaded event loop of the daemon), so every
- * handle() call is atomic with respect to every other call. Notably,
+ * load-lock core: the synchronous state machine of the machine-wide counting
+ * semaphore. The daemon drives timers, process liveness checks, journaling
+ * and persistence. All mutations are serialized by construction
+ * (single-threaded event loop of the daemon), so every method of Machine is
+ * atomic with respect to every other call. Notably,
  * execution association (start_job) is atomic with respect to reclamation:
  * a start either observes a live claimed permit and transitions it, or fails.
  *
@@ -148,15 +148,17 @@ interface PastOffer {
   at: number;
 }
 
+/** Typed so that a field added to JournalEntry has to be added here. */
+const JOURNAL_FIELDS: Record<keyof JournalEntry, true> = {
+  formatVersion: true, requestId: true, pool: true, agentId: true, harness: true, agentLabel: true, cwd: true, opKey: true,
+  reason: true, weight: true, permitToken: true, phase: true, pid: true, pgid: true, pidStartTime: true, claimedAt: true,
+  startDeadline: true, startedAt: true, state: true, enqueuedAt: true,
+};
 /**
  * Journal entry fields this version understands; everything else is carried through (issue #51).
  * `leaseDeadline`, written up to 1.7.4, is dropped: a restart gives a fresh lease.
  */
-const KNOWN_JOURNAL_KEYS = new Set([
-  "formatVersion", "requestId", "pool", "agentId", "harness", "agentLabel", "cwd", "opKey", "reason", "weight",
-  "permitToken", "phase", "pid", "pgid", "pidStartTime", "claimedAt", "startDeadline", "startedAt", "leaseDeadline", "state",
-  "enqueuedAt",
-]);
+const KNOWN_JOURNAL_KEYS = new Set([...Object.keys(JOURNAL_FIELDS), "leaseDeadline"]);
 const KNOWN_PHASES = new Set<string>(["claimed", "running_tracked", "running_untracked"]);
 
 function journalExtra(j: JournalEntry): Record<string, unknown> | undefined {
@@ -168,13 +170,46 @@ function journalExtra(j: JournalEntry): Record<string, unknown> | undefined {
   return out;
 }
 
+/** What a held and a waiting request have in common, as stored. */
+function entryOf(j: JournalEntry) {
+  return {
+    id: j.requestId,
+    pool: j.pool,
+    agentId: j.agentId,
+    harness: j.harness,
+    agentLabel: j.agentLabel,
+    cwd: j.cwd,
+    opKey: j.opKey,
+    reason: j.reason,
+    weight: j.weight,
+    journalExtra: journalExtra(j),
+  };
+}
+
+/** The converse of entryOf(). */
+function journaled(e: Entry) {
+  return {
+    ...e.journalExtra,
+    requestId: e.id,
+    pool: e.pool,
+    agentId: e.agentId,
+    harness: e.harness,
+    agentLabel: e.agentLabel,
+    cwd: e.cwd,
+    opKey: e.opKey,
+    reason: e.reason,
+    weight: e.weight,
+  };
+}
+
+const ownKey = (agentId: string, opKey: string) => `${agentId}\u0000${opKey}`;
 const rid = () => "req_" + randomBytes(12).toString("hex");
 const tok = (p: string) => p + "_" + randomBytes(16).toString("hex");
 
 export class Machine {
   config: MachineConfig;
   private entries = new Map<string, Entry>();
-  private byKey = new Map<string, string>(); // `${agentId}\u0000${opKey}` -> entryId (live requests only)
+  private byKey = new Map<string, string>(); // ownKey() -> entryId (live requests only)
   private offerTokens = new Map<string, string>(); // offerToken -> entryId
   private permitTokens = new Map<string, string>(); // permitToken -> entryId (survives release for idempotency until prune)
   private queues = new Map<string, string[]>(); // pool -> FIFO of entryIds
@@ -330,7 +365,7 @@ export class Machine {
   }
 
   private liveEntryByOpKey(agentId: string, opKey: string): Entry | undefined {
-    const id = this.byKey.get(`${agentId}\u0000${opKey}`);
+    const id = this.byKey.get(ownKey(agentId, opKey));
     if (!id) return undefined;
     return this.entries.get(id);
   }
@@ -382,10 +417,10 @@ export class Machine {
 
   /** Remove op-key association and invalidate live tokens (terminal-ish). */
   private retire(e: Entry): void {
-    this.byKey.delete(`${e.agentId}\u0000${e.opKey}`);
+    this.byKey.delete(ownKey(e.agentId, e.opKey));
     if (e.offerToken) this.offerTokens.delete(e.offerToken);
     // permitToken mapping is intentionally KEPT so that a duplicate/retried
-    // release() is answered idempotently; pruned later by sweep().
+    // release() is answered idempotently; pruned later by tick().
   }
 
   // ----------------------------------------------------------------- acquire
@@ -454,7 +489,7 @@ export class Machine {
       };
       this.entries.set(e.id, e);
       this.newPermit(e);
-      this.byKey.set(`${e.agentId}\u0000${e.opKey}`, e.id);
+      this.byKey.set(ownKey(e.agentId, e.opKey), e.id);
       this.emit("granted", e);
       return { state: "granted", entry: this.ownerSnapshot(e), created: true };
     }
@@ -477,7 +512,7 @@ export class Machine {
       since: this.now(),
     };
     this.entries.set(e.id, e);
-    this.byKey.set(`${e.agentId}\u0000${e.opKey}`, e.id);
+    this.byKey.set(ownKey(e.agentId, e.opKey), e.id);
     this.enqueue(e);
     this.emit("queued", e);
     return { state: "queued", entry: this.ownerSnapshot(e), created: true };
@@ -485,8 +520,7 @@ export class Machine {
 
   /** What an `acquire` that finds this live request answers. */
   acquireResult(requestId: string): FoundRequest {
-    const e = this.entries.get(requestId);
-    if (!e) throw new ProtocolError("not_found", "unknown request id");
+    const e = this.entryById(requestId);
     if (e.state === "cancelled" || e.state === "released") {
       throw new ProtocolError("wrong_state", `request ${requestId} was ${e.state} meanwhile`);
     }
@@ -503,11 +537,9 @@ export class Machine {
     if (e.state !== "offered") throw new ProtocolError("wrong_state", `request is ${e.state}, not offered`);
     if (this.now() >= e.offerExpiresAt!) {
       // Deterministic even if the expiry timer has not fired yet.
-      this.expireOffer(e);
+      this.pauseOffer(e, "expired");
       throw this.notAnOffer(offerToken);
     }
-    e.state = "held";
-    e.since = this.now();
     e.offerToken = undefined;
     this.offerTokens.delete(offerToken);
     this.newPermit(e);
@@ -539,8 +571,7 @@ export class Machine {
 
   /** Daemon-side claim by request id (used for bounded waits). */
   claimByRequestId(requestId: string): { entry: OwnerEntrySnapshot } {
-    const e = this.entries.get(requestId);
-    if (!e) throw new ProtocolError("not_found", "unknown request id");
+    const e = this.entryById(requestId);
     if (e.state !== "offered") throw new ProtocolError("wrong_state", `request is ${e.state}, not offered`);
     return this.claim(e.offerToken!);
   }
@@ -660,12 +691,12 @@ export class Machine {
 
   // ------------------------------------------------------------------ expiry
 
-  /** Expire one offered entry (timer-driven or claim-time). */
-  private expireOffer(e: Entry): void {
+  /** End an offer without a claim: capacity passes on, and the request pauses. */
+  private pauseOffer(e: Entry, how: "expired" | "declined"): void {
     e.state = "paused";
     e.since = this.now();
-    this.endOffer(e, "expired");
-    this.emit("offer_expired", e);
+    this.endOffer(e, how);
+    this.emit(how === "expired" ? "offer_expired" : "declined", e);
     this.emit("paused", e);
     this.admit(e.pool);
   }
@@ -690,7 +721,7 @@ export class Machine {
   tick(now: number): void {
     for (const e of [...this.entries.values()]) {
       if (e.state === "offered" && e.offerExpiresAt !== undefined && now >= e.offerExpiresAt) {
-        this.expireOffer(e);
+        this.pauseOffer(e, "expired");
       } else if (e.state === "held" && e.phase === "claimed" && e.startDeadline !== undefined && now >= e.startDeadline) {
         this.finish(e, "reclaimed", "start_deadline", { detail: "start deadline exceeded: permit was claimed but execution never started" });
       } else if (
@@ -738,17 +769,11 @@ export class Machine {
     if (!id) throw this.notAnOffer(offerToken);
     const e = this.entries.get(id)!;
     if (e.state !== "offered") throw new ProtocolError("wrong_state", `request is ${e.state}, not offered`);
-    e.state = "paused";
-    e.since = this.now();
-    this.endOffer(e, "declined");
-    this.emit("declined", e);
-    this.emit("paused", e);
-    this.admit(e.pool);
+    this.pauseOffer(e, "declined");
   }
 
   rejoin(p: RejoinParams): OwnerEntrySnapshot {
-    const e = this.entries.get(p.requestId);
-    if (!e) throw new ProtocolError("not_found", "unknown request id");
+    const e = this.entryById(p.requestId);
     this.checkOwner(e, p);
     if (e.state !== "paused") throw new ProtocolError("wrong_state", `request is ${e.state}; only paused requests can rejoin`);
     e.state = "queued";
@@ -764,8 +789,7 @@ export class Machine {
 
   /** The request a `cancel` names, refused unless it is the caller's. */
   requestToCancel(p: CancelParams): Entry {
-    const e = this.entries.get(p.requestId);
-    if (!e) throw new ProtocolError("not_found", "unknown request id");
+    const e = this.entryById(p.requestId);
     if (!p.admin) this.checkOwner(e, p);
     return e;
   }
@@ -881,10 +905,11 @@ export class Machine {
     return undefined;
   }
 
-  entryById(requestId: string): { state: EntryState; phase?: PermitPhase } & EntrySnapshot {
+  /** Throws `not_found` when there is none. */
+  entryById(requestId: string): Entry {
     const e = this.entries.get(requestId);
     if (!e) throw new ProtocolError("not_found", "unknown request id");
-    return e as unknown as { state: EntryState; phase?: PermitPhase } & EntrySnapshot;
+    return e;
   }
 
   ownerSnapshotById(requestId: string): OwnerEntrySnapshot | undefined {
@@ -899,8 +924,7 @@ export class Machine {
 
   /** Admin (CLI recovery) force-release of a held permit — reclaims capacity. */
   adminRelease(requestId: string): void {
-    const e = this.entries.get(requestId);
-    if (!e) throw new ProtocolError("not_found", "unknown request id");
+    const e = this.entryById(requestId);
     if (e.state !== "held") throw new ProtocolError("wrong_state", `request is ${e.state}; only held permits can be force-released`);
     this.finish(e, "reclaimed", "admin", { detail: "admin force-release" });
   }
@@ -1058,16 +1082,7 @@ export class Machine {
     for (const e of this.entries.values()) {
       if (e.state !== "held") continue;
       out.push({
-        ...e.journalExtra,
-        requestId: e.id,
-        pool: e.pool,
-        agentId: e.agentId,
-        harness: e.harness,
-        agentLabel: e.agentLabel,
-        cwd: e.cwd,
-        opKey: e.opKey,
-        reason: e.reason,
-        weight: e.weight,
+        ...journaled(e),
         state: "held",
         permitToken: e.permitToken,
         phase: e.phase ?? "claimed",
@@ -1084,16 +1099,7 @@ export class Machine {
     const outOfQueue = [...this.entries.values()].filter((e) => e.state === "offered" || e.state === "paused");
     for (const e of [...outOfQueue, ...queued]) {
       out.push({
-        ...e.journalExtra,
-        requestId: e.id,
-        pool: e.pool,
-        agentId: e.agentId,
-        harness: e.harness,
-        agentLabel: e.agentLabel,
-        cwd: e.cwd,
-        opKey: e.opKey,
-        reason: e.reason,
-        weight: e.weight,
+        ...journaled(e),
         state: e.state === "paused" ? "paused" : "queued",
         enqueuedAt: e.enqueuedAt ?? e.since,
         claimedAt: e.since,
@@ -1149,15 +1155,7 @@ export class Machine {
         continue;
       }
       const e: Entry = {
-        id: j.requestId,
-        pool: j.pool,
-        agentId: j.agentId,
-        harness: j.harness,
-        agentLabel: j.agentLabel,
-        cwd: j.cwd,
-        opKey: j.opKey,
-        reason: j.reason,
-        weight: j.weight,
+        ...entryOf(j),
         state: "held",
         since: j.claimedAt,
         permitToken: j.permitToken,
@@ -1167,7 +1165,6 @@ export class Machine {
         pidStartTime: j.pidStartTime,
         startedAt: j.startedAt,
         lastSeen: this.now(),
-        journalExtra: journalExtra(j),
       };
       const unobservable = e.phase === "running_tracked" && e.pid === undefined && e.pgid === undefined;
       if (unobservable || !KNOWN_PHASES.has(e.phase as string)) e.phase = "running_untracked";
@@ -1192,7 +1189,7 @@ export class Machine {
       }
       this.entries.set(e.id, e);
       if (e.permitToken) this.permitTokens.set(e.permitToken, e.id);
-      this.byKey.set(`${e.agentId}\u0000${e.opKey}`, e.id);
+      this.byKey.set(ownKey(e.agentId, e.opKey), e.id);
       if (!Object.hasOwn(this.config.pools, e.pool)) {
         this.config = { ...this.config, pools: { ...this.config.pools, [e.pool]: { capacity: 0 } } };
         recreatedPools.push(e.pool);
@@ -1211,22 +1208,13 @@ export class Machine {
         continue;
       }
       const e: Entry = {
-        id: j.requestId,
-        pool: j.pool,
-        agentId: j.agentId,
-        harness: j.harness,
-        agentLabel: j.agentLabel,
-        cwd: j.cwd,
-        opKey: j.opKey,
-        reason: j.reason,
-        weight: j.weight,
+        ...entryOf(j),
         state: j.state === "paused" ? "paused" : "queued",
         since: j.state === "paused" ? Math.min(j.claimedAt, this.now()) : this.now(),
         enqueuedAt: j.enqueuedAt ?? j.claimedAt,
-        journalExtra: journalExtra(j),
       };
       this.entries.set(e.id, e);
-      this.byKey.set(`${e.agentId}\u0000${e.opKey}`, e.id);
+      this.byKey.set(ownKey(e.agentId, e.opKey), e.id);
       if (e.state === "paused") {
         paused++;
         continue;

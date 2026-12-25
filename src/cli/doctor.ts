@@ -1,11 +1,11 @@
 /** `load-lock doctor`: the health report, and its summary for humans. */
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { stateDir, stateFileProblems } from "../core/persist.js";
+import { stateFileProblems } from "../core/persist.js";
 import { answeringSocket, withClient } from "../shared/client.js";
 import type { HelloResult, InspectResult, StatusResult } from "../shared/protocol.js";
 import { type RuntimeCopy, loadRuntimes, readDaemonInfo } from "../shared/runtimes.js";
-import { isWindows, probeTransport } from "../shared/transport.js";
+import { isWindows, probeTransport, stateDir } from "../shared/transport.js";
 import { compareVersions, packageVersion, protocolNote, skewHint } from "../shared/version.js";
 import { type InstalledCopy, findInstalledCopies } from "./copies.js";
 import { HARNESSES } from "./harnesses/types.js";

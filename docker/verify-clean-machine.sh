@@ -20,7 +20,7 @@ set -eu
 
 REPO=/repo
 STATE="$HOME/.local/state/load-lock"
-note() { printf '\n===== %s =====\n' "$*"; }
+. "$(dirname "$0")/verify-lib.sh"
 result() { echo "RESULT $*"; }
 fail() { echo "FAIL: $*"; exit 66; }
 

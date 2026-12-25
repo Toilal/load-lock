@@ -11,13 +11,12 @@
  * All scanning is best-effort: missing paths, unreadable files, and
  * unexpected layouts yield skipped entries or null versions — never a throw.
  */
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { isWindows } from "../shared/transport.js";
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { packageOfBin, pathBinCandidates } from "../shared/installs.js";
+import { realpathOr } from "../shared/paths.js";
 import { enclosingPackage, npxCacheRoot, opencodeCacheDir, PKG_NAME } from "../shared/pkginfo.js";
-
-export { enclosingPackage, npxCacheRoot, opencodeCacheDir, opencodeCacheRoot } from "../shared/pkginfo.js";
+import { ownPackage } from "../shared/version.js";
 
 export interface InstalledCopy {
   /** Where this copy was found. */
@@ -30,11 +29,8 @@ export interface InstalledCopy {
 
 /** The copy of load-lock this process runs from (its own package root). */
 export function thisCopy(): InstalledCopy | null {
-  // dist/cli/copies.js -> dist/cli -> ... -> <pkg>/package.json
-  const startDir = dirname(dirname(fileURLToPath(import.meta.url)));
-  const found = enclosingPackage(startDir);
-  if (!found) return null;
-  return { source: "cli", path: found.path, version: found.version };
+  const own = ownPackage();
+  return own && { source: "cli", ...own };
 }
 
 /**
@@ -52,12 +48,7 @@ export function findInstalledCopies(platform: NodeJS.Platform = process.platform
 
   const add = (c: InstalledCopy | null) => {
     if (!c) return;
-    let real: string;
-    try {
-      real = realpathSync(c.path);
-    } catch {
-      real = c.path;
-    }
+    const real = realpathOr(c.path);
     if (seen.has(real)) return;
     seen.add(real);
     copies.push(c);
@@ -65,35 +56,16 @@ export function findInstalledCopies(platform: NodeJS.Platform = process.platform
 
   add(thisCopy());
 
-  // --- PATH scan ------------------------------------------------------------
-  try {
-    const binNames = isWindows(platform)
-      ? ["load-lock.cmd", "load-lock.exe", "load-lock"]
-      : ["load-lock"];
-    const dirs = (env.PATH ?? "").split(isWindows(platform) ? ";" : ":").filter(Boolean);
-    for (const dir of dirs) {
-      for (const bin of binNames) {
-        try {
-          const binPath = join(dir, bin);
-          if (!statSync(binPath).isFile()) continue;
-          // A shim/wrapper script is not itself the copy — resolve through
-          // its enclosing package (works for npm/bun global layouts where
-          // the bin sits in <pkg>/bin or node_modules/.bin via a symlink).
-          let realBin: string;
-          try {
-            realBin = realpathSync(binPath);
-          } catch {
-            realBin = binPath;
-          }
-          const found = enclosingPackage(dirname(realBin)) ?? enclosingPackage(dir);
-          if (found) add({ source: "path", path: found.path, version: found.version });
-        } catch {
-          /* unreadable PATH entry — skip */
-        }
-      }
-    }
-  } catch {
-    /* PATH scan is best-effort */
+  /** Adds the copy whose root is `root`, if there is one. */
+  const addRoot = (source: InstalledCopy["source"], root: string): boolean => {
+    const found = enclosingPackage(root, 1);
+    if (found) add({ source, ...found });
+    return found !== null;
+  };
+
+  for (const binPath of pathBinCandidates(platform, env)) {
+    const found = packageOfBin(binPath);
+    if (found) add({ source: "path", ...found });
   }
 
   // --- opencode cache scan --------------------------------------------------
@@ -107,25 +79,14 @@ export function findInstalledCopies(platform: NodeJS.Platform = process.platform
   // package.json (npm-install root).
   // 1.x layouts (from its source): <dir>/packages/<spec>/node_modules/... (1.19)
   // and <dir>/node_modules/... (1.0).
-  const addCacheCopy = (cand: string): boolean => {
-    try {
-      const pkgPath = join(cand, "package.json");
-      if (!existsSync(pkgPath)) return false;
-      const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
-      if (pkg?.name !== PKG_NAME) return false;
-      add({ source: "opencode-cache", path: cand, version: typeof pkg.version === "string" ? pkg.version : null });
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const addCacheCopy = (root: string): boolean => addRoot("opencode-cache", root);
   try {
     const cacheDir = opencodeCacheDir(platform, env);
     if (cacheDir) {
-      addCacheCopy(join(cacheDir, "node_modules", "@aron98", "load-lock"));
+      addCacheCopy(join(cacheDir, "node_modules", PKG_NAME));
       const pkgsDir = join(cacheDir, "packages");
       if (existsSync(pkgsDir)) {
-        for (const spec of readdirSync(pkgsDir)) addCacheCopy(join(pkgsDir, spec, "node_modules", "@aron98", "load-lock"));
+        for (const spec of readdirSync(pkgsDir)) addCacheCopy(join(pkgsDir, spec, "node_modules", PKG_NAME));
       }
     }
   } catch {
@@ -144,7 +105,7 @@ export function findInstalledCopies(platform: NodeJS.Platform = process.platform
             return;
           }
           for (const ts of tsDirs) {
-            const nested = join(pkgBase, ts, "node_modules", "@aron98", "load-lock");
+            const nested = join(pkgBase, ts, "node_modules", PKG_NAME);
             const topLevel = join(pkgBase, ts);
             if (!addCacheCopy(nested)) addCacheCopy(topLevel);
           }
@@ -184,18 +145,7 @@ export function findInstalledCopies(platform: NodeJS.Platform = process.platform
   try {
     const npxRoot = npxCacheRoot(platform, env);
     if (npxRoot && existsSync(npxRoot)) {
-      for (const hash of readdirSync(npxRoot)) {
-        try {
-          const cand = join(npxRoot, hash, "node_modules", "@aron98", "load-lock");
-          const pkgPath = join(cand, "package.json");
-          if (!existsSync(pkgPath)) continue;
-          const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
-          if (pkg?.name !== PKG_NAME) continue;
-          add({ source: "npx-cache", path: cand, version: typeof pkg.version === "string" ? pkg.version : null });
-        } catch {
-          /* skip unreadable npx cache entry */
-        }
-      }
+      for (const hash of readdirSync(npxRoot)) addRoot("npx-cache", join(npxRoot, hash, "node_modules", PKG_NAME));
     }
   } catch {
     /* npx cache scan is best-effort */

@@ -5,22 +5,20 @@
  * entry has vanished (e.g. a harness pruned an old plugin-cache copy while a
  * session still executes it from memory).
  *
- * `enclosingPackage` / `PKG_NAME` live in `./pkginfo.js` (shipped by #38's
- * adapter-init drift notice) and are reused here; this module adds the
- * PATH-install scan and the two #39-specific probes on top of them:
- * `detectInstallDrift` (running copy OLDER than the PATH CLI — the mirror
- * image of pkginfo-neighbor `drift.ts`'s `detectCliDrift`, which flags the
- * PATH CLI being older) and `resolveDaemonEntry` (spawn fallback when this
- * copy's own entry has vanished).
+ * This module adds the PATH-install scan to `./pkginfo.js`, and two probes on
+ * top of it: `detectInstallDrift` (running copy OLDER than the PATH CLI, the
+ * mirror image of `detectCliDrift` in `./drift.js`) and `resolveDaemonEntry`
+ * (spawn fallback when this copy's own entry has vanished).
  *
  * Everything here is best-effort and never throws: missing paths, unreadable
  * files, and unexpected layouts yield null / false / the input unchanged.
  */
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, posix as posixPath, win32 as winPath } from "node:path";
+import { realpathOr } from "./paths.js";
 import { isWindows } from "./transport.js";
 import { compareVersions, packageVersion } from "./version.js";
-import { enclosingPackage, PKG_NAME } from "./pkginfo.js";
+import { enclosingPackage, PKG_NAME, type PkgRootInfo } from "./pkginfo.js";
 
 /** All `load-lock` binaries found on PATH, in PATH order (files only). */
 export function pathBinCandidates(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string[] {
@@ -40,19 +38,12 @@ export function pathBinCandidates(platform: NodeJS.Platform = process.platform, 
   return out;
 }
 
-export interface PathInstall {
-  /** Package root of the install (the directory containing package.json). */
-  path: string;
-  /** Version from that package.json, or null when unreadable. */
-  version: string | null;
-}
-
 /**
  * The FIRST PATH-resolved `load-lock`'s enclosing install. Symlinks are
  * resolved (npm/bun global layouts symlink the bin into the install), and a
  * plain shim script falls back to the PATH directory itself.
  */
-export function pathInstall(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): PathInstall | null {
+export function pathInstall(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): PkgRootInfo | null {
   for (const binPath of pathBinCandidates(platform, env)) {
     const found = installOf(binPath);
     if (found) return found;
@@ -60,23 +51,18 @@ export function pathInstall(platform: NodeJS.Platform = process.platform, env: N
   return null;
 }
 
+/**
+ * The copy a PATH binary runs, or null: the package its links lead to, else,
+ * for a shim or wrapper script, the one around its directory.
+ */
+export function packageOfBin(binPath: string): PkgRootInfo | null {
+  return enclosingPackage(dirname(realpathOr(binPath))) ?? enclosingPackage(dirname(binPath));
+}
+
 /** The install behind a PATH binary, or null. */
-function installOf(binPath: string): PathInstall | null {
-  let realBin = binPath;
-  try {
-    realBin = realpathSync(binPath);
-  } catch {
-    /* keep the raw path */
-  }
-  // A shim/wrapper script is not itself the copy — resolve through its
-  // enclosing package, falling back to the PATH dir (same logic the
-  // doctor's multi-copy scan uses).
-  return (
-    enclosingPackage(dirname(realBin)) ??
-    enclosingPackage(dirname(binPath)) ??
-    // npm on Windows: <prefix>\load-lock.cmd next to <prefix>\node_modules.
-    enclosingPackage(join(dirname(binPath), "node_modules", PKG_NAME), 1)
-  );
+function installOf(binPath: string): PkgRootInfo | null {
+  // npm on Windows: <prefix>\load-lock.cmd next to <prefix>\node_modules.
+  return packageOfBin(binPath) ?? enclosingPackage(join(dirname(binPath), "node_modules", PKG_NAME), 1);
 }
 
 /**
@@ -84,9 +70,9 @@ function installOf(binPath: string): PathInstall | null {
  * Entries that depend on where a process was launched are left out: relative
  * ones, and `node_modules/.bin` directories (a project's, or npx's cache).
  */
-export function hostInstalls(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): PathInstall[] {
+export function hostInstalls(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): PkgRootInfo[] {
   const { isAbsolute } = isWindows(platform) ? winPath : posixPath;
-  const out: PathInstall[] = [];
+  const out: PkgRootInfo[] = [];
   for (const binPath of pathBinCandidates(platform, env)) {
     const dir = dirname(binPath);
     if (!isAbsolute(binPath) || isLocalBinDir(dir)) continue;

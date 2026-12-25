@@ -1,6 +1,28 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { ProtocolError } from "./protocol.js";
+import { type GetConfigResult, ProtocolError } from "./protocol.js";
 import { LLClient } from "./client.js";
+
+/** Thrown when the caller aborts the wait (AbortSignal). Benign — never an error surface. */
+export class WaitAbortedError extends Error {
+  constructor() {
+    super("wait aborted by caller");
+    this.name = "AbortError";
+  }
+}
+
+/** Default bound of a wait. */
+export const DEFAULT_WAIT_MS = 600_000;
+/** Default cadence of the pulls of a wait. */
+export const POLL_MS = 200;
+
+/** Rejects with WaitAbortedError as soon as `signal` fires. */
+export async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  try {
+    await delay(ms, undefined, { signal });
+  } catch {
+    throw new WaitAbortedError();
+  }
+}
 
 /** How long a daemon that dropped the connection has to come back. */
 const RESTART_GRACE_MS = 5_000;
@@ -35,4 +57,20 @@ export async function requestAtWaitStart<T>(
   } finally {
     unregister();
   }
+}
+
+/**
+ * The bound of a wait, clamped to the maxTurnWaitMs of the machine config;
+ * `clamped` is what the answer then says of it. Rejects when the daemon
+ * cannot be reached; a config it cannot give leaves the bound as asked.
+ */
+export async function waitBudget(client: LLClient, askedMs: number, signal?: AbortSignal): Promise<{ budget: number; clamped: { effectiveWaitMs?: number } }> {
+  try {
+    const { config } = await requestAtWaitStart<GetConfigResult>(client, "get_config", {}, signal);
+    const cap = config?.maxTurnWaitMs;
+    if (typeof cap === "number" && askedMs > cap) return { budget: cap, clamped: { effectiveWaitMs: cap } };
+  } catch (err) {
+    if (err instanceof ProtocolError && err.code === "unavailable") throw err;
+  }
+  return { budget: askedMs, clamped: {} };
 }

@@ -1,7 +1,9 @@
 /** The load-lock copy an installer wires a harness to, and the commands that run it. */
 import fs from "node:fs";
 import path from "node:path";
+import { realpathOr, within } from "../../shared/paths.js";
 import { npxCacheRoot, opencodeCacheDir } from "../../shared/pkginfo.js";
+import { packageRoot } from "../../shared/version.js";
 
 export interface Package {
   root: string;
@@ -11,9 +13,9 @@ export interface Package {
   node: string;
 }
 
-/** `binDir`: the `dist/` directory of the copy. */
-export function packageOf(binDir?: string): Package {
-  const root = path.resolve(binDir ?? path.join(import.meta.dirname ?? ".", "..", ".."), "..");
+/** The running copy. */
+export function runningPackage(): Package {
+  const root = packageRoot();
   return {
     root,
     cli: path.join(root, "dist", "cli", "main.js"),
@@ -70,23 +72,12 @@ export function hookLine(pkg: Package, harness: string, sub: string, platform: N
   return `${node} ${shellQuote(pkg.cli, platform)} hook ${harness} ${sub}`;
 }
 
-/** Is `dir` inside `root` (or `root` itself)? */
-export function within(dir: string, root: string): boolean {
-  const rel = path.relative(root, dir);
-  return rel === "" || (rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel));
-}
-
 /**
  * Is this copy in a cache that npx or opencode may prune or replace? A path
  * entry to such a copy would break when the cache is cleaned.
  */
 export function inPrunableCache(root: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): boolean {
   const caches = [npxCacheRoot(platform, env), opencodeCacheDir(platform, env)].filter((c): c is string => !!c);
-  let real = root;
-  try {
-    real = fs.realpathSync(root);
-  } catch {
-    /* keep the given path */
-  }
+  const real = realpathOr(root);
   return caches.some((c) => within(root, c) || within(real, c));
 }

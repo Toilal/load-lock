@@ -38,7 +38,7 @@ async function outstandingOffer(d: DaemonHandle, cwd: string, agentId: string) {
   await c.connect();
   await c.request("acquire", { agentId: "hook-holder", opKey: "h1", reason: "holding" });
   await c.request("acquire", { agentId, opKey: "w1", reason: "waiting", cwd });
-  const rel = (await c.request("release", { permitToken: (await c.request("pending", { agentId: "hook-holder" })).held[0].permitToken })) as any;
+  await c.request("release", { permitToken: (await c.request("pending", { agentId: "hook-holder" })).held[0].permitToken });
   const offers = (await c.request("offers_for_cwd", { cwd })) as any;
   c.close();
   return offers.offers[0];

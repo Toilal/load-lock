@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { constants } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { LLClient, withClient } from "../shared/client.js";
@@ -20,6 +20,7 @@ import { waitForTrackedJob } from "../shared/wait-completion.js";
 import { killProcessGroup } from "../shared/transport.js";
 import { packageVersion, compareVersions, protocolNote, skewHint } from "../shared/version.js";
 import { type BooleanFlag, COMMAND_GROUPS, type Command, EXIT_CODES, type NumberFlag, RUN_EXIT_CODES, type StringFlag, UsageError, describe, findCommand, parseArgs } from "./args.js";
+import { fail } from "./fail.js";
 import { doctorReport, formatDoctor } from "./doctor.js";
 import { type Outcome, installCommand, pinFrom, uninstallCommand } from "./install.js";
 import { ConfigFileError } from "./md-section.js";
@@ -41,11 +42,6 @@ const rest = args.rest;
 const S = (k: StringFlag, d = "") => (args.values[k] as string | undefined) ?? d;
 const N = (k: NumberFlag) => args.values[k] as number | undefined;
 const B = (k: BooleanFlag) => args.values[k] === true;
-
-function fail(msg: string, code = 64): never {
-  process.stderr.write(`load-lock: ${msg}\n`);
-  process.exit(code);
-}
 
 function out(v: unknown, human?: () => string): void {
   process.stdout.write((human && !B("json") ? printableLines(human()) : printableJson(v, 2)) + "\n");
@@ -529,7 +525,6 @@ async function main(): Promise<void> {
         await installCommand({
           harness: S("harness"),
           project: S("project", process.cwd()),
-          binDir: import.meta.dirname ? join(import.meta.dirname, "..") : undefined,
           legacy: B("legacy"),
           pin: pinFrom(args.values.pin as string | undefined),
         }),
@@ -551,8 +546,7 @@ async function main(): Promise<void> {
         out({ inventory: inv, plan }, () => formatInventory(inv) + "\n" + formatPlan(plan));
         return;
       }
-      const binDir = import.meta.dirname ? join(import.meta.dirname, "..") : undefined;
-      const applied = await applyPlan(inv, plan, { project, binDir });
+      const applied = await applyPlan(inv, plan, { project });
       const after = inventory({ project });
       out({ inventory: after, plan, applied: applied.done, failed: applied.failed }, () => formatInventory(after) + "\n" + formatPlan(plan, applied));
       if (applied.failed.length) process.exitCode = 65;

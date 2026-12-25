@@ -45,17 +45,39 @@ const BINS = { "load-lock": "dist/cli/main.js", "load-lock-mcp": "dist/mcp/main.
 
 const DEFAULT_HOOK_TIMEOUT_MS = 15_000;
 
-/** Same dotted comparison as src/shared/version.ts compareVersions. */
-export function compareVersions(a, b) {
-  const parse = (v) => String(v).split(".").map((s) => Number(/^(\d+)/.exec(s.trim())?.[1] ?? 0));
-  const pa = parse(a);
-  const pb = parse(b);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i] ?? 0;
-    const y = pb[i] ?? 0;
-    if (x !== y) return x < y ? -1 : 1;
+function parseVersion(v) {
+  const [, core, prerelease] = /^([^-+]*)(?:-([^+]*))?/.exec(String(v));
+  return {
+    numbers: core.split(".").map((segment) => Number(/^\s*(\d+)/.exec(segment)?.[1] ?? 0)),
+    prerelease: prerelease ? prerelease.split(".") : [],
+  };
+}
+
+function comparePrereleases(a, b) {
+  if (!a.length || !b.length) return Math.sign(b.length - a.length);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const numeric = [x, y].map((id) => /^\d+$/.test(id));
+    if (numeric[0] !== numeric[1]) return numeric[0] ? -1 : 1;
+    const [p, q] = numeric[0] ? [Number(x), Number(y)] : [x, y];
+    if (p !== q) return p < q ? -1 : 1;
   }
   return 0;
+}
+
+/** Same order as src/shared/version.ts compareVersions. */
+export function compareVersions(a, b) {
+  const pa = parseVersion(a);
+  const pb = parseVersion(b);
+  for (let i = 0; i < Math.max(pa.numbers.length, pb.numbers.length); i++) {
+    const x = pa.numbers[i] ?? 0;
+    const y = pb.numbers[i] ?? 0;
+    if (x !== y) return x < y ? -1 : 1;
+  }
+  return comparePrereleases(pa.prerelease, pb.prerelease);
 }
 
 /** {root, version} when `root` is a load-lock package root holding `entry`. */
