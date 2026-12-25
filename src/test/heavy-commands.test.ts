@@ -77,6 +77,7 @@ test("heavy commands: each is one line of data, within bounds", (t) => {
 
 test("heavy commands: the same command in two directories is asked for under two op keys", async (t) => {
   assert.match(heavyCommandsBrief(repository(t, DECLARED)), /op_key, if any, behind the path of the directory you run it in \("<directory>\/<op_key>"\)/);
+  assert.match(heavyCommandsBrief(repository(t, DECLARED)), /its weight \(at most the capacity of the pool, and at least 1\)/);
   const c = (await startDaemon(t)).client();
   const ask = (directory: string) => c.request("acquire", { agentId: "a", reason: "r", opKey: `${directory}/tests` });
   const [first, again, other] = [await ask("/one"), await ask("/one"), await ask("/two")];
