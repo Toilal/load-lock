@@ -872,10 +872,12 @@ suggestion. Agents are expected to consult it before proposing capacity.
   counts the work of the container only: that of others on the same CPUs is not seen.
   With its CPU view (`--enable-cfs`) and a quota below the CPUs of the container,
   lxcfs lists as many CPUs as the quota: with cgroup v2 these are not those where the
-  container works, and the pressure is that of the work waiting under the quota
-  (`cpu.pressure`) alone. When there is nothing to measure, as in the first second of
-  a daemon or without `cpu.pressure`, the pressure is at least moderate and the note
-  says that it cannot be measured. A container left all the CPUs of its host is
+  container works, and are not measured. Nor are those of a daemon left some of the
+  CPUs of its container only (`taskset`), when they are numbered from 0: the numbers
+  may not be those of the host. With nothing measured, as in the first second of a
+  daemon or after the CPUs of the container change too, the pressure is moderate,
+  or high when work waits under the quota (`cpu.pressure`), and the note says that it
+  cannot be measured. A container left all the CPUs of its host that are online is
   taken for the host. This comes from the source of lxcfs 4.0 to 7.0, and was not
   tried in a real container.
 - **Memory in use.** Under a memory limit, the usage of the cgroup that has it,

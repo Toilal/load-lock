@@ -309,7 +309,7 @@ export function inspectMachine(
   const use = measured && (container ? !container.cut || cgroupVersion(root) === "v1" : measured.allowed >= usable) ? measured : null;
   const cpuBusy = use && Math.min(1, use.busy / (cpuWait === null ? Math.min(use.allowed, quotaCpus) : use.allowed));
   // The load average may be that of the host, and nothing in the container tells.
-  const unmeasured = container !== null && use === null && !(container.cut && cpuWait !== null);
+  const unmeasured = container !== null && use === null;
   const load = container || cpuBusy !== null ? 0 : cpuWait === null ? loadPerCore : loadavg[0] / logical;
   const above = (perCore: number, wait: number, busy: number) => load > perCore || (cpuWait ?? 0) > wait || (cpuBusy ?? 0) > busy;
   const loadPressure = above(1.25, 10, 0.9) ? "high" : above(0.6, 2, 0.6) || unmeasured ? "moderate" : "low";

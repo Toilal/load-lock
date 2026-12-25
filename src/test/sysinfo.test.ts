@@ -204,8 +204,11 @@ test("inspect: a container whose /proc/stat lists as many CPUs as its quota", (t
   const waits = (avg60: number) => ({ ...v2("200000 100000"), "cpu.pressure": `some avg10=0.00 avg60=${avg60}.00 avg300=0.00 total=1` });
   const pressure = (busy: number, files: Record<string, string>) => container(t, "0-15", [busy, busy], {}, files);
   assert.equal(pressure(10, waits(50)).loadPressure, "high", "cgroup v2: its work is on CPUs that are not listed");
-  assert.equal(pressure(100, waits(0)).loadPressure, "low", "cgroup v2: the CPUs listed are busy with the work of others");
-  assert.doesNotMatch(pressure(100, waits(0)).note, /busy|cannot be measured/);
+  for (const busy of [0, 100]) {
+    const { note } = pressure(busy, waits(0));
+    assert.match(note, /cannot be measured \(moderate\)/, "cgroup v2: the work of others on the CPUs of the container is not seen");
+    assert.doesNotMatch(note, /busy over/);
+  }
   assert.match(pressure(0, v2("200000 100000")).note, /cannot be measured \(moderate\)/, "no cpu.pressure to read");
   assert.equal(pressure(100, v1("200000", "-1")).loadPressure, "high", "cgroup v1: the use is that of the container");
   assert.equal(pressure(0, v1("200000", "-1")).loadPressure, "low");
