@@ -73,14 +73,14 @@ function grantsIn(profile: Record<string, any>, c: Ctx) {
 
 /**
  * The tree of the running copy, when install would grant it and the profile
- * does not. A cache copy is not one to grant while the profile has a copy
+ * does not; nothing with a list that install refuses. A cache copy is not one to grant while the profile has a copy
  * that is still there.
  */
 function ungrantedTree(profile: Record<string, any>, c: Ctx): string | undefined {
   const tree = omacReadGrant(runningPackage());
   if (!tree) return undefined;
-  const list: unknown = isObject(profile.filesystem) ? profile.filesystem.read : undefined;
-  const granted = Array.isArray(list) ? list.filter((e) => typeof e === "string") : [];
+  const granted: unknown = profile.filesystem?.read ?? [];
+  if (!Array.isArray(granted) || !granted.every((e) => typeof e === "string")) return undefined;
   if (granted.some((e) => path.isAbsolute(e) && within(tree, realpathOr(e)))) return undefined;
   return inPrunableCache(tree, c.platform, c.env) && granted.some(isPackageDir) ? undefined : tree;
 }

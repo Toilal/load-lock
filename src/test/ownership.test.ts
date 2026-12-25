@@ -803,6 +803,10 @@ test("omac: setup grants the running copy in place of another or removed one, an
     assert.deepEqual((await setup(second)).steps, [], list.join(", "));
   }
 
+  for (const malformed of ["/docs", [1]]) {
+    write(PROFILE, { ...profile, filesystem: { ...profile.filesystem, read: malformed } });
+    assert.deepEqual((await setup(second)).steps, [], "a list that install refuses");
+  }
   withReads(".", `${second}/dist`);
   assert.deepEqual((await setup(second)).steps, ["install"], "a part of it, and a relative path");
 
