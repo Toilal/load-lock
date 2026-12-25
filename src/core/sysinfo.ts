@@ -152,7 +152,7 @@ export interface CpuUseSources {
  * leaves it some of the CPUs of the machine only. Linux only, from samples taken regularly.
  */
 export class CpuUse {
-  private samples: { at: number; times: ReturnType<typeof cpuTimes> }[] = [];
+  private samples: { at: number; view: string; times: ReturnType<typeof cpuTimes> }[] = [];
   private readonly sources: Required<CpuUseSources>;
   /** lxcfs, or a file system like it, stands in for `/proc/stat`. */
   private readonly statReplaced: boolean;
@@ -190,13 +190,15 @@ export class CpuUse {
     if (renumbered || (this.statReplaced && times.size < (online?.length ?? Infinity))) {
       const own = online ? inList.filter((cpu) => online.includes(cpu)) : inList;
       const listed = [...times.keys()];
+      // Another list may put other CPUs under the same numbers.
+      const view = `${list} ${listed}`;
       const container = { cut: listed.length < own.length };
-      if (own.length >= listed.length) return { at, allowed: listed, times, container };
+      if (own.length >= listed.length) return { at, view, allowed: listed, times, container };
       // Left some CPUs of its container only, the process finds them by their numbers: lxcfs may give its own from 0.
       const hostNumbers = listed.some((cpu, i) => cpu !== i) && own.every((cpu) => times.has(cpu));
-      return { at, allowed: hostNumbers ? own : [], times, container };
+      return { at, view, allowed: hostNumbers ? own : [], times, container };
     }
-    return allowed.length < times.size ? { at, allowed, times, container: null } : undefined;
+    return allowed.length < times.size ? { at, view: "machine", allowed, times, container: null } : undefined;
   }
 
   /**
@@ -211,9 +213,9 @@ export class CpuUse {
     const current = this.read();
     const last = this.samples.at(-1);
     // Frozen since the last sample, the daemon knows nothing of the last minute.
-    if (!current || (last && current.at - last.at > 2 * MINUTE_MS)) this.samples = [];
+    if (!current || (last && (current.at - last.at > 2 * MINUTE_MS || current.view !== last.view))) this.samples = [];
     if (!current) return;
-    this.samples.push({ at: current.at, times: current.times });
+    this.samples.push({ at: current.at, view: current.view, times: current.times });
     while (this.samples.length > 1 && current.at - this.samples[1].at >= MINUTE_MS) this.samples.shift();
   }
 
@@ -221,7 +223,7 @@ export class CpuUse {
   lastMinute(): { busy: number; allowed: number; seconds: number } | null {
     const current = this.read();
     const since = this.samples[0];
-    if (!current || !since || current.at - since.at < MIN_SPAN_MS) return null;
+    if (!current || !since || current.view !== since.view || current.at - since.at < MIN_SPAN_MS) return null;
     const shares = current.allowed.flatMap((cpu) => {
       const [from, to] = [since.times.get(cpu), current.times.get(cpu)];
       return from && to && to.total > from.total ? [Math.min(1, Math.max(0, (to.busy - from.busy) / (to.total - from.total)))] : [];

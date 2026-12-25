@@ -123,9 +123,9 @@ function plantedUse(t: TestContext, allowed: string, { usable = 1, present = "0-
   let now = 0;
   const set = (list: string) => writeFileSync(status, `Name:\tnode\nCpus_allowed:\tff\nCpus_allowed_list:\t${list}\nMems_allowed_list:\t0\n`);
   set(allowed);
-  const at = (ms: number, cpus: [number, number][]) => {
+  const at = (ms: number, cpus: [number, number][], listed = numbers) => {
     now = ms;
-    writeFileSync(stat, procStat(cpus, numbers));
+    writeFileSync(stat, procStat(cpus, listed));
   };
   return { use: new CpuUse({ procStatus: status, procStat: stat, mountInfo, present: presentCpus, offline: offlineCpus, usable: () => usable, now: () => now }), at, set };
 }
@@ -223,6 +223,25 @@ test("inspect: a container left all the CPUs of its host has the pressure of the
   const pressure = container(t, "0-1", [0, 0], { present: "0-1" });
   assert.equal(pressure.loadPressure, "high");
   assert.doesNotMatch(pressure.note, /busy|measured/);
+});
+
+test("cpu use: a container given other CPUs is measured again from then on", (t) => {
+  const changes: [string, [number, number][], number[]][] = [
+    ["8-9", [[90_000, 100], [90_000, 100]], [0, 1]],
+    ["2-3,8-9", [[1100, 100], [1100, 100], [100, 100], [100, 100]], [2, 3, 8, 9]],
+    ["2-3", [[1100, 100]], [0]],
+  ];
+  for (const [allowed, cpus, numbers] of changes) {
+    const { use, at, set } = plantedUse(t, "2-3", { usable: 2, mounts: `931 900 0:59 ${LXCFS}` });
+    at(0, [[100, 100], [100, 100]], numbers.length > 2 ? [2, 3] : [0, 1]);
+    use.sample();
+    set(allowed);
+    at(10_000, cpus, numbers);
+    assert.equal(use.lastMinute(), null, `before a sample of ${allowed}`);
+    use.sample();
+    at(20_000, cpus.map(([busy, idle]) => [busy, idle + 1000]), numbers);
+    assert.deepEqual(use.lastMinute(), { busy: 0, allowed: cpus.length, seconds: 10 });
+  }
 });
 
 test("inspect: a daemon left some of the CPUs of its container has the pressure of these, or none", (t) => {
