@@ -386,8 +386,8 @@ class Jobs(FakeCli):
         os.read(read, 1)
         self.assertTrue(tools._group_alive(pid))
         os.kill(pid, signal.SIGKILL)
-        os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
         if Path("/proc/self/stat").exists():
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
             self.assertFalse(tools._group_alive(pid))
         os.waitpid(pid, 0)
         self.assertFalse(tools._group_alive(pid))
