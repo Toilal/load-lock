@@ -942,26 +942,33 @@ def h_run_with_permit(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     return wait_local_job(job, wait_ms if wait_ms is not None else 600_000)
 
 
+def _refusal_answer(job: Job) -> Optional[Dict[str, Any]]:
+    """The answer about a job whose command load-lock refused to start, None for any other."""
+    if job.running or not job.refusal or job.stopped:
+        return None
+    return {
+        **job.snapshot(),
+        "state": "failed",
+        "ok": False,
+        "error": job.refusal,
+        "permit_released": job.permit_released,
+        "next_action": (
+            "The command does not run and the permit is gone. Acquire again."
+            if job.permit_released
+            else f"The command does not run, but the permit is not released: {job.permit_held}. "
+            "'error' says what to do."
+        ),
+    }
+
+
 def wait_local_job(job: Job, timeout_ms: int) -> Dict[str, Any]:
     """Bounded sleep over a local job; mirrors waitForLocalJob semantics."""
     deadline = time.monotonic() + max(timeout_ms, 0) / 1000.0
     if job.done.wait(max(timeout_ms, 0) / 1000.0):
         job.settle_permit(deadline - time.monotonic())
-        if job.refusal and not job.stopped:
-            envelope = job.snapshot()
-            envelope.update({
-                "state": "failed",
-                "ok": False,
-                "error": job.refusal,
-                "permit_released": job.permit_released,
-                "next_action": (
-                    "The command does not run and the permit is gone. Acquire again."
-                    if job.permit_released
-                    else f"The command does not run, but the permit is not released: {job.permit_held}. "
-                    "'error' says what to do."
-                ),
-            })
-            return envelope
+        refused = _refusal_answer(job)
+        if refused:
+            return refused
         duration_ms = int((job.exited_at - job.started_at) * 1000) if job.exited_at else None
         return {
             "state": "stopped_by_request" if job.stop_requested else "finished",
@@ -1003,9 +1010,9 @@ def h_job_status(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
             "ok": False,
             "error": "unknown job_id (jobs live in this Hermes agent process; it restarted if missing)",
         }
-    envelope = job.snapshot()
-    envelope["ok"] = True
-    return envelope
+    if job.refusal:
+        job.refresh_permit()
+    return _refusal_answer(job) or {**job.snapshot(), "ok": True}
 
 
 def h_job_stop(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
@@ -1014,10 +1021,12 @@ def h_job_stop(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     if job is None:
         return {"ok": False, "error": "unknown job_id"}
     stopping = JOBS.stop(job)
-    envelope = job.snapshot()
-    envelope.update({"ok": True, "stopping": stopping or (job.stop_sent and job.running)})
-    if not envelope["stopping"]:
+    still_stopping = stopping or (job.stop_sent and job.running)
+    if not still_stopping:
         job.refresh_permit()
+    envelope = _refusal_answer(job) or {**job.snapshot(), "ok": True}
+    envelope["stopping"] = still_stopping
+    if not still_stopping:
         envelope["permit_released"] = job.permit_released
         envelope["note"] = "The job had already exited." + (f" Its permit is not released: {job.permit_held}." if job.permit_held else "")
     return envelope

@@ -130,7 +130,8 @@ What it registers:
   output ring buffer, watcher/reaper threads, auto-release on exit,
   `job_status` / `job_stop` / `wait_for_completion(job_id)`. A command that was
   refused is told from one that ran by the `--status-file` of `load-lock run`,
-  or by the text of the refusal when the CLI has no such flag. `job_stop` kills
+  or by the text of the refusal when the CLI has no such flag, and the three
+  tools answer it alike, `state: failed`. `job_stop` kills
   after 5 s the process group the daemon tracks for the permit. A run stopped
   before its command started leaves its permit, which the plugin then releases;
   `wait_for_completion(job_id)` waits, within its own timeout, until the daemon
