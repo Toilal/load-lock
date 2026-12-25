@@ -136,6 +136,28 @@ class Requests(FakeCli):
         self.assertEqual(config, {"pools": {"gpuA": {"capacity": 1}}, "guidance": {"agents": {"claude:Ab": {"updated_by": "x"}}}})
 
 
+class Brief(FakeCli):
+    def injected(self, *pools):
+        self.answers(status={"stdout": {"pools": list(pools)}})
+        return tools.pre_llm_call(session_id="brief", is_first_turn=True)["context"]
+
+    def test_holders_are_counted_not_named(self):
+        holders = [{"agentLabel": "label-text", "reason": "reason-text"}, {"reason": "other-text"}]
+        pool = {"pool": "heavy", "used": 2, "capacity": 2, "queue": [{}]}
+        context = self.injected({**pool, "holders": holders})
+        self.assertTrue(context.endswith('load-lock now: pool "heavy": 2/2 in use, 1 queued, 2 holders.'), context)
+        for text in ("label-text", "reason-text", "other-text"):
+            self.assertNotIn(text, context)
+        self.assertTrue(self.injected({**pool, "holders": holders[:1]}).endswith(", 1 holder."))
+
+    def test_a_pool_is_named_only_when_its_name_has_the_form_of_new_ones(self):
+        figures = {"used": 0, "capacity": 1, "holders": [], "queue": []}
+        for name in ("heavy", "GPU-0_a.b", "a" * 64):
+            self.assertIn(f'now: pool "{name}": 0/1 in use.', self.injected({"pool": name, **figures}))
+        for name in ("my pool", "p\u00f4le", "gpu\n", "a" * 65, "", None):
+            self.assertIn("now: another pool: 0/1 in use.", self.injected({"pool": name, **figures}))
+
+
 class Jobs(FakeCli):
     def setUp(self):
         super().setUp()

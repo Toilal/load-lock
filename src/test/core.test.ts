@@ -552,6 +552,24 @@ test("configure creates a pool only when asked to, and removes one without live 
   assert.equal(m.release(permitToken!).entry.requestId, requestId, "a late release is still answered");
 });
 
+test("configure accepts letters, digits, '.', '_' and '-' in the name of a new pool, 64 characters at most", () => {
+  const { m } = mk();
+  for (const name of ["GPU-0_a.b", "a".repeat(64)]) {
+    assert.deepEqual(configure(m, { pools: { [name]: { capacity: 1, create: true } } }).config.pools[name], { capacity: 1 });
+  }
+});
+
+test("a stored pool named outside the form of new ones is used, resized and removed", () => {
+  const { m } = withPools({ heavy: 1, "my pool": 1 });
+  const { permitToken } = grant(m, A, "op", { pool: "my pool" });
+  assert.equal(ask(m, B, { pool: "my pool" }).state, "queued");
+  configure(m, { pools: { "my pool": { capacity: 2 } } });
+  assert.equal(configure(m, { pools: { "my pool": { capacity: 3, create: true } } }).config.pools["my pool"].capacity, 3);
+  m.release(permitToken!);
+  m.cancel({ requestId: m.pending(B).offers[0].requestId });
+  assert.deepEqual(configure(m, { pools: { "my pool": { remove: true } } }).config.pools, { heavy: { capacity: 1 } });
+});
+
 test("after a capacity decrease nothing is admitted until usage is below the new capacity", () => {
   const { m } = withPools({ heavy: 3 });
   const held = [A, B, C].map((agent) => grant(m, agent));
@@ -745,12 +763,19 @@ const badChanges: [string, unknown, RegExp][] = [
   ["the removal of a pool that does not exist", { pools: { hevy: { remove: true } } }, /unknown pool "hevy"; the pools are: heavy$/],
   ["the removal of the last pool", { pools: { heavy: { remove: true } } }, /last pool cannot be removed/],
   ["a removal with a capacity", { pools: { heavy: { capacity: 1, remove: true } } }, /remove goes with neither capacity nor create/],
+  ["a new pool whose name has a space", { pools: { "my pool": { capacity: 1, create: true } } }, /letters, digits, "\."/],
+  ["the same without create", { pools: { "my pool": { capacity: 1 } } }, /letters, digits, "\."/],
+  ["a new pool whose name is not ASCII", { pools: { "pôle": { capacity: 1, create: true } } }, /letters, digits, "\."/],
+  ["a new pool whose name ends with a line feed", { pools: { "gpu\n": { capacity: 1, create: true } } }, /letters, digits, "\."/],
+  ["a new pool whose name has 65 characters", { pools: { ["a".repeat(65)]: { capacity: 1, create: true } } }, /64 characters at most/],
+  ["a pool with an empty name", { pools: { "": { capacity: 1, create: true } } }, /letters, digits, "\."/],
+  ["the removal of a pool with an empty name", { pools: { "": { remove: true } } }, /unknown pool ""; the pools are: heavy$/],
   ["a new pool without a capacity", { pools: { gpu: { create: true } } }, /capacity must be a non-negative integer/],
   ["a create that is not a boolean", { pools: { gpu: { capacity: 1, create: "yes" } } }, /create must be a boolean/],
   ["the removal of guidance that does not exist", { guidance: { agent: { id: "a", remove: true } } }, /no guidance for agent "a"/],
   ["the removal of guidance for an id that names an Object.prototype member", { guidance: { agent: { id: "constructor", remove: true } } }, /no guidance for agent "constructor"/],
   ["a removal of guidance that also says something", { guidance: { agent: { id: "a", note: "x", remove: true } } }, /remove goes with neither/],
-  ["a pool named __proto__", { pools: JSON.parse('{"__proto__":{"capacity":2}}') }, /pool name cannot be/],
+  ["a pool named __proto__", { pools: JSON.parse('{"__proto__":{"capacity":2}}') }, /^pool name cannot be "__proto__"$/],
   ["empty guidance", { guidance: {} }, /guidance is empty; valid keys: heavyWorkHeuristic, notes, agent/],
   ["guidance that is not text", { guidance: { notes: 5 } }, /guidance\.notes must be a string/],
   ["agent guidance without an id", { guidance: { agent: { note: "x" } } }, /guidance\.agent\.id must be a non-empty string/],

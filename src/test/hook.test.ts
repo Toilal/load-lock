@@ -3,7 +3,7 @@
  * way Claude Code / Codex invoke hooks (harness JSON on stdin), against a real
  * daemon with real offers outstanding.
  */
-import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, onCleanup, probe, runNode, startDaemon, tempDir, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, onCleanup, probe, runNode, startDaemon, startStoredPoolDaemon, STORED_POOL, STORED_POOL_BRIEF, tempDir, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Socket } from "node:net";
@@ -182,6 +182,15 @@ test("hooks: claude-code await-offer wakes (exit 2 + stderr, no token leak) on o
     assert.equal(idle.stderr, "");
   } finally {
     await d.stop();
+  }
+});
+
+test("hooks: the session-start brief names a pool only when its name has the form of new ones", async (t) => {
+  const d = await startStoredPoolDaemon(t);
+  for (const harness of ["claude-code", "codex"]) {
+    const { stdout } = await runHook(d, [harness, "session-start"], { session_id: "s1", cwd: "/tmp", source: "startup" });
+    assert.ok(stdout.includes(STORED_POOL_BRIEF), stdout);
+    assert.ok(!stdout.includes(STORED_POOL), stdout);
   }
 });
 

@@ -2,7 +2,7 @@
  * The OpenCode plugin's tools, run against a real daemon through the plugin
  * API surface OpenCode gives it.
  */
-import { onCleanup, setEnv, startDaemon, startShortLeaseDaemon, until } from "./testutil.js";
+import { onCleanup, setEnv, startDaemon, startShortLeaseDaemon, startStoredPoolDaemon, STORED_POOL, STORED_POOL_BRIEF, until } from "./testutil.js";
 import { connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -65,6 +65,13 @@ test("opencode: a wrong input is refused with the names of the tool's own parame
 test("opencode: the injected context carries the setup hint (#19)", async (t) => {
   const call = await openCodeTools(t, await startDaemon(t));
   assert.ok((await call.context()).includes(SETUP_HINT));
+});
+
+test("opencode: the injected context names a pool only when its name has the form of new ones (#77)", async (t) => {
+  const call = await openCodeTools(t, await startStoredPoolDaemon(t));
+  const context = await call.context();
+  assert.ok(context.includes(STORED_POOL_BRIEF), context);
+  assert.ok(!context.includes(STORED_POOL), context);
 });
 
 test("opencode: without a daemon, the injected context has the client's own explanation (#37)", async (t) => {
