@@ -38,15 +38,17 @@ test("load-lock help prints a grouped one-screen usage", async () => {
     assert.ok(r.stdout.includes(group), `group "${group}" present`);
   }
   // Every command has its line, with its aliases and what it does.
-  const described = [...r.stdout.matchAll(/^  (\S+)(?: \((.+?)\))? +\S/gm)].map(([, name, alias]) => (alias ? `${name} (${alias})` : name));
+  const [commands = "", exitCodes = ""] = r.stdout.split("exit codes:\n");
+  const described = [...commands.matchAll(/^  (\S+)(?: \((.+?)\))? +\S/gm)].map(([, name, alias]) => (alias ? `${name} (${alias})` : name));
   assert.deepEqual(described, [
     "acquire", "claim", "release", "cancel", "decline", "rejoin", "mark-started", "attach-pid", "heartbeat",
     "wait", "run",
-    "status", "pending", "events", "inspect (machine)", "config (get-config)", "configure", "dashboard (top)", "version",
+    "status", "pending", "events", "inspect (machine)", "config (get-config)", "dashboard (top)", "version",
+    "configure",
     "service", "update", "doctor", "recover",
     "install", "uninstall", "setup", "hook", "mcp", "agent-guide", "help",
   ]);
-  assert.ok(r.stdout.includes("exit codes"), "exit codes line present");
+  assert.deepEqual([...exitCodes.matchAll(/^  (\d+) +\S/gm)].map(([, code]) => code), ["0", "1", "64", "65", "68", "69", "70"]);
 });
 
 test("bare load-lock and --help/-h print the same usage as help", async () => {
@@ -340,7 +342,9 @@ test("recover: lists the held permits, and force-release takes one back", async 
     assert.match(refused.stderr, message);
   }
   const forced = await recover("force-release", "--id", entry.requestId);
-  assert.deepEqual([forced.code, forced.stdout], [0, `load-lock: force-released ${entry.requestId}\n`]);
+  assert.equal(forced.code, 0, forced.stderr);
+  assert.ok(forced.stdout.startsWith(`load-lock: force-releasing\n  ${entry.requestId} [claimed] a — forgotten build\n`), forced.stdout);
+  assert.ok(forced.stdout.endsWith(`load-lock: force-released ${entry.requestId}\n`), forced.stdout);
   assert.equal((await recover()).stdout, "load-lock: no held permits\n");
 });
 

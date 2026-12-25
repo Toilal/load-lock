@@ -393,7 +393,7 @@ test("hooks: with no daemon to reach, and whatever is on stdin, each exits 0 and
       assert.deepEqual([r.code, r.stderr], [0, ""], `${hook}, stdin: ${input}`);
       if (starts) {
         assert.ok(r.stdout.startsWith(POLICY_MARK), hook);
-        assert.match(r.stdout, /load-lock daemon is not reachable right now; it will auto-start/, hook);
+        assert.match(r.stdout, /load-lock daemon is not reachable right now: .*auto-spawn is disabled[^]*Each load-lock tool call tries again\./, hook);
       } else assert.equal(r.stdout, "", hook);
     }
   }
