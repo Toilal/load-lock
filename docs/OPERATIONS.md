@@ -277,7 +277,8 @@ For each harness it reports:
 - **findings**: loose hooks next to an active plugin, the MCP server
   registered more than once (a Claude Code plugin's bundled server counts),
   hooks from more than one copy, duplicate hook entries, several skill
-  copies, stale entries, disabled plugins, a config file `install` would
+  copies, stale entries, disabled plugins, an omac profile that grants the
+  whole state dir or not the running copy, a config file `install` would
   refuse to rewrite.
 
 It ends with the runtime copies: those on disk (as in `doctor`), the copy
@@ -312,7 +313,7 @@ The plan only uses moves the installers can reverse:
 | Situation | Step |
 |---|---|
 | Claude Code plugin enabled **and** loose `install` wiring | `remove-loose`: drop the loose MCP server, hooks and `CLAUDE.md` section (the plugin provides them). The skill stays: the plugin ships none. Undo: `load-lock install --harness claude-code --legacy`. |
-| Installer wiring incomplete, pointing at a missing copy, or hooks from several copies / duplicated | `install`: `load-lock install --harness <h>` from the running copy, which replaces the entries of every copy; installer-shaped hooks in the project's `.claude/settings.json` are removed first |
+| Installer wiring incomplete, pointing at a missing copy, or hooks from several copies / duplicated, or an omac profile that does not grant the running copy | `install`: `load-lock install --harness <h>` from the running copy, which replaces the entries of every copy; installer-shaped hooks in the project's `.claude/settings.json` are removed first |
 | Only an MCP registration or only the skill | `install` (moves up to the installer's rung) |
 | Anything not written by `load-lock install` (plugin state, ACE entries, manual / npx entries, extra skill copies) | `manual`: printed with what to remove or run (`/plugin uninstall …`), never applied |
 
@@ -1515,10 +1516,15 @@ the entries an install of any copy added):
   `LOAD_LOCK_LABEL_PREFIX`, …).
 - `filesystem.read` += the installed package tree — **only when
   load-lock lives outside an already-granted workdir** (see gotcha 1). It
-  replaces the grant of another copy: a path that ends in
-  `node_modules/@aron98/load-lock`, or a directory whose `package.json` has that
-  name. `uninstall` removes the same ones, and only reports a granted path that
-  no longer exists.
+  replaces the grants of copies that are gone: absolute paths that end in
+  `node_modules/@aron98/load-lock`. The grant of another copy that still exists
+  stays, as a harness may run it. `uninstall` removes the grants of every copy
+  (those paths, and the directories whose `package.json` has that name), and only
+  reports any other granted path that no longer exists. A grant on a git
+  checkout of load-lock (a directory that holds a `.git`) is the user's: both
+  keep it. `setup` plans an install when the running copy needs this grant and
+  the profile does not have it. Run from the npx or opencode cache, it only asks
+  for a global install, and only when every copy granted is gone.
 
 **What was verified, and what was not.** The omac runs recorded below (0.11.0
 and 0.14.0) used a grant on the whole state dir and the main socket. The grant
