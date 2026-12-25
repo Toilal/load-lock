@@ -11,9 +11,8 @@ const GIB = 1024 ** 3;
 const USED = 1.875 * GIB;
 
 interface Planted {
+  cores?: number;
   load?: number;
-  /** The CPUs the affinity of the process allows. */
-  allowed?: number;
   free?: number;
   /** The content of `/proc/self/cgroup`; no such file without it. */
   own?: string;
@@ -21,8 +20,8 @@ interface Planted {
   vmStat?: string;
 }
 
-/** Inspects a machine of 8 cores and 32 GiB, 24 of them available, whose cgroup file system holds `files`. */
-function inspect(t: TestContext, files: Record<string, string>, { load = 0, allowed = 8, free = 24 * GIB, own, platform = "linux", vmStat }: Planted = {}) {
+/** Inspects a machine of 32 GiB, 24 of them available, whose cgroup file system holds `files`. */
+function inspect(t: TestContext, files: Record<string, string>, { cores = 8, load = 0, free = 24 * GIB, own, platform = "linux", vmStat }: Planted = {}) {
   const root = tempDir("ll-cgroup-", t);
   const procCgroup = join(tempDir("ll-proc-", t), "cgroup");
   if (own !== undefined) writeFileSync(procCgroup, own + "\n");
@@ -31,7 +30,7 @@ function inspect(t: TestContext, files: Record<string, string>, { load = 0, allo
     writeFileSync(join(root, name), content + "\n");
   }
   const cpu = { model: " Test CPU " } as os.CpuInfo;
-  const system: MachineSources["os"] = { cpus: () => Array(8).fill(cpu), availableParallelism: () => allowed, loadavg: () => [load, 0, 0], totalmem: () => 32 * GIB, freemem: () => free };
+  const system: MachineSources["os"] = { cpus: () => Array(cores).fill(cpu), loadavg: () => [load, 0, 0], totalmem: () => 32 * GIB, freemem: () => free };
   return inspectMachine(undefined, { root, procCgroup, os: system, platform, vmStat: () => vmStat });
 }
 
@@ -76,26 +75,28 @@ test("inspect: the load counts per effective core", (t) => {
   assert.equal(pressure(4.8, v2("200000 100000")), "high", "of the two cores of the quota");
 });
 
-test("inspect: on fewer cores than the machine has, the CPU pressure is that of the machine or of the work under the limit", (t) => {
+test("inspect: under a quota, the CPU pressure is that of the machine or of the work under the quota", (t) => {
   const waits = (avg60: number) => `some avg10=90.00 avg60=${avg60.toFixed(2)} avg300=0.00 total=1\nfull avg10=0.00 avg60=99.00 avg300=0.00 total=1`;
-  const pressure = (load: number, avg60: number, allowed = 8, cpuMax = "200000 100000") =>
-    inspect(t, { ...v2(cpuMax), "cpu.pressure": waits(avg60) }, { load, allowed }).pressure;
+  const pressure = (load: number, avg60: number, cpuMax = "200000 100000") =>
+    inspect(t, { ...v2(cpuMax), "cpu.pressure": waits(avg60) }, { load }).pressure;
   assert.equal(pressure(3, 0).loadPressure, "low", "a load from elsewhere, on idle cores");
   assert.deepEqual([2, 2.1, 10, 10.1].map((avg60) => pressure(1, avg60).loadPressure), ["low", "moderate", "moderate", "high"]);
   assert.deepEqual([4.8, 4.9, 10.1].map((load) => pressure(load, 0).loadPressure), ["low", "moderate", "high"], "the machine itself is taken");
-  assert.deepEqual([0, 50].map((avg60) => pressure(3, avg60, 2, "max 100000").loadPressure), ["low", "high"], "the affinity as the quota");
-  assert.equal(pressure(3, 50, 8, "max 100000").loadPressure, "low", "all the cores: the load tells");
+  assert.equal(pressure(3, 50, "max 100000").loadPressure, "low", "without a quota, the load tells");
   assert.match(pressure(3, 18).note, /1-min load per effective core: 1\.5, work waiting for a CPU 18% of the last minute \(high\)/);
-  assert.doesNotMatch(pressure(3, 18, 8, "max 100000").note, /waiting/);
+  assert.doesNotMatch(pressure(3, 18, "max 100000").note, /waiting/);
 
-  const nested = (slice: number, unit: number, cpuMax: string) => ({
+  const single = inspect(t, { ...v2("50000 100000"), "cpu.pressure": waits(50) }, { cores: 1, load: 0.5 });
+  assert.deepEqual([single.pressure.loadPressure, single.cpu.effectiveCores], ["high", 1], "a quota below the only core");
+
+  const nested = (slice: number, unit: number, sliceMax: string, unitMax: string) => ({
     "cgroup.controllers": "cpu memory",
-    ...at("app.slice", { ...v2(cpuMax), "cpu.pressure": waits(slice) }),
-    ...at("app.slice/job.service", { ...v2("max 100000"), "cpu.pressure": waits(unit) }),
+    ...at("app.slice", { ...v2(sliceMax), "cpu.pressure": waits(slice) }),
+    ...at("app.slice/job.service", { ...v2(unitMax), "cpu.pressure": waits(unit) }),
   });
   const own = "0::/app.slice/job.service";
-  assert.equal(inspect(t, nested(50, 0, "200000 100000"), { own }).pressure.loadPressure, "high", "of the cgroup that has the quota");
-  assert.equal(inspect(t, nested(50, 0, "max 100000"), { own, allowed: 2 }).pressure.loadPressure, "low", "of the own cgroup without a quota");
+  assert.equal(inspect(t, nested(50, 0, "200000 100000", "max 100000"), { own }).pressure.loadPressure, "high", "siblings use up the quota of the slice");
+  assert.equal(inspect(t, nested(50, 0, "700000 100000", "200000 100000"), { own }).pressure.loadPressure, "low", "the tighter quota is that of the unit");
 });
 
 test("inspect: the memory counts against the limit of the cgroup, else against the machine's", (t) => {
@@ -150,13 +151,6 @@ for (const [version, files, own] of [["v2", nestedV2, "0::/app.slice/job.service
     assert.deepEqual([pressure.loadPressure, pressure.memPressure], ["high", "high"]);
   });
 }
-
-test("inspect: the CPUs that the process may run on bound its effective cores, as the quota does", (t) => {
-  const cores = (allowed: number, files: Record<string, string>) => inspect(t, files, { allowed }).cpu;
-  assert.deepEqual([cores(2, {}).effectiveCores, cores(2, {}).logicalCores], [2, 8]);
-  assert.equal(cores(2, v2("400000 100000")).effectiveCores, 2);
-  assert.equal(cores(6, v2("400000 100000")).effectiveCores, 4);
-});
 
 test("inspect: a limit at the root of the cgroups applies to those below", (t) => {
   const files = { ...v2("100000 100000", String(GIB)), ...at("job", v2("200000 100000", String(2 * GIB))) };

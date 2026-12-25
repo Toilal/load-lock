@@ -18,7 +18,7 @@ export interface MachineSources {
   root?: string;
   /** The file that gives the cgroup of the process. */
   procCgroup?: string;
-  os?: Pick<typeof os, "cpus" | "availableParallelism" | "loadavg" | "totalmem" | "freemem">;
+  os?: Pick<typeof os, "cpus" | "loadavg" | "totalmem" | "freemem">;
   platform?: NodeJS.Platform;
   /** The output of `vm_stat`, asked on macOS only. */
   vmStat?: () => string | undefined;
@@ -95,7 +95,7 @@ function cpuWaiting(dir: string): number | null {
   return parseUint(/^some .*\bavg60=([\d.]+)/m.exec(readIfExists(join(dir, "cpu.pressure")) ?? "")?.[1]);
 }
 
-/** The tightest quota, and how much the work under it waits; that of the process's own cgroup without a quota. */
+/** The tightest quota, and how much the work under it waits. */
 function cgroupCpuLimit(root: string, procCgroup: string | undefined): CpuLimit & { waiting: number | null } {
   const cpus = ({ quota, period }: CpuLimit) => (quota !== null && period ? quota / period : null);
   const v = cgroupVersion(root);
@@ -105,7 +105,7 @@ function cgroupCpuLimit(root: string, procCgroup: string | undefined): CpuLimit 
   }
   const levels = cgroupLevels(root, ownCgroup(procCgroup, "")).map((dir) => ({ dir, ...cpuLimitV2(dir) }));
   const { dir, quota, period } = tightest(levels, cpus);
-  return { quota, period, waiting: cpuWaiting(quota === null ? levels[levels.length - 1].dir : dir) };
+  return { quota, period, waiting: cpuWaiting(dir) };
 }
 
 /** The usage of a cgroup without the file cache that the kernel takes back first. */
@@ -162,11 +162,8 @@ export function inspectMachine(
   const ownCgroups = readIfExists(procCgroup);
   const { quota, period, waiting } = cgroupCpuLimit(root, ownCgroups);
   const logical = cpus.length || 1;
-  // The CPU affinity, that of a cpuset included.
-  let effectiveCores = Math.min(logical, system.availableParallelism());
-  if (quota !== null && period && period > 0) {
-    effectiveCores = Math.min(effectiveCores, Math.max(1, Math.floor(quota / period)));
-  }
+  const allowedCpus = quota !== null && period ? Math.min(logical, quota / period) : logical;
+  const effectiveCores = Math.max(1, Math.floor(allowedCpus));
   const loadavg = system.loadavg();
   const memTotal = system.totalmem();
   const memFree = system.freemem();
@@ -179,8 +176,8 @@ export function inspectMachine(
   const machineUsedFrac = 1 - memAvailable / memTotal;
   const memUsedFrac = Math.max(cgroupUsedFrac, machineUsedFrac);
   const memUsedOf = effectiveLimitBytes < memTotal && machineUsedFrac > cgroupUsedFrac ? "the machine's memory" : "effective limit";
-  // The load is that of the whole machine: on fewer cores, it does not tell whether these are taken.
-  const cpuWait = effectiveCores < logical ? waiting : null;
+  // The load is that of the whole machine: it does not tell whether a quota is used up.
+  const cpuWait = allowedCpus < logical ? waiting : null;
   const load = cpuWait === null ? loadPerCore : loadavg[0] / logical;
   const loadPressure = load > 1.25 || (cpuWait ?? 0) > 10 ? "high" : load > 0.6 || (cpuWait ?? 0) > 2 ? "moderate" : "low";
   const memPressure = memUsedFrac > 0.85 ? "high" : memUsedFrac > 0.6 ? "moderate" : "low";

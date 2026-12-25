@@ -340,7 +340,7 @@ export interface CpuInfo {
   cgroupVersion?: string;
   cgroupCpuQuota?: number | null; // µs of CPU time per period, null = unlimited
   cgroupCpuPeriod?: number | null; // µs
-  effectiveCores: number; // min(logical, CPU affinity, quota) — "don't assume 2 cores = 2 jobs"
+  effectiveCores: number; // min(logical, quota) — "don't assume 2 cores = 2 jobs"
   loadPerEffectiveCore: number;
 }
 
