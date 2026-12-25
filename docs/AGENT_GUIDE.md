@@ -272,21 +272,26 @@ daemon nothing, and the permit is taken back at the start deadline.
 The equivalent CLI forms exist for shell-driven flows:
 
 ```sh
-load-lock acquire --reason "cargo test" --op-key "test/core"      # prints JSON
-load-lock run --permit <permit-token> -- cargo test --quiet       # tracks + releases
+# prints JSON
+load-lock acquire --reason "cargo test" --op-key "test/core"
+# tracks + releases
+load-lock run --permit <permit-token> -- cargo test --quiet
 # or acquire+run in one go:
 load-lock run --reason "nightly build" -- npm run build
-load-lock wait --id <request-id> --timeout 120000                # sleep until your turn → auto-claim
-load-lock help                                                    # one-screen usage of every command
+# sleep until your turn → auto-claim
+load-lock wait --id <request-id> --timeout 120000
+# one-screen usage of every command
+load-lock help
 ```
 
 `run` also takes the permit from the `LOAD_LOCK_PERMIT` environment variable,
 which keeps it out of the process list; the command does not inherit it.
 
 Flags come before the command given to `run`: `--`, or the first word that is
-not a flag, starts that command, which gets the rest as typed. An unknown flag
-or a malformed value exits 64, names the flag and does nothing else;
-`load-lock <command> -h` prints the flags a command takes.
+not a flag, starts that command, which gets the rest as typed. An unknown flag,
+a malformed value or a word the command does not expect exits 64, names the flag
+or the word and does nothing else; `load-lock <command> -h` prints what a command
+takes.
 
 ## 4. Reading state
 

@@ -245,11 +245,37 @@ test("an unknown or malformed flag exits 64 naming it, and nothing is done", asy
 test("a boolean flag does not take the next word as its value", async () => {
   for (const [command, flag] of [["dashboard", "once"], ["install", "legacy"], ["acquire", "no-queue"]] as const) {
     const parsed = parseArgs([command, `--${flag}`, "foo"]);
-    assert.deepEqual([parsed.values[flag], parsed.rest, parsed.error], [true, ["foo"], undefined]);
+    assert.deepEqual([parsed.values[flag], parsed.rest, parsed.error], [true, ["foo"], `${command}: unexpected word "foo"`]);
   }
-  const r = await runCli(d, ["dashboard", "--once", "foo"]);
+  const r = await runCli(d, ["dashboard", "--once", "--json"]);
   assert.equal(r.code, 0, r.stderr);
   assert.ok(r.stdout.includes("POOL heavy"));
+});
+
+test("a word that a command does not expect exits 64 naming it, and nothing is done", async () => {
+  const words: Record<string, string[]> = { service: ["stop"], recover: ["list"], help: ["update"] };
+  for (const command of COMMAND_GROUPS.flatMap((g) => g.items)) {
+    if (command.runs || command.lenient) continue;
+    for (const name of command.names) {
+      const expected = words[name] ?? [];
+      assert.equal(parseArgs([name, ...expected]).error, undefined, name);
+      const args = [name, ...expected, "foo"];
+      assert.ok(parseArgs(args).error, `${name} would run`);
+      const r = await runCli(d, args);
+      assert.deepEqual([r.code, r.stdout, r.stderr], [64, "", `load-lock: ${command.names[0]}: unexpected word "foo"${expected.map((word) => ` after "${word}"`).join("")}\n`], name);
+    }
+  }
+  assert.match(parseArgs(["setup", "--yes", "true"]).error ?? "", /setup: unexpected word "true"/);
+  assert.match(parseArgs(["service", "stop", "--", "foo"]).error ?? "", /service: unexpected word "foo"/);
+  assert.equal(parseArgs(["service", "daemon", "stop"]).error, 'service: unexpected word "stop" after "daemon"');
+  assert.match(parseArgs(["acquire", "--opkey", "k"]).error ?? "", /acquire: unknown flag --opkey/);
+  for (const name of ["service", "recover"]) {
+    const r = await runCli(d, [name, "foo"]);
+    assert.deepEqual([r.code, r.stdout], [64, ""], name);
+    assert.match(r.stderr, new RegExp(`${name}: unknown subcommand "foo"`));
+  }
+  const { pid } = JSON.parse((await runCli(d, ["service", "status", "--json"])).stdout);
+  assert.equal(pid, d.child.pid, "the daemon still runs");
 });
 
 test("flags may come before the command", () => {
@@ -257,9 +283,15 @@ test("flags may come before the command", () => {
   assert.deepEqual(parsed, { name: "run", rest: ["npm", "test"], values: { json: true, reason: "r" }, help: false });
 });
 
-test("a hook is never refused for its flags", async () => {
-  const r = await runCli(d, ["hook", "--later-flag", "no-harness", "no-event", "--timeout"], "{}");
-  assert.equal(r.code, 0, r.stderr);
+test("a hook is never refused for its flags nor its words", async () => {
+  for (const args of [
+    ["--later-flag", "no-harness", "no-event", "--timeout"],
+    ["claude-code", "no-event", "later-word"],
+    ["claude-code", "stop", "later-word"],
+  ]) {
+    const r = await runCli(d, ["hook", ...args], "{}");
+    assert.equal(r.code, 0, `${args.join(" ")}: ${r.stderr}`);
+  }
 });
 
 test("configure: --create makes a pool, --remove takes it away, and a mistyped name does neither", async (t) => {
