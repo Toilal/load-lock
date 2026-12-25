@@ -868,6 +868,45 @@ test("omac: install and uninstall keep the read grant of a git clone of load-loc
   }
 });
 
+test("omac: a copy in a node_modules below a git clone is granted and planned by setup, a checkout is not (#153)", async (t) => {
+  const { home, ok, write, read } = sandbox(t);
+  const git = (...dir: string[]) => mkdirSync(join(home, ...dir, ".git"), { recursive: true });
+  const copy = (...dir: string[]) => realpathSync(otherCopy(home, join(...dir)));
+  const cli = (root: string) => join(root, "dist", "cli", "main.js");
+  const reads = () => JSON.parse(read(PROFILE)).filesystem.read;
+  const steps = async (root: string) =>
+    JSON.parse(await ok(["setup", "--json"], cli(root))).plan.steps.filter((s: any) => s.harness === "omac").map((s: any) => s.action);
+
+  git("nvm");
+  const global = copy("nvm", "lib", "node_modules", "@aron98", "load-lock");
+  await ok(["install", "--harness", "omac"], cli(global));
+  assert.deepEqual(reads(), [global]);
+  assert.deepEqual(await steps(global), []);
+
+  const { read: _, ...filesystem } = JSON.parse(read(PROFILE)).filesystem;
+  write(PROFILE, { ...JSON.parse(read(PROFILE)), filesystem });
+  assert.deepEqual(await steps(global), ["install"]);
+  await ok(["setup", "--yes"], cli(global));
+  assert.deepEqual(reads(), [global]);
+  await ok(["uninstall", "--harness", "omac"], cli(global));
+  assert.ok(!existsSync(join(home, PROFILE)), "nothing else was in it");
+
+  git("repo");
+  git("repo", "node_modules", "clone");
+  for (const checkout of [copy("repo", "packages", "load-lock"), copy("repo", "node_modules", "clone")]) {
+    assert.match(await ok(["install", "--harness", "omac"], cli(checkout)), /skipped filesystem\.read: load-lock lives in a repo checkout/);
+    assert.equal(reads(), undefined, checkout);
+    assert.deepEqual(await steps(checkout), []);
+
+    write(PROFILE, { filesystem: { read: [checkout] } });
+    await ok(["install", "--harness", "omac"], cli(global));
+    assert.deepEqual(reads(), [checkout, global]);
+    await ok(["uninstall", "--harness", "omac"], cli(global));
+    assert.deepEqual(JSON.parse(read(PROFILE)), { filesystem: { read: [checkout] } }, "the grant of the user");
+    rmSync(join(home, PROFILE));
+  }
+});
+
 test("codex: a config.toml with a bracket never closed above our table is refused, not given one more table (#89)", async (t) => {
   const { run, ok, write, read } = sandbox(t);
   const rel = ".codex/config.toml";

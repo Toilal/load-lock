@@ -8,7 +8,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { gitRoot, realpathOr, within } from "../../shared/paths.js";
+import { checkoutRoot, realpathOr, within } from "../../shared/paths.js";
 import { PKG_NAME } from "../../shared/pkginfo.js";
 import { resolveStateDir, sandboxDir } from "../../shared/transport.js";
 import { ConfigFileError, readJsonConfig } from "../md-section.js";
@@ -36,20 +36,20 @@ const ENV_ENTRY = "LOAD_LOCK_*"; // allow_vars trailing-* prefix (verified: acce
  * the launcher resolves the dist tree under `.../node_modules/@aron98/
  * load-lock` — without a read grant the CLI dies with ERR_MODULE_NOT_FOUND
  * before ever reaching the socket. Returns the realpath of the package
- * root, or null when load-lock lives in a repo checkout / worktree (the
- * nearest `.git`): there the agent's omac workdir grant already covers
- * it, and a read grant would be noise.
+ * root, or null when load-lock lives in a repo checkout / worktree: there
+ * the agent's omac workdir grant already covers it, and a read grant would
+ * be noise.
  */
 function omacReadGrant(pkg: Package): string | null {
   const root = realpathOr(pkg.root);
-  return gitRoot(root) ? null : root;
+  return checkoutRoot(root) ? null : root;
 }
 
 const omacDir = (c: Ctx) => path.join(configHome(c), "omac");
 
 /** Install grants no git checkout: a grant on one is the user's. */
 const isPackageTree = (entry: string, readTree: string | null) =>
-  !fs.existsSync(path.join(entry, ".git")) &&
+  !checkoutRoot(entry) &&
   (entry === readTree || entry.endsWith(path.join("node_modules", PKG_NAME)) || isPackageDir(entry));
 
 /** The grants install writes, or wrote: the whole state dir is a wider one a profile may still hold. */

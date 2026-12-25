@@ -670,8 +670,14 @@ detected package manager — or refuses honestly rather than guessing:
 | npm global (under `npm root -g`)        | `npm i -g @aron98/load-lock@latest`                                |
 | opencode's cache copy (`$XDG_CACHE_HOME` or `~/.cache`, then `/opencode/…`, on every platform) | refuses — opencode manages this copy and refreshes it on its own schedule |
 | npx cache copy (`~/.npm/_npx/<hash>/…`, since #57) | refuses — it is whatever version the launching `npx -y @aron98/load-lock@<pin>` pins; bump that pin (MCP/skill config or ACE artifact) |
-| a git checkout (nearest `.git`)         | refuses — update it via your git workflow (`git pull` etc.)        |
+| a git checkout (nearest `.git`, with no `node_modules` in between) | refuses — update it via your git workflow (`git pull` etc.)        |
 | anything else                           | refuses — "cannot tell how this copy was installed"                 |
+
+npm is started without a shell: from `PATH`, or on Windows, where it is a
+`.cmd` script, as the `npm-cli.js` shipped next to `node`, found as the
+Claude Code plugin's launcher finds `npx-cli.js`. When npm is not found, the
+command says so and what to run by hand. The Windows part is tested with
+planted files on Linux, not on a real Windows.
 
 After a successful apply it runs `service restart` explicitly, so the
 daemon moves onto the new code immediately (the version handshake remains
@@ -683,8 +689,8 @@ script-friendly exit codes:
 - exit `0` — up to date (or this copy is ahead of the registry)
 - exit `1` — an update is available (including the honest refusals above:
   the update *exists*, this copy just cannot self-apply it)
-- exit `70` — failure (registry unreachable, package manager failed, or a
-  refusal in apply mode)
+- exit `70` — failure (npm not found, registry unreachable, package manager
+  failed, or a refusal in apply mode)
 
 Reports are prose for humans and `--json` structured objects for agents
 (`state`: `up-to-date` | `update-available` | `refused` | `updated`).
@@ -704,7 +710,8 @@ harness itself restarts, so the notice fires from the new copy at its init
 The same check covers **npx-vs-PATH skew** (#57): an MCP server launched
 via a pinned `npx -y @aron98/load-lock@<pin>` runs from the npx cache, and
 when that copy is newer than the PATH CLI the notice names it as the npx
-copy. (The reverse — a pin older than the PATH CLI — is not flagged here.)
+copy. The `node_modules/.bin` directories of `PATH`, which npx and npm put
+first, do not count as the installed CLI. (The reverse — a pin older than the PATH CLI — is not flagged here.)
 
 Limits, stated honestly: the daemon moves by itself only when its launching
 copy was updated *in place* (the normal `npm i -g` case) or the PATH install
@@ -718,8 +725,8 @@ on Linux by the test suite (`src/test/update.test.ts`,
 `src/test/runtimes.test.ts`) with planted copies. The `update`
 command's stop→start compositing, its refusals, `--check` exit codes, and
 the adapter-init drift notice are live-verified on Linux by
-`src/test/update-command.test.ts` — with a **stubbed npm on PATH and a
-planted copy**; no test ever contacts the real npm registry or installs
+`src/test/update-command.test.ts` — with a **stubbed npm and a planted
+copy**; no test ever contacts the real npm registry or installs
 anything, so the genuine `npm i -g` round trip is contract-tested, not
 live-tested.
 
@@ -1538,10 +1545,13 @@ the entries an install of any copy added):
   stays, as a harness may run it. `uninstall` removes the grants of every copy
   (those paths, and the directories whose `package.json` has that name), and only
   reports any other granted path that no longer exists. A grant on a git
-  checkout of load-lock (a directory that holds a `.git`) is the user's: both
-  keep it. `setup` plans an install when the running copy needs this grant and
-  the profile does not have it. Run from the npx or opencode cache, it only asks
-  for a global install, and only when every copy granted is gone.
+  checkout of load-lock is the user's: both keep it. A checkout is a directory
+  that holds a `.git`, or sits below one with no `node_modules` in between: a
+  global install under `~/.nvm` or Homebrew's prefix, often git clones
+  themselves, is not one and gets the grant. `setup` plans an install when the
+  running copy needs this grant and the profile does not have it. Run from the
+  npx or opencode cache, it only asks for a global install, and only when every
+  copy granted is gone.
 
 **What was verified, and what was not.** The omac runs recorded below (0.11.0
 and 0.14.0) used a grant on the whole state dir and the main socket. The grant

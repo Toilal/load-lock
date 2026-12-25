@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { npmCommand } from "../cli/update.js";
 import { resolveStateDir } from "../shared/transport.js";
 import { compareVersions } from "../shared/version.js";
 
@@ -40,6 +41,22 @@ test("the state dir is the same for the clients and the launcher", { skip: proce
     assert.equal(resolveStateDir("linux", env), dir);
     assert.equal(launcher.stateDir(env, "linux"), dir);
   }
+});
+
+test("on Windows, load-lock update finds npm where the launcher finds npx (#163)", (t) => {
+  for (const modules of [["node_modules"], ["..", "lib", "node_modules"], null]) {
+    const dir = tempDir("ll-parity-npm-", t);
+    const execPath = join(dir, "bin", "node.exe");
+    const npm = modules && join(dir, "bin", ...modules, "npm", "bin");
+    if (npm) {
+      mkdirSync(npm, { recursive: true });
+      for (const cli of ["npm-cli.js", "npx-cli.js"]) writeFileSync(join(npm, cli), "");
+    }
+    const npx = launcher.npxCommand({}, "win32", execPath);
+    assert.deepEqual([npx.command, ...npx.args], npm ? [execPath, join(npm, "npx-cli.js")] : ["npx.cmd"]);
+    assert.deepEqual(npmCommand({ platform: "win32", execPath }), npm ? [execPath, join(npm, "npm-cli.js")] : null);
+  }
+  assert.deepEqual(npmCommand({ platform: "linux", execPath: "/usr/bin/node" }), ["npm"]);
 });
 
 test("the launcher takes the newest copy the state dir knows", (t) => {
