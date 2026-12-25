@@ -635,6 +635,31 @@ for (const surface of ["mcp", "opencode"]) {
     assert.deepEqual([offers, queue, paused], [[], [], []]);
   });
 
+  test(`${surface}: a claim that the harness cancels leaves the permit offered (#69)`, async (t) => {
+    const { d, call, agentId } = await cancelled(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    const { entry } = await c.request("acquire", { agentId: "holder", opKey: "op", reason: "r" });
+    await c.request("acquire", { agentId, opKey: "op", reason: "r" });
+    await c.request("release", { permitToken: entry.permitToken });
+    const pending = () => c.request("pending", { agentId });
+    const [offer] = (await pending()).offers;
+    await call("status", {}, new AbortController().signal);
+    const abort = new AbortController();
+    d.child.kill("SIGSTOP");
+    try {
+      const gone = assert.rejects(call("claim", { offer_token: offer.offerToken }, abort.signal));
+      await delay(200);
+      abort.abort();
+      await gone;
+      await delay(200);
+    } finally {
+      d.child.kill("SIGCONT");
+    }
+    await until("offered again", async () => (await pending()).offers.some((o: any) => o.offerToken !== offer.offerToken), 3_000, 20);
+    assert.equal((await pending()).held.length, 0);
+  });
+
   test(`${surface}: a wait_for_turn that the harness cancels leaves the request in its place (#69)`, async (t) => {
     const { d, call, agentId } = await cancelled(t);
     const c = d.client();

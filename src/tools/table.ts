@@ -119,7 +119,8 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
     params: { offer_token: requiredText("Token from your offer"), agent_id: ACT_AS },
     required: ["offer_token"],
     async run(input, host) {
-      const res = await requestAs(input, host, "claim", { offerToken: input.offer_token });
+      const caller = callerOf(input, host);
+      const res = await host.client.request("claim", { offerToken: input.offer_token, ...caller }, { agentId: caller.agentId, signal: host.signal });
       keepAlive(host, res.entry);
       const e = res.entry ?? {};
       return answer(
