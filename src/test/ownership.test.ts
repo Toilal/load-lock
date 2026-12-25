@@ -878,6 +878,8 @@ test("omac: setup from a cache copy asks for a global install only when no grant
   const actions = async () =>
     JSON.parse(await ok(["setup", "--json"], cli(cached))).plan.steps.filter((s: any) => s.harness === "omac").map((s: any) => s.action);
 
+  await ok(["install", "--harness", "omac"]);
+  assert.deepEqual(await actions(), [], "installed from a checkout: no read grant");
   await ok(["install", "--harness", "omac"], cli(global));
   assert.deepEqual(await actions(), []);
   rmSync(global, { recursive: true });

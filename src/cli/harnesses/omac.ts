@@ -73,8 +73,8 @@ function grantsIn(profile: Record<string, any>, c: Ctx) {
 
 /**
  * The tree of the running copy, when install would grant it and the profile
- * does not; nothing with a list that install refuses. A cache copy is not one to grant while the profile has a copy
- * that is still there.
+ * does not; nothing with a list that install refuses. A cache copy only takes the
+ * place of copies that are all gone.
  */
 function ungrantedTree(profile: Record<string, any>, c: Ctx): string | undefined {
   const tree = omacReadGrant(runningPackage());
@@ -82,7 +82,9 @@ function ungrantedTree(profile: Record<string, any>, c: Ctx): string | undefined
   const granted: unknown = profile.filesystem?.read ?? [];
   if (!Array.isArray(granted) || !granted.every((e) => typeof e === "string")) return undefined;
   if (granted.some((e) => path.isAbsolute(e) && within(tree, realpathOr(e)))) return undefined;
-  return inPrunableCache(tree, c.platform, c.env) && granted.some(isPackageDir) ? undefined : tree;
+  if (!inPrunableCache(tree, c.platform, c.env)) return tree;
+  const copies = granted.filter((e) => isPackageTree(e, null) || isPackageDir(e));
+  return copies.length && !copies.some(isPackageDir) ? tree : undefined;
 }
 
 /** Read grants on a path that is gone, which may have been a copy of load-lock. */
