@@ -96,19 +96,25 @@ test("the tail of a job's output is bounded and never holds part of a character 
   assert.equal(await ended(cut), "a€");
 });
 
-test("the output of what a command left in the background is read until it ends (#115)", posix, async (t) => {
-  const d = await startDaemon(t);
-  const c = d.client();
-  const go = join(d.dir, "go");
-  const job = await start(t, c, `(while [ ! -e '${go}' ]; do sleep 0.05; done; echo late) & echo early`);
-  assert.equal(await ended(job), "early\n");
-  assert.equal(job.heldByBackground, true);
-  assert.equal(outputs(d).length, 1);
-  writeFileSync(go, "");
-  await until("the permit is released", async () => (await jobStatusResult(job)).permit_released === true, 10_000, 50);
-  assert.equal((await jobStatusResult(job)).output_tail, "early\nlate\n");
-  assert.deepEqual(outputs(d), []);
-});
+for (const [holder, releaseFirst] of [["the daemon", false], ["nobody", true]] as const) {
+  test(`the output of what a command left in the background is removed when it ends, its permit held by ${holder} (#115)`, posix, async (t) => {
+    const d = await startDaemon(t);
+    const c = d.client();
+    const go = join(d.dir, "go");
+    const job = await start(t, c, `(while [ ! -e '${go}' ]; do sleep 0.05; done; echo late) & echo early`);
+    onCleanup(t, () => writeFileSync(go, ""));
+    assert.equal(await ended(job), "early\n");
+    assert.equal(job.heldByBackground, true);
+    if (releaseFirst) {
+      await c.request("release", { permitToken: job.permitToken });
+      assert.equal((await jobStatusResult(job)).permit_released, true);
+    }
+    assert.equal(outputs(d).length, 1);
+    writeFileSync(go, "");
+    await until("the output is removed", () => outputs(d).length === 0, 15_000, 50);
+    assert.equal(job.output!.tail(), "early\nlate\n");
+  });
+}
 
 test("a server that exits leaves no output of a command that has exited, background processes or not (#115)", posix, async (t) => {
   const d = await startDaemon(t);

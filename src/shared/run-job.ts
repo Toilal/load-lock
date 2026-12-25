@@ -54,6 +54,8 @@ export class JobStartError extends Error {
 const KILL_AFTER_MS = 5_000;
 /** How long the processes of a group may take to end after their shell. */
 const GROUP_EXIT_GRACE_MS = 500;
+/** How often the background processes left by a command are looked at. */
+const GROUP_WATCH_MS = 5_000;
 
 /**
  * Starts `command`, a shell command line or an argv, under `permitToken`.
@@ -265,11 +267,23 @@ function exitCodeOf(code: number | null, signal: NodeJS.Signals | null): number 
 async function settlePermit(client: LLClient, job: PermitJob): Promise<void> {
   if (await outlivesShell(job.pid)) {
     job.heldByBackground = true;
+    finishWithGroup(job);
     return;
   }
   job.output?.finish();
   job.releaseError = await release(client, job.permitToken, job.exitCode === 0 ? "success" : "failure");
   job.permitReleased = job.releaseError === undefined;
+}
+
+/** Finishes the output once the background processes of the job have ended, whoever then holds its permit. */
+function finishWithGroup({ pid, output }: PermitJob): void {
+  if (!output) return;
+  const watch = setInterval(() => {
+    if (processGroupAlive(pid)) return;
+    clearInterval(watch);
+    output.finish();
+  }, GROUP_WATCH_MS);
+  watch.unref?.();
 }
 
 /** Notes that the daemon has released the permit left to it, when it has. */
@@ -279,7 +293,6 @@ async function refreshHold(client: LLClient, job: PermitJob): Promise<void> {
   if (pools.some((pool) => pool.holders.some((holder) => holder.requestId === job.requestId))) return;
   job.heldByBackground = false;
   job.permitReleased = true;
-  if (!processGroupAlive(job.pid)) job.output?.finish();
 }
 
 async function outlivesShell(pgid: number, graceMs = GROUP_EXIT_GRACE_MS): Promise<boolean> {
