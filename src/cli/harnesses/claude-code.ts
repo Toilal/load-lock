@@ -156,11 +156,14 @@ function refuseUneditableLoose(c: Ctx): void {
  * Drop the loose Claude Code wiring (installer-shaped entries only); keep
  * the skill. Shared by `setup --yes` (`remove-loose`) and `install` when
  * the plugin is enabled (#62). Refuses, before removing anything, when one
- * of the files cannot be read or replaced.
+ * of the files cannot be read or replaced; a broken one that names no entry of
+ * ours is left as it is.
  */
 export function removeClaudeLoose(c: Ctx): string[] {
   refuseUneditableLoose(c);
-  return [...looseParts(c).flatMap((p) => p.remove()), ...removeProjectHooks(claudeCode, c)];
+  const unreadable = unreadableConfigs(claudeCode, c).map((u) => u.file);
+  const readable = looseParts(c).filter((p) => !p.configs.some((file) => unreadable.includes(file)));
+  return [...readable.flatMap((p) => p.remove()), ...removeProjectHooks(claudeCode, c)];
 }
 
 /** Remove the installer's hooks from the project files `install` does not write to. */

@@ -226,7 +226,17 @@ to a node that path no longer exists for, re-run `load-lock install`.
   dedicated installer) plus a suggested
   instructions-file section.
 
-`load-lock uninstall --harness <harness>` reverses any of these.
+`load-lock uninstall --harness <harness>` reverses any of these but `generic`,
+which writes nothing.
+
+A missing or unknown harness name, or a bad `--pin`, exits 64 with the valid
+values and writes nothing. Hermes is refused too: its plugin is
+installed as [its README](../plugins/hermes/README.md) says.
+
+With `--json`, `install` and `uninstall` print one document,
+`{"harness", "action", "steps"}`: `steps` lists what was done, then what is left
+to do by hand, which goes to stderr too. A refusal prints its message on stderr
+and nothing on stdout.
 
 ### `load-lock setup`: what is installed where
 
@@ -268,6 +278,10 @@ that already has some load-lock wiring to the recommended layout: the
 highest rung available, exactly one of each. Without `--yes` it is a dry
 run. `--yes` applies it (`--json` adds `plan`, `applied` and `failed`).
 Harnesses with nothing installed are left alone; the plan names them once.
+
+With the Claude Code plugin enabled, a `~/.claude.json` that is not valid JSON
+and names no load-lock entry stops neither `install` nor `setup --yes`: it is
+left as it is, and the rest of the loose wiring is moved out.
 
 A harness whose config `install` refuses (see "What each installer does"
 above) is left as it is and listed under `failed`; the others are still
@@ -1352,9 +1366,9 @@ exactly the entries it added):
   this socket without any variable set. A grant on the whole state dir is
   replaced when the installer runs again.
 - `environment.allow_vars` += `"LOAD_LOCK_*"` — one trailing-`*` prefix
-  entry (verified: omac 0.11.0 accepts prefix patterns) covering all four
-  client vars (`LOAD_LOCK_SOCKET`, `LOAD_LOCK_STATE_DIR`,
-  `LOAD_LOCK_NO_SPAWN`, `LOAD_LOCK_LABEL_PREFIX`).
+  entry (verified: omac 0.11.0 accepts prefix patterns) covering every
+  load-lock variable (`LOAD_LOCK_SOCKET`, `LOAD_LOCK_NO_SPAWN`,
+  `LOAD_LOCK_LABEL_PREFIX`, …).
 - `filesystem.read` += the installed package tree — **only when
   load-lock lives outside an already-granted workdir** (see gotcha 1).
 

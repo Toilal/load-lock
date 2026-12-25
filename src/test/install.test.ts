@@ -3,10 +3,11 @@
  * against a temp HOME (and temp XDG_CONFIG_HOME / CLINE_MCP_SETTINGS_PATH)
  * so real user config is never read or damaged.
  */
-import { type CleanupScope, cliMainPath, type CliResult, homeEnv, runNode, tempDir } from "./testutil.js";
+import { type CleanupScope, cliMainPath, type CliResult, homeEnv, runNode, startDaemon, tempDir } from "./testutil.js";
+import { connectMcp } from "./surfaces.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync, existsSync, cpSync, symlinkSync, lstatSync, realpathSync, chmodSync, readdirSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, cpSync, symlinkSync, lstatSync, realpathSync, chmodSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mdSection, readJsonConfig, removeMdSection, writeFileAtomic } from "../cli/md-section.js";
@@ -721,6 +722,73 @@ test("claude-code: uninstall with nothing installed is a harmless no-op", async 
 
 // claude-code plugin migration (#62)
 
+const VALID = "claude-code, opencode, codex, cursor, gemini-cli, copilot-cli, cline, roo-code, goose, omac";
+
+test("a harness that is missing or unknown exits 64 with one line and the valid names, and nothing is written (#23)", async (t) => {
+  const home = tempHome(t);
+  const cases: [string[], string][] = [
+    [["install"], `install: --harness is required (valid: ${VALID}, generic)`],
+    [["install", "--harness", "claud-code"], `install: unknown harness "claud-code" (valid: ${VALID}, generic)`],
+    [["install", "--harness", "all", "--json"], `install: unknown harness "all" (valid: ${VALID}, generic)`],
+    [["uninstall"], `uninstall: --harness is required (valid: ${VALID})`],
+    [["uninstall", "--harness", "generic"], `uninstall: unknown harness "generic" (valid: ${VALID})`],
+    [["install", "--harness", "opencode", "--pin", "latest"], 'install: --pin must be path, version or none (got "latest")'],
+    [["install", "--harness", "opencode", "--pin", ""], 'install: --pin must be path, version or none (got "")'],
+  ];
+  for (const [args, message] of cases) {
+    const r = await runCli(home, args);
+    assert.deepEqual([r.code, r.stdout, r.stderr], [64, "", `load-lock: ${message}\n`], args.join(" "));
+  }
+  for (const action of ["install", "uninstall"]) {
+    const r = await runCli(home, [action, "--harness", "hermes"]);
+    assert.equal(r.code, 64);
+    assert.match(r.stderr, /plugins\/hermes\/README\.md/);
+    assert.ok(r.stderr.includes(VALID));
+  }
+  assert.deepEqual(readdirSync(home), []);
+});
+
+test("install and uninstall --json print one document with every step (#23)", async (t) => {
+  const home = tempHome(t);
+  const geminiMd = join(home, ".gemini", "GEMINI.md");
+  const json = async (action: string, harness: string, code = 0) => {
+    const r = await runCli(home, [action, "--harness", harness, "--json"]);
+    assert.equal(r.code, code, r.stderr);
+    const doc = JSON.parse(r.stdout);
+    assert.deepEqual(Object.keys(doc), ["harness", "action", "steps"]);
+    assert.equal(doc.action, action);
+    return doc;
+  };
+
+  const installed = await json("install", "gemini");
+  assert.equal(installed.harness, "gemini-cli");
+  assert.ok(installed.steps.some((s: string) => s.includes(geminiMd)), installed.steps.join("\n"));
+
+  writeFileSync(geminiMd, readFileSync(geminiMd, "utf8").replace(MARKER_END + "\n", ""));
+  assert.ok((await json("install", "gemini")).steps.some((s: string) => /has no end marker/.test(s)));
+  rmSync(geminiMd);
+
+  const settings = join(home, ".gemini", "settings.json");
+  const wired = readFileSync(settings, "utf8");
+  writeFileSync(settings, wired + "x");
+  assert.ok((await json("uninstall", "gemini", 65)).steps.some((s: string) => s.includes(`${settings} is not valid JSON`)));
+  writeFileSync(settings, wired);
+  assert.ok((await json("uninstall", "gemini")).steps.some((s: string) => s.startsWith("removed ")));
+  assert.deepEqual((await json("uninstall", "gemini")).steps, ["nothing to remove"]);
+
+  const generic = await json("install", "generic");
+  assert.equal(generic.harness, "generic");
+  assert.ok(generic.steps.some((s: string) => s.includes(mcpMain)));
+});
+
+test("generic: the snippet lists the tools the MCP server registers (#23)", async (t) => {
+  const mcp = await connectMcp(t, await startDaemon(t));
+  const registered = (await mcp.listTools()).tools.map((tool) => tool.name);
+  const r = await runCli(tempHome(t), ["install", "--harness", "generic"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(/^Tools: (.+)\.$/m.exec(r.stdout)![1].split(", ").sort(), registered.sort());
+});
+
 const PLUGIN_KEY = "load-lock-plugin@load-lock";
 
 /** `doctor --json` against a temp HOME and a state dir no daemon ever runs in. */
@@ -837,6 +905,21 @@ test("claude-code: the plugin migration keeps text around the section, and leave
   r = await runCli(home, ["install", "--harness", "claude-code"]);
   assert.match(r.stdout, /removed the load-lock section/);
   assert.equal(readFileSync(claudeMd, "utf8"), USER_BEFORE + USER_AFTER);
+});
+
+test("claude-code: with the plugin enabled, a broken .claude.json without an entry of ours stops neither install nor setup (#23)", async (t) => {
+  for (const command of [["install", "--harness", "claude-code"], ["setup", "--yes"]]) {
+    const home = tempHome(t);
+    assert.equal((await runCli(home, ["install", "--harness", "claude-code"])).code, 0);
+    enablePlugin(home, true);
+    const claudeJson = join(home, ".claude.json");
+    writeFileSync(claudeJson, "{ // mine\n}\n");
+    const r = await runCli(home, [...command, "--project", home]);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /removed load-lock hooks/);
+    assert.equal(readFileSync(claudeJson, "utf8"), "{ // mine\n}\n");
+    assert.equal((await doctorMode(home)).mode, "plugin");
+  }
 });
 
 test("claude-code: a disabled plugin doesn't stop the loose install", async (t) => {
@@ -1115,8 +1198,7 @@ test("omac: install/uninstall round-trip on a populated profile; re-install is b
   // -- install
   let r = await runCli(home, ["install", "--harness", "omac"], env);
   assert.equal(r.code, 0, `install failed: ${r.stderr}`);
-  // honesty: live-verified claim, the env prefix entry, and the socket grant
-  assert.match(r.stdout, /live-verified.*omac 0\.11\.0|verified live against omac 0\.11\.0/i, "installer output must state the verification status");
+  assert.doesNotMatch(r.stdout, /verified/, "installer output lists steps, not how they were tested");
   assert.match(r.stdout, /LOAD_LOCK_\*/, "installer output must mention the LOAD_LOCK_* allow_vars entry");
   // issue #109: client-only is automatic inside omac; NO_SPAWN=1 is no longer a manual step
   assert.match(r.stdout, /client-only is automatic inside omac/, "installer output must say client-only is automatic");

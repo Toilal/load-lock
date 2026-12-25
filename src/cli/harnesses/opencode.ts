@@ -11,6 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { PKG_NAME } from "../../shared/pkginfo.js";
+import { UsageError } from "../args.js";
 import { thisCopy } from "../copies.js";
 import { checkReplaceable, readJsonConfig } from "../md-section.js";
 import { isObject, mcpServersIn, readJson, sameFile, skillsIn } from "./entries.js";
@@ -42,9 +43,9 @@ export function openCodeEntry(pin: OpenCodePin, root: string): string {
 }
 
 function pinOf(pkg: Package, opts: HarnessOptions): OpenCodePin {
-  if (opts.pin === undefined || opts.pin === "") return inPrunableCache(pkg.root) ? "version" : "path";
+  if (opts.pin === undefined) return inPrunableCache(pkg.root) ? "version" : "path";
   if (opts.pin === "path" || opts.pin === "version" || opts.pin === "none") return opts.pin;
-  throw new Error(`install: --pin must be path, version or none (got "${opts.pin}")`);
+  throw new UsageError(`install: --pin must be path, version or none (got "${opts.pin}")`);
 }
 
 /** `@aron98/load-lock@<exact version>`; group 1 is the version. */

@@ -23,9 +23,9 @@ import { stateDir, stateFileProblems } from "../core/persist.js";
 import { loadRuntimes, readDaemonInfo } from "../shared/runtimes.js";
 import { isWindows, probeTransport, killProcessGroup } from "../shared/transport.js";
 import { packageVersion, compareVersions, protocolNote, skewHint } from "../shared/version.js";
-import { type BooleanFlag, COMMAND_GROUPS, type Command, type NumberFlag, type StringFlag, describe, findCommand, parseArgs } from "./args.js";
+import { type BooleanFlag, COMMAND_GROUPS, type Command, type NumberFlag, type StringFlag, UsageError, describe, findCommand, parseArgs } from "./args.js";
 import { findInstalledCopies } from "./copies.js";
-import { installCommand, uninstallCommand } from "./install.js";
+import { type Outcome, installCommand, uninstallCommand } from "./install.js";
 import { ConfigFileError } from "./md-section.js";
 import { hookCommand } from "./hook.js";
 import { topCommand } from "./top.js";
@@ -53,6 +53,12 @@ function fail(msg: string, code = 64): never {
 
 function out(v: unknown, human?: () => string): void {
   process.stdout.write((human && !B("json") ? printableLines(human()) : printableJson(v, 2)) + "\n");
+}
+
+/** With --json, what is left to the user goes to stderr too, for whoever reads only the exit code. */
+function printOutcome({ report, text, manual }: Outcome): void {
+  out(report, () => text);
+  if (B("json")) for (const m of manual) process.stderr.write(`load-lock: ${printable(m)}\n`);
 }
 
 // Session-derived default identity (issue #49): one id per harness session,
@@ -604,20 +610,23 @@ async function main(): Promise<void> {
 
     // ------------------------------------------------------------- installer
     case "install": {
-      const notices = await installCommand({
-        harness: S("harness"),
-        project: S("project", process.cwd()),
-        json: B("json"),
-        binDir: import.meta.dirname ? join(import.meta.dirname, "..") : undefined,
-        legacy: B("legacy"),
-        pin: S("pin") || undefined,
-      });
-      if (B("json")) for (const n of notices) process.stderr.write(`load-lock: ${n}\n`);
+      printOutcome(
+        await installCommand({
+          harness: S("harness"),
+          project: S("project", process.cwd()),
+          binDir: import.meta.dirname ? join(import.meta.dirname, "..") : undefined,
+          legacy: B("legacy"),
+          pin: args.values.pin as string | undefined,
+        }),
+      );
       return;
     }
-    case "uninstall":
-      if (!(await uninstallCommand({ harness: S("harness"), project: S("project", process.cwd()) }))) process.exitCode = 65;
+    case "uninstall": {
+      const outcome = await uninstallCommand({ harness: S("harness"), project: S("project", process.cwd()) });
+      printOutcome(outcome);
+      if (outcome.manual.length) process.exitCode = 65;
       return;
+    }
 
     case "setup": {
       const project = S("project", process.cwd());
@@ -861,6 +870,7 @@ function alreadyRunning(entry: OwnerEntrySnapshot): string {
 
 main().catch((e) => {
   if (e instanceof ProtocolError) fail(e.message, e.code === "unavailable" ? 70 : 65);
+  if (e instanceof UsageError) fail(e.message);
   if (e instanceof ConfigFileError) fail(e.message, 65);
   fail((e as Error)?.stack ?? String(e), 70);
 });
