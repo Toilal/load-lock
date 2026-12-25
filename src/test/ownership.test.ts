@@ -709,6 +709,22 @@ test("goose: under a quote that is never closed, uninstall removes our marked en
   }
 });
 
+test("goose: the blank lines after an entry that ends with a block scalar stay, the end of the file included (#100)", async (t) => {
+  const { ok, write, read } = sandbox(t);
+  for (const style of ["|", "|+", ">-"]) {
+    const entry = (cmd: string) => `  load-lock:\n    cmd: ${cmd}\n    args: ["${MCP}"]\n    description: ${style}\n\n      one\n\n      two\n`;
+    for (const after of ["", "\n" + DEVELOPER, "\n\nGOOSE_MODE: auto\n"]) {
+      const file = (ours: string) => `extensions:\n  memory: {}\n${ours}${after}`;
+      write(GOOSE, file(entry("npx")));
+      await ok(["install", "--harness", "goose"]);
+      assert.equal(withoutBlock(read(GOOSE)), file(""));
+      write(GOOSE, file(entry(NODE)));
+      await ok(["uninstall", "--harness", "goose"]);
+      assert.equal(read(GOOSE), file(""));
+    }
+  }
+});
+
 const PROFILE = ".config/omac/sandbox-profiles/default.json";
 
 test("omac: the read grant of an earlier copy goes with install and uninstall, those of the user stay (#89)", async (t) => {

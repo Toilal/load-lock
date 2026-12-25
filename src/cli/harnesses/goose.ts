@@ -55,7 +55,7 @@ function gooseEntryEnd(lines: string[], start: number): number {
   for (let i = start + 1; i < lines.length; i++) {
     const deeper = inside.has(i) || indentOf(lines[i]) > indent;
     if (isContent(lines[i]) && !deeper) break;
-    if (deeper && (isContent(lines[i]) || end === i)) end = i + 1;
+    if (deeper && lines[i].trim() !== "" && (isContent(lines[i]) || end === i)) end = i + 1;
   }
   return end;
 }
