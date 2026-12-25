@@ -657,6 +657,8 @@ export interface WaitForTurnResult {
   queuePosition?: number;
   /** Queue depth of the request's pool (still_queued). */
   queueLength?: number;
+  /** The agent id a live request belongs to, when it is not the caller's (not_found). */
+  ownerAgentId?: string;
   /** Who holds the pool's capacity (still_queued) — the agents ahead of you. */
   holders?: EntrySnapshot[];
   nextAction: string;

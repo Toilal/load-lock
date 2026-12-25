@@ -95,6 +95,7 @@ export const waitForTurnAnswer = (r: WaitForTurnResult) => ({
   queue_position: r.queuePosition,
   queue_length: r.queueLength,
   holders: r.holders,
+  owner_agent_id: r.ownerAgentId,
   next_action: r.nextAction,
   detail: r.detail,
 });
@@ -211,6 +212,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     const agentId = printable(entry.agentId);
     const option = opts.agentOption?.(agentId) ?? `agent_id ${JSON.stringify(agentId)}`;
     return outcome("not_found", `This request is ${entry.state} under another agent id than yours. If it is yours, wait for it with ${option}.`, {
+      ownerAgentId: entry.agentId,
       detail: `the daemon lists this request for agent ${JSON.stringify(agentId)}, not for ${JSON.stringify(opts.agentId)}`,
     });
   };

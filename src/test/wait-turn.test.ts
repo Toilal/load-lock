@@ -674,7 +674,8 @@ const WAITS: Record<string, { named: (agentId: string) => string; connect: (t: T
       const { code, stdout, stderr } = await runCli(d, ["wait", "--id", requestId, "--timeout", "0"]);
       assert.equal(code, 69, stderr);
       const result = JSON.parse(stdout);
-      assert.ok(stderr.includes(result.next_action), stderr);
+      const prefix = result.owner_agent_id === undefined ? "request is not found — " : "";
+      assert.equal(stderr, `load-lock: wait: ${prefix}${result.next_action}\n`);
       return result;
     },
   },
@@ -705,6 +706,7 @@ for (const [surface, { named, connect }] of Object.entries(WAITS)) {
       assert.ok(result.next_action.includes(`is ${state} `), result.next_action);
       assert.ok(result.next_action.includes(named("waitB")), result.next_action);
       assert.match(result.detail, /"waitB"/);
+      assert.equal(result.owner_agent_id, "waitB");
       const text = JSON.stringify(result);
       assert.doesNotMatch(text, /acquire/i);
       for (const token of tokens) assert.ok(!text.includes(token), text);
