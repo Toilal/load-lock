@@ -1257,8 +1257,8 @@ pid you do (host-run jobs, or containers started with `--pid=host`).
    configurable — see Configuration). No host-side pid is recorded.
 3. **Heartbeats renew the lease.** Heartbeat sources: an MCP server
    process heartbeats every 30s for its own agent and for every other
-   `agent_id` it acquired, claimed or marked a permit as, until it exits or
-   its stdin ends; the OpenCode plugin heartbeats every 30s per known
+   `agent_id` it acquired, claimed or marked a permit as, until its stdin
+   ends; the OpenCode plugin heartbeats every 30s per known
    session, and for every other agent it acquired, claimed or marked a permit
    as; the Hermes plugin every 15s for each session that called load-lock in
    the last 15 minutes, and for the owner of each permit marked as started in

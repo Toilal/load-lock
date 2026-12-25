@@ -18,6 +18,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { LLClient } from "../shared/client.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
@@ -25,6 +26,7 @@ import { detectCliDrift, type CliDrift } from "../shared/drift.js";
 import { packageVersion } from "../shared/version.js";
 import { harnessGroup, processGroup, sessionIdentity } from "../shared/identity.js";
 import type { InputSchema } from "../shared/input-schema.js";
+import { jobSettled, type PermitJob } from "../shared/run-job.js";
 import { TOOLS } from "../tools/table.js";
 import { type ToolHost, ToolRefusedError, type ToolResult } from "../tools/tool.js";
 
@@ -43,6 +45,9 @@ export interface McpServerOptions {
   heartbeatMs?: number;
   /** Aborted once the harness is gone: its untracked permits are renewed no more. */
   harnessGone?: AbortSignal;
+  onJobStart?: ToolHost["onJobStart"];
+  /** Given each call of a tool, which settles with its answer. */
+  onCall?: (call: Promise<ToolResult>) => void;
 }
 
 export function buildServer(opts: McpServerOptions): McpServer {
@@ -71,6 +76,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
     harness: session.harness,
     cwd: process.cwd(),
     jobs: new Map(),
+    onJobStart: opts.onJobStart,
     renewed: new Set(),
     outlivingGroups: () => [processGroup(process.pid), harnessGroup()],
   };
@@ -80,7 +86,9 @@ export function buildServer(opts: McpServerOptions): McpServer {
     const inputSchema = z.object(zodShape(tool.input)).meta({ additionalProperties: false });
     server.registerTool(tool.name, { title: tool.title, description: tool.description, inputSchema }, async (input, extra) => {
       try {
-        return { content: content(await tool.run(input, { ...host, signal: extra?.signal })) };
+        const call = tool.run(input, { ...host, signal: extra?.signal });
+        opts.onCall?.(call);
+        return { content: content(await call) };
       } catch (err) {
         if (err instanceof ToolRefusedError) return { content: content(err.result), isError: true };
         throw err;
@@ -138,17 +146,45 @@ function zodType(schema: InputSchema): z.ZodTypeAny {
   }
 }
 
-export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "heartbeatMs"> = {}): Promise<void> {
+/** How long a server that exits waits for the daemon to answer the calls given up. */
+const GIVE_BACK_MS = 1_000;
+
+/**
+ * Serves the harness on stdio, and exits once it is gone: when stdin ends, or
+ * after the jobs of `run_with_permit` that still run, whose output this process
+ * reads. The leases then end by themselves, and the queued requests keep their
+ * place until the daemon expires them.
+ */
+export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "heartbeatMs"> = {}): Promise<never> {
   const client = new LLClient();
   // Starts the daemon early; a failure surfaces in the tool calls, which connect by themselves.
-  void client.connect().catch(() => {});
-  // Keep a watch subscription so the connection persists and the daemon sees
-  // liveness; offers are surfaced via tool results (tool-boundary delivery).
+  const connected = client.connect().catch(() => {});
   const harnessGone = new AbortController();
-  process.stdin.once("end", () => harnessGone.abort());
-  const server = buildServer({ ...opts, client, harnessGone: harnessGone.signal });
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  // Keep the process alive on the open stdio transport.
-  await new Promise<void>(() => {});
+  const gone = new Promise((resolve) => harnessGone.signal.addEventListener("abort", resolve, { once: true }));
+  for (const event of ["end", "close"]) process.stdin.once(event, () => harnessGone.abort());
+  process.stdout.on("error", () => harnessGone.abort());
+  const starts: Promise<PermitJob>[] = [];
+  const calls = new Set<Promise<ToolResult>>();
+  const onCall = (call: Promise<ToolResult>): void => {
+    calls.add(call);
+    const settled = () => calls.delete(call);
+    call.then(settled, settled);
+  };
+  const server = buildServer({ ...opts, client, harnessGone: harnessGone.signal, onJobStart: (start) => starts.push(start), onCall });
+  // The transport also closes by itself, on a message that is too long.
+  server.server.onclose = () => harnessGone.abort();
+  await server.connect(new StdioServerTransport());
+
+  await gone;
+  client.retire();
+  // Aborts the calls: they give back the permits that nobody would read of.
+  await server.close();
+  // A job whose permit is not associated yet would be killed with the connection.
+  const started = await Promise.allSettled(starts);
+  await Promise.race([Promise.allSettled(calls).then(() => client.givenBack()), delay(GIVE_BACK_MS)]);
+  client.close();
+  await connected;
+  await Promise.allSettled(calls);
+  await Promise.all(started.map((start) => start.status === "fulfilled" && jobSettled(start.value)));
+  process.exit(0);
 }
