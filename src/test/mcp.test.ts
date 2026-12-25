@@ -92,10 +92,10 @@ test("mcp: tool listing + acquire/release/configure round trip", async (t) => {
   const c = await connectMcp(t, d);
   try {
     const tools = await c.listTools();
-    const names = tools.tools.map((t) => t.name);
-    for (const expected of ["acquire", "claim", "release", "cancel", "rejoin", "pending", "wait_for_turn", "status", "inspect_machine", "get_config", "configure", "run_with_permit", "job_status", "job_stop", "attach_pid", "mark_started", "wait_for_completion", "agent_guide"]) {
-      assert.ok(names.includes(expected), `tool ${expected} registered`);
-    }
+    assert.deepEqual(tools.tools.map((t) => t.name).sort(), [
+      "acquire", "agent_guide", "attach_pid", "cancel", "claim", "configure", "decline", "get_config", "inspect_machine", "job_status", "job_stop",
+      "mark_started", "pending", "rejoin", "release", "run_with_permit", "status", "wait_for_completion", "wait_for_turn",
+    ]);
     assert.doesNotMatch(JSON.stringify(tools.tools), /"propertyNames"/, "a keyword some model APIs refuse");
     assert.deepEqual(tools.tools.filter((tool) => tool.inputSchema.additionalProperties !== false).map((tool) => tool.name), [], "a misspelled argument shows in the schema");
 
@@ -164,7 +164,7 @@ test("mcp: tool listing + acquire/release/configure round trip", async (t) => {
 
     const st = await callJson(c, "status", {});
     assert.equal(st.pools[0].capacity, 2);
-    assert.ok(st.pools[0].holders.length <= 1);
+    assert.deepEqual(st.pools[0].holders.map((h: any) => h.requestId), [claimed.request_id]);
   } finally {
     await c.close();
     await d.stop();

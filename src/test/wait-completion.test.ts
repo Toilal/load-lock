@@ -12,10 +12,11 @@
  *   stopped_by_request,
  * - the CLI `wait --job` surface.
  */
-import { type CleanupScope, delay, runCli, spawnSleep, restartDuringNextRequest, startDaemon, terminate } from "./testutil.js";
+import { type CleanupScope, delay, onCleanup, runCli, spawnSleep, restartDuringNextRequest, startDaemon, terminate, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess } from "node:child_process";
+import { connect } from "node:net";
 import { LLClient } from "../shared/client.js";
 import { completionOutcome } from "../shared/completion.js";
 import { ProtocolError } from "../shared/protocol.js";
@@ -67,6 +68,14 @@ test("wait_for_completion: liveness sweep wakes the sleeper when the tracked pro
     clients.push(cB);
     const job = await startTrackedJob(t, cA, "holderA", "opA");
 
+    await cB.request("acquire", ACQ("next", "opN"));
+    const wire = connect(d.sock);
+    onCleanup(t, () => wire.destroy());
+    let received = "";
+    wire.setEncoding("utf8").on("data", (s) => (received += s));
+    wire.write('{"id":1,"method":"watch","params":{}}\n');
+    wire.write(JSON.stringify({ id: 2, method: "wait_for_completion", params: { requestId: job.requestId, timeoutMs: 30_000 } }) + "\n");
+
     // Two independent waiters on the same job — multiple waiters are fine.
     const waitA = waitForTrackedJob({ client: cA, requestId: job.requestId, timeoutMs: 30_000 });
     const waitB = waitForTrackedJob({ client: cB, requestId: job.requestId, timeoutMs: 30_000 });
@@ -82,12 +91,13 @@ test("wait_for_completion: liveness sweep wakes the sleeper when the tracked pro
     assert.equal(rB.state, "finished");
     assert.equal(rA.requestId, job.requestId);
     assert.equal(rA.permitReleased, true, "the permit is released by the time we wake");
-    assert.ok(rA.durationMs === undefined || rA.durationMs >= 0);
+    assert.ok(rA.durationMs! >= 390 && rA.durationMs! < 15_000, `the time the job ran (got ${rA.durationMs})`);
     assert.ok(rA.waitedMs >= 300, `waitedMs reported (got ${rA.waitedMs})`);
 
-    // ORDERING: capacity was freed BEFORE the waiters were woken.
-    const st = (await cA.request("status", {})) as any;
-    assert.equal(st.pools[0].used, 0, "pool is empty the moment the wait resolves");
+    // ORDERING: the release, and the offer it made to the next request, are sent before the answer.
+    const messages = () => received.split("\n").slice(0, -1).map((line) => JSON.parse(line));
+    await until("the wait on the wire is answered", () => messages().some((m) => m.id === 2), 5_000, 20);
+    assert.deepEqual(messages().slice(-3).map((m) => m.type ?? m.result.state), ["auto_released", "offered", "finished"]);
   } finally {
     for (const cl of clients) cl.close();
     await d.stop();

@@ -144,7 +144,7 @@ function headerLines(view: DashboardView, width: number): Line[] {
 }
 
 function machineLines(m: NonNullable<DashboardView["machine"]>): Line[] {
-  const cg = m.cgroupCpuQuota != null ? ` · cgroup ${m.cgroupVersion ?? ""} quota ${m.cgroupCpuQuota / 100} CPU` : "";
+  const cg = m.cgroupCpus !== undefined ? ` · cgroup ${m.cgroupVersion ?? ""} quota ${Number(m.cgroupCpus.toFixed(2))} CPU` : "";
   return [
     [
       {

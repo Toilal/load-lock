@@ -98,6 +98,8 @@ for (const [name, open] of Object.entries(adapters)) {
     await delay(200);
     assert.equal(existsSync(ran), false);
     await call("job_stop", { job_id: job.job_id });
+    // The plugin's client is shared by the tests: a release sent after this one would reach for a daemon during the next.
+    await until("the job has given its permit back", async () => (await holders(c)).length === 0);
   });
 
   test(`${name}: background processes hold the permit after the command exits, and job_stop ends them`, posix, async (t) => {

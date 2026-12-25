@@ -24,9 +24,14 @@ export const daemonMainPath = join(DIST, "core", "daemon-main.js");
 export const cliMainPath = join(DIST, "cli", "main.js");
 export const mcpMainPath = join(DIST, "mcp", "main.js");
 
-// LL_TEST_TMP lets the suite run on machines where <tmpdir>/opencode is not
-// writable.
-const TMP_BASE = process.env.LL_TEST_TMP ?? join(tmpdir(), "opencode");
+/**
+ * Where temporary directories go. The one macOS gives each user is so long that
+ * the socket of a state dir under a home would not fit in a Unix socket path.
+ */
+export const tmpBase = (platform: NodeJS.Platform = process.platform): string => join(platform === "darwin" ? "/tmp" : tmpdir(), "opencode");
+
+// LL_TEST_TMP lets the suite run on machines where tmpBase() is not writable.
+const TMP_BASE = process.env.LL_TEST_TMP ?? tmpBase();
 mkdirSync(TMP_BASE, { recursive: true });
 
 // ------------------------------------------------------------------- cleanup
@@ -153,11 +158,11 @@ export function isRunning(pid: number): boolean {
   return process.platform !== "linux" || !/^\d+ \(.*\) [ZX] /s.test(readProcFile(pid, "stat"));
 }
 
-/** Kill `child` when the scope ends, if it still runs. */
-export function trackChild<C extends ChildProcess>(child: C, scope: CleanupScope = fileScope): C {
+/** Ends `child` with `signal` when the scope ends, if it still runs. */
+export function trackChild<C extends ChildProcess>(child: C, scope: CleanupScope = fileScope, signal: NodeJS.Signals = "SIGKILL"): C {
   liveChildren.add(child);
   child.once("exit", () => liveChildren.delete(child));
-  onCleanup(scope, () => terminate(child, "SIGKILL"));
+  onCleanup(scope, () => terminate(child, signal));
   return child;
 }
 
@@ -196,7 +201,7 @@ export async function deadPids(count: number): Promise<number[]> {
 // --------------------------------------------------------------- environment
 
 const ALLOWED_ENV =
-  /^(PATH|TMPDIR|TMP|TEMP|TZ|LANG|LANGUAGE|LC_\w+|LL_TEST_TMP|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT)$/i;
+  /^(PATH|TMPDIR|TMP|TEMP|TZ|LANG|LANGUAGE|LC_\w+|LL_TEST_TMP|NODE_V8_COVERAGE|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC|PATHEXT)$/i;
 /** How node:test tells this process that it runs under `node --test`. */
 const RUNNER_ENV = /^NODE_TEST_/;
 
@@ -240,6 +245,7 @@ export interface DaemonHandle {
   dir: string;
   sock: string;
   env: Record<string, string>;
+  /** A client that starts no daemon, closed when the scope ends: one left watching would keep the test file running. */
   client(): LLClient;
   /** Start another daemon on the same state dir and socket, once `child` is gone. */
   respawn(): Promise<ChildProcess>;
@@ -275,18 +281,20 @@ export function daemonEnv(dir: string): Record<string, string> {
   });
 }
 
-/** Start a daemon on `dir`, a fresh state dir unless given, from `entry`, the build under test unless given. */
+/** Start a daemon on `dir`, a fresh state dir unless given, from `entry`, the build under test unless given, with `extra` in its environment. */
 export async function startDaemon(
   scope: CleanupScope = fileScope,
   dir = tempDir("ll-daemon-", scope),
   entry = daemonMainPath,
+  extra: Record<string, string> = {},
 ): Promise<DaemonHandle> {
   const sock = join(dir, "daemon.sock");
-  const env = daemonEnv(dir);
+  const env = { ...daemonEnv(dir), ...extra };
   const launch = async () => {
     const child = trackChild(
       spawn(process.execPath, [entry, "--state-dir", dir, "--socket", sock], { stdio: "ignore", env }),
       scope,
+      "SIGTERM", // a killed process leaves no coverage
     );
     await until("daemon listens", () => probe(sock), 15_000, 50);
     return child;
@@ -296,7 +304,11 @@ export async function startDaemon(
     dir,
     sock,
     env,
-    client: () => new LLClient({ socket: sock, stateDir: dir, spawnDaemon: false }),
+    client: () => {
+      const c = new LLClient({ socket: sock, stateDir: dir, spawnDaemon: false });
+      onCleanup(scope, () => c.close());
+      return c;
+    },
     respawn: async () => (handle.child = await launch()),
     stop: () => terminate(handle.child),
   };
