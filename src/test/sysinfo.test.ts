@@ -143,6 +143,7 @@ test("inspect: with some of the CPUs only, the CPU pressure is that of these CPU
   const waits = { ...v2("100000 100000"), "cpu.pressure": "some avg10=0.00 avg60=50.00 avg300=0.00 total=1" };
   assert.equal(pressure(0, [50, 0, 50, 0], waits).loadPressure, "high", "work waits for the quota");
   assert.equal(pressure(0, [50, 0, 50, 0], v1("100000", "-1")).loadPressure, "high", "the use of a quota that tells no waiting");
+  assert.match(pressure(0, [50, 0, 50, 0], v1("100000", "-1")).note, /usable CPUs 50% busy/);
   assert.equal(pressure(0, [50, 0, 50, 0], v1("300000", "-1")).loadPressure, "low", "a quota wider than these CPUs");
 });
 

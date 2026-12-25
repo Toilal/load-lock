@@ -292,7 +292,7 @@ export function inspectMachine(
     memory,
     pressure: {
       note:
-        `1-min load per effective core: ${cpu.loadPerEffectiveCore}${cpuWait === null ? "" : `, work waiting for a CPU ${cpuWait.toFixed(0)}% of the last minute`}${cpuBusy === null ? "" : `, usable CPUs ${(cpuBusy * 100).toFixed(0)}% busy over the last ${use!.seconds} s`} (${loadPressure}); ` +
+        `1-min load per effective core: ${cpu.loadPerEffectiveCore}${cpuWait === null ? "" : `, work waiting for a CPU ${cpuWait.toFixed(0)}% of the last minute`}${use === null ? "" : `, usable CPUs ${((use.busy / use.allowed) * 100).toFixed(0)}% busy over the last ${use.seconds} s`} (${loadPressure}); ` +
         `memory used ≈ ${(memUsedFrac * 100).toFixed(0)}% of ${memUsedOf} (${memPressure}).`,
       loadPressure,
       memPressure,
