@@ -14,7 +14,7 @@
  */
 import type { Plugin } from "@opencode/plugin";
 import { setImmediate } from "node:timers/promises";
-import { LLClient } from "../../shared/client.js";
+import { LLClient, unreachableBrief } from "../../shared/client.js";
 import { standingOffer } from "../../shared/offers.js";
 import type { MachineEvent } from "../../shared/protocol.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../../policy/text.js";
@@ -43,8 +43,8 @@ async function statusBrief(): Promise<string> {
       (p: any) => `pool "${p.pool}": ${p.used}/${p.capacity} in use${p.queue.length ? `, ${p.queue.length} queued` : ""}`,
     );
     return `load-lock now: ${parts.join("; ")}.`;
-  } catch {
-    return `load-lock daemon unreachable; it auto-starts on the next load_lock tool call.`;
+  } catch (err) {
+    return unreachableBrief(err);
   }
 }
 

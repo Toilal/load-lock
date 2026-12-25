@@ -2,9 +2,7 @@
 /**
  * load-lock CLI: inspection, recovery, scriptable flows, execution helper.
  *
- * Exit codes: 0 ok; 1 update available (`update --check`); 64 usage; 65
- * protocol/data error, config file left as it is; 68 not granted (queued, paused, denied); 69
- * offer/claim failed; 70 internal.
+ * The exit codes are in args.ts, as the help prints them.
  */
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -12,26 +10,24 @@ import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { LLClient, answeringSocket, withClient } from "../shared/client.js";
+import { LLClient, withClient } from "../shared/client.js";
 import { cursorAt } from "../shared/event-cursor.js";
-import { type AcquireResult, type EventsResult, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type StatusResult } from "../shared/protocol.js";
+import { type AcquireResult, type AdminListResult, type ErrorCode, type EventsResult, type HolderDiag, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type StatusResult } from "../shared/protocol.js";
 import { MAX_REASON, boundedOpKey, printable, printableJson, printableLines } from "../shared/text.js";
 import { waitForTurn, waitForTurnAnswer } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
-import { stateDir, stateFileProblems } from "../core/persist.js";
-import { loadRuntimes, readDaemonInfo } from "../shared/runtimes.js";
-import { isWindows, probeTransport, killProcessGroup } from "../shared/transport.js";
+import { killProcessGroup } from "../shared/transport.js";
 import { packageVersion, compareVersions, protocolNote, skewHint } from "../shared/version.js";
-import { type BooleanFlag, COMMAND_GROUPS, type Command, type NumberFlag, type StringFlag, UsageError, describe, findCommand, parseArgs } from "./args.js";
-import { findInstalledCopies } from "./copies.js";
+import { type BooleanFlag, COMMAND_GROUPS, type Command, EXIT_CODES, type NumberFlag, RUN_EXIT_CODES, type StringFlag, UsageError, describe, findCommand, parseArgs } from "./args.js";
+import { doctorReport, formatDoctor } from "./doctor.js";
 import { type Outcome, installCommand, pinFrom, uninstallCommand } from "./install.js";
 import { ConfigFileError } from "./md-section.js";
 import { hookCommand } from "./hook.js";
 import { topCommand } from "./top.js";
-import { awaitDaemonUpgraded, serviceRestart, serviceStart, serviceStop, ServiceError } from "./service.js";
+import { serviceRestart, serviceStart, serviceStatus, serviceStop, ServiceError } from "./service.js";
 import { updateCommand } from "./update.js";
-import { applyPlan, claudeCodeMode, formatInventory, formatPlan, inventory, inventoryHarness, planConverge, selfCopy } from "./setup.js";
+import { applyPlan, formatInventory, formatPlan, inventory, planConverge, selfCopy } from "./setup.js";
 import { agentGuidePath, agentGuideText } from "../shared/agent-guide.js";
 import { attachPid } from "../shared/attach-pid.js";
 import { releaseNote } from "../shared/next-action.js";
@@ -78,6 +74,11 @@ function defaultAgent(): string {
 /** The holder and the reason of a request, on one line. */
 const holderText = (e: { agentLabel?: string; agentId: string; reason: string }) => printable(`${e.agentLabel || e.agentId} — ${e.reason}`);
 
+/** A held permit, for whoever is about to take it back. */
+const holderDiagText = ({ entry, diagnostics }: HolderDiag) => `  ${entry.requestId} [${entry.phase}] ${holderText(entry)}\n    ${diagnostics.note}`;
+
+const idText = (e: { requestId: string }) => ` [${e.requestId}]`;
+
 /** Who acts: the agent of `--agent`, else the session. */
 function caller(): { agentId: string; harness?: string } {
   const named = args.values.agent as string | undefined;
@@ -111,7 +112,7 @@ const displayName = ({ names: [name, ...aliases] }: Command) => name + (aliases.
 function usage(): void {
   const lines: string[] = [
     "load-lock — machine-wide heavy-work budget shared by all coding agents",
-    "usage: load-lock <command> [flags]        (--json works on read commands; <command> -h describes one)",
+    "usage: load-lock <command> [flags]        (--json gives JSON where it is listed; <command> -h describes one)",
   ];
   const pad = Math.max(...COMMAND_GROUPS.flatMap((g) => g.items.map((c) => displayName(c).length)));
   for (const g of COMMAND_GROUPS) {
@@ -120,7 +121,9 @@ function usage(): void {
   }
   lines.push(
     "",
-    "exit codes: 0 ok, 1 update available (update --check), 64 usage, 65 protocol error or a config file left as it is, 68 not granted yet, 69 offer/claim failed, 70 internal",
+    "exit codes:",
+    ...EXIT_CODES.map(([code, meaning]) => `  ${String(code).padEnd(3)} ${meaning}`),
+    `  ${RUN_EXIT_CODES}`,
   );
   process.stdout.write(lines.join("\n") + "\n");
 }
@@ -162,14 +165,15 @@ async function main(): Promise<void> {
           for (const h of p.holders) {
             const phase = h.phase === "running_tracked" ? ` [tracked pid ${h.pid ?? "?"}${h.pgid ? "/pgid " + h.pgid : ""}]` : h.phase === "claimed" ? " [claimed, awaiting start]" : h.phase === "running_untracked" ? " [untracked, leased]" : "";
             lines.push(
-              `  held: ${holderText(h)} (${Math.round((h.heldFor ?? 0) / 1000)}s)${phase}`,
+              `  held: ${holderText(h)} (${Math.round((h.heldFor ?? 0) / 1000)}s)${phase}${idText(h)}`,
             );
           }
-          for (const o of p.offers) lines.push(`  offer: ${holderText(o)} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)`);
+          for (const o of p.offers) lines.push(`  offer: ${holderText(o)} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)${idText(o)}`);
           p.queue.forEach((q: any, i: number) => {
             const tooHeavy = q.weight > Math.max(1, p.capacity) ? ` (weight ${q.weight}: not admitted before the capacity is raised)` : "";
-            lines.push(`  queued #${i + 1}: ${holderText(q)}${tooHeavy}`);
+            lines.push(`  queued #${i + 1}: ${holderText(q)}${tooHeavy}${idText(q)}`);
           });
+          for (const w of p.paused) lines.push(`  paused: ${holderText(w)} (offer missed or declined; rejoin or cancel it)${idText(w)}`);
         }
         for (const w of (r as StatusResult).warnings ?? []) lines.push(`warning: ${w}`);
         const dv = (r as any).daemon?.daemonVersion;
@@ -187,8 +191,7 @@ async function main(): Promise<void> {
     case "dashboard":
     case "top": {
       // Full-screen live dashboard (read-only, never acquires a permit).
-      // `dashboard` is the primary name; `top` stays as a hidden compat
-      // alias. Falls back to a single rendered frame when stdout is not a
+      // Falls back to a single rendered frame when stdout is not a
       // TTY (or with --once).
       await topCommand({ once: B("once") });
       return;
@@ -437,8 +440,14 @@ async function main(): Promise<void> {
         return;
       }
       if (sub === "status") {
-        const r = (await withClient((c) => c.request("hello", {}))) as any;
-        out(r, () => {
+        const status = await serviceStatus();
+        if (!status.running) {
+          out({ running: status.running, socket: status.socket, reason: status.reason }, () => `load-lock: ${status.reason}`);
+          process.exitCode = 69;
+          return;
+        }
+        const r = status.hello;
+        out({ running: true, ...r }, () => {
           let line = `load-lock daemon: pid ${r.pid}, protocol v${r.protocolVersion}, config version ${r.configVersion}`;
           if (typeof r.daemonVersion === "string") {
             line += `, daemon v${r.daemonVersion}`;
@@ -474,134 +483,28 @@ async function main(): Promise<void> {
       return;
 
     case "doctor": {
-      const report: Record<string, unknown> = {};
-      report.node = process.version;
-      report.platform = process.platform;
-      const dir = stateDir();
-      report.stateDir = dir;
-      const sock = await answeringSocket();
-      report.socket = sock;
-      // Named pipes are kernel objects, not filesystem entries — probe by
-      // connecting on Windows; on POSIX a file check is enough.
-      report.socketExists = isWindows() ? await probeTransport(sock) : existsSync(sock);
-      report.configExists = existsSync(join(dir, "config.json"));
-      report.journalExists = existsSync(join(dir, "journal.json"));
-      report.installedVersion = packageVersion();
-      const warnings: string[] = [];
-      const stateProblems: string[] = [];
-      try {
-        // One connection for all requests: if the handshake makes an
-        // older daemon self-restart, they must finish before it
-        // drains and exits.
-        const { hello, insp, status } = await withClient(async (c) => ({
-          hello: await c.request("hello", {}),
-          insp: await c.request("inspect", {}),
-          status: await c.request<StatusResult>("status", {}),
-        }));
-        stateProblems.push(...(status.warnings ?? []));
-        report.hello = hello;
-        report.effectiveCores = (insp as any).cpu.effectiveCores;
-        report.pressure = (insp as any).pressure.note;
-        report.procs = (insp as any).cpu.cgroupVersion;
-        const dv = (hello as any).daemonVersion;
-        let protocolVersion = (hello as any).protocolVersion;
-        if (typeof dv === "string") {
-          const installed = packageVersion();
-          if (compareVersions(dv, installed) < 0) {
-            warnings.push(
-              `daemon v${dv} is older than this CLI v${installed}; ${skewHint((hello as any).sandbox)}`,
-            );
-            const up = (hello as any).sandbox ? undefined : await awaitDaemonUpgraded(sock, 5000, installed);
-            if (up) {
-              report.daemonUpgradedTo = up.daemonVersion;
-              protocolVersion = up.protocolVersion;
-              warnings.push(`daemon self-restarted to v${up.daemonVersion} (pid ${up.pid}) — now up to date`);
-            } else if (up === null) {
-              warnings.push(
-                `daemon still runs v${dv}: neither its own copy nor the PATH install is v${installed} or newer — ` +
-                  `run \`load-lock service restart\` from this copy (see docs/OPERATIONS.md "Update lifecycle")`,
-              );
-            }
-          }
-        } else {
-          warnings.push(
-            `pre-handshake daemon (no version in hello): restart it onto current code — \`load-lock service stop\`, then any load-lock command`,
-          );
-        }
-        const protocol = protocolNote(protocolVersion);
-        if (protocol) warnings.push(protocol);
-      } catch (e) {
-        report.daemon = `unreachable: ${(e as Error).message}`;
-      }
-      // Read last: the daemon started above may have set a damaged file aside.
-      warnings.push(...new Set([...stateProblems, ...stateFileProblems(dir)]));
-      // Multi-copy reality (issue #34): list every detectable copy and warn
-      // when their versions drift apart.
-      const copies = findInstalledCopies();
-      report.copies = copies;
-      // Runtime copies the daemon has seen via the handshake (issue #52),
-      // and the copy the daemon itself runs from.
-      const dinfo = readDaemonInfo(dir);
-      if (dinfo?.packageRoot) report.daemonRuntime = { path: dinfo.packageRoot, version: dinfo.version ?? null };
-      report.knownRuntimes = loadRuntimes(dir);
-      if (dinfo?.sandboxSocket) report.sandboxSocket = dinfo.sandboxSocket;
-      if (dinfo?.sandboxSocketError) warnings.push(`${dinfo.sandboxSocketError}; sandboxed clients cannot reach the daemon`);
-      const versions = new Set(copies.map((c) => c.version).filter((v): v is string => v !== null));
-      if (versions.size > 1) {
-        warnings.push(
-          `multiple load-lock versions installed (${[...versions].sort().join(", ")}): ` +
-            copies.map((c) => `${c.source}=${c.version ?? "?"} (${c.path})`).join("; ") +
-            ` — see docs/COMPATIBILITY.md "Multiple copies of load-lock" for which copy is authoritative for what`,
-        );
-      }
-      // Claude Code wiring mode (#62): plugin, loose install, both or none.
-      const ccMode = claudeCodeMode(inventoryHarness("claude-code", { project: process.cwd() }));
-      report.claudeCodeMode = ccMode;
-      if (ccMode === "both") {
-        warnings.push(
-          "Claude Code: the plugin and the loose `load-lock install` wiring are both active (harmless, but two MCP servers); " +
-            "`load-lock install --harness claude-code` or `load-lock setup --yes` moves the loose entries out",
-        );
-      }
-      // OpenCode plugin entries (#110): which copy / version each one loads.
-      const ocPlugins = inventoryHarness("opencode", { project: process.cwd() }).integrations.filter((i) => i.kind === "plugin");
-      report.opencodePlugins = ocPlugins.map((i) => ({ entry: i.detail, file: i.file, owner: i.owner, version: i.version ?? null, stale: i.stale ?? false }));
-      const cliVersion = packageVersion();
-      for (const i of ocPlugins) {
-        if (i.stale && i.copy) {
-          warnings.push(`OpenCode: plugins entry points at a missing copy ${i.copy}; re-run \`load-lock install --harness opencode\``);
-        } else if (!i.legacy && i.version && i.version !== cliVersion) {
-          warnings.push(
-            `OpenCode: ${i.detail} loads load-lock v${i.version}, this CLI is v${cliVersion}; ` +
-              "re-run `load-lock install --harness opencode` from the copy OpenCode should use",
-          );
-        }
-      }
-      report.warnings = warnings;
-      out(report, () => JSON.stringify(report, null, 2));
+      const report = await doctorReport();
+      out(report, () => formatDoctor(report));
+      if (!report.hello) process.exitCode = 69;
       return;
     }
 
     case "recover": {
       const sub = rest[0] ?? "list";
       if (sub === "list" || sub === "orphans") {
-        const r = await withClient((c) => c.request("admin_list", {}));
-        out(r, () => {
-          const hs = (r as any).holders as any[];
-          if (!hs.length) return "load-lock: no held permits";
-          return (
-            "load-lock: held permits (recovery diagnostics)\n" +
-            hs
-              .map((h) => `  ${h.entry.requestId} [${h.entry.phase}] ${holderText(h.entry)}\n    ${h.diagnostics.note}`)
-              .join("\n")
-          );
-        });
+        const r = await withClient((c) => c.request<AdminListResult>("admin_list", {}));
+        out(r, () => (r.holders.length ? "load-lock: held permits (recovery diagnostics)\n" + r.holders.map(holderDiagText).join("\n") : "load-lock: no held permits"));
         return;
       }
       if (sub === "force-release") {
         const id = S("id") || fail("recover force-release: --id required");
-        await withClient((c) => c.request("admin_release", { requestId: id }));
-        process.stdout.write(`load-lock: force-released ${id}\n`);
+        await withClient(async (c) => {
+          const { holders } = await c.request<AdminListResult>("admin_list", {});
+          const holder = holders.find((h) => h.entry.requestId === id);
+          if (holder && !B("json")) out(holder, () => `load-lock: force-releasing\n${holderDiagText(holder)}`);
+          await c.request("admin_release", { requestId: id });
+          out({ released: id, holder }, () => `load-lock: force-released ${id}`);
+        });
         return;
       }
       fail(`recover: unknown subcommand "${sub}"`);
@@ -779,7 +682,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       );
     } catch (err) {
       await giveBack();
-      if (err instanceof JobStartError) fail(err.message, err.reason === "cannot_start" ? 65 : 69);
+      if (err instanceof JobStartError) fail(err.message, err.reason === "cannot_start" ? 127 : 69);
       throw err;
     }
     const code = await job.exitPromise;
@@ -868,8 +771,21 @@ function alreadyRunning(entry: OwnerEntrySnapshot): string {
   return `permit already in use: request ${entry.requestId} has the same --op-key and is ${entry.phase}; the command was not started; ${next}`;
 }
 
+const PROTOCOL_EXIT: Record<ErrorCode, number> = {
+  invalid: 65,
+  not_found: 65,
+  version_conflict: 65,
+  unknown_method: 65,
+  offer_expired: 69,
+  stale_token: 69,
+  wrong_state: 69,
+  denied: 69,
+  unavailable: 70,
+  internal: 70,
+};
+
 main().catch((e) => {
-  if (e instanceof ProtocolError) fail(e.message, e.code === "unavailable" ? 70 : 65);
+  if (e instanceof ProtocolError) fail(e.message, PROTOCOL_EXIT[e.code] ?? 65);
   if (e instanceof UsageError) fail(e.message);
   if (e instanceof ConfigFileError) fail(e.message, 65);
   fail((e as Error)?.stack ?? String(e), 70);

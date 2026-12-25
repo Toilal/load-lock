@@ -393,7 +393,7 @@ test("hooks: with no daemon to reach, and whatever is on stdin, each exits 0 and
       assert.deepEqual([r.code, r.stderr], [0, ""], `${hook}, stdin: ${input}`);
       if (starts) {
         assert.ok(r.stdout.startsWith(POLICY_MARK), hook);
-        assert.match(r.stdout, /load-lock daemon is not reachable right now; it will auto-start/, hook);
+        assert.match(r.stdout, /load-lock daemon is not reachable right now: .*auto-spawn is disabled[^]*Each load-lock tool call tries again\./, hook);
       } else assert.equal(r.stdout, "", hook);
     }
   }
@@ -473,6 +473,15 @@ test("hooks: without a session id, offers are matched by cwd", async (t) => {
 // ------------------------------------------------------------ dedupe (#54)
 // Duplicate wiring (loose hooks + plugin, two plugins) fires every hook
 // twice with the same stdin. The daemon's hook_once lets exactly one act.
+
+test("session-start: without a daemon, the policy comes with the client's own explanation (#37)", async (t) => {
+  const env = { ...daemonEnv(tempDir("ll-hook-none-", t)), LOAD_LOCK_NO_SPAWN: "1" };
+  const { code, stdout } = await runHook({ env } as unknown as DaemonHandle, ["claude-code", "session-start"], { session_id: "s" });
+  assert.equal(code, 0);
+  assert.ok(stdout.startsWith(POLICY_MARK));
+  assert.match(stdout, /not reachable right now: .*LOAD_LOCK_NO_SPAWN is set/);
+  assert.doesNotMatch(stdout, /will auto-start/);
+});
 
 test("dedupe: duplicate session-start hooks inject the policy once per firing", async (t) => {
   const d = await startDaemon(t);

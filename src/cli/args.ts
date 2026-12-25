@@ -90,8 +90,8 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
   {
     title: "waiting & running",
     items: [
-      { names: ["wait"], desc: "sleep until a queued request's turn (--id), auto-claiming the offer — or until a heavy job finishes (--job)", optional: ["id", "job", "agent", "timeout"] },
-      { names: ["run"], desc: "acquire (or reuse, with --permit or LOAD_LOCK_PERMIT) a permit and run a command under it", optional: ["permit", "op-key", "reason", "pool", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue"], runs: true },
+      { names: ["wait"], desc: "sleep until a queued request's turn (--id), auto-claiming the offer — or until a heavy job finishes (--job), which exits 0 whatever the job's own exit code, unknown to the daemon", optional: ["id", "job", "agent", "timeout"] },
+      { names: ["run"], desc: "acquire (or reuse, with --permit or LOAD_LOCK_PERMIT) a permit and run a command under it, exiting with its code", optional: ["permit", "op-key", "reason", "pool", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue"], runs: true },
     ],
   },
   {
@@ -102,23 +102,28 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
       { names: ["events"], desc: "event log of the running daemon", optional: ["since", "epoch", "agent", "follow"] },
       { names: ["inspect", "machine"], desc: "machine resources (incl. cgroup limits) and current pressure" },
       { names: ["config", "get-config"], desc: "current configuration" },
+      { names: ["dashboard", "top"], desc: "full-screen live dashboard, read-only (never acquires)", optional: ["once"] },
+      { names: ["version"], desc: "print this CLI copy's version" },
+    ],
+  },
+  {
+    title: "configuration",
+    items: [
       {
         names: ["configure"],
         desc: "change configuration (compare-and-swap); --pool takes --capacity, with --create for a new pool, or --remove",
         required: ["reason"],
         optional: ["author", "expected-version", "pool", "capacity", "create", "remove", "offer-timeout-ms", "max-wait-ms", "max-turn-wait-ms", "start-timeout-ms", "untracked-lease-ms", "heavy-work-heuristic"],
       },
-      { names: ["dashboard", "top"], desc: "full-screen live dashboard, read-only (never acquires)", optional: ["once"] },
-      { names: ["version"], desc: "print this CLI copy's version" },
     ],
   },
   {
     title: "service & diagnostics",
     items: [
-      { names: ["service"], desc: "daemon lifecycle: start | stop | restart | status (--timeout bounds the stop phase of stop and restart, the answer of the daemon for start)", optional: ["timeout", "json"] },
+      { names: ["service"], desc: "daemon lifecycle: start | stop | restart | status, which starts nothing (--timeout bounds the stop phase of stop and restart, the answer of the daemon for start)", optional: ["timeout", "json"] },
       { names: ["update"], desc: "check npm for a newer version, install it via the detected package manager, then `service restart` (--check is a dry run; refuses repo checkouts / opencode-managed copies)", optional: ["check", "json"] },
-      { names: ["doctor"], desc: "health report: state dir, socket, daemon, versions + copies, machine", optional: ["json"] },
-      { names: ["recover"], desc: "list held permits with diagnostics; recover force-release releases the one of --id", optional: ["id", "json"] },
+      { names: ["doctor"], desc: "health report, warnings first: daemon, state dir, socket, log, machine, versions + copies, harness hooks; starts the daemon when none runs", optional: ["json"] },
+      { names: ["recover"], desc: "recover list (the default; alias orphans): every held permit with diagnostics; recover force-release: print the holder and the job of --id, then release its permit without asking", optional: ["id", "json"] },
     ],
   },
   {
@@ -134,6 +139,20 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
     ],
   },
 ];
+
+/** What the CLI exits with, as the help prints it. */
+export const EXIT_CODES: [code: number, meaning: string][] = [
+  [0, "ok; for wait --job, the job has ended"],
+  [1, "update available (update --check)"],
+  [64, "usage: the command line is wrong, nothing was done"],
+  [65, "refused by the daemon (invalid value, unknown id, configuration changed meanwhile), or a config file left as it is"],
+  [68, "not granted yet (queued, paused, denied), or the job still runs: nothing to start"],
+  [69, "an offer, a request or a permit that cannot be used as asked: expired, lost, already in use, another agent's, or for wait, gone or unknown; or no daemon reached (doctor, service status)"],
+  [70, "internal error, daemon unreachable, failed service or update"],
+];
+
+/** How `run` adds to them. */
+export const RUN_EXIT_CODES = "run exits with the code of its command, 128 + n when signal n ended it, 127 when it cannot start";
 
 export function findCommand(name: string): Command | undefined {
   return COMMAND_GROUPS.flatMap((g) => g.items).find((c) => c.names.includes(name));

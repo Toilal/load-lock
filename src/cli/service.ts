@@ -21,11 +21,11 @@ import { existsSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { answeringSocket, noSpawnReason, withClient } from "../shared/client.js";
+import { answeringSocket, noSpawnReason, nothingAnswers, withClient } from "../shared/client.js";
 import { isWindows, probeTransport } from "../shared/transport.js";
 import { compareVersions, packageVersion, skewHint } from "../shared/version.js";
-import type { HelloResult } from "../shared/protocol.js";
-import { rawHello } from "../shared/raw-hello.js";
+import { type HelloResult, ProtocolError } from "../shared/protocol.js";
+import { rawHello, rawStatus } from "../shared/raw-hello.js";
 import { lockHolder } from "../core/daemon-lock.js";
 import { isProcessAlive } from "../core/daemon.js";
 import { stateDir } from "../core/persist.js";
@@ -102,6 +102,19 @@ async function stopSilentDaemon(dir: string, sock: string, timeoutMs: number): P
   throw new ServiceError(`daemon pid ${pid} did not stop within ${timeoutMs}ms even after SIGKILL — run \`load-lock doctor\``);
 }
 
+/** What becomes of the requests that wait on the daemon at `sock` once it stops; empty when none does. */
+async function waitingNote(sock: string): Promise<string> {
+  const pools = (await rawStatus(sock))?.pools ?? [];
+  const queued = pools.reduce((n, p) => n + p.queue.length, 0);
+  const offered = pools.reduce((n, p) => n + p.offers.length, 0);
+  if (queued + offered === 0) return "";
+  const one = queued + offered === 1;
+  return (
+    `; ${queued + offered} request${one ? " was" : "s were"} waiting (${queued} queued, ${offered} offered): ` +
+    `${one ? "it is" : "they are"} back in the queue once a daemon runs, and an offer is made again with a new token`
+  );
+}
+
 /**
  * Hardened stop: signal the daemon, wait bounded for its socket to go
  * silent, escalate to SIGKILL, and only report success once the endpoint
@@ -152,6 +165,7 @@ export async function serviceStop(timeoutMs: number): Promise<string> {
         ` — run \`load-lock doctor\``,
     );
   }
+  const waiting = await waitingNote(sock);
   let how = "SIGTERM";
   let stopped = false;
   try {
@@ -189,7 +203,30 @@ export async function serviceStop(timeoutMs: number): Promise<string> {
   } catch {
     /* ignore */
   }
-  return `daemon (pid ${pid}) stopped${how === "SIGKILL" ? " (required SIGKILL after SIGTERM)" : ""}`;
+  return `daemon (pid ${pid}) stopped${how === "SIGKILL" ? " (required SIGKILL after SIGTERM)" : ""}${waiting}`;
+}
+
+/** The daemon that serves the state dir on another socket than `sock`. */
+async function holderElsewhere(dir: string, sock: string): Promise<{ pid: number; socket: string } | null> {
+  const locked = lockHolder(dir);
+  return locked && locked.socket !== sock && isProcessAlive(locked.pid, locked.startTime) ? locked : daemonElsewhere(dir, sock);
+}
+
+/** The daemon's `hello`, or why there is none; `running` is null when one listens, or may, without answering. Never starts one. */
+export async function serviceStatus(): Promise<{ running: true; hello: HelloResult } | { running: false | null; socket: string; reason: string }> {
+  try {
+    return { running: true, hello: await withClient((c) => c.request<HelloResult>("hello", {}, 5_000), { spawnDaemon: false }) };
+  } catch (e) {
+    if (!(e instanceof ProtocolError && e.code === "unavailable")) throw e;
+    const socket = await answeringSocket();
+    if (!nothingAnswers(e)) return { running: null, socket, reason: `no answer from the daemon on ${socket}: ${e.message}` };
+    const other = await holderElsewhere(stateDir(), socket);
+    const reason =
+      `daemon not running on ${socket}` +
+      (other ? `; daemon pid ${other.pid} serves ${stateDir()} on ${other.socket}` : "") +
+      (noSpawnReason() ? `, or out of reach of this client: ${e.message}` : "");
+    return { running: false, socket, reason };
+  }
 }
 
 /**
@@ -200,13 +237,15 @@ export async function serviceStop(timeoutMs: number): Promise<string> {
  */
 export async function serviceStart(timeoutMs: number): Promise<string> {
   let sock = await answeringSocket();
+  const already = await probeTransport(sock);
   const installed = packageVersion();
+  const running = already ? "daemon was already running" : "daemon started, running";
   try {
     const r = (await withClient((c) => c.request("hello", {}, { timeoutMs }))) as any;
     sock = await answeringSocket();
     const dv = typeof r.daemonVersion === "string" ? r.daemonVersion : undefined;
     if (dv && compareVersions(dv, installed) < 0) {
-      if (r.sandbox) return `daemon running on pid ${r.pid} (${sock}), daemon v${dv} — older than this CLI v${installed}; ${skewHint(true)}`;
+      if (r.sandbox) return `${running} on pid ${r.pid} (${sock}), daemon v${dv} — older than this CLI v${installed}; ${skewHint(true)}`;
       // The handshake lets this old daemon self-restart if it finds newer
       // code; see whether it does.
       const up = await awaitDaemonUpgraded(sock, 8000, installed);
@@ -214,11 +253,11 @@ export async function serviceStart(timeoutMs: number): Promise<string> {
         return `daemon self-restarted ${r.pid} -> ${up.pid} (v${dv} -> v${up.daemonVersion}), running on ${sock}`;
       }
       return (
-        `daemon running on pid ${r.pid} (${sock}), daemon v${dv} — older than this CLI v${installed}, and neither its own ` +
+        `${running} on pid ${r.pid} (${sock}), daemon v${dv} — older than this CLI v${installed}, and neither its own ` +
         `copy nor the PATH install is newer; run \`load-lock service restart\` from this copy to move it (see docs/OPERATIONS.md)`
       );
     }
-    return `daemon running on pid ${r.pid} (${sock})${dv ? `, daemon v${dv}` : ""}`;
+    return `${running} on pid ${r.pid} (${sock})${dv ? `, daemon v${dv}` : ""}`;
   } catch (e) {
     if (await probeTransport(sock)) {
       // Something owns the endpoint. Name it.
@@ -238,9 +277,7 @@ export async function serviceStart(timeoutMs: number): Promise<string> {
       }
       throw new ServiceError(`start refused: ${sock} is in use but nothing responsive owns it — run \`load-lock doctor\``);
     }
-    const locked = lockHolder(stateDir());
-    const holder =
-      locked && locked.socket !== sock && isProcessAlive(locked.pid, locked.startTime) ? locked : await daemonElsewhere(stateDir(), sock);
+    const holder = await holderElsewhere(stateDir(), sock);
     if (holder) {
       throw new ServiceError(
         `start refused: daemon pid ${holder.pid} already serves ${stateDir()} on ${holder.socket}, not on ${sock} — ` +

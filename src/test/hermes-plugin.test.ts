@@ -204,7 +204,7 @@ test("hermes plugin: job results say what became of the command and its permit",
 
   const missing = join(d.dir, "missing");
   const cwd = await run(await acquire("cwd"), "true", { cwd: missing });
-  assert.deepEqual(outcome(cwd), ["failed", false, 65, true]);
+  assert.deepEqual(outcome(cwd), ["failed", false, 127, true]);
   assert.ok(cwd.error.includes(missing), cwd.error);
   assert.deepEqual(await holders(), []);
 

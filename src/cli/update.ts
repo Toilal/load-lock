@@ -120,7 +120,11 @@ export function classifySelf(pkgRoot: string, ctx: ClassifyCtx): SelfLocation {
 
 export type UpdatePlan =
   | { action: "install"; argv: string[]; detail: string }
-  | { action: "refuse"; reason: string };
+  | { action: "refuse"; reason: string; /** What to do instead, also said in `reason`. */ remedy: string };
+
+function refuse(why: string, remedy: string): UpdatePlan {
+  return { action: "refuse", reason: `${why} — ${remedy}`, remedy };
+}
 
 /** What to run for the detected location — or why we refuse to guess. */
 export function planUpdate(loc: SelfLocation): UpdatePlan {
@@ -130,32 +134,23 @@ export function planUpdate(loc: SelfLocation): UpdatePlan {
     case "npm-global":
       return { action: "install", argv: ["npm", "i", "-g", `${PKG_NAME}@latest`], detail: loc.detail };
     case "opencode-cache":
-      return {
-        action: "refuse",
-        reason:
-          `this copy lives in opencode's npm cache (${loc.path}); opencode manages it and refreshes it on its own schedule — ` +
-          `update the PATH-installed CLI instead (npm i -g ${PKG_NAME}@latest)`,
-      };
+      return refuse(
+        `this copy lives in opencode's npm cache (${loc.path}); opencode manages it and refreshes it on its own schedule`,
+        `update the PATH-installed CLI instead (npm i -g ${PKG_NAME}@latest)`,
+      );
     case "npx-cache":
-      return {
-        action: "refuse",
-        reason:
-          `this copy lives in the npx cache (${loc.path}); it is whatever version the launching npx command pins — ` +
-          `bump the pinned version (the \`npx -y ${PKG_NAME}@<version>\` in your MCP/skill config, or the ACE artifact) ` +
+      return refuse(
+        `this copy lives in the npx cache (${loc.path}); it is whatever version the launching npx command pins`,
+        `bump the pinned version (the \`npx -y ${PKG_NAME}@<version>\` in your MCP/skill config, or the ACE artifact) ` +
           `to move it, and update the PATH-installed CLI separately (npm i -g ${PKG_NAME}@latest)`,
-      };
+      );
     case "repo-checkout":
-      return {
-        action: "refuse",
-        reason: `this copy is a git checkout (${loc.path}) — update it via your git workflow (e.g. git pull), not a package manager`,
-      };
+      return refuse(`this copy is a git checkout (${loc.path})`, "update it via your git workflow (e.g. git pull), not a package manager");
     case "unknown":
-      return {
-        action: "refuse",
-        reason:
-          `cannot tell how this copy (${loc.path}) was installed — refusing to guess; ` +
-          `if it is a global install, run npm i -g ${PKG_NAME}@latest (or the bun equivalent) by hand`,
-      };
+      return refuse(
+        `cannot tell how this copy (${loc.path}) was installed, refusing to guess`,
+        `if it is a global install, run npm i -g ${PKG_NAME}@latest (or the bun equivalent) by hand`,
+      );
   }
 }
 
@@ -284,11 +279,11 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
       latest_version: latest,
       location: locationReport(loc),
       reason: plan.reason,
-      next_action: "resolve the location issue, then run `load-lock update` again (see docs/OPERATIONS.md)",
+      next_action: plan.remedy,
     };
-    out(report, () => `load-lock: update to v${latest} available, but refused: ${plan.reason}`);
+    if (opts.json || opts.check) out(report, () => `load-lock: update to v${latest} available, but refused: ${plan.reason}`);
     if (opts.check) return 1; // an update exists — this copy just cannot self-apply it
-    process.stderr.write(`load-lock: update refused — ${plan.reason}\n`);
+    process.stderr.write(`load-lock: v${latest} is available, but update refused: ${plan.reason}\n`);
     return 70;
   }
 
@@ -310,16 +305,14 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
     return 1;
   }
 
-  // 6. Apply: run the detected package manager (output shown live).
-  process.stdout.write(
-    opts.json
-      ? JSON.stringify({ state: "applying", current_version: own, latest_version: latest, command: plan.argv }, null, 2) + "\n"
-      : `load-lock: updating v${own} -> v${latest} via ${plan.argv.join(" ")}\n`,
-  );
+  // 6. Apply: run the detected package manager (output shown live;
+  // with --json on stderr, stdout being for the report alone).
+  const progress = opts.json ? process.stderr : process.stdout;
+  progress.write(`load-lock: updating v${own} -> v${latest} via ${plan.argv.join(" ")}\n`);
   const code = await new Promise<number | null>((resolve) => {
     let child;
     try {
-      child = spawn(plan.argv[0], plan.argv.slice(1), { stdio: "inherit" });
+      child = spawn(plan.argv[0], plan.argv.slice(1), { stdio: ["inherit", opts.json ? 2 : "inherit", "inherit"] });
     } catch (e) {
       fail(`cannot run ${plan.argv[0]}: ${(e as Error).message}`);
     }
@@ -359,8 +352,8 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
         "the update IS applied; the daemon still runs old code — the version handshake restarts it on the " +
         "next client contact if its own copy or the PATH install is the updated one, or run `load-lock service restart` manually (see docs/OPERATIONS.md)",
     };
-    out(report, () => `load-lock: updated v${own} -> v${latest}, but the service restart failed: ${reason}`);
-    process.stderr.write(`load-lock: ${reason}\n`);
+    if (opts.json) out(report, () => "");
+    process.stderr.write(`load-lock: updated v${own} -> v${latest}, but the service restart failed: ${reason}; ${report.next_action}\n`);
     return 70;
   }
 }
