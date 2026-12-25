@@ -508,8 +508,7 @@ def _as_str(value: Any) -> Optional[str]:
 
 
 def _hermes_names(text: str) -> str:
-    """A text of the CLI, with the tools and the parameter it names as they are called here."""
-    text = re.sub(r"--agent(?= ')", "agent_id", text)
+    """A text of the CLI, with the tools it names as they are called here."""
     return re.sub(
         r"\b(run_with_permit|attach_pid|mark_started|wait_for_turn|wait_for_completion|job_stop|job_status|rejoin(?=\())",
         r"load_lock_\1", text,
@@ -528,6 +527,9 @@ def _wait_answer(envelope: Dict[str, Any]) -> Dict[str, Any]:
         if envelope.get("detail") == advice:
             del envelope["detail"]
         envelope["next_action"] = _hermes_names(advice)
+    owner = envelope.get("owner_agent_id")
+    if owner:
+        envelope["next_action"] = f"This request is live under another agent id than yours. If it is yours, wait for it with agent_id {json.dumps(owner)}."
     return envelope
 
 

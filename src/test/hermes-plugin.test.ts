@@ -314,7 +314,7 @@ test("hermes plugin: wait_for_turn answers a paused request with what to do next
 
   const other = await call("h_wait_for_turn", { agent_id: "other", request_id, timeout_ms: 0 });
   assert.deepEqual([other.ok, other.exit_code, other.state], [true, 69, "not_found"]);
-  assert.match(other.next_action, /wait for it with agent_id 'me'/);
+  assert.match(other.next_action, /wait for it with agent_id "me"\.$/);
 
   await c.request("release", { permitToken: held.entry.permitToken });
   const { offers } = await c.request("pending", { agentId: "me" });
