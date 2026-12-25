@@ -185,8 +185,8 @@ const plugin: Plugin.Definition = {
     feed.onChange = () => setView(feed.view());
     feed.onState = () => setView(feed.view());
     void feed.start().catch(() => {
-      /* daemon down or spawning; the reconnect loop keeps retrying and
-         will go live — start() only reports the FIRST connect failure */
+      /* daemon down; the reconnect loop keeps retrying and will go live
+         once one runs — start() only reports the FIRST connect failure */
     });
 
     // Local countdown tick: produces a fresh snapshot once per second so

@@ -7,8 +7,10 @@
  *   resumes from its event cursor. A daemon restart resets event ids;
  *   that is detected (see shared/event-cursor.ts), the history is replaced
  *   by the new daemon's, and the view gains a "daemon restarted" note.
- * - Says `down` after FAILURES_BEFORE_DOWN failed attempts in a row, or at the
- *   first one when the client may not start a daemon. It keeps retrying.
+ * - Starts no daemon, so that one stopped on purpose stays so. Only an action of
+ *   the user (forceRelease) may start one.
+ * - Says `down` after FAILURES_BEFORE_DOWN failed attempts in a row. It keeps
+ *   retrying.
  * - Pulls `status` after each event burst (debounced) and a slow periodic
  *   refresh keeps heartbeat-driven fields (untracked lease deadlines)
  *   honest. No polling storm: event-driven by design.
@@ -17,18 +19,17 @@
  */
 import { setTimeout as delay } from "node:timers/promises";
 import type * as P from "../shared/protocol.js";
+import type { RequestOptions } from "../shared/client.js";
 import { pullNewEvents, type EventCursor, type NewEvents } from "../shared/event-cursor.js";
 import { buildDashboardView, type DashboardView, type FeedState } from "./view.js";
 import { detectInstallDrift, type InstallDrift } from "../shared/installs.js";
 
 /** Structural subset of LLClient the feed needs (LLClient satisfies it). */
 export interface FeedClient {
-  connect(): Promise<void>;
-  request<T = any>(method: string, params?: Record<string, unknown>): Promise<T>;
-  watch(agentId: string, onEvent: (ev: Record<string, unknown>) => void, opts: { reconnect: false }): Promise<void>;
+  connect(opts: { spawnDaemon: false }): Promise<void>;
+  request<T = any>(method: string, params?: Record<string, unknown>, opts?: RequestOptions): Promise<T>;
+  watch(agentId: string, onEvent: (ev: Record<string, unknown>) => void, opts: { reconnect: false; spawnDaemon: false }): Promise<void>;
   onDisconnect(cb: () => void): unknown;
-  /** Whether connect() may start a daemon when none answers. Absent: it may. */
-  maySpawn?(): boolean;
   close(): void;
 }
 
@@ -119,6 +120,10 @@ export class DashboardFeed {
     return this.state;
   }
 
+  /** A request that starts no daemon. */
+  private ask = <T = any>(method: string, params: Record<string, unknown> = {}): Promise<T> =>
+    this.client.request<T>(method, params, { spawnDaemon: false });
+
   private setState(s: FeedState): void {
     if (this.state === s) return;
     this.state = s;
@@ -190,10 +195,10 @@ export class DashboardFeed {
   }
 
   private async connectAndSync(): Promise<void> {
-    await this.client.connect();
+    await this.client.connect({ spawnDaemon: false });
     this.dropped = false;
     this.pushed = [];
-    await this.client.watch("*", (ev) => this.handleEvent(ev), { reconnect: false });
+    await this.client.watch("*", (ev) => this.handleEvent(ev), { reconnect: false, spawnDaemon: false });
     await this.resync();
     if (this.dropped) throw new Error("the daemon closed the connection");
     this.failures = 0;
@@ -205,8 +210,7 @@ export class DashboardFeed {
     if (this.stopped) return;
     this.failures++;
     this.problem = e instanceof Error ? e.message : String(e);
-    const down = this.failures >= FAILURES_BEFORE_DOWN || this.client.maySpawn?.() === false;
-    this.setState(down ? "down" : "reconnecting");
+    this.setState(this.failures >= FAILURES_BEFORE_DOWN ? "down" : "reconnecting");
   }
 
   /** What a user asks for: a full snapshot, or an attempt to reconnect at once. */
@@ -235,12 +239,12 @@ export class DashboardFeed {
     let pulled: NewEvents;
     try {
       [status, pulled] = await Promise.all([
-        this.client.request<P.StatusResult>("status", {}),
-        pullNewEvents(this.client, this.cursor),
+        this.ask<P.StatusResult>("status"),
+        pullNewEvents({ request: this.ask }, this.cursor),
       ]);
       const startedAt = status.daemon?.startedAt;
       if (!pulled.restarted && this.daemonStartedAt !== 0 && startedAt !== undefined && startedAt !== this.daemonStartedAt) {
-        pulled = { ...(await pullNewEvents(this.client, { id: 0 })), restarted: true };
+        pulled = { ...(await pullNewEvents({ request: this.ask }, { id: 0 })), restarted: true };
       }
     } catch (e) {
       if (wasSynced) this.applyPushed();
@@ -281,7 +285,7 @@ export class DashboardFeed {
   async refresh(): Promise<void> {
     if (this.stopped) return;
     try {
-      this.setStatus(await this.client.request<P.StatusResult>("status", {}));
+      this.setStatus(await this.ask<P.StatusResult>("status"));
     } catch (e) {
       if ((e as P.ProtocolError)?.code === "unavailable") {
         void this.handleDisconnect();
@@ -295,7 +299,7 @@ export class DashboardFeed {
 
   private async refreshInspect(): Promise<void> {
     try {
-      this.inspect = await this.client.request<P.InspectResult>("inspect", {});
+      this.inspect = await this.ask<P.InspectResult>("inspect");
       this.inspectAt = Date.now();
     } catch {
       /* inspect is best-effort; status carries the essential state */
@@ -377,8 +381,11 @@ export class DashboardFeed {
    * Returns the reclaimed request's one-line description for toasts.
    */
   async forceRelease(requestId: string): Promise<void> {
-    await this.client.request<{ ok: boolean }>("admin_release", { requestId });
-    await this.refresh().catch(() => {});
+    try {
+      await this.client.request<{ ok: boolean }>("admin_release", { requestId });
+    } finally {
+      await this.reload().catch(() => {});
+    }
   }
 
   /**
