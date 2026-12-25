@@ -241,14 +241,15 @@ test("acquire: exits 69 for an operation whose work already runs, and 0 for a pe
   const untracked = await again();
   assert.deepEqual([untracked.code, untracked.state, untracked.entry.phase], [69, "granted", "running_untracked"]);
   assert.equal(untracked.entry.permitToken, permitToken);
-  assert.match(untracked.stderr, /already in use.*do not start its work again; release it once its work is done: load-lock pending/);
+  assert.match(untracked.stderr, /already runs .*do not start it again; release it once its work is done: load-lock pending/);
 
   await c.request("release", { permitToken });
   const { requestId, permitToken: next } = (await again()).entry;
   await c.request("attach_pid", { permitToken: next, pid: spawnSleep(60, t).pid });
   const tracked = await again();
   assert.deepEqual([tracked.code, tracked.state, tracked.entry.phase], [69, "granted", "running_tracked"]);
-  assert.match(tracked.stderr, new RegExp(`do not start its work again; sleep until it finishes: load-lock wait --job ${requestId}`));
+  assert.match(tracked.stderr, new RegExp(`do not start it again; sleep until it finishes: load-lock wait --job ${requestId}`));
+  for (const { stderr } of [untracked, tracked]) assert.doesNotMatch(stderr, /load-lock: permit /, "the Hermes plugin reads that as a refusal of the job's own run");
 });
 
 test("run: a signal's death exits 128 + its number, and background processes keep the permit", posix, async (t) => {
