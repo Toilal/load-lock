@@ -4,13 +4,15 @@
  * planted with the real installers (`load-lock install --harness ...`) plus
  * hand-written plugin / ACE / foreign entries.
  */
-import { type CleanupScope, cliMainPath, type CliResult, homeEnv, runNode, tempDir } from "./testutil.js";
+import { type CleanupScope, cliMainPath, type CliResult, homeEnv, runNode, setEnv, tempDir } from "./testutil.js";
 import { DESCRIPTORS } from "../cli/harnesses/index.js";
+import { ctxOf } from "../cli/harnesses/types.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, symlinkSync, lstatSync, chmodSync, rmSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { userInfo } from "node:os";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { once } from "node:events";
 import { createServer } from "node:net";
 
@@ -97,6 +99,39 @@ test("setup: bare HOME lists every supported harness as not installed and writes
   assert.match(human.stdout, /inventory \(read-only\)/);
   assert.match(human.stdout, /goose\s+not installed/);
   assert.deepEqual(snapshot(sb.root), before, "setup must not write anything");
+});
+
+test("setup: with an empty HOME, the home is the one of the user database (#160)", async (t) => {
+  const sb = sandbox(t);
+  await install(sb, "codex");
+  await install(sb, "omac");
+  const expected = await setupOut(sb);
+  assert.equal(expected.inventory.home, sb.home);
+
+  const userDatabase = join(sb.root, "user-database.mjs");
+  writeFileSync(
+    userDatabase,
+    `import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+const real = os.userInfo();
+os.userInfo = () => ({ ...real, homedir: ${JSON.stringify(sb.home)} });
+syncBuiltinESMExports();
+`,
+  );
+  const before = snapshot(sb.root);
+  const r = await runNode(["--import", pathToFileURL(userDatabase).href, cliMainPath, "setup", "--json", "--project", sb.project], {
+    env: { ...sb.env, HOME: "" },
+    cwd: sb.project,
+  });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), expected);
+  assert.deepEqual(snapshot(sb.root), before, "a dry run");
+});
+
+test("the home of install, uninstall and setup, with an empty HOME, is never the current directory (#160)", (t) => {
+  setEnv({ HOME: "" }, t);
+  assert.equal(ctxOf({ project: "." }).home, userInfo().homedir);
+  assert.equal(ctxOf({ project: ".", home: "/given" }).home, "/given");
 });
 
 test("setup: each installer's wiring is inventoried with its rung, owner and copy; setup stays read-only", async (t) => {

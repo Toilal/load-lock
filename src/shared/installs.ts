@@ -74,21 +74,22 @@ export function hostInstalls(platform: NodeJS.Platform = process.platform, env: 
   const { isAbsolute } = isWindows(platform) ? winPath : posixPath;
   const out: PkgRootInfo[] = [];
   for (const binPath of pathBinCandidates(platform, env)) {
-    const dir = dirname(binPath);
-    if (!isAbsolute(binPath) || isLocalBinDir(dir)) continue;
-    try {
-      if (isLocalBinDir(realpathSync(dir))) continue;
-    } catch {
-      continue;
-    }
+    if (!isAbsolute(binPath) || inLocalBinDir(binPath)) continue;
     const found = installOf(binPath, platform);
     if (found) out.push(found);
   }
   return out;
 }
 
-function isLocalBinDir(dir: string): boolean {
-  return basename(dir) === ".bin" && basename(dirname(dir)) === "node_modules";
+/** Is a PATH binary in a `node_modules/.bin`, links resolved? One whose directory cannot be resolved counts as in one. */
+export function inLocalBinDir(binPath: string): boolean {
+  const isLocal = (dir: string) => basename(dir) === ".bin" && basename(dirname(dir)) === "node_modules";
+  const dir = dirname(binPath);
+  try {
+    return isLocal(dir) || isLocal(realpathSync(dir));
+  } catch {
+    return true;
+  }
 }
 
 export interface InstallDrift {
