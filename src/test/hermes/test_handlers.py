@@ -394,12 +394,39 @@ class HeartbeatWindows(unittest.TestCase):
 
     def test_a_finalized_session_is_renewed_again_once_it_calls(self):
         self.heartbeat.hold("prm", "s1", "worker")
-        self.heartbeat.move_session("s1", "s2")
-        self.heartbeat.move_session("s2", "s3")
-        self.assertEqual(self.heartbeat.end_session("s3"), ["s3", "s2", "s1"])
+        self.heartbeat.end_session("s1")
         self.assertEqual(self.heartbeat.renewed(), [])
-        self.heartbeat.touch("s3")
-        self.assertEqual(self.heartbeat.renewed(), ["s3", "worker"])
+        self.heartbeat.touch("s1")
+        self.assertEqual(self.heartbeat.renewed(), ["s1", "worker"])
+
+
+class Identity(FakeCli):
+    def setUp(self):
+        super().setUp()
+        for patch in (mock.patch.dict(tools._FIRST_ID, clear=True), mock.patch.object(tools, "HEARTBEAT", tools.Heartbeat())):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def compact(self, old, new):
+        tools.post_compaction(old_session_id=old, session_id=new)
+
+    def test_a_session_keeps_its_first_identity_through_its_compactions(self):
+        self.compact("A", "B")
+        self.compact("B", "C")
+        self.compact("", "D")
+        self.compact("C", "A")
+        ids = {s: tools.agent_id({"session_id": s}) for s in "ABCD"}
+        self.assertEqual(ids, {"A": "hermes:A", "B": "hermes:A", "C": "hermes:A", "D": "hermes:D"})
+
+    def test_a_permit_is_renewed_again_after_a_finalization_then_a_compaction(self):
+        tools.HEARTBEAT.touch("hermes:A")
+        tools.HEARTBEAT.hold("prm", "hermes:A", "worker")
+        self.answers(pending={"stdout": {}})
+        tools.on_session_finalize(session_id="A")
+        self.compact("A", "B")
+        self.assertEqual(tools.HEARTBEAT.renewed(), [])
+        tools.h_pending({}, session_id="B")
+        self.assertEqual(tools.HEARTBEAT.renewed(), ["hermes:A", "worker"])
 
 
 class DashboardApi(FakeCli):

@@ -50,17 +50,23 @@ TOOLSET = "load-lock"
 # ---------------------------------------------------------------------------
 
 
+_FIRST_ID: Dict[str, str] = {}  # agent id of a session that a compaction made -> the one its conversation began with
+
+
 def agent_id(kwargs: Dict[str, Any]) -> str:
     """Session-derived agent identity: one load-lock agent per Hermes session.
 
     ``session_id`` is preferred; ``task_id`` (subagent dispatches) keeps
     parent and child distinguishable, which is exactly what a machine-wide
-    budget wants when a session spawns parallel workers.
+    budget wants when a session spawns parallel workers. A session that a
+    compaction made keeps the identity of the one it continues, whose
+    requests and permits it goes on with.
     """
     for key in ("agent_id", "session_id", "task_id"):
         value = kwargs.get(key)
         if isinstance(value, str) and value.strip():
-            return "hermes:" + value.strip()
+            agent = "hermes:" + value.strip()
+            return _FIRST_ID.get(agent, agent)
     return "hermes:pid-" + str(os.getpid())
 
 
@@ -92,7 +98,6 @@ class Heartbeat:
         self._lock = threading.Lock()
         self._seen: Dict[str, float] = {}
         self._held: Dict[str, Tuple[str, str]] = {}  # permit token -> (session, owner)
-        self._former: Dict[str, List[str]] = {}  # session -> the ids it had before its compactions
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -104,7 +109,6 @@ class Heartbeat:
                 self._seen = {
                     a: t for a, t in self._seen.items() if now - t < self.held_window_s
                 }
-                self._former = {a: ids for a, ids in self._former.items() if a in self._seen}
 
     def hold(self, permit_token: str, session: str, owner: str) -> None:
         with self._lock:
@@ -114,21 +118,10 @@ class Heartbeat:
         with self._lock:
             self._held.pop(permit_token, None)
 
-    def end_session(self, session: str) -> List[str]:
-        """Stop the renewal of a session, unless it calls again; returns every id it had."""
+    def end_session(self, session: str) -> None:
+        """Stop the renewal of a session, unless it calls again."""
         with self._lock:
             self._seen.pop(session, None)
-            return [session, *self._former.get(session, [])]
-
-    def move_session(self, old: str, new: str) -> None:
-        with self._lock:
-            if old == new or old not in self._seen:
-                return
-            self._seen[new] = max(self._seen.pop(old), self._seen.get(new, 0.0))
-            self._former[new] = [old, *self._former.pop(old, [])]
-            for permit, (holder, owner) in self._held.items():
-                if holder == old:
-                    self._held[permit] = (new, owner)
 
     def renewed(self) -> List[str]:
         now = time.monotonic()
@@ -1049,15 +1042,16 @@ def post_compaction(**kwargs):
     Hermes 0.23+ calls this hook after compaction; clearing the session's
     inject state makes the next pre_llm_call re-inject the brief (the
     length-shrink heuristic in pre_llm_call covers older Hermes builds).
-    A compaction may move the conversation to a new session, the one that
-    on_session_finalize then ends: its permits go with it.
+    A compaction may move the conversation to a new session, which keeps
+    the load-lock identity of the old one (see agent_id).
     """
     try:
-        old_session = kwargs.get("old_session_id")
-        if old_session:
-            HEARTBEAT.move_session(
-                agent_id({"session_id": old_session}), agent_id(kwargs)
-            )
+        old_session, new_session = kwargs.get("old_session_id"), kwargs.get("session_id")
+        if old_session and new_session:
+            first = agent_id({"session_id": old_session})
+            new = "hermes:" + str(new_session).strip()
+            if new != first:
+                _FIRST_ID[new] = first
         session_id = str(
             kwargs.get("session_id") or kwargs.get("old_session_id") or ""
         )
@@ -1111,16 +1105,17 @@ def on_session_finalize(**kwargs):
     try:
         if not kwargs.get("session_id"):  # Hermes had no active session
             return None
+        agent = agent_id(kwargs)
+        HEARTBEAT.end_session(agent)
+        probe = runtime.call_cli(["pending", "--agent", agent], timeout_s=20.0)
         cancelled = []
-        for agent in HEARTBEAT.end_session(agent_id(kwargs)):
-            probe = runtime.call_cli(["pending", "--agent", agent], timeout_s=20.0)
-            for key in ("offers", "queue", "paused"):
-                entries = probe.get(key)
-                for entry in entries if isinstance(entries, list) else []:
-                    request_id = entry.get("request_id") if isinstance(entry, dict) else None
-                    if request_id:
-                        runtime.call_cli(["cancel", "--id", request_id, "--agent", agent], timeout_s=20.0)
-                        cancelled.append(request_id)
+        for key in ("offers", "queue", "paused"):
+            entries = probe.get(key)
+            for entry in entries if isinstance(entries, list) else []:
+                request_id = entry.get("request_id") if isinstance(entry, dict) else None
+                if request_id:
+                    runtime.call_cli(["cancel", "--id", request_id, "--agent", agent], timeout_s=20.0)
+                    cancelled.append(request_id)
         with _INJECT_LOCK:
             _INJECT_STATE.pop(str(kwargs["session_id"]), None)
         return {"cancelled": cancelled} if cancelled else None

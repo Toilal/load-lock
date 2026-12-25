@@ -469,7 +469,13 @@ test("hermes plugin: a permit follows its session through a compaction, to the e
   const compacted = await lease();
   await until("the lease is renewed after the compaction", async () => (await lease())! > compacted!);
 
-  assert.deepEqual((await call("end_session", { session_id: "B" })).cancelled, [request_id], "queued before the compaction");
+  const B = { session_id: "B" };
+  assert.deepEqual((await call("h_pending", {}, B)).queue.map((e: any) => e.request_id), [request_id]);
+  assert.equal((await call("h_wait_for_turn", { timeout_ms: 0 }, B)).state, "still_queued");
+  assert.equal((await call("h_acquire", { reason: "test", op_key: "next" }, B)).request_id, request_id, "the same request");
+  assert.equal((await call("h_cancel", { request_id }, B)).entry.state, "cancelled");
+  const again = await call("h_acquire", { reason: "test", op_key: "next" }, B);
+  assert.deepEqual((await call("end_session", B)).cancelled, [again.request_id]);
   await until("the lease is renewed no more after the session", async () => !(await leaseMoves(lease)), 8_000, 0);
 });
 
