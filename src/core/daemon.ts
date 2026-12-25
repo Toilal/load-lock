@@ -29,7 +29,6 @@ import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJ
 import { inspectMachine } from "./sysinfo.js";
 import {
   type AcquireResult,
-  type ClaimResult,
   DAEMON_PROTOCOL_VERSION,
   type DoneResult,
   type EntrySnapshot,
@@ -626,9 +625,7 @@ export class Daemon {
     // on every response so the next tool result always carries them.
     if (agentId) result = { ...(result as object), pending: this.machine.pending(agentId) };
     this.send(sock, { id: msg.id, ok: true, result }, (delivered) => {
-      if (delivered) return;
-      if (msg.method === "acquire") this.acquireUnread(result as AcquireResult);
-      if (msg.method === "claim") this.claimUnread(result as ClaimResult);
+      if (msg.method === "acquire" && !delivered) this.acquireUnread(result as AcquireResult);
     });
     this.maybeScheduleSelfRestart(clientVersion);
   }
@@ -988,13 +985,6 @@ export class Daemon {
     const current = this.machine.ownerSnapshotById(entry.requestId);
     if (current?.state !== "held" || current.phase !== "claimed") return;
     this.machine.release(current.permitToken!);
-    this.afterOp();
-  }
-
-  /** The client was gone when its `claim` was answered: nobody was told of the permit by it. */
-  private claimUnread({ entry }: ClaimResult): void {
-    if (this.stopped || !entry.permitToken) return;
-    if (!this.keepGivenUpPermit(entry.permitToken) && this.machine.permitInfo(entry.permitToken).held) this.machine.release(entry.permitToken);
     this.afterOp();
   }
 

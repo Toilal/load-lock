@@ -108,6 +108,9 @@ export class LLClient {
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   private subscription: Subscription | null = null;
+  private retired = false;
+  /** The calls given up whose answer is awaited, to give back what it obtains. */
+  private givenUp = new Set<Promise<void>>();
   /** Optional disconnect notifications (dashboard feeds and other watchers). */
   private disconnectCbs: Array<() => void> = [];
   private connecting: { promise: Promise<void>; spawn: boolean } | null = null;
@@ -139,9 +142,15 @@ export class LLClient {
     return this.opts.spawnDaemon && !noSpawnRequested();
   }
 
-  /** From now on, no call starts a daemon. */
-  forbidSpawn(): void {
+  /** The agent is gone: no call starts a daemon any more, and the request of an `acquire` given up keeps its place in the queue. */
+  retire(): void {
+    this.retired = true;
     this.opts.spawnDaemon = false;
+  }
+
+  /** Resolves once what the calls given up so far obtain is given back, or the connection is lost. */
+  async givenBack(): Promise<void> {
+    await Promise.all(this.givenUp);
   }
 
   /** Connect. `spawn` false never starts a daemon, but joins an attempt that may. */
@@ -325,7 +334,10 @@ export class LLClient {
       const giveUp = (err: unknown): void => {
         settled();
         if (method === "acquire" || (method === "claim" && signal?.aborted)) {
-          this.pending.set(id, { resolve: (late: AcquireResult | ClaimResult) => this.giveBack(method, late), reject: () => {} });
+          const done = new Promise<void>((resolve) =>
+            this.pending.set(id, { resolve: (late: AcquireResult | ClaimResult) => resolve(this.giveBack(method, late)), reject: () => resolve() }),
+          ).finally(() => this.givenUp.delete(done));
+          this.givenUp.add(done);
         } else this.pending.delete(id);
         // The daemon must not claim for this call any more, nor keep it until the end of its wait.
         if (method === "acquire" && Number(params.waitMs) > 0) this.request("end_wait", { callId: id }).catch(() => {});
@@ -356,14 +368,15 @@ export class LLClient {
   }
 
   /** Tell the daemon that nobody reads this answer: it takes back what no other call relies on. */
-  private giveBack(method: "acquire" | "claim", late: AcquireResult | ClaimResult): void {
+  private async giveBack(method: "acquire" | "claim", late: AcquireResult | ClaimResult): Promise<void> {
     const { entry } = late;
     // A daemon that does not count the calls would take the permit from another client.
     if (!entry || (method === "acquire" && !("counted" in late))) return;
+    if (this.retired && !entry.permitToken) return;
     const undo = entry.permitToken
       ? this.request("release", { permitToken: entry.permitToken, givenUp: true })
       : this.request("cancel", { requestId: entry.requestId, agentId: entry.agentId, givenUp: true });
-    undo.catch(() => {});
+    await undo.catch(() => {});
   }
 
   /**

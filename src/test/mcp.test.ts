@@ -622,6 +622,22 @@ function bareMcp(t: TestContext, d: DaemonHandle, agentId: string) {
   };
 }
 
+const WRITES = "for i in 1 2 3 4 5 6 7 8 9 10; do echo $i || exit 1; sleep 0.1; done; touch";
+
+/** `d` behind a socket that gives each answer of the daemon to `onAnswer`, with what forwards it. */
+async function relayTo(t: TestContext, d: DaemonHandle, onAnswer: (answer: Buffer, forward: () => void) => void): Promise<DaemonHandle> {
+  const relay = createServer((server) => {
+    const daemon = connect(d.sock);
+    onCleanup(t, () => [server, daemon].forEach((socket) => socket.destroy()));
+    server.on("data", (chunk) => daemon.write(chunk)).on("close", () => daemon.destroy()).on("error", () => {});
+    daemon.on("data", (chunk: Buffer) => onAnswer(chunk, () => void server.write(chunk))).on("error", () => {});
+  });
+  const sock = join(tempDir("ll-relay-", t), "relay.sock");
+  await new Promise<void>((resolve) => relay.listen(sock, resolve));
+  onCleanup(t, () => relay.close());
+  return { ...d, env: { ...d.env, LOAD_LOCK_SOCKET: sock } };
+}
+
 test("mcp: the server exits when its stdin ends, and leaves its requests to the daemon (#53)", async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
@@ -656,43 +672,58 @@ test("mcp: a permit claimed as the stdin of the server ends is offered again (#5
   await c.request("release", { permitToken: holder.entry.permitToken });
   const [{ offerToken }] = (await pending()).offers;
 
-  const claiming = bareMcp(t, d, "gone");
-  claiming.send("status", {});
-  await once(claiming.child.stdout!, "data");
-  d.child.kill("SIGSTOP");
-  try {
-    claiming.send("claim", { offer_token: offerToken });
-    await delay(200);
+  const claiming: ReturnType<typeof bareMcp> = bareMcp(t, await relayTo(t, d, (answer, forward) => {
+    if (!answer.includes('"claimed"')) return forward();
     claiming.abandon();
-    await claiming.exited();
-  } finally {
-    d.child.kill("SIGCONT");
-  }
+    setTimeout(forward, 300);
+  }), "gone");
+  claiming.send("claim", { offer_token: offerToken });
+  await claiming.exited();
   const next = await offeredAgain(offerToken);
 
-  // Between the server and the daemon: ends the harness once a claim is answered, before the wait is.
-  const relay = createServer((server) => {
-    const daemon = connect(d.sock);
-    onCleanup(t, () => [server, daemon].forEach((socket) => socket.destroy()));
-    server.on("data", (chunk) => daemon.write(chunk)).on("close", () => daemon.destroy()).on("error", () => {});
-    daemon.on("data", (chunk) => {
-      const claimed = !waiting.child.stdin!.writableEnded && chunk.includes('"claimed"');
-      if (claimed) daemon.pause();
-      server.write(chunk);
-      if (claimed) waiting.abandon();
-    }).on("error", () => {});
-  });
-  const relayed = join(d.dir, "relay.sock");
-  await new Promise<void>((resolve) => relay.listen(relayed, resolve));
-  onCleanup(t, () => relay.close());
-  const waiting = bareMcp(t, { ...d, env: { ...d.env, LOAD_LOCK_SOCKET: relayed } }, "gone");
+  // Between the claim and the end of the wait, the server asks for the offers: that answer never comes.
+  let claimed = false;
+  let withheld = false;
+  const waiting: ReturnType<typeof bareMcp> = bareMcp(t, await relayTo(t, d, (answer, forward) => {
+    if (claimed && !withheld) return void (withheld = true);
+    forward();
+    if (claimed || !answer.includes('"claimed"')) return;
+    claimed = true;
+    waiting.abandon();
+  }), "gone");
   waiting.send("wait_for_turn", { timeout_ms: 60_000 });
   await waiting.exited();
   assert.equal(waiting.child.exitCode, 0);
   await offeredAgain(next);
 });
 
-const WRITES = "for i in 1 2 3 4 5 6 7 8 9 10; do echo $i || exit 1; sleep 0.1; done; touch";
+test("mcp: an acquire blocked as a job starts and the stdin of the server ends takes no permit (#53)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const { config } = await c.request("get_config");
+  await c.request("configure", { expectedVersion: config.version, changes: { pools: { heavy: { capacity: 2 } } }, reason: "test", author: "test" });
+  const holder = await c.request("acquire", { agentId: "holder", opKey: "op", reason: "build" });
+  const { entry } = await c.request("acquire", { agentId: "gone", opKey: "job", reason: "build" });
+  const pending = () => c.request("pending", { agentId: "gone" });
+  let associate: (() => void) | undefined;
+  const { child, send, abandon, exited } = bareMcp(t, await relayTo(t, d, (answer, forward) => (!associate && answer.includes('"running_tracked"') ? (associate = forward) : forward())), "gone");
+  send("acquire", { reason: "tests", op_key: "next", wait_ms: 60_000 });
+  await until("the acquire waits", async () => (await pending()).queue.length === 1, 10_000, 20);
+  const done = join(d.dir, "done");
+  send("run_with_permit", { permit_token: entry.permitToken, command: `${WRITES} "${done}"` });
+  await until("the job is associated", () => associate !== undefined, 10_000, 20);
+  abandon();
+  await delay(200);
+  await c.request("release", { permitToken: holder.entry.permitToken });
+  await delay(200);
+  associate!();
+  await exited();
+  assert.equal(child.exitCode, 0);
+  assert.ok(existsSync(done));
+  const { offers, held } = await pending();
+  assert.deepEqual([offers.map((o: EntrySnapshot) => o.opKey), held], [["next"], []]);
+});
+
 const lateWriters: [string, (done: string) => string, boolean][] = [
   ["running", (done) => `${WRITES} "${done}"`, true],
   ["still starting", (done) => `${WRITES} "${done}"`, false],

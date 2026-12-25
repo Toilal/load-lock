@@ -18,6 +18,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { LLClient } from "../shared/client.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
@@ -25,7 +26,7 @@ import { detectCliDrift, type CliDrift } from "../shared/drift.js";
 import { packageVersion } from "../shared/version.js";
 import { harnessGroup, processGroup, sessionIdentity } from "../shared/identity.js";
 import type { InputSchema } from "../shared/input-schema.js";
-import type { PermitJob } from "../shared/run-job.js";
+import { jobSettled, type PermitJob } from "../shared/run-job.js";
 import { TOOLS } from "../tools/table.js";
 import { type ToolHost, ToolRefusedError, type ToolResult } from "../tools/tool.js";
 
@@ -145,6 +146,9 @@ function zodType(schema: InputSchema): z.ZodTypeAny {
   }
 }
 
+/** How long a server that exits waits for the daemon to answer the calls given up. */
+const GIVE_BACK_MS = 1_000;
+
 /**
  * Serves the harness on stdio, and exits once it is gone: when stdin ends, or
  * after the jobs of `run_with_permit` that still run, whose output this process
@@ -158,7 +162,6 @@ export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "hear
   const harnessGone = new AbortController();
   const gone = new Promise((resolve) => harnessGone.signal.addEventListener("abort", resolve, { once: true }));
   for (const event of ["end", "close"]) process.stdin.once(event, () => harnessGone.abort());
-  // An answer to a harness that is gone must not end the process, which may have jobs to wait for.
   process.stdout.on("error", () => {});
   const starts: Promise<PermitJob>[] = [];
   const calls = new Set<Promise<ToolResult>>();
@@ -173,15 +176,15 @@ export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "hear
   await server.connect(new StdioServerTransport());
 
   await gone;
+  client.retire();
+  // Aborts the calls: they give back the permits that nobody would read of.
+  await server.close();
   // A job whose permit is not associated yet would be killed with the connection.
   const started = await Promise.allSettled(starts);
-  client.forbidSpawn();
-  // Before the calls are aborted: the daemon then takes a blocked `acquire` for a lost connection, not for a cancelled call.
+  await Promise.race([Promise.allSettled(calls).then(() => client.givenBack()), delay(GIVE_BACK_MS)]);
   client.close();
-  await server.close();
   await connected;
-  // A wait that has just claimed a permit gives it back.
   await Promise.allSettled(calls);
-  await Promise.all(started.map((start) => start.status === "fulfilled" && start.value.ended));
+  await Promise.all(started.map((start) => start.status === "fulfilled" && jobSettled(start.value)));
   process.exit(0);
 }

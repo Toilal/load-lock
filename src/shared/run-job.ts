@@ -24,8 +24,8 @@ export interface PermitJob extends WaitableAdapterJob {
   exitCode: number | null;
   exitPromise: Promise<number | null>;
   refreshHold: () => Promise<void>;
-  /** Resolves once the command has exited, its permit is released or left to the daemon, and nothing writes to its captured output any more. */
-  ended: Promise<void>;
+  /** Resolves once the command has exited and nothing writes to its captured output any more. */
+  closed: Promise<void>;
 }
 
 export interface StartJobOpts {
@@ -93,7 +93,7 @@ export async function startJobUnderPermit(
     exitCode: null,
     output: [],
     exitPromise: undefined!,
-    ended: undefined!,
+    closed: undefined!,
     refreshHold: () => refreshHold(client, job),
   };
   if (capture) {
@@ -118,7 +118,7 @@ export async function startJobUnderPermit(
       resolve(job.exitCode);
     });
   });
-  job.ended = new Promise<void>((resolve) => child.once("close", () => resolve())).then(() => job.releasePromise).then(() => {});
+  job.closed = new Promise((resolve) => child.once("close", () => resolve()));
 
   try {
     const res = await client.request("start_job", { permitToken, pid, pgid: pid });
@@ -148,6 +148,12 @@ export async function stopJob(job: PermitJob): Promise<boolean> {
     );
   }, KILL_AFTER_MS).unref?.();
   return true;
+}
+
+/** Resolves once the job needs this process no more: its output is closed, and its permit released or left to the daemon. */
+export async function jobSettled(job: PermitJob): Promise<void> {
+  await job.closed;
+  await job.releasePromise;
 }
 
 /**
