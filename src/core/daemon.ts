@@ -655,7 +655,11 @@ export class Daemon {
     // on every response so the next tool result always carries them.
     if (agentId) result = { ...(result as object), pending: this.machine.pending(agentId) };
     this.send(sock, { id: msg.id, ok: true, result }, (delivered) => {
-      if (msg.method === "acquire" && !delivered) this.acquireUnread(result as AcquireResult, msg.params as unknown as AcquireParams);
+      if (msg.method !== "acquire") return;
+      const [answer, params] = [result as AcquireResult, msg.params as unknown as AcquireParams];
+      const gone = () => this.clientGone(answer, params);
+      if (!delivered || sock.closed) gone();
+      else if (params.unnamed && answer.state !== "granted") sock.once("close", gone);
     });
     this.maybeScheduleSelfRestart(clientVersion);
   }
@@ -1020,10 +1024,10 @@ export class Daemon {
   }
 
   /**
-   * The client was gone when its `acquire` was answered: unless the agent has the request by another call, its permit
-   * is released, and a request nobody can name again is cancelled.
+   * The client was gone when its `acquire` was answered, or left a request that nobody can name again: unless the
+   * agent has the request by another call, its permit is released, and such a request is cancelled.
    */
-  private acquireUnread({ state, entry }: AcquireResult, { session, unnamed }: AcquireParams): void {
+  private clientGone({ state, entry }: AcquireResult, { session, unnamed }: AcquireParams): void {
     const calls = entry && this.calls.get(entry.requestId);
     if (!calls || this.stopped) return;
     calls.relying.drop(session);

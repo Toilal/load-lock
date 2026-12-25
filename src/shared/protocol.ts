@@ -425,8 +425,8 @@ export interface AcquireParams {
   session?: string;
   opKey: string; // idempotency key: identifies the pending operation
   /**
-   * Nobody can name this opKey again: when the client is gone before the answer, its request is cancelled instead of
-   * keeping its place, unless another call relies on it. Daemons up to 1.7.4 ignore it.
+   * Nobody can name this opKey again: its request is cancelled when the client disconnects, unless another call relies
+   * on it, instead of keeping its place. Daemons up to 1.7.4 ignore it.
    */
   unnamed?: boolean;
   reason: string;

@@ -247,6 +247,23 @@ test("a call made for a session is taken back once, however often it gives its p
   assert.equal(await giveUp("s2"), true);
 });
 
+test("a request that nobody can name again ends with the connection that made it, answered or not (#146)", async (t) => {
+  const { d, a } = await blockedAcquires(t, 0);
+  const ask = async (opKey: string, more: object) => {
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    const { entry } = await c.request("acquire", ACQ("B", opKey, { waitMs: 0, ...more }));
+    return { c, requestId: entry.requestId };
+  };
+  const [unnamed, named, shared] = [await ask("generated", { unnamed: true }), await ask("named", {}), await ask("shared", { unnamed: true, session: "s" })];
+  await a.request("acquire", ACQ("B", "shared", { waitMs: 0 }));
+  for (const { c } of [unnamed, named, shared]) c.close();
+  const queue = async () => (await a.request("pending", { agentId: "B" })).queue.map((e: any) => e.opKey);
+  await until("the unnamed request is cancelled", async () => !(await queue()).includes("generated"), 5_000, 20);
+  await delay(100);
+  assert.deepEqual(await queue(), ["named", "shared"]);
+});
+
 test("end_wait answers the acquire it names, on its own connection only", async (t) => {
   const { a, blocked, pendingB } = await blockedAcquires(t, 1);
   let answered = false;

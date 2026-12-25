@@ -700,7 +700,8 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
           reason: S("reason") || described,
           waitMs: B("no-queue") ? 0 : (N("wait-ms") ?? 5_000),
         }),
-        ...(named ? { session: `run/${randomUUID()}` } : { unnamed: true }),
+        session: `run/${randomUUID()}`,
+        unnamed: !named,
       };
       asked = { ...request, at: Date.now() };
       let acquired: AcquireResult;
@@ -775,17 +776,17 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
   }
 }
 
-/** A request of `run`, asked for `at` that time: `unnamed` without `--op-key`, else made for a `session` of this run alone. */
+/** A request of `run`, asked for `at` that time: `unnamed` without `--op-key`, made for a `session` of this run alone. */
 interface AskedRequest {
   agentId: string;
   opKey: string;
-  unnamed?: boolean;
-  session?: string;
+  unnamed: boolean;
+  session: string;
   at: number;
 }
 
 /** Lets the daemon keep a permit that another call of the same `--op-key` was told of. */
-const givenUpBy = ({ session }: AskedRequest) => (session ? { givenUp: true, session } : undefined);
+const givenUpBy = ({ unnamed, session }: AskedRequest) => (unnamed ? undefined : { givenUp: true, session });
 
 /** What remains of a request given back: the one kept, waiting or held, or no answer from the daemon. */
 type GivenBack = "nothing left" | "unknown" | OwnerEntrySnapshot;
