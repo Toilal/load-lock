@@ -299,7 +299,7 @@ test("stats leave out a permit given back before any work started under it, and 
   assert.deepEqual((await statsOf(d)).operations.map((o: { operation: string }) => o.operation), ["kept"]);
 });
 
-const ESTIMATE = /^Estimate: the work ahead usually takes ~\d+m?s, and has held its permit for \d+m?s\.$/;
+const ESTIMATE = /^Estimate for one holder, not for your whole wait: its work usually takes ~\d+m?s, and it has held its permit for \d+m?s\.$/;
 
 /** A holder whose operation has ended once before. */
 async function startWithKnownHolder(t: Parameters<typeof startDaemon>[0]) {

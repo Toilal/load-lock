@@ -23,9 +23,9 @@ export function acquireNextAction({ state, entry }: Pick<AcquireResult, "state" 
   return state === "granted" ? heldNextAction(entry) : ACQUIRE[state];
 }
 
-/** How long the wait may last. It names nobody: the free text of another agent is not quoted. */
+/** What is known of the holder expected to end first. It names nobody: the free text of another agent is not quoted. */
 export function waitEstimate(ahead: HolderAhead | undefined): string | undefined {
-  return ahead && `Estimate: the work ahead usually takes ~${fmtDuration(ahead.usualHoldMs)}, and has held its permit for ${fmtDuration(ahead.heldForMs)}.`;
+  return ahead && `Estimate for one holder, not for your whole wait: its work usually takes ~${fmtDuration(ahead.usualHoldMs)}, and it has held its permit for ${fmtDuration(ahead.heldForMs)}.`;
 }
 
 const TAKEN_BACK: Partial<Record<EndCause, { why: string; next?: string }>> = {
