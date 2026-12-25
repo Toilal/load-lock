@@ -543,6 +543,25 @@ test("wait_for_turn: a permit seen before the daemon stops answering is granted 
   assert.deepEqual([r.state, r.entry?.permitToken], ["granted", permitToken]);
 });
 
+test("wait_for_turn: once the daemon stops answering, a permit seen is granted within its time to start only (#170)", async (t) => {
+  for (const [slowMs, state] of [[0, "granted"], [2_100, "still_queued"]] as const) {
+    const { cA, cB, requestId, free } = await grantedToBlocked(t);
+    await cA.request("configure", { expectedVersion: 3, changes: { startTimeoutMs: 2_000 }, reason: "test timings", author: "test" });
+    await free();
+    let gone = false;
+    const client = intercept(cB, async (method) => {
+      if (gone) {
+        await delay(slowMs);
+        throw new Error("no answer");
+      }
+      gone = method === "pending";
+    });
+    const r = await waitForTurn({ client, agentId: "waitB", requestId, timeoutMs: slowMs ? 4_000 : 15_000 });
+    assert.equal(r.state, state);
+    if (state === "granted") assert.ok(r.entry!.startDeadline! > Date.now(), "before its start deadline");
+  }
+});
+
 test("wait_for_turn: a permit that another call used and released between two looks is told as such (#170)", async (t) => {
   const { cA, cB, requestId, free } = await grantedToBlocked(t);
   const permitToken = await free();

@@ -177,7 +177,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   };
 
   let lastQueued: OwnerEntrySnapshot | undefined;
-  /** The permit last seen, which another call may give back: the answer at the end of the wait, even from a daemon gone since. */
+  /** The permit last seen, which another call may give back: the answer once that time is over, even from a daemon gone since. */
   let unsettled: WaitForTurnResult | undefined;
 
   /** What the daemon's own state says of the request; undefined while it is still waiting its turn. */
@@ -247,7 +247,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     try {
       const resolved = await resolvedByState();
       const claimedByAnother = resolved?.autoClaimed === false && resolved.entry?.phase === "claimed";
-      if (!giveBack.lookAgain(claimedByAnother, resolved?.entry?.startDeadline) && resolved) return resolved;
+      if (resolved && !claimedByAnother) return resolved;
       unsettled = resolved;
       failure = undefined;
     } catch (err) {
@@ -256,10 +256,14 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     }
 
     const remain = deadline - Date.now();
-    if (checkOnly || remain <= 0) {
-      if (unsettled) return unsettled;
-      break;
+    const over = checkOnly || remain <= 0;
+    const startDeadline = unsettled?.entry?.startDeadline;
+    if (!giveBack.lookAgain(unsettled !== undefined, startDeadline) || over) {
+      const stands = !failure || startDeadline === undefined || Date.now() < startDeadline;
+      if (unsettled && stands) return unsettled;
+      unsettled = undefined;
     }
+    if (over) break;
     await sleep(Math.min(unsettled ? GIVE_BACK_POLL_MS : pollMs, remain), signal);
   }
 
