@@ -313,7 +313,7 @@ test("hermes plugin: a job stopped before its command starts gives its permit ba
 });
 
 test("hermes plugin: the end of a stopped job is told once the daemon has seen it (#107)", { skip: noPython }, async (t) => {
-  const d = await startDaemon(t, undefined, undefined, { LOAD_LOCK_SWEEP_MS: "4000" });
+  const d = await startDaemon(t, undefined, undefined, { LOAD_LOCK_SWEEP_MS: "60000" });
   const c = d.client();
   const call = hermesTools(d, t);
   const ready = join(d.dir, "ready");
@@ -328,7 +328,10 @@ test("hermes plugin: the end of a stopped job is told once the daemon has seen i
   assert.equal((await c.request("status")).pools[0].holders.length, 1, "the daemon has not seen it");
   const checked = await call("h_wait_for_completion", { job_id: job.job_id, timeout_ms: 0 });
   assert.doesNotMatch(checked.next_action, /still run/);
-  const end = await call("h_wait_for_completion", { job_id: job.job_id, timeout_ms: 20_000 });
+  const waiting = call("h_wait_for_completion", { job_id: job.job_id, timeout_ms: 20_000 });
+  await delay(500);
+  await c.request("release", { permitToken }); // as the sweep does
+  const end = await waiting;
   assert.deepEqual([end.state, end.permit_released], ["stopped_by_request", true], end.next_action);
 });
 
