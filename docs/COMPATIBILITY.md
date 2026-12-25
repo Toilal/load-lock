@@ -255,9 +255,10 @@ tarball contains no devDependencies.
   `SessionStart`, after the tools `acquire` and `rejoin` (`PostToolUse`), and at
   the end of every turn (`Stop`).
   - **Lifetime**: it ends at once when the session has nothing queued or
-    offered, and as soon as that becomes so; else 4 hours after it started
-    (`LOAD_LOCK_AWAIT_MS`, see [OPERATIONS](OPERATIONS.md#claude-code-idle-wakeup)),
-    or with the Claude Code session. A daemon restart does not end it.
+    offered, and as soon as that becomes so (up to 3 s later while it has a
+    claimed permit not started yet, which may be offered again); else 4 hours
+    after it started (`LOAD_LOCK_AWAIT_MS`, see
+    [OPERATIONS](OPERATIONS.md#claude-code-idle-wakeup)), or with the Claude Code session. A daemon restart does not end it.
   - **Not covered**: a request queued with the CLI, whose offer expires before
     the turn ends; or in a turn that you interrupt or that ends on an API error,
     which fires no `Stop`, until a later turn ends.

@@ -611,7 +611,10 @@ unless one already runs for that Claude Code process. It ends:
   wake;
 - when it has told the session of an offer (each is told once, by the watcher
   or by the `Stop` hook);
-- once what the session waited for is claimed, cancelled or paused;
+- once what the session waited for is claimed, cancelled or paused. While a
+  permit of the session is claimed and no work has started under it, the watcher
+  stays up to 3 s more: a call given up may give the permit back, which is then
+  offered again;
 - `LOAD_LOCK_AWAIT_MS` milliseconds after it started, 4 hours (14400000) by default. The
   hooks have a `timeout` one minute above that default (14460 s), at which
   Claude Code stops the watcher: a higher `LOAD_LOCK_AWAIT_MS` has no effect

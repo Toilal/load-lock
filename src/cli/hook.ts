@@ -113,10 +113,15 @@ function claimInstruction(offer: OwnerEntrySnapshot, seconds: number, matchedByC
   );
 }
 
-/** What the session waits for. `waiting`: an offer may still come, or is there. */
+/**
+ * What the session waits for. `waiting`: an offer may still come, or is there.
+ * `claimed`: it has a permit no work started under, which a call given up may
+ * give back.
+ */
 interface SessionWait {
   offers: OwnerEntrySnapshot[];
   waiting: boolean;
+  claimed: boolean;
 }
 
 /**
@@ -135,12 +140,13 @@ async function sessionWait(c: LLClient, harness: string, sessionId: string | und
   const agentId = sessionId && sessionIdentity({ env, fallback: "" }).id;
   if (!agentId) {
     const { offers } = (await c.request("offers_for_cwd", { cwd })) as Pick<PendingResult, "offers">;
-    return { offers, waiting: true };
+    return { offers, waiting: true, claimed: false };
   }
-  const { offers, queue } = (await c.request("pending", { agentId, harness: harnessProcess()?.id })) as PendingResult;
+  const { offers, queue, held } = (await c.request("pending", { agentId, harness: harnessProcess()?.id })) as PendingResult;
   return {
     offers: exported?.oneSessionPerProcess ? offers : offers.filter((o) => !o.cwd || sameWorkspace(o.cwd, cwd)),
     waiting: offers.length + queue.length > 0,
+    claimed: held.some((e) => e.phase === "claimed"),
   };
 }
 
@@ -218,6 +224,10 @@ const WAIT_ENDED = ["claimed", "cancelled", "paused"];
 /** Longer than a `load-lock wait` or a Stop hook running at the same time takes to deal with an offer. */
 const SETTLE_MS = 1_000;
 
+/** Longer than a client takes to give back the permit of a call it gave up. */
+const GIVE_BACK_MS = 3_000;
+const GIVE_BACK_POLL_MS = 250;
+
 function awaitOfferMs(): number {
   const ms = Number(process.env.LOAD_LOCK_AWAIT_MS);
   return ms > 0 ? Math.min(ms, 2 ** 31 - 1) : AWAIT_OFFER_MS;
@@ -272,14 +282,33 @@ async function awaitOffer(harness: string, event: string, input: HookInput, cwd:
       resolve();
     };
     const done = setTimeout(finish, awaitOfferMs());
+    let latest = 0;
+    let giveBackBy: number | undefined;
+    /** Undefined once a later look has taken over. */
+    const lookSettled = async (): Promise<SessionWait | undefined> => {
+      const mine = ++latest;
+      for (;;) {
+        const seen = await sessionWait(c, harness, sessionId, cwd);
+        if (seen.waiting || !seen.claimed) {
+          giveBackBy = undefined;
+          return seen;
+        }
+        giveBackBy ??= Date.now() + GIVE_BACK_MS;
+        if (Date.now() >= giveBackBy) return seen;
+        await delay(GIVE_BACK_POLL_MS);
+        if (mine !== latest) return undefined;
+      }
+    };
     const look = async () => {
-      const seen = await sessionWait(c, harness, sessionId, cwd);
+      const seen = await lookSettled();
+      if (!seen) return;
       if (!seen.waiting) return finish();
       if (!seen.offers.length) return;
       await delay(SETTLE_MS);
-      const { offers, waiting } = await sessionWait(c, harness, sessionId, cwd);
-      if (!waiting) return finish();
-      for (const offer of offers) {
+      const settled = await lookSettled();
+      if (!settled) return;
+      if (!settled.waiting) return finish();
+      for (const offer of settled.offers) {
         if (woken || !(await firstToTell(c, harness, key, offer))) continue;
         woken = true;
         process.stderr.write(

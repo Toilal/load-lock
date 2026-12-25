@@ -5,10 +5,11 @@
 import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, inOtherHarness, onCleanup, runNode, startDaemon, tempDir, until } from "./testutil.js";
 import test, { afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { sessionIdentity } from "../shared/identity.js";
 
@@ -73,6 +74,17 @@ async function sessionOn(t: CleanupScope) {
      * Asking the daemon for a key would take it from a watcher still starting.
      */
     watching: (count = 1) => answered(hookCalls, count, ["hold", "pending"]),
+    /** Resolves once the watcher has looked for an offer since `change`. */
+    async lookedAfter(change: () => Promise<unknown>) {
+      for (const name of readdirSync(hookCalls)) if (name.startsWith("pending.")) rmSync(join(hookCalls, name));
+      await change();
+      await this.watching();
+    },
+    /** How many times the watchers have looked for an offer. */
+    looks: () => readdirSync(hookCalls).filter((name) => name.startsWith("pending.")).reduce((sum, name) => sum + statSync(join(hookCalls, name)).size, 0),
+    /** What happened to a request. */
+    eventsOf: async (requestId: string) =>
+      (await c.request("events", { agentId: AGENT })).events.filter((ev: any) => ev.entry?.requestId === requestId).map((ev: any) => ev.type),
     /** Runs `load-lock wait` for a request. */
     wait: (requestId: string) =>
       runNode([cliMainPath, "wait", "--id", requestId, "--agent", AGENT], { env: { ...d.env, ANNOUNCE_DIR: waitCalls } }),
@@ -132,6 +144,74 @@ test("a session is woken when capacity frees after it gave up asking again for i
   assert.ok(stderr.includes(requestId), stderr);
 });
 
+test("a session is woken when capacity frees while the daemon ends a call it gave up for its queued request (#139)", async (t) => {
+  const s = await sessionOn(t);
+  const { offer, requestId } = await s.queue("w");
+  const watcher = fire(s.d, "Stop")["await-offer"];
+  await s.watching();
+  const again = s.c.request("acquire", { agentId: AGENT, opKey: "w", reason: "waiting", waitMs: 5_000 }, { signal: AbortSignal.timeout(100) });
+  s.d.child.kill("SIGSTOP");
+  await assert.rejects(again, { name: "TimeoutError" });
+  const freed = offer();
+  s.d.child.kill("SIGCONT");
+  await freed;
+  const { code, stderr } = await watcher;
+  assert.equal(code, 2);
+  assert.ok(stderr.includes(requestId), stderr);
+  assert.deepEqual(await s.eventsOf(requestId), ["queued", "offered"], "nothing is claimed for the call given up");
+});
+
+test("a session is woken when a permit granted to a call given up just after is offered again (#139)", async (t) => {
+  const s = await sessionOn(t);
+  const { offer, requestId } = await s.queue("w");
+  const watcher = fire(s.d, "Stop")["await-offer"];
+  await s.watching();
+  const again = s.c.request("acquire", { agentId: AGENT, opKey: "w", reason: "waiting", waitMs: 15_000 });
+  await s.lookedAfter(offer);
+  const { state, entry } = await again;
+  assert.equal(state, "granted");
+  await s.c.request("release", { permitToken: entry.permitToken, givenUp: true });
+  const { code, stderr } = await watcher;
+  assert.equal(code, 2);
+  assert.ok(stderr.includes(requestId), stderr);
+});
+
+test("a watcher ends silently when the session claims its offer, started or not (#139)", async (t) => {
+  for (const started of [false, true]) {
+    const s = await sessionOn(t);
+    const { offer } = await s.queue("w");
+    const watcher = fire(s.d, "Stop", {}, { ms: 60_000 })["await-offer"];
+    await s.watching();
+    await offer();
+    const { entry } = await s.c.request("claim", { offerToken: (await s.offered()).offerToken, agentId: AGENT });
+    if (started) await s.c.request("mark_started", { permitToken: entry.permitToken });
+    const from = Date.now();
+    silent(await watcher);
+    assert.ok(Date.now() - from < 20_000);
+    assert.equal((await s.c.request("permit_info", { permitToken: entry.permitToken })).held, true);
+  }
+});
+
+test("a watcher looks no more often for the events of others while a claimed permit may be given back (#139)", async (t) => {
+  const s = await sessionOn(t);
+  const { offer } = await s.queue("w");
+  const watcher = fire(s.d, "Stop", {}, { ms: 60_000 })["await-offer"];
+  await s.watching();
+  await offer();
+  await s.lookedAfter(async () => s.c.request("claim", { offerToken: (await s.offered()).offerToken, agentId: AGENT }));
+  const from = Date.now();
+  const events = 20;
+  for (let i = 0; i < events; i++) {
+    const { entry } = await s.c.request("acquire", { agentId: "other", opKey: `o${i}`, reason: "waiting" });
+    await s.c.request("cancel", { requestId: entry.requestId, agentId: "other" });
+  }
+  await delay(1_500);
+  const looks = s.looks();
+  assert.ok(looks > 0 && looks < events * 2, `${looks} looks`);
+  silent(await watcher);
+  assert.ok(Date.now() - from < 20_000);
+});
+
 test("a watcher ends at once, or as soon as, the session has nothing queued or offered", async (t) => {
   const s = await sessionOn(t);
   for (const event of ["SessionStart", "PostToolUse", "Stop"]) {
@@ -172,7 +252,7 @@ test("the mark of an offer told lasts as long as the offer", async (t) => {
     createInterface({ input: socket.on("error", () => {}) }).on("line", (line) => {
       const { id, method, params } = JSON.parse(line);
       if (method === "hook_once" && params.occurrence) marks.push(params);
-      const result = method === "pending" ? { offers: [offer], queue: [] } : { first: true };
+      const result = method === "pending" ? { offers: [offer], queue: [], held: [] } : { first: true };
       socket.write(JSON.stringify({ id, ok: true, result }) + "\n");
     }),
   );
