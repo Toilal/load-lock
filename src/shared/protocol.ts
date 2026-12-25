@@ -480,9 +480,6 @@ export interface ClaimResult {
   entry: OwnerEntrySnapshot;
 }
 
-/** The label `load-lock run` gives its permits without `--label`: it says nothing of the agent. */
-export const RUN_LABEL = "load-lock run";
-
 export interface ReleaseParams {
   permitToken: string;
   /** How the work ended, usually "success" or "failure"; any text is accepted. */
@@ -651,8 +648,8 @@ export interface StatsResult {
   since: number;
   /** An operation is the op key of its requests, or their reason when nobody can name that key again (AcquireParams.unnamed). */
   operations: ({ operation: string } & EndedPermitStats)[];
-  /** On the same permits. */
-  agents: ({ agentId: string; agentLabel?: string } & EndedPermitStats)[];
+  /** On the same permits. An agent has no label here: a label is that of one permit, and agents may share it. */
+  agents: ({ agentId: string } & EndedPermitStats)[];
   /** The last permits of each operation, and the operations used last, that the figures are about. */
   kept: { permitsPerOperation: number; operations: number };
 }

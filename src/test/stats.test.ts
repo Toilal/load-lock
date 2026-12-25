@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { formatStats } from "../cli/stats.js";
 import { Machine, defaultConfig } from "../core/state.js";
 import { EndedPermits, OPERATIONS_KEPT, PERMITS_KEPT, type EndedPermit } from "../core/stats.js";
-import { type AcquireParams, type JournalEntry, RUN_LABEL, type StatsResult } from "../shared/protocol.js";
+import type { AcquireParams, JournalEntry, StatsResult } from "../shared/protocol.js";
 
 const SECOND = 1_000;
 
@@ -39,7 +39,7 @@ const NOTHING = { count: 0, wait: undefined, held: undefined };
 test("stats: two permits of an op key give their count, waits and holds, per operation and per agent", () => {
   const { m, ask, pass } = mk();
   const a = ask("a", "build");
-  ask("b", "build", { agentLabel: "Bee" });
+  ask("b", "build");
   pass(10);
   m.release(a.entry!.permitToken!);
   pass(2);
@@ -57,8 +57,8 @@ test("stats: two permits of an op key give their count, waits and holds, per ope
     },
   ]);
   assert.deepEqual(
-    agents.map((g) => [g.agentId, g.agentLabel, g.completed.count, g.completed.wait!.longestMs, g.completed.held!.longestMs]),
-    [["b", "Bee", 1, 12 * SECOND, 30 * SECOND], ["a", undefined, 1, 0, 10 * SECOND]],
+    agents.map((g) => [g.agentId, g.completed.count, g.completed.wait!.longestMs, g.completed.held!.longestMs]),
+    [["b", 1, 12 * SECOND, 30 * SECOND], ["a", 1, 0, 10 * SECOND]],
   );
 });
 
@@ -185,10 +185,17 @@ test("a queued request is told of the holder expected to end first, when that is
   assert.deepEqual(m.holderAhead("heavy"), { usualHoldMs: 600 * SECOND, heldForMs: 681 * SECOND }, "all are late: the one that is the least so");
 });
 
-test("stats: the label of `load-lock run` does not hide the one an agent gave", () => {
-  const ended = new EndedPermits();
-  for (const [agentId, agentLabel] of [["a", "Bee"], ["a", undefined], ["a", RUN_LABEL], ["b", RUN_LABEL], ["c", undefined]] as const) ended.add(permit({ agentId, agentLabel }));
-  assert.deepEqual(ended.report().agents.map((g) => [g.agentId, g.agentLabel]), [["c", undefined], ["b", RUN_LABEL], ["a", "Bee"]]);
+test("stats: an agent is named by its id, whatever the labels of its permits", () => {
+  const { m, hold } = mk();
+  hold("none", "op", 1);
+  for (const agentId of ["a", "b"]) {
+    hold(agentId, "op", 1, { agentLabel: "shared" });
+    hold(agentId, "op", 1, { agentLabel: "load-lock run" });
+    hold(agentId, "op", 1, { agentLabel: "load-lock run", labelPrefix: "box" });
+  }
+  const { agents } = m.stats();
+  assert.deepEqual(agents.map((g) => [g.agentId, g.completed.count]), [["b", 3], ["a", 3], ["none", 1]]);
+  assert.doesNotMatch(JSON.stringify(agents), /shared|load-lock run|box/);
 });
 
 // ---------------------------------------------------------------- text output
@@ -203,7 +210,7 @@ const report = (permits: EndedPermit[]): StatsResult => {
 test("stats text: aligned columns, and a list where the terminal is narrow", () => {
   const r = report([
     permit({ operation: "\u001b[31mbuild\nred", waitMs: 90_000, heldMs: 245_000 }),
-    permit({ operation: "x".repeat(200), agentId: "id-1", agentLabel: "Bee\u009b", heldMs: 2_000 }),
+    permit({ operation: "x".repeat(200), agentId: "Bee\u009b", heldMs: 2_000 }),
     permit({ operation: "lost", reclaimed: true, heldMs: 120_000 }),
   ]);
   for (const width of [200, 100, 80, 40, 20]) {

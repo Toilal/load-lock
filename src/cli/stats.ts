@@ -60,13 +60,12 @@ function stacked(row: Row, width: number): string[] {
 export function formatStats({ since, operations, agents, kept }: StatsResult, now: number, width: number): string {
   const counted = `since the daemon started at ${fmtClock(since)}, ${fmtDuration(Math.max(0, now - since))} ago`;
   if (operations.length === 0) return `no permit has ended ${counted}`;
-  const agentName = (id: string, label?: string) => printable(label && label !== id ? `${label} (${id})` : id);
   return [
     `permits ended ${counted}`,
     "",
     ...table("operation", operations.map((o) => ({ ...o, name: printable(o.operation) })), width),
     "",
-    ...table("agent", agents.map((a) => ({ ...a, name: agentName(a.agentId, a.agentLabel) })), width),
+    ...table("agent", agents.map((a) => ({ ...a, name: printable(a.agentId) })), width),
     "",
     "wait: from the request to the permit; held: from the permit to its end",
     "reclaimed: permits taken back, counted apart (median time held)",

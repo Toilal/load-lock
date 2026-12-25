@@ -707,7 +707,6 @@ export class Machine {
       this.endedPermits.add({
         operation: operationOf(e),
         agentId: e.agentId,
-        agentLabel: e.agentLabel,
         waitMs: e.requestedAt === undefined ? undefined : Math.max(0, e.since - e.requestedAt),
         heldMs: Math.max(0, this.now() - e.since),
         reclaimed: RECLAIMED[cause],

@@ -2,7 +2,7 @@
  * Waits and hold durations of the permits that ended since the daemon started,
  * by operation and by agent. Bounded, in memory only.
  */
-import { type DurationStats, type PermitStats, RUN_LABEL, type StatsResult } from "../shared/protocol.js";
+import type { DurationStats, PermitStats, StatsResult } from "../shared/protocol.js";
 
 export const PERMITS_KEPT = 100;
 export const OPERATIONS_KEPT = 200;
@@ -10,7 +10,6 @@ export const OPERATIONS_KEPT = 200;
 export interface EndedPermit {
   operation: string;
   agentId: string;
-  agentLabel?: string;
   /** From the request to its grant; unknown for a permit restored from the journal of an older daemon. */
   waitMs?: number;
   /** From the grant to the end. */
@@ -51,14 +50,11 @@ export class EndedPermits {
     }
     return {
       operations: operations.map(([operation, kept]) => ({ operation, ...summary(kept.map(({ permit }) => permit)) })),
-      agents: [...byAgent].map(([agentId, permits]) => ({ agentId, agentLabel: labelOf(permits), ...summary(permits) })),
+      agents: [...byAgent].map(([agentId, permits]) => ({ agentId, ...summary(permits) })),
       kept: { permitsPerOperation: PERMITS_KEPT, operations: OPERATIONS_KEPT },
     };
   }
 }
-
-/** The latest label that names the agent. */
-const labelOf = (permits: EndedPermit[]) => (permits.find((p) => p.agentLabel !== undefined && p.agentLabel !== RUN_LABEL) ?? permits[0]).agentLabel;
 
 function summary(permits: EndedPermit[]): { completed: PermitStats; reclaimed: PermitStats } {
   return {
