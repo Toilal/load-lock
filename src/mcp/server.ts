@@ -45,6 +45,8 @@ export interface McpServerOptions {
   /** Aborted once the harness is gone: its untracked permits are renewed no more. */
   harnessGone?: AbortSignal;
   onJobStart?: ToolHost["onJobStart"];
+  /** Given each call of a tool, which settles with its answer. */
+  onCall?: (call: Promise<ToolResult>) => void;
 }
 
 export function buildServer(opts: McpServerOptions): McpServer {
@@ -83,7 +85,9 @@ export function buildServer(opts: McpServerOptions): McpServer {
     const inputSchema = z.object(zodShape(tool.input)).meta({ additionalProperties: false });
     server.registerTool(tool.name, { title: tool.title, description: tool.description, inputSchema }, async (input, extra) => {
       try {
-        return { content: content(await tool.run(input, { ...host, signal: extra?.signal })) };
+        const call = tool.run(input, { ...host, signal: extra?.signal });
+        opts.onCall?.(call);
+        return { content: content(await call) };
       } catch (err) {
         if (err instanceof ToolRefusedError) return { content: content(err.result), isError: true };
         throw err;
@@ -144,8 +148,8 @@ function zodType(schema: InputSchema): z.ZodTypeAny {
 /**
  * Serves the harness on stdio, and exits once it is gone: when stdin ends, or
  * after the jobs of `run_with_permit` that still run, whose output this process
- * reads. It releases and cancels nothing then: the leases end by themselves,
- * and the queued requests keep their place until the daemon expires them.
+ * reads. The leases then end by themselves, and the queued requests keep their
+ * place until the daemon expires them.
  */
 export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "heartbeatMs"> = {}): Promise<never> {
   const client = new LLClient();
@@ -157,7 +161,13 @@ export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "hear
   // An answer to a harness that is gone must not end the process, which may have jobs to wait for.
   process.stdout.on("error", () => {});
   const starts: Promise<PermitJob>[] = [];
-  const server = buildServer({ ...opts, client, harnessGone: harnessGone.signal, onJobStart: (start) => starts.push(start) });
+  const calls = new Set<Promise<ToolResult>>();
+  const onCall = (call: Promise<ToolResult>): void => {
+    calls.add(call);
+    const settled = () => calls.delete(call);
+    call.then(settled, settled);
+  };
+  const server = buildServer({ ...opts, client, harnessGone: harnessGone.signal, onJobStart: (start) => starts.push(start), onCall });
   // The transport also closes by itself, on a message that is too long.
   server.server.onclose = () => harnessGone.abort();
   await server.connect(new StdioServerTransport());
@@ -170,6 +180,8 @@ export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "hear
   client.close();
   await server.close();
   await connected;
+  // A wait that has just claimed a permit gives it back.
+  await Promise.allSettled(calls);
   await Promise.all(started.map((start) => start.status === "fulfilled" && start.value.ended));
   process.exit(0);
 }

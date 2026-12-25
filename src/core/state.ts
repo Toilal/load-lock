@@ -138,8 +138,8 @@ interface Caller {
   harness?: string;
 }
 
-/** What an `acquire` finds: the daemon claims an offer before it answers. */
-export type FoundRequest = AcquireResult | { state: "offered"; entry: OwnerEntrySnapshot };
+/** What an `acquire` finds: the daemon claims an offer before it answers. `created`: the request is this call's. */
+export type FoundRequest = (AcquireResult | { state: "offered"; entry: OwnerEntrySnapshot }) & { created?: true };
 
 /** An offer that ended without a claim. */
 interface PastOffer {
@@ -352,13 +352,17 @@ export class Machine {
       }
       if (this.used(pool) + e.weight > this.capacity(pool)) return; // FIFO head blocks
       q.shift();
-      e.state = "offered";
-      e.since = this.now();
-      e.offerToken = tok("off");
-      e.offerExpiresAt = this.now() + this.config.offerTimeoutMs;
-      this.offerTokens.set(e.offerToken, e.id);
-      this.emit("offered", e);
+      this.offer(e);
     }
+  }
+
+  private offer(e: Entry): void {
+    e.state = "offered";
+    e.since = this.now();
+    e.offerToken = tok("off");
+    e.offerExpiresAt = this.now() + this.config.offerTimeoutMs;
+    this.offerTokens.set(e.offerToken, e.id);
+    this.emit("offered", e);
   }
 
   private enqueue(e: Entry): void {
@@ -539,6 +543,17 @@ export class Machine {
     if (!e) throw new ProtocolError("not_found", "unknown request id");
     if (e.state !== "offered") throw new ProtocolError("wrong_state", `request is ${e.state}, not offered`);
     return this.claim(e.offerToken!);
+  }
+
+  /** Undo the claim of a permit nothing started under: its request keeps its turn, with a new offer. */
+  offerAgain(permitToken: string): void {
+    const e = this.heldByPermit(permitToken);
+    if (e?.phase !== "claimed") throw new ProtocolError("wrong_state", "only a claimed permit can be offered again");
+    this.permitTokens.delete(permitToken);
+    e.permitToken = undefined;
+    e.phase = undefined;
+    e.startDeadline = undefined;
+    this.offer(e);
   }
 
   // -------------------------------------------------------------- start / run
@@ -747,10 +762,16 @@ export class Machine {
 
   // ------------------------------------------------------------------ cancel
 
-  cancel(p: CancelParams): CancelResult {
+  /** The request a `cancel` names, refused unless it is the caller's. */
+  requestToCancel(p: CancelParams): Entry {
     const e = this.entries.get(p.requestId);
     if (!e) throw new ProtocolError("not_found", "unknown request id");
     if (!p.admin) this.checkOwner(e, p);
+    return e;
+  }
+
+  cancel(p: CancelParams): CancelResult {
+    const e = this.requestToCancel(p);
     if (e.state === "held") {
       if (p.admin) {
         this.adminRelease(e.id);

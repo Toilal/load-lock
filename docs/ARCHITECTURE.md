@@ -320,7 +320,9 @@ mechanisms, and labels exactly which apply per harness:
 2. **Bounded blocking wait.** `acquire(wait_ms)` blocks briefly (default
    0, capped at `maxWaitMs`) inside the tool call and auto-claims if capacity frees during the
    wait. A client that disconnects meanwhile ends its wait, not its
-   request, which stays queued. For longer sleeps there is one shared client-side
+   request, which stays queued; a call that the harness cancels, or that
+   times out, gives back what it made or was granted, unless another call
+   relies on it. For longer sleeps there is one shared client-side
    implementation, `waitForTurn` (`src/shared/wait-turn.ts`), surfaced as
    the CLI `wait` command, the MCP `wait_for_turn` tool and the OpenCode
    plugin's `load_lock_wait_for_turn` tool: it polls light
@@ -330,7 +332,8 @@ mechanisms, and labels exactly which apply per harness:
    bounded by `timeout_ms` (capped by the `maxTurnWaitMs` config), and —
    being purely client-side — holds no permit, consumes no capacity, and
    can never orphan a daemon-side waiter when the harness cancels the
-   tool mid-sleep. A daemon restart is noticed by its epoch and the
+   tool mid-sleep; an offer it was claiming at that moment is offered
+   again. A daemon restart is noticed by its epoch and the
    wait carries on with the same request id. No model-authored busy-polling required.
    The execution phase has its mirror, `wait_for_completion`
    (`src/shared/wait-completion.ts`), surfaced as the same CLI `wait`
@@ -435,9 +438,10 @@ any error means the hook acts exactly as before.
 | Failure | Behavior |
 | --- | --- |
 | Agent disconnects mid-heavy-work | Permit retained; tracked job keeps capacity until the real process finishes; untracked job's lease survives until heartbeats stop |
-| Client gone when its `acquire` is answered | The permit of a request that the call made is released at once; a queued request keeps its place, and a request made earlier is left as it is |
+| Client gone when its `acquire` or `claim` is answered | The permit of a request that the call made is released at once; a queued request keeps its place, and a request made earlier is left as it is. A permit whose `claim` is answered to nobody is offered again |
+| `acquire`, `claim` or `wait_for_turn` cancelled by the harness, or `acquire` timed out | A permit granted to nobody else is released, or offered again when the request is still wanted; a request that no other call relies on is cancelled, except by `wait_for_turn`, which leaves it in its place |
 | Agent process crashes | Tracked permit auto-releases on confirmed process death; untracked reclaims after lease expiry |
-| Harness gone without stopping its MCP server | The server exits when its stdin ends. With a `run_with_permit` job still running, it stops its heartbeats and its waits at once, goes on reading the output of the job, and exits once nothing writes to it any more. It releases and cancels nothing itself beyond the permit of a finished job: untracked permits end with their lease, queued requests keep their place until they expire |
+| Harness gone without stopping its MCP server | The server exits when its stdin ends. With a `run_with_permit` job still running, it stops its heartbeats and its waits at once, goes on reading the output of the job, and exits once nothing writes to it any more. Untracked permits end with their lease, queued requests keep their place until they expire, and a permit claimed by a call that nobody reads any more is offered again |
 | Background job outlives the tool call | pgid tracking retains the permit until the whole group exits |
 | Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens; paused ones stay paused |
 | Session over with requests waiting | Cancelled at once where the harness tells (Claude Code, OpenCode; Hermes tells at the end of each turn); elsewhere the offer expires and the paused request is cancelled after 1 hour |

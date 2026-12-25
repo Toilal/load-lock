@@ -105,6 +105,19 @@ test("an offer made during the turn that queued the request is told then", async
   assert.ok(stderr.includes(requestId), stderr);
 });
 
+test("a session is woken when capacity frees after it gave up asking again for its queued request (#69)", async (t) => {
+  const s = await sessionOn(t);
+  const { offer, requestId } = await s.queue("w");
+  const watcher = fire(s.d, "Stop")["await-offer"];
+  await s.watching();
+  const again = s.c.request("acquire", { agentId: AGENT, opKey: "w", reason: "waiting", waitMs: 5_000 }, { signal: AbortSignal.timeout(100) });
+  await assert.rejects(again, { name: "TimeoutError" });
+  await offer();
+  const { code, stderr } = await watcher;
+  assert.equal(code, 2);
+  assert.ok(stderr.includes(requestId), stderr);
+});
+
 test("a watcher ends at once, or as soon as, the session has nothing queued or offered", async (t) => {
   const s = await sessionOn(t);
   for (const event of ["SessionStart", "PostToolUse", "Stop"]) {
