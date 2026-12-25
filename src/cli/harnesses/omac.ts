@@ -72,6 +72,20 @@ function grantsIn(profile: Record<string, any>, c: Ctx) {
 }
 
 /**
+ * The directories that entries of the profile grant, `~`, `$VAR` and `${VAR}`
+ * replaced as omac does: it skips a `~/…` that comes down to the home. One
+ * that depends on the workdir of the sandbox is left out.
+ */
+function grantedDirs(entries: string[], c: Ctx): string[] {
+  return entries.flatMap((entry) => {
+    if (/\$(PWD\b|\{PWD\})/.test(entry)) return [];
+    const dir = entry.replace(/^~(?=\/|$)/, () => c.home).replace(/\$(?:\{(\w+)\}|(\w+))/g, (_, braced, bare) => c.env[braced ?? bare] ?? "");
+    const skipped = entry.startsWith("~/") && path.resolve(dir) === path.resolve(c.home);
+    return path.isAbsolute(dir) && !skipped ? [dir] : [];
+  });
+}
+
+/**
  * The tree of the running copy, when install would grant it and the profile
  * does not; nothing with a list that install refuses. A cache copy only takes the
  * place of copies that are all gone.
@@ -79,9 +93,12 @@ function grantsIn(profile: Record<string, any>, c: Ctx) {
 function ungrantedTree(profile: Record<string, any>, c: Ctx): string | undefined {
   const tree = omacReadGrant(runningPackage());
   if (!tree) return undefined;
-  const granted: unknown = profile.filesystem?.read ?? [];
-  if (!Array.isArray(granted) || !granted.every((e) => typeof e === "string")) return undefined;
-  if (granted.some((e) => path.isAbsolute(e) && within(tree, realpathOr(e)))) return undefined;
+  const list: unknown = profile.filesystem?.read ?? [];
+  if (!Array.isArray(list) || !list.every((e) => typeof e === "string")) return undefined;
+  const { allow } = profile.filesystem ?? {};
+  const readable = Array.isArray(allow) ? [...list, ...allow.filter((e) => typeof e === "string")] : list;
+  const granted = grantedDirs(readable, c);
+  if (granted.some((e) => within(tree, realpathOr(e)))) return undefined;
   if (!inPrunableCache(tree, c.platform, c.env)) return tree;
   const copies = granted.filter((e) => isPackageTree(e, null) || isPackageDir(e));
   return copies.length && !copies.some(isPackageDir) ? tree : undefined;

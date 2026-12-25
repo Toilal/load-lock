@@ -797,17 +797,22 @@ test("omac: setup grants the running copy in place of a removed one, beside one 
 
   const link = join(home, "link");
   symlinkSync(second, link);
-  for (const list of [[link], [`${second}/`], [first, second], [join(home, "two")]]) {
+  for (const list of [[link], [`${second}/`], [first, second], [join(home, "two")], ["~/two"], ["~"], ["$HOME/two/node_modules"], ["${HOME}/two"]]) {
     withReads(...list);
     assert.deepEqual((await setup(second)).steps, [], list.join(", "));
   }
+
+  write(PROFILE, { ...profile, filesystem: { ...profile.filesystem, read: [], allow: ["~/two"] } });
+  assert.deepEqual((await setup(second)).steps, [], "granted with its writes");
 
   for (const malformed of ["/docs", [1]]) {
     write(PROFILE, { ...profile, filesystem: { ...profile.filesystem, read: malformed } });
     assert.deepEqual((await setup(second)).steps, [], "a list that install refuses");
   }
-  withReads(".", `${second}/dist`);
-  assert.deepEqual((await setup(second)).steps, ["install"], "a part of it, and a relative path");
+  for (const other of [`${second}/dist`, ".", "$PWD", "$HOME/${PWD}", "~/", "~/.", "~/$LL_UNSET", "$LL_UNSET", "~/one", "~two", "$HOMETWO/two"]) {
+    withReads(other);
+    assert.deepEqual((await setup(second)).steps, ["install"], other);
+  }
 
   const byHome = "~/other/node_modules/@aron98/load-lock";
   withReads(first, byHome);
@@ -823,7 +828,7 @@ test("omac: setup grants the running copy in place of a removed one, beside one 
 });
 
 test("omac: setup from a cache copy asks for a global install only when no granted copy is left (#117)", async (t) => {
-  const { home, ok } = sandbox(t, { npm_config_cache: "" });
+  const { home, ok, write, read } = sandbox(t, { npm_config_cache: "" });
   const global = realpathSync(otherCopy(home));
   const cached = otherCopy(home, join(".npm", "_npx", "abc", "node_modules", "@aron98", "load-lock"));
   const cli = (root: string) => join(root, "dist", "cli", "main.js");
@@ -834,6 +839,10 @@ test("omac: setup from a cache copy asks for a global install only when no grant
   assert.deepEqual(await actions(), [], "installed from a checkout: no read grant");
   await ok(["install", "--harness", "omac"], cli(global));
   assert.deepEqual(await actions(), []);
+  const profile = read(PROFILE);
+  write(PROFILE, profile.replace(global, "~/my prefix/node_modules/@aron98/load-lock"));
+  assert.deepEqual(await actions(), [], "a copy that is still there, by its home");
+  write(PROFILE, profile);
   rmSync(global, { recursive: true });
   assert.deepEqual(await actions(), ["manual"]);
 });
