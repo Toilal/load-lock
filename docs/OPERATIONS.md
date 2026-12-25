@@ -1515,10 +1515,13 @@ the entries an install of any copy added):
   stays, as a harness may run it. `uninstall` removes the grants of every copy
   (those paths, and the directories whose `package.json` has that name), and only
   reports any other granted path that no longer exists. A grant on a git
-  checkout of load-lock (a directory that holds a `.git`) is the user's: both
-  keep it. `setup` plans an install when the running copy needs this grant and
-  the profile does not have it. Run from the npx or opencode cache, it only asks
-  for a global install, and only when every copy granted is gone.
+  checkout of load-lock is the user's: both keep it. A checkout is a directory
+  that holds a `.git`, or sits below one with no `node_modules` in between: a
+  global install under `~/.nvm` or Homebrew's prefix, often git clones
+  themselves, is not one and gets the grant. `setup` plans an install when the
+  running copy needs this grant and the profile does not have it. Run from the
+  npx or opencode cache, it only asks for a global install, and only when every
+  copy granted is gone.
 
 **What was verified, and what was not.** The omac runs recorded below (0.11.0
 and 0.14.0) used a grant on the whole state dir and the main socket. The grant
