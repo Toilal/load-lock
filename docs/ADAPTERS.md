@@ -127,12 +127,12 @@ What it registers:
   re-injecting after compaction (the `post_compaction` hook on 0.23+,
   with a shrinking-history heuristic as the fallback for older builds),
   plus a best-effort machine status line.
-- `on_session_end` cancelling the session's queued requests, and a
-  background heartbeat thread (every 15 s) so the untracked permits of a
-  running turn aren't reclaimed, however long it makes no load-lock call.
-  `on_session_end` comes at the end of every turn: from then on a permit
-  still held is renewed for 15 minutes after the session's last load-lock
-  call.
+- `on_session_finalize` cancelling the session's waiting requests, and a
+  background heartbeat thread (every 15 s) so the untracked permits of an
+  open session aren't reclaimed. Hermes finalizes no cron run, and not every
+  subagent: a permit is renewed for 4 hours at most after the last load-lock
+  call of its session. `on_session_end` is not used: Hermes calls it at the
+  end of every turn.
 - `pre_tool_call` giving `run_with_permit` the `terminal` tool's
   dangerous-command gate: a command Hermes's detector flags is escalated
   to the human-approval gate via the `approve` directive.
