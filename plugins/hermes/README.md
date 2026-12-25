@@ -153,10 +153,10 @@ dashboard tab) cover the same jobs.
 ## Security & disclosures (catalog rule 13)
 
 - **Shell commands**: tools and dashboard routes shell out to the local
-  `load-lock` CLI (`--json` mode). For a tool or the status of the injected
-  brief, the CLI auto-spawns a small local daemon (Unix socket under
-  `~/.local/state/load-lock`) that tracks permits and heartbeats. The
-  dashboard never starts it, and shows it as down. `load_lock_run_with_permit` spawns exactly the
+  `load-lock` CLI (`--json` mode). For a tool, the CLI auto-spawns a small
+  local daemon (Unix socket under `~/.local/state/load-lock`) that tracks
+  permits and heartbeats. The injected brief and the dashboard never start
+  it, and say that it is not running. `load_lock_run_with_permit` spawns exactly the
   command the agent supplies, as a detached process in its own process
   group, and releases the permit when it exits.
 - **Network**: none, except the optional pinned `npx` fallback
