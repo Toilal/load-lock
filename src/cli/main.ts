@@ -324,7 +324,7 @@ async function main(): Promise<void> {
       );
       out(r);
       if (r.state !== "granted") process.exit(68);
-      if (r.entry.phase !== "claimed") fail(`acquire: the work of this --op-key already runs (request ${r.entry.requestId}, ${r.entry.phase}): do not start it again; ${untilItEnds(r.entry)}`, 69);
+      refuseRunning("acquire", r.entry);
       return;
     }
 
@@ -427,7 +427,7 @@ async function main(): Promise<void> {
         const r = await waitForTurn({ client: c, ...caller(), requestId: id, timeoutMs, agentOption });
         // Hermes plugins up to 1.7.4 look for the advice in `detail`.
         out({ ...waitForTurnAnswer(r), detail: r.detail ?? r.nextAction });
-        if (r.state === "granted" && r.entry?.permitToken) return;
+        if (r.state === "granted" && r.entry?.permitToken) return refuseRunning("wait", r.entry);
         if (r.state === "still_queued") fail(`wait: still queued (position ${r.queuePosition ?? "?"}) after ${r.waitedMs}ms`, 68);
         if (r.ownerAgentId !== undefined) fail(`wait: ${printable(r.nextAction)}`, 69);
         fail(`wait: request is ${r.state.replace("_", " ")} — ${r.nextAction}`, 69);
@@ -809,6 +809,11 @@ function notGranted(entry: OwnerEntrySnapshot): string {
     `  load-lock wait --id ${id}${agentFlag(entry)}`,
     `  load-lock run --permit <permit_token>${cwdFlag()} -- <cmd>`,
   ].join("\n");
+}
+
+/** Ends `command` when the permit it was given is that of a work already running. */
+function refuseRunning(command: string, entry: OwnerEntrySnapshot): void {
+  if (entry.phase !== "claimed") fail(`${command}: the work of request ${entry.requestId} already runs (${entry.phase}): do not start it again; ${untilItEnds(entry)}`, 69);
 }
 
 /** What to do about a permit whose work already runs. */

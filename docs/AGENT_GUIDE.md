@@ -127,7 +127,7 @@ Notes on the details:
   Use a stable key per distinct operation (e.g. `build/auth-module`), and
   different keys for different operations. When the work of that key already
   runs, the answer is still `granted`, but its `next_action` says not to start
-  it again, and `load-lock acquire` exits 69. Wait with `wait_for_completion`
+  it again, and `load-lock acquire`, like `load-lock wait --id`, exits 69. Wait with `wait_for_completion`
   for work started through `run_with_permit` or `attach_pid`; for work marked
   with `mark_started`, check it yourself and release the permit once it is over.
 - `wait_ms` makes `acquire` wait for capacity: default 0, capped at the
