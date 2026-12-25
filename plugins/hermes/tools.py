@@ -28,6 +28,7 @@ completed (exact, not eventual).
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import random
@@ -349,11 +350,11 @@ class JobManager:
 
     @staticmethod
     def _pump(stream, job: Job) -> None:
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
         try:
-            for chunk in iter(lambda: stream.read1(4096) or "", ""):
-                if not chunk:
-                    break
-                job.append(chunk.decode("utf-8", "replace"))
+            while chunk := stream.read1(4096):
+                job.append(decoder.decode(chunk))
+            job.append(decoder.decode(b"", final=True))
         except Exception:
             pass
         finally:

@@ -7,6 +7,7 @@ import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { LLClient } from "../shared/client.js";
+import { rawStatus } from "../shared/raw-hello.js";
 import plugin from "../adapters/opencode/plugin.js";
 
 const ACQ = (agentId: string, opKey = "op") => ({ agentId, opKey, reason: "test" });
@@ -262,6 +263,38 @@ test("client: half a line of a dropped connection does not spoil the next one", 
   );
   await assert.rejects(client.request("status"), { code: "unavailable" });
   assert.deepEqual(await client.request("status", {}, { timeoutMs: 2_000 }), {});
+});
+
+/** `line` cut inside its first 🔒. */
+function cutInCharacter(line: string): [Buffer, Buffer] {
+  const bytes = Buffer.from(line);
+  const cut = bytes.indexOf("🔒") + 2;
+  return [bytes.subarray(0, cut), bytes.subarray(cut)];
+}
+
+test("client: a character whose bytes come in two chunks is returned as sent (#50)", async (t) => {
+  const { client, accepted } = await fakeDaemon(t, () => {});
+  await client.connect();
+  const first = client.request("hello");
+  const second = client.request("status");
+  await until("the connection is accepted", () => accepted.length === 1);
+  const [head, tail] = cutInCharacter('{"id":2,"ok":true,"result":{"cwd":"/tmp/été 🔒"}}\n');
+  // The first answer tells that the client has read the half character sent with it.
+  accepted[0]!.write(Buffer.concat([Buffer.from('{"id":1,"ok":true,"result":{}}\n'), head]));
+  await first;
+  accepted[0]!.write(tail);
+  assert.deepEqual(await second, { cwd: "/tmp/été 🔒" });
+});
+
+test("rawStatus: a character whose bytes come in two chunks is returned as sent (#50)", async (t) => {
+  const [head, tail] = cutInCharacter('{"id":1,"ok":true,"result":{"cwd":"/tmp/été 🔒"}}\n');
+  const { dir } = await fakeDaemon(t, (s) =>
+    s.once("data", () => {
+      s.write(head);
+      void delay(100).then(() => s.write(tail));
+    }),
+  );
+  assert.deepEqual(await rawStatus(join(dir, "daemon.sock")), { cwd: "/tmp/été 🔒" });
 });
 
 test("client: onDisconnect fires once for a socket that closes after an error", async (t) => {
