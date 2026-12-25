@@ -885,14 +885,14 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     if weighs:
         # A CLI up to 1.7.4 has no --weight and would ignore it.
         try:
-            described = runtime.command_help("acquire")
+            code, described, stderr = runtime.run_cli(["help", "acquire"], json_output=False, timeout_s=30.0)
         except RuntimeNotFound as exc:
             return {"ok": False, "exit_code": runtime.EXIT_INTERNAL, "error": str(exc)}
-        if not described:
+        if code != 0:
             return {
                 "ok": False,
                 "exit_code": runtime.EXIT_INTERNAL,
-                "error": "the load-lock CLI did not say whether it takes a weight, and nothing was acquired: call load_lock_acquire again",
+                "error": f"nothing was acquired, the load-lock CLI did not say whether it takes a weight: {stderr.strip() or f'exit {code}'}",
             }
         passed = "--weight" in described
     if passed:
