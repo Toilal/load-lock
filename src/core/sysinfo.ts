@@ -158,10 +158,10 @@ export class CpuUse {
 
   sample(): void {
     const current = this.read();
-    if (!current) {
-      this.samples = [];
-      return;
-    }
+    const last = this.samples.at(-1);
+    // Frozen since the last sample, the daemon knows nothing of the last minute.
+    if (!current || (last && current.at - last.at > 2 * MINUTE_MS)) this.samples = [];
+    if (!current) return;
     this.samples.push({ at: current.at, times: current.times });
     while (this.samples.length > 1 && current.at - this.samples[1].at >= MINUTE_MS) this.samples.shift();
   }

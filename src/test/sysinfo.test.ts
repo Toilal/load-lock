@@ -184,6 +184,10 @@ test("cpu use: it is that of the last minute, on the CPUs allowed now", (t) => {
   at(90_000, [[3100, 6100], [100, 9100], [6100, 3100]]);
   use.sample();
   assert.deepEqual(use.lastMinute(), { busy: 0, allowed: 2 }, "what is older than a minute is left out");
+  at(7_200_000, [[3100, 700_000], [100, 700_000], [6100, 700_000]]);
+  use.sample();
+  at(7_210_000, [[4100, 700_000], [1100, 700_000], [6100, 701_000]]);
+  assert.deepEqual(use.lastMinute(), { busy: 2, allowed: 2 }, "nor what a frozen daemon has not seen");
   set("1-2");
   assert.deepEqual(use.lastMinute(), { busy: 1, allowed: 2 });
   set("0-2");
