@@ -175,6 +175,8 @@ _NOT_STARTED = tuple(
 _KILL_AFTER_S = 5.0
 # How many times the daemon is asked which processes those are, when it does not answer.
 _KILL_ATTEMPTS = 60
+# How long a stop waits for the daemon to say whether a run that has exited left processes.
+_SETTLE_S = 5.0
 
 
 class Job:
@@ -414,6 +416,7 @@ class JobManager:
                 pass
         else:
             # The command has exited: only its background processes may be left.
+            job.done.wait(_SETTLE_S)
             job.refresh_permit()
             if not job.permit_held:
                 return False
