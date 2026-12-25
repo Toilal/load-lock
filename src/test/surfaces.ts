@@ -50,11 +50,11 @@ export interface OpenCodePlugin {
 /** Calls a tool of the OpenCode plugin and parses its answer. */
 export type CallTool = (name: string, input?: unknown) => Promise<any>;
 
-export async function openCodeTools(t: CleanupScope, d: DaemonHandle): Promise<CallTool & OpenCodePlugin> {
+export async function openCodeTools(t: CleanupScope, d: Pick<DaemonHandle, "dir" | "sock">, noSpawn = "1"): Promise<CallTool & OpenCodePlugin> {
   const home = tempDir("ll-oc-", t);
   const tmp = join(home, "tmp");
   mkdirSync(tmp);
-  setEnv({ LOAD_LOCK_STATE_DIR: d.dir, LOAD_LOCK_SOCKET: d.sock, LOAD_LOCK_NO_SPAWN: "1", TMPDIR: tmp }, t);
+  setEnv({ LOAD_LOCK_STATE_DIR: d.dir, LOAD_LOCK_SOCKET: d.sock, LOAD_LOCK_NO_SPAWN: noSpawn, TMPDIR: tmp }, t);
   const tools = new Map<string, RegisteredTool>();
   const skills: OpenCodePlugin["skills"] = [];
   let onContext: (event: { system: { text: string }[] }) => Promise<void>;

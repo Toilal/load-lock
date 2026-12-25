@@ -83,6 +83,8 @@ interface Subscription {
   held: Record<string, unknown>[] | null;
   /** Aborted once closed or replaced. */
   ended: AbortController;
+  /** Ends the wait before the next attempt. */
+  retry?: () => void;
 }
 
 /**
@@ -264,6 +266,7 @@ export class LLClient {
     // "close" always follows, and does the work.
     sock.on("error", () => {});
     sock.on("close", () => this.dropped(sock));
+    this.subscription?.retry?.();
   }
 
   private dropped(sock: Socket): void {
@@ -388,7 +391,7 @@ export class LLClient {
    * Those come from an `events` pull, so `offered` ones carry no token for "*"
    * (see shared/offers.ts). A `watch_started` push opens each connection.
    * Only the first attempt may start a daemon: one that was stopped stays so
-   * until a request.
+   * until a request, whose connection the subscription takes at once.
    *
    * Resolves once subscribed, however long the daemon takes to be reachable;
    * rejects when the daemon refuses, or on close().
@@ -402,6 +405,7 @@ export class LLClient {
 
   private endSubscription(): void {
     this.subscription?.ended.abort();
+    this.subscription?.retry?.();
     this.subscription = null;
   }
 
@@ -416,7 +420,15 @@ export class LLClient {
           throw err;
         }
       }
-      await delay(wait, undefined, { signal: sub.ended.signal }).catch(() => {});
+      if (this.subscription !== sub) break;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, wait);
+        sub.retry = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      sub.retry = undefined;
     }
     throw new ProtocolError("unavailable", "the subscription was closed");
   }
@@ -542,9 +554,12 @@ export function nothingAnswers(err: unknown): boolean {
   return err instanceof ProtocolError && err.details === NOTHING_ANSWERS;
 }
 
+/** Copied by plugins/hermes/tools.py. */
+export const NO_DAEMON_BRIEF = "No load-lock daemon is running. The next load-lock tool call or `load-lock service start` starts one.";
+
 /** What a session is told, in place of the state of the machine, when its client could not reach a daemon, nor start one if it may. */
 export function unreachableBrief(err: unknown): string {
-  if (nothingAnswers(err) && !noSpawnRequested()) return "No load-lock daemon is running. The next load-lock tool call starts one.";
+  if (nothingAnswers(err) && !noSpawnRequested()) return NO_DAEMON_BRIEF;
   return `load-lock daemon is not reachable right now: ${(err as Error).message}\nEach load-lock tool call tries again.`;
 }
 

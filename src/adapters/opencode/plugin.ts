@@ -171,7 +171,7 @@ const plugin: Plugin.Plugin = {
         } catch {
           /* the session or the daemon may be gone */
         }
-      })
+      }, { spawnDaemon: false })
       .catch(() => {});
 
     // ---------------------------------------------------- deleted sessions

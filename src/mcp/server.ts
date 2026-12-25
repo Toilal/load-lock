@@ -157,8 +157,6 @@ const GIVE_BACK_MS = 1_000;
  */
 export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "heartbeatMs"> = {}): Promise<never> {
   const client = new LLClient();
-  // Starts the daemon early; a failure surfaces in the tool calls, which connect by themselves.
-  const connected = client.connect().catch(() => {});
   const harnessGone = new AbortController();
   const gone = new Promise((resolve) => harnessGone.signal.addEventListener("abort", resolve, { once: true }));
   for (const event of ["end", "close"]) process.stdin.once(event, () => harnessGone.abort());
@@ -183,7 +181,6 @@ export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "hear
   const started = await Promise.allSettled(starts);
   await Promise.race([Promise.allSettled(calls).then(() => client.givenBack()), delay(GIVE_BACK_MS)]);
   client.close();
-  await connected;
   await Promise.allSettled(calls);
   await Promise.all(started.map((start) => start.status === "fulfilled" && jobSettled(start.value)));
   process.exit(0);

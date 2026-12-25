@@ -142,6 +142,12 @@ _CLI_ENV_PREFIXES = ("LOAD_LOCK_", "LC_")
 # For a command that nobody asked for: it fails when no daemon runs, instead of starting one.
 NO_SPAWN = {"LOAD_LOCK_NO_SPAWN": "1"}
 
+
+def client_only() -> bool:
+    """Whether the user forbids the load-lock clients of this Hermes to start a daemon."""
+    return child_env().get("LOAD_LOCK_NO_SPAWN", "0") not in ("", "0")
+
+
 # A heavy job is a build or a test suite: it also needs to find toolchains.
 # These name install locations and build flags, never credentials.
 _JOB_ENV_KEYS = frozenset({

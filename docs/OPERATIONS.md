@@ -458,10 +458,12 @@ counting it as an active plugin.
   [share the daemon with a group](#sharing-the-daemon-with-a-group). Any other
   value counts as `0600`, with a warning in `status`. It applies to the
   sandbox socket only.
-- **Auto-spawns** on the first tool call, command or session start that needs
-  it (a compaction counts as one); no service unit needed. A daemon that is stopped or has crashed stays so
-  until then: heartbeats, the status added to an OpenCode model call, the
-  cleanup at the end of a session and the dashboards never start one. Set
+- **Auto-spawns** on the first tool call or command that needs it, which takes
+  about 0.3 s longer; no service unit needed. A daemon that is stopped or has crashed stays so
+  until then: the start of a session, a compaction, heartbeats, the status added
+  to an OpenCode model call, the cleanup at the end of a session and the
+  dashboards never start one. A session that starts without a daemon is told so,
+  and what starts one. Set
   `LOAD_LOCK_NO_SPAWN` to any non-empty value except `0` to forbid
   spawning (client-only mode for sandboxes — see
   [Sandboxes](#sandboxes)).

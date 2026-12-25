@@ -77,11 +77,6 @@ def _runtime() -> Any:
 _DAEMON_DOWN = "the daemon is not running: it starts with the next load-lock tool call, or with `load-lock service start`"
 
 
-def _client_only() -> bool:
-    """Whether the user forbids the load-lock clients of this Hermes to start a daemon."""
-    return _runtime().child_env().get("LOAD_LOCK_NO_SPAWN", "0") not in ("", "0")
-
-
 def _cli_json(args: List[str], timeout_s: float = 15.0) -> Dict[str, Any]:
     """Run the load-lock CLI with --json; return its parsed payload.
 
@@ -108,7 +103,7 @@ def _cli_json(args: List[str], timeout_s: float = 15.0) -> Dict[str, Any]:
             err = stderr.strip().splitlines()[-1]
         if not err and text:
             err = text.splitlines()[0][:200]
-        if "auto-spawn is disabled" in err and not _client_only():
+        if "auto-spawn is disabled" in err and not _runtime().client_only():
             err = _DAEMON_DOWN
         return {
             "ok": False,

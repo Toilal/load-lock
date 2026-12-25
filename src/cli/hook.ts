@@ -61,22 +61,12 @@ async function readStdin(): Promise<HookInput> {
   }
 }
 
-async function machineBrief(): Promise<string> {
-  try {
-    const c = new LLClient();
-    await c.connect();
-    try {
-      const st = await c.request("status", {});
-      const insp = (await c.request("inspect", {})) as any;
-      return `Current machine: ~${insp.cpu.effectiveCores} effective core(s), ${(
-        insp.memory.effectiveLimitBytes / 1024 ** 3
-      ).toFixed(1)} GiB effective memory; ${insp.pressure.note}\n${poolsBrief(st.pools)}`;
-    } finally {
-      c.close();
-    }
-  } catch (err) {
-    return unreachableBrief(err);
-  }
+async function machineBrief(c: LLClient): Promise<string> {
+  const st = await c.request("status", {});
+  const insp = (await c.request("inspect", {})) as any;
+  return `Current machine: ~${insp.cpu.effectiveCores} effective core(s), ${(
+    insp.memory.effectiveLimitBytes / 1024 ** 3
+  ).toFixed(1)} GiB effective memory; ${insp.pressure.note}\n${poolsBrief(st.pools)}`;
 }
 
 /**
@@ -347,19 +337,18 @@ export async function hookCommand(rest: string[]): Promise<void> {
     case "codex/subagent-start": {
       // Occurrence = SessionStart source (startup/resume/compact/...): a
       // later compaction must re-inject; duplicates of one firing must not.
-      const c = new LLClient();
-      let first = true;
-      let unreachable: string | undefined;
+      const c = new LLClient({ spawnDaemon: false });
+      let machine: string;
       try {
         await c.connect();
-        first = await firstHook(c, harness, event, input.session_id, { occurrence: input.source ?? input.agent_id });
+        if (!(await firstHook(c, harness, event, input.session_id, { occurrence: input.source ?? input.agent_id }))) return;
+        machine = await machineBrief(c);
       } catch (err) {
-        unreachable = unreachableBrief(err); // no dedupe possible
+        machine = unreachableBrief(err); // no dedupe possible
       } finally {
         c.close();
       }
-      if (!first) return;
-      process.stdout.write(POLICY_BRIEF + "\n\n" + SETUP_HINT + "\n\n" + (unreachable ?? (await machineBrief())) + "\n");
+      process.stdout.write(POLICY_BRIEF + "\n\n" + SETUP_HINT + "\n\n" + machine + "\n");
       return;
     }
 

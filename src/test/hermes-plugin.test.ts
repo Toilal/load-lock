@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, w
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { NO_DAEMON_BRIEF } from "../shared/client.js";
 import { TOOLS } from "../tools/table.js";
 import { acquireNextAction } from "../shared/next-action.js";
 
@@ -184,6 +185,8 @@ def fire(event):
     return lambda args: hooks[event](**args) if event in hooks else None
 tools.end_turn = fire("on_session_end")
 tools.end_session = fire("on_session_finalize")
+tools.first_turn = lambda args: tools.pre_llm_call(is_first_turn=True, **args)
+tools.next_turn = lambda args: tools.pre_llm_call(is_first_turn=False, **args)
 tools.compact = lambda args: tools.post_compaction(**args)
 for line in sys.stdin:
     name, args, *context = json.loads(line)
@@ -641,7 +644,7 @@ test("hermes plugin: a finalized session leaves no request it made under another
   assert.deepEqual(await queued(), ["elsewhere", "never seen here"]);
 });
 
-test("hermes plugin: the end of a turn or of a session starts no daemon, a tool does (#126)", { skip: noPython }, async (t) => {
+test("hermes plugin: the end of a turn, and the start, a compaction or the end of a session start no daemon, a tool does (#126, #156)", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const tool = hermesTools(d, t, "0");
   assert.equal((await tool("h_acquire", { reason: "test", op_key: "k" }, { session_id: "s1" })).ok, true);
@@ -649,6 +652,10 @@ test("hermes plugin: the end of a turn or of a session starts no daemon, a tool 
   await tool("end_turn", { session_id: "s1" });
   await tool("end_session", { session_id: "s1" });
   await tool("end_session", { session_id: "never-used" });
+  const brief = async (turn: string) => (await tool(turn, { session_id: "s2" })).context as string;
+  assert.ok((await brief("first_turn")).endsWith(NO_DAEMON_BRIEF), "the start of a session (#156)");
+  await tool("compact", { old_session_id: "s2", session_id: "s2" });
+  assert.ok((await brief("next_turn")).endsWith(NO_DAEMON_BRIEF), "after a compaction (#156)");
   assert.deepEqual(daemonsIn([d.dir]), []);
   assert.equal((await tool("h_status", {})).ok, true);
   assert.equal(daemonsIn([d.dir]).length, 1);
