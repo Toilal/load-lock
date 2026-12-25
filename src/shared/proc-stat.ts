@@ -37,6 +37,14 @@ export function procStat(pid: number | string, procRoot = "/proc"): ProcStat | n
   };
 }
 
+/**
+ * Whether a process of /proc exited but was never reaped, which a container's
+ * init may leave for good. With threads left, only the main one has exited.
+ */
+export function hasExited({ state, threads }: ProcStat): boolean {
+  return (state === "Z" || state === "X") && threads <= 1;
+}
+
 /** Whether a process of /proc satisfies `test`; null without a /proc. */
 export function someProcess(test: (stat: ProcStat) => boolean): boolean | null {
   let names: string[];
