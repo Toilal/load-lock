@@ -1032,18 +1032,25 @@ export class Daemon {
   }
 
   /**
-   * The client was gone when its `acquire` was answered, or left a request that nobody can name again: unless the
-   * agent has the request by another call, its permit is released, and such a request is cancelled.
+   * The client was gone when its `acquire` was answered, or left a request that nobody can name again. When no other
+   * call relies on the request, its permit is released, and such a request is cancelled. When one does, a permit it
+   * was not told of is offered again.
    */
   private clientGone({ state, entry }: AcquireResult, { session, unnamed }: AcquireParams): void {
     const calls = entry && this.calls.get(entry.requestId);
     if (!calls || this.stopped) return;
     calls.relying.drop(session);
     if (state === "granted") calls.granted.drop(session);
-    if (calls.relying.total > 0) return;
-    this.calls.delete(entry.requestId);
     const current = this.machine.ownerSnapshotById(entry.requestId);
-    if (current?.state === "held" && current.phase === "claimed") this.machine.release(current.permitToken!);
+    const claimed = current?.state === "held" && current.phase === "claimed" ? current.permitToken : undefined;
+    if (calls.relying.total > 0) {
+      if (state !== "granted" || !claimed || calls.granted.total > 0) return;
+      this.machine.offerAgain(claimed);
+      this.afterOp();
+      return;
+    }
+    this.calls.delete(entry.requestId);
+    if (claimed) this.machine.release(claimed);
     else if (unnamed && current && current.state !== "held") this.machine.cancel({ requestId: current.requestId });
     else return;
     this.afterOp();

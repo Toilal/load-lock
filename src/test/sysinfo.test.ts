@@ -110,21 +110,24 @@ test("inspect: the effective cores are no more than the CPUs that the process ma
 });
 
 /** `/proc/stat` of a machine whose CPUs were busy, then idle or waiting for a disk, for these ticks. */
-const procStat = (cpus: [busy: number, idle: number][]) =>
-  ["cpu  1 1 1 1 1 1 1 1 1 1", ...cpus.map(([busy, idle], i) => `cpu${i} ${busy - 4} 1 1 ${idle / 2} ${idle / 2} 1 1 0 ${busy - 4} 0`), "intr 1 2"].join("\n");
+const procStat = (cpus: [busy: number, idle: number][], numbers = cpus.map((_, i) => i)) =>
+  ["cpu  1 1 1 1 1 1 1 1 1 1", ...cpus.map(([busy, idle], i) => `cpu${numbers[i]} ${busy - 4} 1 1 ${idle / 2} ${idle / 2} 1 1 0 ${busy - 4} 0`), "intr 1 2"].join("\n");
 
 /** The CPUs that a process may run on, sampled on a planted `/proc`. */
-function plantedUse(t: TestContext, allowed: string) {
+function plantedUse(t: TestContext, allowed: string, { usable = 1, present = "0-15", offline = "", mounts = "", numbers }: { usable?: number; present?: string; offline?: string; mounts?: string; numbers?: number[] } = {}) {
   const dir = tempDir("ll-proc-", t);
-  const [status, stat] = [join(dir, "status"), join(dir, "stat")];
+  const [status, stat, mountInfo, presentCpus, offlineCpus] = ["status", "stat", "mountinfo", "present", "offline"].map((name) => join(dir, name));
+  writeFileSync(mountInfo, `26 1 0:24 / /proc rw,nosuid shared:5 - proc proc rw\n${mounts}`);
+  writeFileSync(presentCpus, `${present}\n`);
+  writeFileSync(offlineCpus, `${offline}\n`);
   let now = 0;
   const set = (list: string) => writeFileSync(status, `Name:\tnode\nCpus_allowed:\tff\nCpus_allowed_list:\t${list}\nMems_allowed_list:\t0\n`);
   set(allowed);
-  const at = (ms: number, cpus: [number, number][]) => {
+  const at = (ms: number, cpus: [number, number][], listed = numbers) => {
     now = ms;
-    writeFileSync(stat, procStat(cpus));
+    writeFileSync(stat, procStat(cpus, listed));
   };
-  return { use: new CpuUse(status, stat, () => now), at, set };
+  return { use: new CpuUse({ procStatus: status, procStat: stat, mountInfo, present: presentCpus, offline: offlineCpus, usable: () => usable, now: () => now }), at, set };
 }
 
 test("inspect: with some of the CPUs only, the CPU pressure is that of these CPUs", (t) => {
@@ -155,8 +158,8 @@ test("inspect: with some of the CPUs only and no measure of them, the load count
 });
 
 test("cpu use: the CPUs that are offline are neither usable nor of the machine", (t) => {
-  const measured = (allowed: string) => {
-    const { use, at } = plantedUse(t, allowed);
+  const measured = (allowed: string, usable = 1) => {
+    const { use, at } = plantedUse(t, allowed, { usable });
     at(0, [[100, 100], [100, 100]]);
     use.sample();
     at(10_000, [[1100, 100], [100, 1100]]);
@@ -165,9 +168,101 @@ test("cpu use: the CPUs that are offline are neither usable nor of the machine",
   assert.deepEqual(measured("0,2").lastMinute(), { busy: 1, allowed: 1, seconds: 10 }, "as many CPUs as those online");
   assert.deepEqual(measured("0,2-7").lastMinute(), { busy: 1, allowed: 1, seconds: 10 });
   assert.equal(measured("0-7").lastMinute(), null, "all those online");
-  assert.equal(measured("4-5").lastMinute(), null, "none that is online");
-  const renumbered = inspect(t, {}, { cores: 2, load: 3, cpuUse: measured("1-2") });
-  assert.equal(renumbered.pressure.loadPressure, "high", "a container that numbers its CPUs from 0");
+  assert.deepEqual([measured("0-7").container(), measured("0,2").container()], [null, null]);
+  assert.equal(inspect(t, {}, { cores: 2, load: 3, cpuUse: measured("0-7", 2) }).pressure.loadPressure, "high", "the load average of the machine");
+});
+
+const LXCFS = "/proc/stat /proc/stat rw,nosuid,nodev,relatime - fuse.lxcfs lxcfs rw,user_id=0,group_id=0,allow_other\n";
+/** A container of a host of 16 CPUs, with what lxcfs shows of `/proc/stat`; its CPUs were busy for these shares. */
+function container(t: TestContext, allowed: string, busy: number[], planted: Parameters<typeof plantedUse>[2] = {}, files = {}) {
+  const { use, at } = plantedUse(t, allowed, { usable: busy.length, mounts: `931 900 0:59 ${LXCFS}`, ...planted });
+  at(0, busy.map(() => [100, 100]));
+  use.sample();
+  at(10_000, busy.map((share) => [100 + share * 10, 100 + (100 - share) * 10]));
+  return inspect(t, files, { cores: busy.length, load: 8, cpuUse: use }).pressure;
+}
+
+const lxcfsViews: [string, string, Parameters<typeof plantedUse>[2]][] = [
+  ["with the numbers of the host", "4-5", { numbers: [4, 5] }],
+  ["with the first numbers, which are also those of the host", "0-1", {}],
+  ["numbered from 0", "4-5", {}],
+  ["numbered from 0, some numbers in common", "1-2", {}],
+  ["numbered from 0, without the CPUs of the host", "0-1", { present: "" }],
+  ["numbered from 0, by something else than lxcfs", "4-5", { mounts: "" }],
+];
+for (const [what, allowed, planted] of lxcfsViews) {
+  test(`inspect: the CPU pressure of a container is that of the CPUs that its /proc/stat lists, ${what}`, (t) => {
+    const idle = container(t, allowed, [0, 0], planted);
+    assert.equal(idle.loadPressure, "low", "the rest of the host is busy");
+    assert.match(idle.note, /1-min load per effective core: 4, usable CPUs 0% busy over the last 10 s \(low\)/);
+    assert.equal(container(t, allowed, [100, 100], planted).loadPressure, "high");
+    assert.equal(container(t, allowed, [100, 40], planted).loadPressure, "moderate");
+  });
+}
+
+test("inspect: a container whose /proc/stat lists as many CPUs as its quota", (t) => {
+  const waits = (avg60: number) => ({ ...v2("200000 100000"), "cpu.pressure": `some avg10=0.00 avg60=${avg60}.00 avg300=0.00 total=1` });
+  const pressure = (busy: number, files: Record<string, string>) => container(t, "0-15", [busy, busy], {}, files);
+  assert.equal(pressure(10, waits(50)).loadPressure, "high", "cgroup v2: its work is on CPUs that are not listed");
+  for (const busy of [0, 100]) {
+    const { note } = pressure(busy, waits(0));
+    assert.match(note, /cannot be measured \(moderate\)/, "cgroup v2: the work of others on the CPUs of the container is not seen");
+    assert.doesNotMatch(note, /busy over/);
+  }
+  assert.match(pressure(0, v2("200000 100000")).note, /cannot be measured \(moderate\)/, "no cpu.pressure to read");
+  assert.equal(pressure(100, v1("200000", "-1")).loadPressure, "high", "cgroup v1: the use is that of the container");
+  assert.equal(pressure(0, v1("200000", "-1")).loadPressure, "low");
+});
+
+test("inspect: a container not measured yet does not take the load average of its host for its own", (t) => {
+  const { use, at } = plantedUse(t, "0-1", { usable: 2, mounts: `931 900 0:59 ${LXCFS}` });
+  at(0, [[100, 100], [100, 100]]);
+  for (const load of [0, 8]) {
+    assert.match(inspect(t, {}, { cores: 2, load, cpuUse: use }).pressure.note, /how busy the CPUs of this container are cannot be measured \(moderate\)/);
+  }
+});
+
+test("inspect: a container left all the CPUs of its host has the pressure of the load average", (t) => {
+  const pressure = container(t, "0-1", [0, 0], { present: "0-1" });
+  assert.equal(pressure.loadPressure, "high");
+  assert.doesNotMatch(pressure.note, /busy|measured/);
+});
+
+test("cpu use: a container given other CPUs is measured again from then on", (t) => {
+  const changes: [string, [number, number][], number[]][] = [
+    ["8-9", [[90_000, 100], [90_000, 100]], [0, 1]],
+    ["2-3,8-9", [[1100, 100], [1100, 100], [100, 100], [100, 100]], [2, 3, 8, 9]],
+    ["2-3", [[1100, 100]], [0]],
+  ];
+  for (const [allowed, cpus, numbers] of changes) {
+    const { use, at, set } = plantedUse(t, "2-3", { usable: 2, mounts: `931 900 0:59 ${LXCFS}` });
+    at(0, [[100, 100], [100, 100]], numbers.length > 2 ? [2, 3] : [0, 1]);
+    use.sample();
+    set(allowed);
+    at(10_000, cpus, numbers);
+    assert.equal(use.lastMinute(), null, `before a sample of ${allowed}`);
+    use.sample();
+    at(20_000, cpus.map(([busy, idle]) => [busy, idle + 1000]), numbers);
+    assert.deepEqual(use.lastMinute(), { busy: 0, allowed: cpus.length, seconds: 10 });
+  }
+});
+
+test("inspect: a daemon left some of the CPUs of its container has the pressure of these, or none", (t) => {
+  const pinned = (allowed: string, busy: number[], numbers?: number[]) => container(t, allowed, busy, { usable: 1, numbers });
+  assert.equal(pinned("4", [100, 0, 0, 0], [4, 5, 6, 7]).loadPressure, "high");
+  assert.equal(pinned("4", [0, 100, 100, 100], [4, 5, 6, 7]).loadPressure, "low");
+  for (const allowed of ["2", "9"]) {
+    assert.match(pinned(allowed, [0, 0, 100, 0]).note, /cannot be measured \(moderate\)/, "numbers from 0 may be those of lxcfs");
+  }
+  assert.match(pinned("9", [0, 0, 100, 0], [4, 5, 6, 7]).note, /cannot be measured \(moderate\)/, "a CPU that is not listed");
+});
+
+test("inspect: the offline CPUs of the host count neither as missing from its container nor as its own", (t) => {
+  const offline = "2-15";
+  const whole = container(t, "0-15", [0, 0], { offline });
+  assert.equal(whole.loadPressure, "high", "all the CPUs online of the host: the load average");
+  assert.doesNotMatch(whole.note, /busy|measured/);
+  assert.match(container(t, "0,4-15", [0], { offline }).note, /usable CPUs 0% busy over the last 10 s \(low\)/, "the list names CPUs that are offline");
 });
 
 test("cpu use: it is that of the last minute, on the CPUs allowed now", (t) => {

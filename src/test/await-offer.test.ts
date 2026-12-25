@@ -30,8 +30,8 @@ const running: Promise<unknown>[] = [];
 const stopHooks: Promise<unknown>[] = [];
 afterEach(() => Promise.allSettled([...running.splice(0), ...stopHooks.splice(0)]));
 
-/** Runs the hooks wired on a Claude Code event, all at once as Claude Code does, by the name of each. */
-function fire(d: DaemonHandle, event: string, input: Record<string, unknown> = {}, { ms = 20_000, as = here, env = {} as Record<string, string> } = {}) {
+/** Runs the hooks wired on a Claude Code event, all at once as Claude Code does but for a Stop hook held back by `stopAfter`, by the name of each. */
+function fire(d: DaemonHandle, event: string, input: Record<string, unknown> = {}, { ms = 20_000, as = here, env = {} as Record<string, string>, stopAfter = undefined as Promise<unknown> | undefined } = {}) {
   const groups: { hooks: { command: string }[] }[] = JSON.parse(readFileSync(HOOKS_JSON, "utf8")).hooks[event] ?? [];
   const subs = groups.flatMap((g) => g.hooks.map((h) => h.command.split(" ").pop()!));
   const run = (sub: string) =>
@@ -39,7 +39,7 @@ function fire(d: DaemonHandle, event: string, input: Record<string, unknown> = {
       env: { ...d.env, ...env, LOAD_LOCK_AWAIT_MS: String(ms) },
       input: JSON.stringify({ hook_event_name: event, session_id: "s1", ...input }),
     });
-  const runs = Object.fromEntries(subs.map((sub) => [sub, run(sub)]));
+  const runs = Object.fromEntries(subs.map((sub) => [sub, sub === "stop" && stopAfter ? stopAfter.then(() => run(sub)) : run(sub)]));
   running.push(...Object.values(runs));
   if ("stop" in runs) stopHooks.push(runs.stop);
   return runs;
@@ -105,6 +105,14 @@ async function sessionOn(t: CleanupScope) {
 }
 
 const silent = (r: { code: number | null; stderr: string }, why?: string) => assert.deepEqual([r.code, r.stderr], [0, ""], why);
+
+/** Which hooks of a Stop event told the session of its offer. */
+async function tellers(hooks: ReturnType<typeof fire>): Promise<string[]> {
+  const [stop, watcher] = await Promise.all([hooks.stop, hooks["await-offer"]]);
+  assert.ok(stop.stdout === "" || JSON.parse(stop.stdout).decision === "block", stop.stdout);
+  assert.ok(watcher.code === 0 || watcher.code === 2, `the watcher exits ${watcher.code}: ${watcher.stderr}`);
+  return [...(stop.stdout ? ["stop"] : []), ...(watcher.code === 2 ? ["await-offer"] : [])];
+}
 
 test("a session is woken again by its second offer, queued long after its start", async (t) => {
   const s = await sessionOn(t);
@@ -183,6 +191,25 @@ test("a session is woken when a permit granted to a call given up just after is 
   assert.ok(stderr.includes(requestId), stderr);
 });
 
+test("a session is woken when a permit is granted to a call whose client is already gone (#169)", async (t) => {
+  const s = await sessionOn(t);
+  const { offer, requestId } = await s.queue("w");
+  const watcher = fire(s.d, "Stop")["await-offer"];
+  await s.watching();
+  const other = s.d.client();
+  const cut = assert.rejects(other.request("acquire", { agentId: AGENT, opKey: "w", reason: "waiting", waitMs: 15_000 }), /connection closed/);
+  await other.request("hello");
+  s.d.child.kill("SIGSTOP");
+  const freed = offer();
+  other.close();
+  s.d.child.kill("SIGCONT");
+  await Promise.all([cut, freed]);
+  const { code, stderr } = await watcher;
+  assert.equal(code, 2);
+  assert.ok(stderr.includes(requestId), stderr);
+  assert.deepEqual(await s.eventsOf(requestId), ["queued", "offered", "claimed", "offered"]);
+});
+
 test("a watcher ends silently when the session claims its offer, started or not (#139)", async (t) => {
   for (const started of [false, true]) {
     const s = await sessionOn(t);
@@ -237,8 +264,7 @@ test("an offer is told once, by the Stop hook or by the watcher", async (t) => {
   const s = await sessionOn(t);
   await (await s.queue("w1")).offer();
   const first = fire(s.d, "Stop", { stop_hook_active: false }, { ms: 3_000 });
-  assert.match((await first.stop).stdout, /"block"/);
-  silent(await first["await-offer"], "told by the Stop hook");
+  assert.equal((await tellers(first)).length, 1);
 
   await s.claimAndRelease();
   await (await s.queue("w2")).offer();
@@ -248,6 +274,22 @@ test("an offer is told once, by the Stop hook or by the watcher", async (t) => {
   const third = fire(s.d, "Stop", { stop_hook_active: false }, { ms: 3_000 });
   assert.equal((await third.stop).stdout, "", "told by the watcher");
   silent(await third["await-offer"]);
+});
+
+test("an offer is told by the watcher, once, when the Stop hook is 2 s late (#180)", async (t) => {
+  const s = await sessionOn(t);
+  await (await s.queue("w")).offer();
+  let release!: () => void;
+  const hooks = fire(s.d, "Stop", { stop_hook_active: false }, { stopAfter: new Promise<void>((resolve) => (release = resolve)) });
+  let ended = false;
+  void hooks["await-offer"].then(() => (ended = true));
+  try {
+    await until("the watcher has looked for the offer", () => ended || s.looks() > 0, undefined, 20);
+    await delay(2_000);
+  } finally {
+    release();
+  }
+  assert.deepEqual(await tellers(hooks), ["await-offer"]);
 });
 
 test("the mark of an offer told lasts as long as the offer", async (t) => {
