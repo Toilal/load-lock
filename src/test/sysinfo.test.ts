@@ -123,7 +123,7 @@ test("inspect: the suggested capacity is a unit for each 8 cores and 8 GiB, the 
   ];
   for (const [cores, gib, capacity] of sizes) assert.equal(suggested(cores, gib).suggestedCapacity, capacity, `${cores} cores, ${gib} GiB`);
   assert.equal(suggested(16, 27, { load: 100, free: GIB }).suggestedCapacity, 2, "whatever the load of the moment");
-  assert.match(suggested(16, 27).suggestion, /As a rule of thumb, a capacity of 2 suits the heavy pool .* 8 cores and 8 GiB of memory installed, at least 1\./);
+  assert.match(suggested(16, 27).suggestion, /As a rule of thumb, a capacity of 2 suits the heavy pool .* 8 cores and 8 GiB of memory, the memory installed or a cgroup limit below it, at least 1\./);
 });
 
 test("inspect: the suggested capacity counts the memory installed, of which the system reports a little less (#190)", (t) => {

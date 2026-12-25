@@ -342,7 +342,7 @@ export function inspectMachine(
   // Capacity 0 pauses the pool on purpose.
   const ruleOfThumb = pools.heavy?.capacity
     ? `As a rule of thumb, a capacity of ${suggestedCapacity} suits the heavy pool for these cores and this memory: one unit for each ` +
-      `${CORES_PER_UNIT} cores and ${BYTES_PER_UNIT / 1024 ** 3} GiB of memory installed, at least 1. `
+      `${CORES_PER_UNIT} cores and ${BYTES_PER_UNIT / 1024 ** 3} GiB of memory, the memory installed or a cgroup limit below it, at least 1. `
     : "";
   const suggestion =
     `Machines vary: this one exposes ~${effectiveCores} effective core(s) and ~` +
