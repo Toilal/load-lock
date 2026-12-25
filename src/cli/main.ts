@@ -57,7 +57,7 @@ function reportRun(refusal?: { code: RunRefusal; message: string }): void {
   try {
     writeFileSync(statusFile, printableJson({ started: commandStarted, ...(refusal ?? { exitCode: commandExitCode }), ...captured }) + "\n", { mode: 0o600 });
   } catch (err) {
-    process.stderr.write(`load-lock: warning: cannot write the status file: ${(err as Error).message}\n`);
+    process.stderr.write(`load-lock: warning: cannot write the status file: ${(err as Error).message}${captured ? `; the output of the command is in ${captured.outputFile}` : ""}\n`);
   }
 }
 

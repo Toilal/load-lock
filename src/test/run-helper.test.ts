@@ -735,6 +735,12 @@ test("run: --capture leaves the output in a file that the status file names, but
   assert.deepEqual([status().code, readdirSync(jobs)], ["stale_token", [basename(status().outputFile)]], "the file is named");
   await until("the permit is free", async () => (await poolOf(c)).holders.length === 0);
 
+  const gone = join(d.dir, "gone");
+  mkdirSync(gone);
+  const unnamed = await runCli(d, ["run", "--agent", "me", "--status-file", join(gone, "s"), "--capture", "--", `while [ ! -s '${gone}/s' ]; do sleep 0.02; done; rm -r '${gone}'; echo kept`]);
+  const [, named] = /cannot write the status file: .*; the output of the command is in (.*)\n/.exec(unnamed.stderr)!;
+  assert.equal(readFileSync(named, "utf8"), "kept\n");
+
   const alone = await runCli(d, ["run", "--capture", "--", "true"]);
   assert.equal(alone.code, 64);
   assert.match(alone.stderr, /--capture needs --status-file/);
