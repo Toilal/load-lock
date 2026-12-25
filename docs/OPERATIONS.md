@@ -1157,8 +1157,9 @@ Limitations observed (all inherent to containers, not load-lock bugs):
 
 - `/proc/loadavg` and CPU inventory are not namespaced: `loadPerEffectiveCore`
   reflects host load (the CPU pressure does not, where `cpu.pressure` can be
-  read or with `--cpuset-cpus`), and `nproc` shows the host CPU set. The cgroup quota
-  (`effectiveCores`) is the honest number to reason with.
+  read or with `--cpuset-cpus`), and `nproc` ignores the quota of `--cpus`, while it follows
+  `--cpuset-cpus`. `effectiveCores`, the lower of the two, is the honest number to
+  reason with.
 - State dir is per-container: with `docker run --rm` the daemon, config
   history and journal vanish with the container; the next use just
   respawns with defaults (fine for ephemeral CI containers; volume-mount
@@ -1767,8 +1768,8 @@ Notes and caveats:
   `attach_pid`/`start_job` from inside, unless the container runs with
   `--pid=host`.
 - The verified caveats from the Docker subsection above still apply from
-  the client's point of view (`/proc/loadavg` and `nproc` reflect the
-  host; the container's own cgroup quota is what `inspect` reports).
+  the client's point of view (`/proc/loadavg` reflects the host and
+  `nproc` ignores the quota; the container's own limits are what `inspect` reports).
 
 ### macOS seatbelt — contract-inspected
 
