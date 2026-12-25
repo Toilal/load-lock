@@ -10,16 +10,17 @@
  *
  * Classification and planning are pure functions of their arguments
  * (planted-layout testable, like shared/transport.ts); the registry and
- * package-manager spawns resolve `npm` through PATH so tests stub them
- * with a fake `npm` on PATH — the real registry is never contacted in
- * tests and nothing is ever installed by them.
+ * package-manager spawns resolve `npm` through PATH, or beside node on
+ * Windows, so tests stub them with a fake `npm` there — the real registry
+ * is never contacted in tests and nothing is ever installed by them.
  *
  * Exit codes: 0 up-to-date / applied; 1 update available (`--check`,
  * including "an update exists but this copy cannot self-apply" refusals);
- * 70 failure (registry unreachable, package manager failed, refused in
- * apply mode, or restart failed after an applied update).
+ * 70 failure (npm not found, registry unreachable, package manager failed,
+ * refused in apply mode, or restart failed after an applied update).
  */
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { compareVersions, packageVersion } from "../shared/version.js";
@@ -143,16 +144,48 @@ export interface UpdateOptions {
   json: boolean;
 }
 
-/** One npm invocation, bounded; resolves null on timeout/spawn failure. */
-function npmOutput(args: string[], timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string } | null> {
-  return new Promise((resolve) => {
+/** The system and the node of this process; tests give others. */
+export interface Host {
+  platform: NodeJS.Platform;
+  execPath: string;
+}
+
+/**
+ * How to start npm without a shell, or null when it is not found. On Windows
+ * npm is a `.cmd` script, which Node does not start: its `npm-cli.js` is run
+ * with this node, looked for where the launcher of the Claude Code plugin
+ * (`npxCommand`) looks for `npx-cli.js`.
+ */
+export function npmCommand({ platform, execPath }: Host): string[] | null {
+  if (platform !== "win32") return ["npm"];
+  const dir = join(execPath, "..");
+  const cli = [join(dir, "node_modules"), join(dir, "..", "lib", "node_modules")]
+    .map((modules) => join(modules, "npm", "bin", "npm-cli.js"))
+    .find((file) => existsSync(file));
+  return cli ? [execPath, cli] : null;
+}
+
+/** npm did not start, so the registry was not asked. */
+class NpmNotStarted extends Error {
+  constructor(cause?: NodeJS.ErrnoException) {
+    super(!cause || cause.code === "ENOENT" ? "npm was not found" : `npm could not be started (${cause.message})`);
+  }
+}
+
+/** One npm invocation, bounded; resolves null on timeout, rejects with NpmNotStarted. */
+function npmOutput(npm: string[] | null, args: string[], timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string } | null> {
+  return new Promise((resolve, reject) => {
     let stdout = "";
     let stderr = "";
+    if (!npm) {
+      reject(new NpmNotStarted());
+      return;
+    }
     let child;
     try {
-      child = spawn("npm", args, { stdio: ["ignore", "pipe", "pipe"] });
-    } catch {
-      resolve(null);
+      child = spawn(npm[0], [...npm.slice(1), ...args], { stdio: ["ignore", "pipe", "pipe"] });
+    } catch (e) {
+      reject(new NpmNotStarted(e as Error));
       return;
     }
     const timer = setTimeout(() => {
@@ -162,9 +195,9 @@ function npmOutput(args: string[], timeoutMs: number): Promise<{ code: number | 
     timer.unref?.();
     child.stdout?.setEncoding("utf8").on("data", (b) => (stdout += b));
     child.stderr?.setEncoding("utf8").on("data", (b) => (stderr += b));
-    child.once("error", () => {
+    child.once("error", (e) => {
       clearTimeout(timer);
-      resolve(null);
+      reject(new NpmNotStarted(e));
     });
     child.once("close", (code) => {
       clearTimeout(timer);
@@ -173,9 +206,9 @@ function npmOutput(args: string[], timeoutMs: number): Promise<{ code: number | 
   });
 }
 
-/** Latest published version from the npm registry, or null on failure. */
-async function viewLatest(timeoutMs: number): Promise<string | null> {
-  const r = await npmOutput(["view", PKG_NAME, "version"], timeoutMs);
+/** Latest published version from the npm registry, or null on failure; throws NpmNotStarted. */
+async function viewLatest(npm: string[] | null, timeoutMs: number): Promise<string | null> {
+  const r = await npmOutput(npm, ["view", PKG_NAME, "version"], timeoutMs);
   if (!r || r.code !== 0) return null;
   // `npm view <pkg> version` prints the bare version (possibly quoted).
   const line = r.stdout.trim().split("\n").pop() ?? "";
@@ -184,8 +217,8 @@ async function viewLatest(timeoutMs: number): Promise<string | null> {
 }
 
 /** `npm root -g` (the global node_modules dir), or null on failure. */
-async function npmGlobalRoot(timeoutMs: number): Promise<string | null> {
-  const r = await npmOutput(["root", "-g"], timeoutMs);
+async function npmGlobalRoot(npm: string[] | null, timeoutMs: number): Promise<string | null> {
+  const r = await npmOutput(npm, ["root", "-g"], timeoutMs).catch(() => null);
   if (!r || r.code !== 0) return null;
   const line = r.stdout.trim().split("\n").pop() ?? "";
   return line || null;
@@ -212,7 +245,10 @@ export function copyRoots(platform = process.platform, env = process.env): Omit<
  *   1  update available (--check; includes "cannot self-apply" refusals)
  *   70 failure or refusal in apply mode
  */
-export async function updateCommand(opts: UpdateOptions): Promise<number> {
+export async function updateCommand(
+  opts: UpdateOptions,
+  host: Host = { platform: process.platform, execPath: process.execPath },
+): Promise<number> {
   const timeoutMs = 30_000;
   const out = (v: unknown, human: () => string): void => {
     if (opts.json) process.stdout.write(JSON.stringify(v, null, 2) + "\n");
@@ -226,14 +262,20 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
   if (!self) {
     fail(`cannot resolve this copy's package root — run \`load-lock doctor\``);
   }
-  const root = await npmGlobalRoot(timeoutMs);
+  const npm = npmCommand(host);
+  const root = await npmGlobalRoot(npm, timeoutMs);
   const loc = classifySelf(self.path, {
     ...copyRoots(),
     npmGlobalRoot: root,
   });
 
   // 2. Check the registry (npm is the only distribution channel).
-  const latest = await viewLatest(timeoutMs);
+  const latest = await viewLatest(npm, timeoutMs).catch((e) => {
+    if (!(e instanceof NpmNotStarted)) throw e;
+    const plan = planUpdate(loc);
+    const byHand = plan.action === "install" ? `run ${plan.argv.join(" ")} by hand` : plan.remedy;
+    fail(`${e.message}, so the latest version of ${PKG_NAME} cannot be looked up — ${byHand}`);
+  });
   if (latest === null) {
     fail(
       `could not determine the latest published version of ${PKG_NAME} (npm view failed — is the registry reachable?)`,
@@ -294,12 +336,14 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
 
   // 6. Apply: run the detected package manager (output shown live;
   // with --json on stderr, stdout being for the report alone).
+  const [manager, ...args] = plan.argv;
+  const [command, ...leading] = manager === "npm" && npm ? npm : [manager];
   const progress = opts.json ? process.stderr : process.stdout;
   progress.write(`load-lock: updating v${own} -> v${latest} via ${plan.argv.join(" ")}\n`);
   const code = await new Promise<number | null>((resolve) => {
     let child;
     try {
-      child = spawn(plan.argv[0], plan.argv.slice(1), { stdio: ["inherit", opts.json ? 2 : "inherit", "inherit"] });
+      child = spawn(command, [...leading, ...args], { stdio: ["inherit", opts.json ? 2 : "inherit", "inherit"] });
     } catch (e) {
       fail(`cannot run ${plan.argv[0]}: ${(e as Error).message}`);
     }

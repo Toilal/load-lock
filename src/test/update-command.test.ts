@@ -39,6 +39,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, s
 import { connect } from "node:net";
 import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { findInstalledCopies } from "../cli/copies.js";
 import { classifySelf, copyRoots, planUpdate } from "../cli/update.js";
 import { POLICY_BRIEF } from "../policy/text.js";
@@ -488,6 +489,70 @@ test("update: npm-global apply installs via the stub and restarts the service", 
     assert.ok(newPid > 0);
   } finally {
     await d?.stop();
+  }
+});
+
+/** A `node` of its own, and beside it the npm of the Windows installer: a script that Node runs, in place of `npm.cmd`. */
+function plantWindowsNode(dir: string): string {
+  const bin = join(dir, "node_modules", "npm", "bin");
+  mkdirSync(bin, { recursive: true });
+  const execPath = join(dir, "node.exe");
+  writeFileSync(execPath, `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
+  writeFileSync(
+    join(bin, "npm-cli.js"),
+    `const args = process.argv.slice(2);
+require("node:fs").appendFileSync(process.env.STUB_MARK, args.join(" ") + "\\n");
+if (args[0] === "view") console.log(process.env.STUB_VERSION);
+if (args[0] === "root") console.log(process.env.STUB_ROOT);
+`,
+  );
+  return execPath;
+}
+
+/** `load-lock update` of a planted copy, as on Windows with that node, and no `npm` that a spawn finds. */
+function updateOnWindows(base: string, copy: string, execPath: string, env: Record<string, string>, check = false): Promise<CliResult> {
+  const script = `
+    const [url, execPath, check] = process.argv.slice(1);
+    const { updateCommand } = await import(url);
+    process.exitCode = await updateCommand({ check: check === "true", json: true }, { platform: "win32", execPath });
+  `;
+  const url = pathToFileURL(join(copy, "dist", "cli", "update.js")).href;
+  mkdirSync(join(base, "no-npm"), { recursive: true });
+  return runNode(["--input-type=module", "-e", script, url, execPath, String(check)], { env: { ...env, PATH: join(base, "no-npm") } });
+}
+
+test("update: on Windows, npm is started through its npm-cli.js, to ask and to install (#163)", async (t) => {
+  const base = realpathSync(tempDir("upd-win-", t));
+  const root = join(base, "nglobal", "node_modules");
+  const copy = join(root, "@aron98", "load-lock");
+  plantCopy(copy, packageVersion());
+  const execPath = plantWindowsNode(join(base, "node js"));
+  const mark = join(base, "marker");
+  const d = await startDaemon(t);
+  const env = { ...d.env, STUB_VERSION: "9.9.9", STUB_ROOT: root, STUB_MARK: mark };
+  const r = await updateOnWindows(base, copy, execPath, env);
+  assert.equal(r.code, 0, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.deepEqual([report.state, report.to, report.location.kind, report.restarted], ["updated", "9.9.9", "npm-global", true]);
+  assert.deepEqual(readFileSync(mark, "utf8").trim().split("\n"), ["root -g", "view @aron98/load-lock version", "i -g @aron98/load-lock@latest"]);
+});
+
+test("update: when npm is not found, says so with the command to run by hand, and blames no registry (#163)", async (t) => {
+  const base = realpathSync(tempDir("upd-nonpm-", t));
+  const copy = join(base, "nglobal", "node_modules", "@aron98", "load-lock");
+  const cli = plantCopy(copy, packageVersion());
+  const env = testEnv({ PATH: join(base, "no-npm") });
+  const execPath = join(base, "node.exe");
+  const runs = {
+    windows: await updateOnWindows(base, copy, execPath, env),
+    "windows --check": await updateOnWindows(base, copy, execPath, env, true),
+    posix: await runCliEnv(env, ["update"], cli),
+  };
+  for (const [name, r] of Object.entries(runs)) {
+    assert.deepEqual([r.code, r.stdout], [70, ""], name);
+    assert.match(r.stderr, /npm was not found/, name);
+    assert.match(r.stderr, /npm i -g @aron98\/load-lock@latest/, name);
+    assert.doesNotMatch(r.stderr, /registry/, name);
   }
 });
 

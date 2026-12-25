@@ -670,6 +670,12 @@ detected package manager — or refuses honestly rather than guessing:
 | a git checkout (nearest `.git`)         | refuses — update it via your git workflow (`git pull` etc.)        |
 | anything else                           | refuses — "cannot tell how this copy was installed"                 |
 
+npm is started without a shell: from `PATH`, or on Windows, where it is a
+`.cmd` script, as the `npm-cli.js` shipped next to `node`, found as the
+Claude Code plugin's launcher finds `npx-cli.js`. When npm is not found, the
+command says so and what to run by hand. The Windows part is tested with
+planted files on Linux, not on a real Windows.
+
 After a successful apply it runs `service restart` explicitly, so the
 daemon moves onto the new code immediately (the version handshake remains
 the safety net, not the primary means). The package manager's output is
@@ -680,8 +686,8 @@ script-friendly exit codes:
 - exit `0` — up to date (or this copy is ahead of the registry)
 - exit `1` — an update is available (including the honest refusals above:
   the update *exists*, this copy just cannot self-apply it)
-- exit `70` — failure (registry unreachable, package manager failed, or a
-  refusal in apply mode)
+- exit `70` — failure (npm not found, registry unreachable, package manager
+  failed, or a refusal in apply mode)
 
 Reports are prose for humans and `--json` structured objects for agents
 (`state`: `up-to-date` | `update-available` | `refused` | `updated`).
@@ -716,8 +722,8 @@ on Linux by the test suite (`src/test/update.test.ts`,
 `src/test/runtimes.test.ts`) with planted copies. The `update`
 command's stop→start compositing, its refusals, `--check` exit codes, and
 the adapter-init drift notice are live-verified on Linux by
-`src/test/update-command.test.ts` — with a **stubbed npm on PATH and a
-planted copy**; no test ever contacts the real npm registry or installs
+`src/test/update-command.test.ts` — with a **stubbed npm and a planted
+copy**; no test ever contacts the real npm registry or installs
 anything, so the genuine `npm i -g` round trip is contract-tested, not
 live-tested.
 
