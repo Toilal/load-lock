@@ -103,8 +103,14 @@ export async function doctorReport(): Promise<DoctorReport> {
     );
   }
   const hooks = harnesses.map(hookWiring).filter((w): w is HookWiring => w !== undefined);
+  for (const h of harnesses) {
+    for (const u of h.unreadable) {
+      if (h.rung !== "none" || u.mentionsLoadLock) warnings.push(`${h.harness}: ${u.file} ${u.reason}: load-lock can neither read nor edit it`);
+    }
+  }
   for (const w of hooks) {
-    if (w.state === "incomplete") warnings.push(`${w.harness}: hooks missing: ${w.missing.join(", ")}; \`load-lock setup --yes\` adds them`);
+    if (w.gone.length) warnings.push(`${w.harness}: hooks run a missing copy: ${w.gone.join(", ")}; \`load-lock setup\` says how to repair them`);
+    if (w.state === "incomplete" && w.missing.length) warnings.push(`${w.harness}: hooks missing: ${w.missing.join(", ")}; \`load-lock setup\` says how to add them`);
   }
   // OpenCode plugin entries (#110): which copy / version each one loads.
   const ocPlugins = harnesses.find((h) => h.harness === "opencode")!.integrations.filter((i) => i.kind === "plugin");
@@ -172,6 +178,7 @@ const HOOK_STATE: Record<HookWiring["state"], string> = {
   plugin: "given by the plugin",
   wired: "wired",
   incomplete: "incomplete",
+  unknown: "not known, a config cannot be read",
   none: "none (`load-lock setup` says how to add them)",
 };
 

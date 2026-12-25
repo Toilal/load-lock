@@ -170,21 +170,27 @@ const RUNG_LABEL: Record<Rung, string> = {
   none: "not installed",
 };
 
-/** The hooks of a harness that has them installed: by its plugin, by `install`, or not at all, with those `install` would add. */
+/** The hooks of a harness that load-lock is wired to. */
 export interface HookWiring {
   harness: Harness;
-  state: "plugin" | "wired" | "incomplete" | "none";
+  /** `plugin`: its plugin brings them; `unknown`: no entry was found, but a config cannot be read. */
+  state: "plugin" | "wired" | "incomplete" | "none" | "unknown";
+  /** Those `install` would add beside the entries there are. */
   missing: string[];
+  /** The removed load-lock copies that entries still run. */
+  gone: string[];
 }
 
 /** Undefined for a harness without load-lock, or whose hooks are not a thing load-lock writes. */
 export function hookWiring(h: HarnessInventory): HookWiring | undefined {
   const { hooks } = DESCRIPTORS[h.harness];
   if (!hooks || h.rung === "none") return undefined;
-  if (h.rung === "plugin") return { harness: h.harness, state: "plugin", missing: [] };
-  const working = h.integrations.filter((i) => i.kind === "hooks" && !i.stale);
-  const missing = missingHooks(hooks, working);
-  return { harness: h.harness, state: !missing.length ? "wired" : working.length ? "incomplete" : "none", missing };
+  const entries = h.integrations.filter((i) => i.kind === "hooks");
+  const gone = [...new Set(entries.filter((i) => i.stale).map((i) => i.copy ?? i.file))];
+  if (h.rung === "plugin") return { harness: h.harness, state: "plugin", missing: [], gone };
+  const missing = missingHooks(hooks, entries);
+  const absent = h.unreadable.length ? "unknown" : "none";
+  return { harness: h.harness, state: !entries.length ? absent : missing.length || gone.length ? "incomplete" : "wired", missing, gone };
 }
 
 function missingHooks(wanted: string[], entries: Integration[]): string[] {
