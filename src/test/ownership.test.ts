@@ -709,12 +709,21 @@ test("goose: under a quote that is never closed, uninstall removes our marked en
   }
 });
 
-test("goose: the blank lines after an entry that ends with a block scalar stay, the end of the file included (#100)", async (t) => {
+test("goose: an entry goes whole, up to its last line, and the blank lines after it stay, the end of the file included (#100)", async (t) => {
   const { ok, write, read } = sandbox(t);
-  for (const style of ["|", "|+", ">-"]) {
-    const entry = (cmd: string) => `  load-lock:\n    cmd: ${cmd}\n    args: ["${MCP}"]\n    description: ${style}\n\n      one\n\n      two\n`;
-    for (const after of ["", "\n" + DEVELOPER, "\n\nGOOSE_MODE: auto\n"]) {
-      const file = (ours: string) => `extensions:\n  memory: {}\n${ours}${after}`;
+  for (const last of [
+    "    description: |\n\n      one\n\n      two\n",
+    "    description: |+\n      one\n\n      # two\n",
+    "    description: >-\n      # one\n\n\n      # two\n    # mine\n",
+    '    description: "one\n\n      # two"\n',
+    "    description: one\n\n      two\n",
+    "    enabled: true\n    # mine\n    # more\n",
+    "    # mine\n\n  # more\n    enabled: true\n",
+    "    enabled: true\n\n      # mine\n",
+  ]) {
+    const entry = (cmd: string) => `  load-lock:\n    cmd: ${cmd}\n    args: ["${MCP}"]\n${last}`;
+    for (const after of ["", "\n" + DEVELOPER, "\n\nGOOSE_MODE: auto\n", "  # theirs\n    # theirs\n" + DEVELOPER]) {
+      const file = (ours: string) => `extensions:\n  memory:\n    note: |\n      kept\n${ours}${after}`;
       write(GOOSE, file(entry("npx")));
       await ok(["install", "--harness", "goose"]);
       assert.equal(withoutBlock(read(GOOSE)), file(""));

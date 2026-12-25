@@ -47,15 +47,21 @@ const isContent = (line: string) => /^\s*[^\s#]/.test(line);
 
 const FIELD = /^(["']?)([\w-]+)\1[ \t]*:(?:[ \t]+(.*))?$/;
 
-/** End of the entry whose name is on line `start`: past its last line, comments indented as a part of it included. */
+/** End of the entry whose name is on line `start`: past its last line, the comments below it that are indented as a part of it included. */
 function gooseEntryEnd(lines: string[], start: number): number {
   const { inside } = outlineOf(lines);
   const indent = indentOf(lines[start]);
   let end = start + 1;
+  let outside = false;
   for (let i = start + 1; i < lines.length; i++) {
+    if (lines[i].trim() === "") continue;
     const deeper = inside.has(i) || indentOf(lines[i]) > indent;
-    if (isContent(lines[i]) && !deeper) break;
-    if (deeper && lines[i].trim() !== "" && (isContent(lines[i]) || end === i)) end = i + 1;
+    if (isContent(lines[i])) {
+      if (!deeper) break;
+      outside = false;
+    }
+    outside ||= !deeper;
+    if (!outside) end = i + 1;
   }
   return end;
 }
