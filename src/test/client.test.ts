@@ -1,6 +1,6 @@
 /** LLClient: its connection, its subscription across daemon restarts, and late answers. */
 import { cliMainPath, daemonEnv, type DaemonHandle, daemonMainPath, daemonsIn, delay, onCleanup, runNode, setEnv, startDaemon, tempDir, trackChild, until, type CleanupScope } from "./testutil.js";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer, type Socket } from "node:net";
@@ -438,35 +438,44 @@ test("acquire: a request that two calls timed out on is given back", async (t) =
   assert.deepEqual(await eventsOf(c, "late"), ["granted", "released"]);
 });
 
-/** Clients of one agent blocked on one `acquire`, timed out as `timeouts` say, before the permit is free. */
-async function grantedTogether(t: TestContext, timeouts: (number | undefined)[]) {
+/** `client`, connected, makes a request whose time is up when `expire` is called. */
+function requestUntilExpired(client: LLClient, method: string, params: Record<string, unknown>) {
+  const { setTimeout } = globalThis;
+  let expire!: () => void;
+  globalThis.setTimeout = ((fn: () => void) => void (expire = fn)) as unknown as typeof setTimeout;
+  try {
+    return { answer: client.request(method, params), expire };
+  } finally {
+    globalThis.setTimeout = setTimeout;
+  }
+}
+
+/** Two clients of one agent blocked on one `acquire`; the calls of those in `lost` time out before the permit is free. */
+async function grantedTogether(t: CleanupScope, lost: number[]) {
   const d = await startDaemon(t);
   const c = clientOf(d, t);
   const { entry } = await c.request("acquire", ACQ("holder"));
-  const clients = timeouts.map(() => clientOf(d, t));
-  for (const client of clients) await client.connect();
-  t.mock.timers.enable({ apis: ["setTimeout"] });
-  const waiting: Promise<any>[] = [];
-  const lost: Promise<void>[] = [];
-  for (const [i, client] of clients.entries()) {
-    const call = client.request("acquire", { ...ACQ("me", "build"), waitMs: 5_000 }, { timeoutMs: timeouts[i] });
-    if (timeouts[i]) lost.push(assert.rejects(call, /timeout/));
-    else waiting.push(call);
+  const clients = [clientOf(d, t), clientOf(d, t)];
+  const calls = [];
+  for (const client of clients) {
+    await client.connect();
+    calls.push(requestUntilExpired(client, "acquire", { ...ACQ("me", "build"), waitMs: 5_000 }));
     await client.request("hello");
   }
-  t.mock.timers.tick(100);
-  await Promise.all(lost);
-  t.mock.timers.reset();
+  for (const i of lost) {
+    const rejected = assert.rejects(calls[i].answer, /timeout/);
+    calls[i].expire();
+    await rejected;
+  }
   for (const client of [...clients, ...clients]) await client.request("hello");
   await c.request("release", { permitToken: entry.permitToken });
-  const granted = await Promise.all(waiting);
+  const granted = await Promise.all(calls.filter((_, i) => !lost.includes(i)).map(({ answer }) => answer));
   return { c, granted };
 }
 
-for (const timeouts of [[100, undefined], [undefined, 100]]) {
-  const which = timeouts[0] ? "first" : "second";
+for (const [lost, which] of [[0, "first"], [1, "second"]] as const) {
   test(`acquire: a permit granted to two clients stays held when the ${which} timed out`, async (t) => {
-    const { c, granted } = await grantedTogether(t, timeouts);
+    const { c, granted } = await grantedTogether(t, [lost]);
     assert.equal(granted[0].state, "granted");
     await c.request("start_job", { permitToken: granted[0].entry.permitToken, pid: process.pid });
     assert.deepEqual(await eventsOf(c, "me"), ["queued", "offered", "claimed", "started"]);
@@ -474,7 +483,7 @@ for (const timeouts of [[100, undefined], [undefined, 100]]) {
 }
 
 test("acquire: a request two clients waited for is cancelled once both timed out", async (t) => {
-  const { c } = await grantedTogether(t, [100, 100]);
+  const { c } = await grantedTogether(t, [0, 1]);
   assert.deepEqual(await eventsOf(c, "me"), ["queued", "cancelled"]);
 });
 
