@@ -691,7 +691,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       } catch (err) {
         if (!(err instanceof ProtocolError && err.code === "unavailable")) throw err;
         const left = await giveBack();
-        fail(typeof left === "object" ? `${err.message}\n${notGranted(left)}` : err.message, 70, err.code);
+        fail(`${err.message}\n${typeof left === "object" ? notGranted(left) : unanswered(left, asked.agentId)}`, 70, err.code);
       }
       if (acquired.state === "denied") fail(`run: pool "${request.pool}" is busy and --no-queue was given; the command was not started`, 68, "busy");
       const { entry } = acquired;
@@ -764,16 +764,19 @@ type GivenBack = "nothing left" | "unknown" | OwnerEntrySnapshot;
 
 /**
  * Cancels a request nobody else can name, and releases a permit granted since
- * the run asked, if nothing started under it.
+ * the run asked, if nothing started under it. The client gives back what an
+ * `acquire` that timed out obtains: a request is named once that is over.
  */
 async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: AskedRequest): Promise<GivenBack> {
   // A request may turn into an offer or a permit between the look and the cancel.
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
+      await client.givenBack();
       const { offers, queue, paused, held } = await client.request<PendingResult>("pending", { agentId });
       const entry = [...offers, ...queue, ...paused, ...held].find((e) => e.opKey === opKey || e.opKey === boundedOpKey(opKey));
       if (!entry) return "nothing left";
       if (entry.state !== "held") {
+        if (named && client.givingBack()) continue;
         if (named) return entry;
         await client.request("cancel", { requestId: entry.requestId, agentId });
       } else if (entry.phase === "claimed" && entry.since >= at) {
@@ -809,6 +812,13 @@ function notGranted(entry: OwnerEntrySnapshot): string {
     `  load-lock wait --id ${id}${agentFlag(entry)}`,
     `  load-lock run --permit <permit_token>${cwdFlag()} -- <cmd>`,
   ].join("\n");
+}
+
+/** What to do after an `acquire` without an answer, which leaves no request to follow. */
+function unanswered(left: "nothing left" | "unknown", agentId: string): string {
+  return left === "nothing left"
+    ? "the command was not started and nothing is left of its request in the queue: run it again"
+    : `the command was not started and the state of its request is unknown. Look it up: load-lock pending ${agentOption(agentId)}`;
 }
 
 /** Ends `command` when the permit it was given is that of a work already running. */

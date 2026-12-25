@@ -990,6 +990,10 @@ Recovery policy summary:
   behind, except a request named by `--op-key`, whose id it prints, and a permit
   the caller already held (`--permit`, or taken earlier under the same key):
   that one is released only when the command cannot start.
+- When the daemon does not answer in time (20 s, or 10 s more than `--wait-ms`),
+  `load-lock run` exits 70 after 3 s more at most. It names the request to follow if one is still in the queue,
+  says that nothing is left of it, or, still without an answer, that its state is
+  unknown, with the `load-lock pending` command that shows it.
 - The command may exit with these codes too. A script that must tell them apart
   passes `--status-file <file>`: `load-lock run` writes there, in JSON,
   `{"started": true}` once the command runs, and when it refuses the command
