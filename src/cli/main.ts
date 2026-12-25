@@ -666,7 +666,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
     }
     stopping ??= giveBack().then((left) => {
       const code = 128 + constants.signals[signal];
-      if (typeof left === "object" && !commandStarted) fail(whatIsLeft(left), code, "interrupted");
+      if (left !== "nothing left" && !commandStarted) fail(whatIsLeft(left, asked!.agentId), code, "interrupted");
       reportRun({ code: "interrupted", message: `${signal} received; the command ${commandStarted ? "had started and was killed" : "was not started"}` });
       process.exit(code);
     });
@@ -691,7 +691,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       } catch (err) {
         if (!(err instanceof ProtocolError && err.code === "unavailable")) throw err;
         const left = await giveBack();
-        fail(`${err.message}\n${typeof left === "object" ? whatIsLeft(left) : unanswered(left, asked.agentId)}`, 70, err.code);
+        fail(`${err.message}\n${whatIsLeft(left, asked.agentId)}`, 70, err.code);
       }
       if (acquired.state === "denied") fail(`run: pool "${request.pool}" is busy and --no-queue was given; the command was not started`, 68, "busy");
       const { entry } = acquired;
@@ -814,15 +814,10 @@ function notGranted(entry: OwnerEntrySnapshot): string {
   ].join("\n");
 }
 
-/** What to do after an `acquire` without an answer, which leaves no request to follow. */
-function unanswered(left: "nothing left" | "unknown", agentId: string): string {
-  return left === "nothing left"
-    ? "the command was not started and nothing is left of its request in the queue: run it again"
-    : `the command was not started and the state of its request is unknown. Look it up: load-lock pending ${agentOption(agentId)}`;
-}
-
-/** What to do about a request that a run which started nothing leaves in place. */
-function whatIsLeft(entry: OwnerEntrySnapshot): string {
+/** What to do about the request of a run that started nothing. */
+function whatIsLeft(entry: GivenBack, agentId: string): string {
+  if (entry === "nothing left") return "the command was not started and nothing is left of its request in the queue: run it again";
+  if (entry === "unknown") return `the command was not started and the state of its request is unknown. Look it up: load-lock pending ${agentOption(agentId)}`;
   if (entry.state !== "held") return notGranted(entry);
   if (entry.phase !== "claimed") return `the command was not started; ${alreadyRuns(entry)}`;
   return `the command was not started; the permit already held for its --op-key (request ${entry.requestId}) stays: run it again to use it`;

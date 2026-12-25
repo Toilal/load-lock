@@ -601,6 +601,23 @@ test("run: an acquire that is never answered leaves a request whose state is tol
   assert.doesNotMatch(res.stderr, /load-lock wait/);
 });
 
+test("run: a signal during a call that is never answered tells that the state of the request is unknown (#104)", posix, async (t) => {
+  const d = await startDaemon(t);
+  await fill(await connected(t, d));
+  const file = join(d.dir, "status.json");
+  let run: ReturnType<typeof spawn>;
+  const { env } = await lateToAcquire(t, d, 60_000, () => run.kill("SIGTERM"));
+  run = trackChild(spawn(process.execPath, [cliMainPath, "run", "--agent", "me", "--op-key", "K", "--status-file", file, "--", "true"], { env, stdio: ["ignore", "ignore", "pipe"] }), t);
+  let stderr = "";
+  run.stderr!.setEncoding("utf8").on("data", (s) => (stderr += s));
+  const [code] = await once(run, "close");
+  assert.equal(code, 143, stderr);
+  assert.match(stderr, /state of its request is unknown.*load-lock pending --agent 'me'/);
+  const { message, ...status } = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(status, { started: false, code: "interrupted" });
+  assert.match(message, /is unknown/);
+});
+
 test("run: a signal just before the acquire times out names no request that is then cancelled (#104)", posix, async (t) => {
   const d = await startDaemon(t);
   const c = await connected(t, d);
