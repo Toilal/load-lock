@@ -176,6 +176,13 @@ class Requests(FakeCli):
         got, passed = acquire(weight=2)
         self.assertEqual((got.get("weight_note"), passed), (None, ["--weight=2"]))
 
+    def test_nothing_is_acquired_when_the_cli_does_not_say_whether_it_takes_a_weight(self):
+        self.answers(acquire={"stdout": {"state": "granted"}}, help={"exit": 70})
+        got = tools.h_acquire({"reason": "r", "op_key": "k", "weight": 2}, session_id="s1")
+        self.assertEqual((got["ok"], got["exit_code"]), (False, 70))
+        self.assertIn("nothing was acquired", got["error"])
+        self.assertEqual([call[0] for call in self.calls()], ["help"])
+
     def test_a_value_that_starts_with_two_hyphens_is_that_of_its_flag(self):
         self.settings["pool"] = "--set"
         self.answers()

@@ -825,17 +825,12 @@ def _wait_answer(envelope: Dict[str, Any]) -> Dict[str, Any]:
     return envelope
 
 
-def _takes_flag(command: str, name: str) -> bool:
-    """Whether this command of the CLI has the flag; one up to 1.7.4 ignores a flag it does not have."""
-    try:
-        return f"--{name}" in runtime.command_help(command)
-    except RuntimeNotFound:
-        return False
-
-
 def _takes_ended_session() -> bool:
     """Whether the CLI can end the part of one session in a request; another would cancel it for all."""
-    return _takes_flag("cancel", "ended-session")
+    try:
+        return "--ended-session" in runtime.command_help("cancel")
+    except RuntimeNotFound:
+        return False
 
 
 def _end_request(request_id: str, owner: str, session: str) -> bool:
@@ -886,7 +881,20 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         cli += ["--no-queue"]
     weight = args.get("weight")
     weighs = weight is not None and weight != 1
-    passed = weighs and _takes_flag("acquire", "weight")
+    passed = False
+    if weighs:
+        # A CLI up to 1.7.4 has no --weight and would ignore it.
+        try:
+            described = runtime.command_help("acquire")
+        except RuntimeNotFound as exc:
+            return {"ok": False, "exit_code": runtime.EXIT_INTERNAL, "error": str(exc)}
+        if not described:
+            return {
+                "ok": False,
+                "exit_code": runtime.EXIT_INTERNAL,
+                "error": "the load-lock CLI did not say whether it takes a weight, and nothing was acquired: call load_lock_acquire again",
+            }
+        passed = "--weight" in described
     if passed:
         cli.append(flag("weight", str(weight)))
     timeout = 60.0 if wait_ms is None else max(wait_ms / 1000.0 + 30.0, 30.0)
