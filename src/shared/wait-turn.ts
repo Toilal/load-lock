@@ -228,8 +228,9 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
 
   let failure: unknown;
   const giveBack = new GiveBackWindow();
+  /** The permit last seen, which another call may give back: the answer at the end of the wait, even from a daemon gone since. */
+  let unsettled: WaitForTurnResult | undefined;
   while (true) {
-    let unsettled: WaitForTurnResult | undefined;
     if (signal?.aborted) throw new WaitAbortedError();
 
     try {

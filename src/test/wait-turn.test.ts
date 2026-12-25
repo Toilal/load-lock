@@ -531,6 +531,18 @@ test("wait_for_turn: a permit that another call keeps is granted while there is 
   assert.equal((await cA.request("permit_info", { permitToken })).startable, true);
 });
 
+test("wait_for_turn: a permit seen before the daemon stops answering is granted at the end of the wait (#170)", async (t) => {
+  const { cB, requestId, free } = await grantedToBlocked(t);
+  const permitToken = await free();
+  let looks = 0;
+  const client = intercept(cB, (method) => {
+    if (method === "pending" && ++looks > 1) throw new Error("no answer");
+  });
+  const r = await waitForTurn({ client, agentId: "waitB", requestId, timeoutMs: 600 });
+  assert.ok(looks > 1, "it looked again");
+  assert.deepEqual([r.state, r.entry?.permitToken], ["granted", permitToken]);
+});
+
 test("the look again at a claimed permit takes 3 s at most, and at most half of the time left to start (#170)", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const looksFor = (left?: number) => {
