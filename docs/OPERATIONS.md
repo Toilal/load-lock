@@ -823,6 +823,9 @@ suggestion. Agents are expected to consult it before proposing capacity.
   reads the figures of the daemon. The other way round, a daemon started from a
   limited unit reports the limits of that unit to every agent, until it restarts
   from elsewhere.
+- **Load.** The load average is that of the whole machine, whatever the cgroup, and
+  is divided by the effective cores: under a tight quota, work outside the cgroup
+  can make the load pressure "high" while the other cores are idle.
 - **Memory in use.** Under a memory limit, the usage of the cgroup that has it,
   less its inactive file cache (`inactive_file` of `memory.stat`), which the
   kernel takes back when it needs memory. The memory pressure is that of the
