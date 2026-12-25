@@ -2,7 +2,7 @@
  * The OpenCode plugin's tools, run against a real daemon through the plugin
  * API surface OpenCode gives it.
  */
-import { onCleanup, setEnv, startDaemon, startStoredPoolDaemon, STORED_POOL, STORED_POOL_BRIEF, until } from "./testutil.js";
+import { onCleanup, setEnv, startDaemon, startShortLeaseDaemon, startStoredPoolDaemon, STORED_POOL, STORED_POOL_BRIEF, until } from "./testutil.js";
 import { connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -251,6 +251,34 @@ test("opencode: a deleted session leaves no waiting request, and keeps its permi
   await until("its queued request is cancelled", async () => (await queued()).length === 1);
   assert.deepEqual(await queued(), ["ses_2"]);
   assert.equal((await call("pending")).held.length, 1);
+});
+
+test("opencode: the untracked permits of a deleted session end with their lease, those of another are renewed (#83)", async (t) => {
+  const d = await startShortLeaseDaemon(t, 4);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = await openCodeTools(t, d);
+  const mark = async (session: string, agent_id?: string) => {
+    const { permit_token } = await call.from(session, "acquire", { op_key: "k", reason: "test", agent_id });
+    await call.from(session, "mark_started", { permit_token });
+  };
+  const holders = async () => (await c.request("status")).pools[0].holders;
+  const agents = async () => (await holders()).map((h: any) => h.agentId).sort();
+
+  await mark("ses_gone");
+  await mark("ses_gone", "only-gone");
+  await mark("ses_gone", "shared");
+  await mark("ses_live");
+  await call.from("ses_live", "acquire", { op_key: "k", reason: "test", agent_id: "shared" });
+  const firstLeases = Math.max(...(await holders()).map((h: any) => h.leaseDeadline));
+
+  call.emit({ type: "session.deleted", data: { sessionID: "ses_gone" } });
+  assert.equal((await agents()).length, 4, "nothing is released at once");
+  await until("only the permits still renewed are held", async () => {
+    call.beat();
+    return Date.now() > firstLeases && (await agents()).length <= 2;
+  }, 30_000);
+  assert.deepEqual(await agents(), ["ses_live", "shared"]);
 });
 
 test("opencode: a wakeup message carries no text of the request, only the ids the daemon gave it", async (t) => {

@@ -31,7 +31,8 @@ import { buildServer } from "@aron98/load-lock/mcp/server";
 4. **Heartbeats** — every ~30s while the session is alive, so
    `mark_started` (untracked) permits aren't reclaimed while the agent is
    merely quiet. Renew every agent id the adapter took a permit as, not only
-   its default one, and stop when the harness is gone.
+   its default one, and stop when the harness is gone, or the session where
+   the harness tells.
 
 Pick the tier your harness allows:
 

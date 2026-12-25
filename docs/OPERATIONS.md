@@ -1267,10 +1267,10 @@ pid you do (host-run jobs, or containers started with `--pid=host`).
 3. **Heartbeats renew the lease.** Heartbeat sources: an MCP server
    process heartbeats every 30s for its own agent and for every other
    `agent_id` it acquired, claimed or marked a permit as, until its stdin
-   ends; the OpenCode plugin heartbeats every 30s per known
-   session, and for every other agent it acquired, claimed or marked a permit
-   as; the Hermes plugin every 15s for each session that called load-lock in
-   the last 15 minutes, and for the owner of each permit marked as started in
+   ends; the OpenCode plugin heartbeats every 30s for each session that called
+   load-lock, and for every other agent it acquired, claimed or marked a permit
+   as, until that session is deleted; the Hermes plugin every 15s for each
+   session that called load-lock in the last 15 minutes, and for the owner of each permit marked as started in
    it, until the permit's release: up to the end of the turn (Hermes's
    `on_session_end`), then as long as its session. The CLI has **no** automatic heartbeat — for a CLI-held
    untracked permit the lease is a hard ceiling, so finish within
