@@ -707,7 +707,8 @@ test("run: an acquire answered too late is counted once, and leaves the permit t
   const late = await lateToAcquire(t, d, 1_500, () => void setTimeout(other.join, 200));
   const res = await runCli(late, ["run", "--agent", "me", "--op-key", "K", "--wait-ms", "0", "--", "true"]);
   assert.equal(res.code, 70, res.stderr);
-  assert.match(res.stderr, /the permit already held for its --op-key .* stays/);
+  assert.match(res.stderr, /the permit of its --op-key .* stays, as another call may use it.*load-lock pending --agent 'me'/);
+  assert.doesNotMatch(res.stderr, /run it again to use it/);
   await keptForTheOther(c, other.permit());
 });
 

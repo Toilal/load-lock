@@ -789,7 +789,7 @@ interface AskedRequest {
 const givenUpBy = ({ unnamed, session }: AskedRequest) => (unnamed ? undefined : { givenUp: true, session });
 
 /** What remains of a request given back: the one kept, waiting or held, or no answer from the daemon. */
-type GivenBack = "nothing left" | "unknown" | OwnerEntrySnapshot;
+type GivenBack = "nothing left" | "unknown" | (OwnerEntrySnapshot & { usedByAnother?: true });
 
 /**
  * Cancels a request nobody else can name, and releases a permit granted since
@@ -818,7 +818,10 @@ async function giveBackRequest(client: LLClient, asked: AskedRequest): Promise<G
           reason: "given back: no command started under it",
           ...givenUpBy(asked),
         });
-        if (!releasedNow) return (await find()) ?? "nothing left";
+        if (releasedNow) return "nothing left";
+        const kept = await find();
+        if (!kept) return "nothing left";
+        return kept.state === "held" ? { ...kept, usedByAnother: true } : kept;
       } else return entry;
       return "nothing left";
     } catch {
@@ -860,6 +863,9 @@ function whatIsLeft(entry: GivenBack, agentId: string): string {
   if (entry === "unknown") return `the command was not started and the state of its request is unknown. Look it up: load-lock pending ${agentOption(agentId)}`;
   if (entry.state !== "held") return notGranted(entry);
   if (entry.phase !== "claimed") return `the command was not started; ${alreadyRuns(entry)}`;
+  if (entry.usedByAnother) {
+    return `the command was not started; the permit of its --op-key (request ${entry.requestId}) stays, as another call may use it. Look it up before running it again: load-lock pending${agentFlag(entry)}`;
+  }
   return `the command was not started; the permit already held for its --op-key (request ${entry.requestId}) stays: run it again to use it`;
 }
 
