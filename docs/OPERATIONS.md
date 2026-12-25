@@ -436,7 +436,9 @@ counting it as an active plugin.
   killed). As with a shell redirection, a file takes as much disk as the command
   writes, a command fails to write once the disk is full, and
   `> /dev/stderr` or `> /dev/stdout` in a script empties it first, on Linux:
-  `>&2`, or `>>`, does not.
+  `>&2`, or `>>`, does not. A process that leaves the process group of its job
+  (`setsid`, a server that detaches) goes on writing to the removed file, whose
+  space is freed when it ends: give it a log of its own.
 - Permissions (not on Windows): the state dir, `jobs/` and `sandbox/` are `0700`, the
   sockets and every file `0600`, whatever the umask. Each daemon start applies
   them to what is already there. A state dir named by `LOAD_LOCK_STATE_DIR`
