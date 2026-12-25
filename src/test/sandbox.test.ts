@@ -284,7 +284,12 @@ test("a sandbox socket that cannot be opened is reported and the daemon still se
 });
 
 /** A daemon whose sweep does not open again, during the test, a socket the test removes. */
-const startWithoutSweep = (t: CleanupScope) => startDaemon(t, undefined, undefined, { LOAD_LOCK_SWEEP_MS: "60000" });
+async function startWithoutSweep(t: CleanupScope) {
+  const d = await startDaemon(t, undefined, undefined, { LOAD_LOCK_SWEEP_MS: "60000" });
+  // Before any request, only the sweep made at start writes the journal.
+  await until("the first sweep is over", () => existsSync(join(d.dir, "journal.json")), undefined, 20);
+  return d;
+}
 
 test("inside omac the client uses the sandbox socket, and the main one when only that is served", { skip: !POSIX }, async (t) => {
   for (const [socket, unreachable] of [["sandbox", "main"], ["main", "sandbox"]]) {
