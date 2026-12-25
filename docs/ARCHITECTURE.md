@@ -213,8 +213,9 @@ same request ids (idempotent re-acquire keeps working), entries offered at
 crash time restart as queued and are re-offered with fresh tokens — so a
 restart no longer silently drops a queue position. Paused requests stay paused,
 since the time they were; a daemon up to 1.7.4 skips them. The daemon auto-spawns on
-the next client connection, but for a heartbeat or a subscription that
-reconnects, which wait for another call to start it, and a *self-ordered* restart (version handshake:
+the next client connection, but for a heartbeat, a subscription that
+reconnects, a dashboard, the status of an OpenCode model call or the cleanup of an
+ended session, which wait for another call to start it, and a *self-ordered* restart (version handshake:
 a newer client than the daemon) persists the journal and respawns onto the daemon's
 own updated copy or the PATH install, when one is at least that new — see the update lifecycle in
 [OPERATIONS.md](OPERATIONS.md#update-lifecycle).
@@ -577,5 +578,5 @@ The read-only status surface also extends without protocol changes: the
 to build live viewers. `load-lock dashboard` (alias `top`) and the OpenCode TUI panel
 (`src/dashboard/`) are exactly that — pure view-model shaping over the
 library client (`./shared/client`), never CLI-output scraping, and never
-acquiring a permit themselves. Any future harness UI can reuse the same
+acquiring a permit or starting a daemon themselves. Any future harness UI can reuse the same
 `src/dashboard/` pipeline.

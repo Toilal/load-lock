@@ -41,7 +41,9 @@ adapters of this repository. Elsewhere, follow what it does through
    the harness tells. Never start a daemon for a heartbeat: skip it when none
    runs (`spawnDaemon: false`, or `load-lock heartbeat`, with
    `LOAD_LOCK_NO_SPAWN=1` for older CLIs). A daemon that starts gives the
-   untracked permits a fresh lease.
+   untracked permits a fresh lease. The same goes for a status shown at each
+   model call, the cleanup at the end of a session and a dashboard: a daemon
+   stopped on purpose stays so until a tool call or a command.
 
 Pick the tier your harness allows:
 
@@ -150,7 +152,8 @@ What it registers:
   dangerous-command gate: a command Hermes's detector flags is escalated
   to the human-approval gate via the `approve` directive.
 - A read-only dashboard tab (`dashboard/`): API routes shell out to
-  `status` / `inspect` / `events --since`, the frontend polls them.
+  `status` / `inspect` / `events --since`, the frontend polls them. They start
+  no daemon: the tab and the pane say that it is not running.
 - A desktop half (`desktop/plugin.js`, Hermes Desktop 0.23+): a Load Lock
   tiling pane on the workspace's right edge, an `LL used/total` status-bar
   chip (red when a pool is over its capacity, `LL offline` on a failure), and a command-palette row — all fed by the

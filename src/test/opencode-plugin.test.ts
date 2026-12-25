@@ -279,6 +279,24 @@ test("opencode: heartbeats start no daemon, and go on once a tool has started on
   await until("the heartbeats go on", async () => (await lease()) > restarted, 5_000, 20);
 });
 
+test("opencode: a model call and a deleted session start no daemon, a tool call does (#126)", async (t) => {
+  const d = await startDaemon(t);
+  const call = await openCodeTools(t, d);
+  setEnv({ LOAD_LOCK_NO_SPAWN: "0" }, t);
+  await call("acquire", { op_key: "k", reason: "test" });
+
+  await d.stop();
+  assert.match(await call.context(), /No load-lock daemon is running\. The next load-lock tool call starts one\./);
+  call.emit({ type: "session.deleted", data: { sessionID: "ses_1" } });
+  call.emit({ type: "session.deleted", data: { sessionID: "ses_never_used" } });
+  await delay(1_500);
+  assert.deepEqual(daemonsIn([d.dir]), []);
+
+  await call("status");
+  assert.equal(daemonsIn([d.dir]).length, 1);
+  assert.match(await call.context(), /load-lock now: /);
+});
+
 test("opencode: a deleted session leaves no waiting request, and keeps its permit", async (t) => {
   const d = await startDaemon(t);
   const c = d.client();

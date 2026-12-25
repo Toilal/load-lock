@@ -139,6 +139,9 @@ _CLI_ENV_KEYS = frozenset({
 })
 _CLI_ENV_PREFIXES = ("LOAD_LOCK_", "LC_")
 
+# For a command that nobody asked for: it fails when no daemon runs, instead of starting one.
+NO_SPAWN = {"LOAD_LOCK_NO_SPAWN": "1"}
+
 # A heavy job is a build or a test suite: it also needs to find toolchains.
 # These name install locations and build flags, never credentials.
 _JOB_ENV_KEYS = frozenset({

@@ -1228,20 +1228,21 @@ def on_session_finalize(**kwargs):
     """Best-effort cleanup: cancel this session's queued/offered/paused
     requests so a finished conversation does not hold queue slots. Held
     permits are left to their normal lifecycle (tracked jobs release on
-    exit; the lease of untracked permits is no longer renewed)."""
+    exit; the lease of untracked permits is no longer renewed). Starts no
+    daemon: without one, the requests stay in the journal."""
     try:
         if not kwargs.get("session_id"):  # Hermes had no active session
             return None
         agent = agent_id(kwargs)
         HEARTBEAT.end_session(agent)
-        probe = runtime.call_cli(["pending", "--agent", agent], timeout_s=20.0)
+        probe = runtime.call_cli(["pending", "--agent", agent], timeout_s=20.0, env=runtime.NO_SPAWN)
         cancelled = []
         for key in ("offers", "queue", "paused"):
             entries = probe.get(key)
             for entry in entries if isinstance(entries, list) else []:
                 request_id = entry.get("request_id") if isinstance(entry, dict) else None
                 if request_id:
-                    runtime.call_cli(["cancel", "--id", request_id, "--agent", agent], timeout_s=20.0)
+                    runtime.call_cli(["cancel", "--id", request_id, "--agent", agent], timeout_s=20.0, env=runtime.NO_SPAWN)
                     cancelled.append(request_id)
         with _INJECT_LOCK:
             _INJECT_STATE.pop(str(kwargs["session_id"]), None)
