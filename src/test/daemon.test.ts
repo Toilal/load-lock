@@ -6,9 +6,10 @@
 import { type CleanupScope, delay, onCleanup, spawnSleep, startDaemon, startShortLeaseDaemon, tempDir, terminate, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { connect } from "node:net";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import { LLClient } from "../shared/client.js";
 import { MAX_LINE_BYTES } from "../shared/protocol.js";
@@ -820,4 +821,15 @@ test("a pid sent to acquire, as older adapters may, changes nothing (#36)", asyn
   onCleanup(t, () => c.close());
   const { state, entry } = await c.request("acquire", ACQ("A", "op", { pid: process.pid, pidStartTime: "1" }));
   assert.deepEqual([state, entry.phase, entry.pid], ["granted", "claimed", undefined]);
+});
+
+const taskset = process.platform === "linux" && availableParallelism() > 1 && spawnSync("taskset", ["-V"]).status === 0;
+test("inspect: a daemon left one CPU of several tells how busy it is", { skip: !taskset && "needs taskset and several CPUs" }, async (t) => {
+  const d = await startDaemon(t);
+  const cpu = /^Cpus_allowed_list:\s*(\d+)/m.exec(readFileSync("/proc/self/status", "utf8"))![1];
+  assert.equal(spawnSync("taskset", ["-p", "-c", cpu, String(d.child.pid)]).status, 0);
+  const c = d.client();
+  await c.connect();
+  assert.equal((await c.request("inspect")).cpu.effectiveCores, 1);
+  await until("the use of the CPU is measured", async () => /usable CPUs \d+% busy/.test((await c.request("inspect")).pressure.note));
 });

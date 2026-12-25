@@ -18,10 +18,11 @@ export interface MachineSources {
   root?: string;
   /** The file that gives the cgroup of the process. */
   procCgroup?: string;
-  os?: Pick<typeof os, "cpus" | "loadavg" | "totalmem" | "freemem">;
+  os?: Pick<typeof os, "cpus" | "availableParallelism" | "loadavg" | "totalmem" | "freemem">;
   platform?: NodeJS.Platform;
   /** The output of `vm_stat`, asked on macOS only. */
   vmStat?: () => string | undefined;
+  cpuUse?: Pick<CpuUse, "lastMinute">;
 }
 
 function readIfExists(path: string): string | undefined {
@@ -108,6 +109,76 @@ function cgroupCpuLimit(root: string, procCgroup: string | undefined): CpuLimit 
   return { quota, period, waiting: cpuWaiting(dir) };
 }
 
+/** The numbers of a list such as `0-3,8`. */
+function parseCpuList(list: string): number[] {
+  return list.split(",").flatMap((range) => {
+    const [first, last = first] = range.split("-").map(Number);
+    return Array.from({ length: last - first + 1 }, (_, i) => first + i);
+  });
+}
+
+/** The time each CPU was busy, and its whole time, in ticks since the boot, from `/proc/stat`. */
+function cpuTimes(stat: string): Map<number, { busy: number; total: number }> {
+  const times = new Map<number, { busy: number; total: number }>();
+  for (const [, cpu, fields] of stat.matchAll(/^cpu(\d+) +(.*)$/gm)) {
+    // The guest times that follow the first eight are part of the user ones.
+    const ticks = fields.split(" ").map(Number).slice(0, 8);
+    const total = ticks.reduce((sum, n) => sum + n, 0);
+    const [, , , idle, iowait] = ticks;
+    times.set(Number(cpu), { busy: total - idle - iowait, total });
+  }
+  return times;
+}
+
+const MINUTE_MS = 60_000;
+/** The kernel counts in ticks of 10 ms: a shorter time says little. */
+const MIN_SPAN_MS = 1_000;
+
+/**
+ * How busy the CPUs that the process may run on are, whoever uses them, when its affinity or a cpuset
+ * leaves it some of the CPUs of the machine only. Linux only, from samples taken regularly.
+ */
+export class CpuUse {
+  private samples: { at: number; times: ReturnType<typeof cpuTimes> }[] = [];
+
+  constructor(
+    private readonly procStatus = "/proc/self/status",
+    private readonly procStat = "/proc/stat",
+    private readonly now: () => number = () => performance.now(),
+  ) {}
+
+  private read() {
+    const list = /^Cpus_allowed_list:\s*(\S+)$/m.exec(readIfExists(this.procStatus) ?? "")?.[1];
+    if (!list) return undefined;
+    const times = cpuTimes(readIfExists(this.procStat) ?? "");
+    // The list may name CPUs that are offline, which `/proc/stat` leaves out.
+    const allowed = parseCpuList(list).filter((cpu) => times.has(cpu));
+    return allowed.length < times.size ? { at: this.now(), allowed, times } : undefined;
+  }
+
+  sample(): void {
+    const current = this.read();
+    const last = this.samples.at(-1);
+    // Frozen since the last sample, the daemon knows nothing of the last minute.
+    if (!current || (last && current.at - last.at > 2 * MINUTE_MS)) this.samples = [];
+    if (!current) return;
+    this.samples.push({ at: current.at, times: current.times });
+    while (this.samples.length > 1 && current.at - this.samples[1].at >= MINUTE_MS) this.samples.shift();
+  }
+
+  /** How many of the `allowed` CPUs were busy on average; `null` when they are all those of the machine, or before enough samples. */
+  lastMinute(): { busy: number; allowed: number; seconds: number } | null {
+    const current = this.read();
+    const since = this.samples[0];
+    if (!current || !since || current.at - since.at < MIN_SPAN_MS) return null;
+    const shares = current.allowed.flatMap((cpu) => {
+      const [from, to] = [since.times.get(cpu), current.times.get(cpu)];
+      return from && to && to.total > from.total ? [Math.min(1, Math.max(0, (to.busy - from.busy) / (to.total - from.total)))] : [];
+    });
+    return shares.length ? { busy: shares.reduce((sum, share) => sum + share, 0), allowed: shares.length, seconds: Math.round((current.at - since.at) / 1000) } : null;
+  }
+}
+
 /** The usage of a cgroup without the file cache that the kernel takes back first. */
 function memoryUsage(dir: string, usageFile: string, inactiveFile: string): number | null {
   const usage = parseUint(readIfExists(join(dir, usageFile)));
@@ -156,14 +227,15 @@ function macAvailableMemory(vmStat: string | undefined): number | undefined {
 
 export function inspectMachine(
   config?: MachineConfig,
-  { root = "/sys/fs/cgroup", procCgroup = "/proc/self/cgroup", os: system = os, platform = process.platform, vmStat = runVmStat }: MachineSources = {},
+  { root = "/sys/fs/cgroup", procCgroup = "/proc/self/cgroup", os: system = os, platform = process.platform, vmStat = runVmStat, cpuUse }: MachineSources = {},
 ): InspectResult {
   const cpus = system.cpus();
   const ownCgroups = readIfExists(procCgroup);
   const { quota, period, waiting } = cgroupCpuLimit(root, ownCgroups);
   const logical = cpus.length || 1;
-  const allowedCpus = quota !== null && period ? Math.min(logical, quota / period) : logical;
-  const effectiveCores = Math.max(1, Math.floor(allowedCpus));
+  const quotaCpus = quota !== null && period ? quota / period : Infinity;
+  const usable = system.availableParallelism();
+  const effectiveCores = Math.max(1, Math.floor(Math.min(logical, quotaCpus, usable)));
   const loadavg = system.loadavg();
   const memTotal = system.totalmem();
   const memFree = system.freemem();
@@ -177,9 +249,15 @@ export function inspectMachine(
   const memUsedFrac = Math.max(cgroupUsedFrac, machineUsedFrac);
   const memUsedOf = effectiveLimitBytes < memTotal && machineUsedFrac > cgroupUsedFrac ? "the machine's memory" : "effective limit";
   // The load is that of the whole machine: it does not tell whether a quota is used up.
-  const cpuWait = allowedCpus < logical ? waiting : null;
-  const load = cpuWait === null ? loadPerCore : loadavg[0] / logical;
-  const loadPressure = load > 1.25 || (cpuWait ?? 0) > 10 ? "high" : load > 0.6 || (cpuWait ?? 0) > 2 ? "moderate" : "low";
+  const cpuWait = quotaCpus < logical ? waiting : null;
+  // Nor whether the CPUs that the process may run on are the busy ones.
+  const measured = cpuUse?.lastMinute() ?? null;
+  // Fewer CPUs measured than may be used: `/proc/stat` numbers them otherwise, as lxcfs does in a container.
+  const use = measured && measured.allowed >= usable ? measured : null;
+  const cpuBusy = use && Math.min(1, use.busy / (cpuWait === null ? Math.min(use.allowed, quotaCpus) : use.allowed));
+  const load = cpuBusy !== null ? 0 : cpuWait === null ? loadPerCore : loadavg[0] / logical;
+  const above = (perCore: number, wait: number, busy: number) => load > perCore || (cpuWait ?? 0) > wait || (cpuBusy ?? 0) > busy;
+  const loadPressure = above(1.25, 10, 0.9) ? "high" : above(0.6, 2, 0.6) ? "moderate" : "low";
   const memPressure = memUsedFrac > 0.85 ? "high" : memUsedFrac > 0.6 ? "moderate" : "low";
 
   const pools: Record<string, PoolConfig> = config?.pools ?? { heavy: { capacity: 1 } };
@@ -214,7 +292,7 @@ export function inspectMachine(
     memory,
     pressure: {
       note:
-        `1-min load per effective core: ${cpu.loadPerEffectiveCore}${cpuWait === null ? "" : `, work waiting for a CPU ${cpuWait.toFixed(0)}% of the last minute`} (${loadPressure}); ` +
+        `1-min load per effective core: ${cpu.loadPerEffectiveCore}${cpuWait === null ? "" : `, work waiting for a CPU ${cpuWait.toFixed(0)}% of the last minute`}${use === null ? "" : `, usable CPUs ${((use.busy / use.allowed) * 100).toFixed(0)}% busy over the last ${use.seconds} s`} (${loadPressure}); ` +
         `memory used ≈ ${(memUsedFrac * 100).toFixed(0)}% of ${memUsedOf} (${memPressure}).`,
       loadPressure,
       memPressure,

@@ -26,7 +26,7 @@ import { Machine, type FoundRequest } from "./state.js";
 import { DaemonLock } from "./daemon-lock.js";
 import { openLog } from "./log.js";
 import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal } from "./persist.js";
-import { inspectMachine } from "./sysinfo.js";
+import { CpuUse, inspectMachine } from "./sysinfo.js";
 import {
   type AcquireResult,
   DAEMON_PROTOCOL_VERSION,
@@ -150,6 +150,7 @@ export class Daemon {
   private socketPath: string;
   private sweepTimer: NodeJS.Timeout | null = null;
   private sweepMs: number;
+  private readonly cpuUse = new CpuUse();
   private expiryTimer: NodeJS.Timeout | null = null;
   private restartTimer: NodeJS.Timeout | null = null;
   private stopped = false;
@@ -853,7 +854,7 @@ export class Daemon {
       return [res];
     },
 
-    inspect: () => [inspectMachine(this.machine.config)],
+    inspect: () => [inspectMachine(this.machine.config, { cpuUse: this.cpuUse })],
 
     events: (params) => {
       const { agentId } = params;
@@ -1171,6 +1172,7 @@ export class Daemon {
    */
   private sweep(): void {
     if (!this.mayWrite()) return;
+    this.cpuUse.sample();
     void this.reopenSockets();
     const m = this.machine;
     // One checker per sweep: on macOS all tracked jobs share one ps call.

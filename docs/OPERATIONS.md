@@ -836,13 +836,15 @@ suggestion. Agents are expected to consult it before proposing capacity.
   the tightest one wins, for the CPU and for the memory each. When that path is
   not under `/sys/fs/cgroup`, as in some containers, the figures of the root are used.
   Not looked at: `memory.high` (`MemoryHigh=`), which slows a cgroup down and does
-  not cap its memory, and the CPUs that the daemon may run on (`AllowedCPUs=`,
-  `--cpuset-cpus`, `taskset`).
+  not cap its memory.
+- **CPUs that may be used.** The effective cores are no more than the CPUs that
+  the daemon may run on: `AllowedCPUs=`, `--cpuset-cpus` and `taskset` count, on Linux.
 - **Whose limits.** Those of the daemon, which runs in the cgroup of the client
   that started it. An agent under a tighter limit of its own is not covered: it
   reads the figures of the daemon. The other way round, a daemon started from a
   limited unit reports the limits of that unit to every agent, until it restarts
-  from elsewhere.
+  from elsewhere (`load-lock service restart`). So does one started by a command
+  under `taskset`, whose CPUs it inherits.
 - **CPU pressure.** The load average is that of the whole machine. Under a CPU
   quota, the pressure is the higher of the load per logical core and of the share
   of the last minute in which work under the quota waited for a CPU (`cpu.pressure` of cgroup v2: above 2% is moderate, above 10%
@@ -851,6 +853,17 @@ suggestion. Agents are expected to consult it before proposing capacity.
   its own counts, and a wider quota above it that is used up does not. Where
   that file cannot be read, as with cgroup v1, the load per effective core is
   used, and work outside the cgroup counts.
+- **CPU pressure on some of the CPUs.** When the daemon may run on some of the
+  CPUs of the machine only, the load average is replaced by how busy these CPUs
+  were over the last minute, whoever used them (`/proc/stat`, sampled every 5 s):
+  above 60% is moderate, above 90% high. In the first minute of a daemon, that is
+  since its start; the note tells the seconds. A quota counts beside it, as above; one
+  whose `cpu.pressure` cannot be read is compared with the use of these CPUs. Not
+  seen: how much work waits for these CPUs, so just full reads as overloaded. In
+  the first second of a daemon, or where `/proc` cannot be read, the pressure is
+  that of the load average, as if the CPUs were not restricted, over the effective
+  cores when there is no quota: it may be off either way. The same goes for a
+  container whose `/proc/stat` lists its own CPUs only, as lxcfs makes it.
 - **Memory in use.** Under a memory limit, the usage of the cgroup that has it,
   less its inactive file cache (`inactive_file` of `memory.stat`), which the
   kernel takes back when it needs memory. The memory pressure is that of the
@@ -1160,8 +1173,9 @@ Limitations observed (all inherent to containers, not load-lock bugs):
 
 - `/proc/loadavg` and CPU inventory are not namespaced: `loadPerEffectiveCore`
   reflects host load (the CPU pressure does not, where `cpu.pressure` can be
-  read), and `nproc` shows the host CPU set. The cgroup quota
-  (`effectiveCores`) is the honest number to reason with.
+  read or with `--cpuset-cpus`), and `nproc` ignores the quota of `--cpus`, while it follows
+  `--cpuset-cpus`. `effectiveCores`, the lower of the two, is the honest number to
+  reason with.
 - State dir is per-container: with `docker run --rm` the daemon, config
   history and journal vanish with the container; the next use just
   respawns with defaults (fine for ephemeral CI containers; volume-mount
@@ -1773,8 +1787,8 @@ Notes and caveats:
   `attach_pid`/`start_job` from inside, unless the container runs with
   `--pid=host`.
 - The verified caveats from the Docker subsection above still apply from
-  the client's point of view (`/proc/loadavg` and `nproc` reflect the
-  host; the container's own cgroup quota is what `inspect` reports).
+  the client's point of view (`/proc/loadavg` reflects the host and
+  `nproc` ignores the quota; the container's own limits are what `inspect` reports).
 
 ### macOS seatbelt — contract-inspected
 
