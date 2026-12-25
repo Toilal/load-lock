@@ -1356,7 +1356,8 @@ pid you do (host-run jobs, or containers started with `--pid=host`).
    load-lock, and for every other agent it acquired, claimed or marked a permit
    as, until that session is deleted; the Hermes plugin every 15s for each
    session that called load-lock in the last 15 minutes, and for the owner of
-   each permit marked as started in it, until the permit's release or the end
+   each permit marked as started in it (or, before a restart of Hermes, by the
+   session itself), until the permit's release or the end
    of the session (Hermes's `on_session_finalize`), for 4 hours at most after
    the last load-lock call of the session. The CLI has **no** automatic
    heartbeat — for a CLI-held

@@ -727,6 +727,28 @@ test("hermes plugin: an untracked permit outlives its lease until its release or
   await stops(own.agentId);
 });
 
+test("hermes plugin: a permit marked as started before a restart of Hermes is renewed once its session calls again (#166)", { skip: noPython }, async (t) => {
+  const d = await startShortLeaseDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const s1 = { session_id: "s1" };
+  const holder = async (): Promise<EntrySnapshot | undefined> => (await c.request("status")).pools[0].holders[0];
+
+  const before = hermesTools(d, t);
+  const { permit_token } = await before("h_acquire", { reason: "test", op_key: "k" }, s1);
+  await before("h_mark_started", { permit_token }, s1);
+  before.hermes.kill("SIGKILL");
+
+  const resumed = hermesTools(d, t);
+  await resumed("start_heartbeat", {}); // renews only the permits marked as started
+  await resumed("h_status", {}, s1);
+  const lease = (await holder())!.leaseDeadline!;
+  await until("the lease of before the restart is over", () => Date.now() > lease + 1_000, 30_000);
+  assert.ok((await holder())!.leaseDeadline! > lease);
+  await resumed("h_release", { permit_token }, s1);
+  assert.equal(await holder(), undefined);
+});
+
 test("hermes plugin: release records its outcome and reason; wait_for_completion shows the offers of agent_id (#36)", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const c = d.client();

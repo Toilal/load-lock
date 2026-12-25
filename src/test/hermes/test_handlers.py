@@ -643,10 +643,79 @@ class Heartbeats(FakeCli):
         def run_cli(args, env=None, **_):
             sent.append((args, env))
             beat.stop()
+            return 70, "", ""
 
         with mock.patch.object(runtime, "run_cli", run_cli):
             beat._run()
-        self.assertEqual(sent, [(["heartbeat", "--agent=hermes:s1"], {"LOAD_LOCK_NO_SPAWN": "1"})])
+        self.assertEqual([args[0] for args, _ in sent], ["heartbeat", "pending"])
+        self.assertEqual([env for _, env in sent], [{"LOAD_LOCK_NO_SPAWN": "1"}] * 2)
+
+
+class Restart(FakeCli):
+    """A session resumed in a new process of Hermes, as its first calls find the daemon."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = 1000.0
+        self.beat = tools.Heartbeat()
+        for patch in (mock.patch.object(tools, "HEARTBEAT", self.beat), mock.patch.object(tools.time, "monotonic", lambda: self.now)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.held(("prm", "running_untracked"))
+
+    def held(self, *permits):
+        held = [{"requestId": "r", "agentId": "hermes:s1", "permitToken": token, "phase": phase} for token, phase in permits]
+        self.answers(pending={"stdout": {"offers": [], "queue": [], "paused": [], "held": held}}, status={"stdout": {"pools": []}})
+
+    def listings(self):
+        return [call for call in self.calls() if call[0] == "pending"]
+
+    def test_a_permit_marked_as_started_before_it_is_renewed_for_4_hours_after_the_last_call(self):
+        tools.h_status({}, session_id="s1")
+        self.beat.beat()
+        self.now += 3600
+        tools.h_status({}, session_id="s1")
+        self.beat.beat()
+        self.now += 4 * 3600 - 1
+        self.assertEqual(self.beat.renewed(), ["hermes:s1"])
+        self.now += 1
+        self.assertEqual(self.beat.renewed(), [])
+        self.assertEqual(self.listings(), [["pending", "--agent=hermes:s1", "--json"]], "asked once")
+
+    def test_a_listing_of_the_session_is_enough(self):
+        for handler in (tools.h_pending, tools.h_wait_for_turn, tools.h_wait_for_completion):
+            with self.subTest(handler.__name__), mock.patch.object(tools, "HEARTBEAT", tools.Heartbeat()):
+                (self.dir / "calls").unlink(missing_ok=True)
+                handler({"job_id": "j"} if handler is tools.h_wait_for_completion else {}, session_id="s1")
+                tools.HEARTBEAT.beat()
+                self.now += 4 * 3600 - 1
+                self.assertEqual((tools.HEARTBEAT.renewed(), len(self.listings())), (["hermes:s1"], 1))
+
+    def test_the_listing_of_another_agent_is_not_that_of_the_session(self):
+        tools.h_pending({"agent_id": "worker"}, session_id="s1")
+        self.now += 900
+        self.assertEqual(self.beat.renewed(), [])
+        self.now -= 900
+        self.beat.beat()
+        self.assertEqual([call[1] for call in self.listings()], ["--agent=worker", "--agent=hermes:s1"])
+
+    def test_a_daemon_that_does_not_answer_is_asked_again_at_the_next_call(self):
+        self.answers(pending={"exit": 70, "stderr": "load-lock: daemon unreachable"}, status={"stdout": {}})
+        tools.h_status({}, session_id="s1")
+        for _ in range(3):
+            self.beat.beat()
+        self.assertEqual(len(self.listings()), 1)
+        self.held(("prm", "running_untracked"))
+        tools.h_status({}, session_id="s1")
+        self.beat.beat()
+        self.now += 900
+        self.assertEqual((self.beat.renewed(), len(self.listings())), (["hermes:s1"], 2))
+
+    def test_a_permit_not_marked_as_started_needs_nothing(self):
+        self.held(("tracked", "running_tracked"), ("claimed", "claimed"))
+        tools.h_pending({}, session_id="s1")
+        self.now += 900
+        self.assertEqual(self.beat.renewed(), [])
 
 
 class SessionEnd(FakeCli):

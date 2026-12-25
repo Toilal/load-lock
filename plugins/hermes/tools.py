@@ -146,9 +146,10 @@ class Heartbeat:
     lives. Every ``interval_s``, ``load-lock heartbeat`` renews the sessions
     seen in the last ``window_s``, and the owner of each permit marked as
     started here, until its release or the ``on_session_finalize`` of the
-    session that marked it. Hermes never finalizes some sessions (cron runs,
-    some subagents), so that renewal also stops ``held_window_s`` after the
-    last load-lock call of the session. When a session (or this plugin/agent
+    session that marked it. The permits that a session marked before this
+    process are those the daemon lists for it, asked once. Hermes never
+    finalizes some sessions (cron runs, some subagents), so that renewal also
+    stops ``held_window_s`` after the last load-lock call of the session. When a session (or this plugin/agent
     process) dies, renewal stops and the daemon reclaims the
     lease: a dead agent never strands a permit. Heartbeats are idempotent
     and harmless for agents that hold nothing.
@@ -161,21 +162,38 @@ class Heartbeat:
         self._lock = threading.Lock()
         self._seen: Dict[str, float] = {}
         self._held: Dict[str, Tuple[str, str]] = {}  # permit token -> (session, owner)
+        self._to_list: set = set()  # sessions whose held permits are to ask for
+        self._listed: set = set()  # those whose held permits are known
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
     def touch(self, agent: str) -> None:
         with self._lock:
             self._seen[agent] = time.monotonic()
+            if agent not in self._listed:
+                self._to_list.add(agent)
             if len(self._seen) > 512:  # prune dead sessions occasionally
                 now = time.monotonic()
                 self._seen = {
                     a: t for a, t in self._seen.items() if now - t < self.held_window_s
                 }
+                self._to_list &= self._seen.keys()
+                self._listed &= self._seen.keys()
 
     def hold(self, permit_token: str, session: str, owner: str) -> None:
         with self._lock:
             self._held[permit_token] = (session, owner)
+
+    def recall(self, session: str, held: List[Dict[str, Any]]) -> None:
+        """Hold the permits marked as started among those the daemon lists for a session, once."""
+        with self._lock:
+            self._to_list.discard(session)
+            if session in self._listed:
+                return
+            self._listed.add(session)
+            for entry in held:
+                if entry.get("phase") == "running_untracked" and entry.get("permit_token"):
+                    self._held.setdefault(entry["permit_token"], (session, session))
 
     def release(self, permit_token: str) -> None:
         with self._lock:
@@ -185,6 +203,7 @@ class Heartbeat:
         """Stop the renewal of a session, unless it calls again."""
         with self._lock:
             self._seen.pop(session, None)
+            self._to_list.discard(session)
 
     def renewed(self) -> List[str]:
         now = time.monotonic()
@@ -208,14 +227,18 @@ class Heartbeat:
     def stop(self) -> None:
         self._stop_evt.set()
 
+    def beat(self) -> None:
+        for agent in self.renewed():
+            runtime.run_cli(["heartbeat", flag("agent", agent)], timeout_s=15.0, env=runtime.NO_SPAWN)
+        with self._lock:
+            sessions, self._to_list = sorted(self._to_list), set()
+        for session in sessions:  # one that gets no answer is asked for again at its next call
+            _list_held(session, session, timeout_s=15.0, env=runtime.NO_SPAWN)
+
     def _run(self) -> None:
         while not self._stop_evt.wait(self.interval_s):
             try:
-                for agent in self.renewed():
-                    runtime.run_cli(
-                        ["heartbeat", flag("agent", agent)], timeout_s=15.0,
-                        env={"LOAD_LOCK_NO_SPAWN": "1"},
-                    )
+                self.beat()
             except Exception:
                 # daemon unreachable / runtime missing: the next tool call
                 # reconnects; a failing heartbeat just means the lease lapses.
@@ -716,6 +739,14 @@ def _permit_envelope(command: str, token: str, kwargs: Dict[str, Any], args: Seq
     return runtime.call_with_permit(command, token, args)
 
 
+def _list_held(session: str, owner: str, **options: Any) -> Dict[str, Any]:
+    """The requests of an agent; the heartbeat learns from those of the session itself."""
+    listing = runtime.call_cli(["pending", flag("agent", owner)], **options)
+    if owner == session and listing["ok"] and isinstance(listing.get("held"), list):
+        HEARTBEAT.recall(session, listing["held"])
+    return listing
+
+
 def _as_int(value: Any) -> Optional[int]:
     try:
         if value is None or value is True or value is False:
@@ -935,10 +966,11 @@ def _pick_request(pending: Dict[str, Any]) -> Optional[str]:
 
 
 def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
-    agent = _caller(args, kwargs)
+    session, agent = agent_id(kwargs), _caller(args, kwargs)
+    HEARTBEAT.touch(session)
     request_id = _as_str(args.get("request_id"))
     if not request_id:
-        probe = runtime.call_cli(["pending", flag("agent", agent)], timeout_s=30.0)
+        probe = _list_held(session, agent, timeout_s=30.0)
         if not probe["ok"]:
             return probe
         request_id = _pick_request(probe)
@@ -959,8 +991,9 @@ def h_wait_for_turn(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
 
 
 def h_pending(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
-    agent = _caller(args, kwargs)
-    return _envelope(["pending", flag("agent", agent)], kwargs, 60.0)
+    session = agent_id(kwargs)
+    HEARTBEAT.touch(session)
+    return _list_held(session, _caller(args, kwargs), timeout_s=60.0)
 
 
 def h_status(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
@@ -1215,7 +1248,7 @@ def h_wait_for_completion(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
             "next_action": "Pass job_id (a load_lock_run_with_permit job) or request_id (a daemon-tracked permit).",
         }
     envelope = _wait_for_completion(args, kwargs)
-    offers = runtime.call_cli(["pending", flag("agent", _caller(args, kwargs))], timeout_s=5.0).get("offers")
+    offers = _list_held(agent_id(kwargs), _caller(args, kwargs), timeout_s=5.0).get("offers")
     if offers:
         envelope["offers"] = offers
     return envelope
