@@ -48,6 +48,11 @@ const toolContent = (result: ToolResult) => ({
   content: [{ type: "text" as const, text: typeof result === "string" ? result : JSON.stringify(result, null, 2) }],
 });
 
+/** The agent is its id, or in other versions of OpenCode an object that names it. */
+function agentLabel(agent: string | { name?: string; id?: string } | undefined): string {
+  return `opencode:${(typeof agent === "string" ? agent : (agent?.name ?? agent?.id)) || "agent"}`;
+}
+
 async function runTool(tool: Tool, input: any, context: any, cwd: string): Promise<ToolResult> {
   const sessionID: string = context.sessionID;
   const renewed = renewedBy.get(sessionID) ?? new Set([sessionID]);
@@ -57,7 +62,7 @@ async function runTool(tool: Tool, input: any, context: any, cwd: string): Promi
     const result: any = await tool.run(input, {
       client,
       agentId: sessionID,
-      agentLabel: "opencode:" + (context.agent?.name ?? "agent"),
+      agentLabel: agentLabel(context.agent),
       cwd,
       jobs,
       renewed,
