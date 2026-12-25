@@ -588,7 +588,7 @@ nothing changed):
   nothing: the sandbox workdir grant covers it; a global bun/npm install
   does need it, see OPERATIONS.md gotcha #1);
 - `environment.allow_vars` += `"LOAD_LOCK_*"` — one trailing-`*` prefix
-  entry that passes all four client vars (`LOAD_LOCK_SOCKET`,
+  entry that passes the client vars (`LOAD_LOCK_SOCKET`,
   `LOAD_LOCK_STATE_DIR`, `LOAD_LOCK_NO_SPAWN`, `LOAD_LOCK_LABEL_PREFIX`)
   through omac's env filter.
 

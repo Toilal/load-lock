@@ -398,15 +398,16 @@ export async function applyPlan(inv: Inventory, plan: Plan, opts: ApplyOptions):
     const h = inv.harnesses.find((x) => x.harness === step.harness)!;
     try {
       if (step.action === "remove-loose") {
-        done.push(...removeClaudeLoose(c).map((d) => `${h.harness}: ${d}`));
+        const manual: string[] = [];
+        done.push(...[...removeClaudeLoose(c, manual), ...manual].map((d) => `${h.harness}: ${d}`));
       } else if (step.action === "install") {
-        const install = { harness: h.harness, project: opts.project, json: true, binDir: opts.binDir };
+        const install = { harness: h.harness, project: opts.project, binDir: opts.binDir };
         // A refusal must come before the hooks of the project are removed.
         await installCommand({ ...install, check: true });
         const d = DESCRIPTORS[h.harness];
         for (const file of projectHookFiles(d, c)) checkReplaceable(file);
         done.push(...removeProjectHooks(d, c).map((a) => `${h.harness}: ${a}`));
-        done.push(...(await installCommand(install)).map((a) => `${h.harness}: ${a}`));
+        done.push(...(await installCommand(install)).manual.map((a) => `${h.harness}: ${a}`));
         done.push(`${h.harness}: ran load-lock install --harness ${h.harness}`);
         if (h.harness === "omac" && !(await probeTransport(sandboxSocketPath(resolveStateDir(process.platform, process.env))))) {
           done.push(
