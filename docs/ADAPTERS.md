@@ -215,7 +215,10 @@ was told of stays held, one that nobody has any more is released, or offered
 again when the request is still wanted; a request is cancelled only when no
 other call relies on it. Send it once per call given up, and for an `acquire`
 only when its answer has `counted`: older daemons would release or cancel
-whoever else uses it. When the `acquire` named a `session`, name it again.
+whoever else uses it. When the `acquire` named a `session`, name it again: a call
+of a session is taken back once, however often it is given up, so a `session` of
+its own lets a caller that lost the connection give its call up safely. That is
+how `load-lock run --op-key` gives up.
 
 `cancel` with `endedSession` takes back all the calls that `acquire` and
 `rejoin` made for that session, and cancels the request when no other call

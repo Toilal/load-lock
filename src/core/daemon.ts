@@ -28,6 +28,7 @@ import { openLog } from "./log.js";
 import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal } from "./persist.js";
 import { CpuUse, inspectMachine } from "./sysinfo.js";
 import {
+  type AcquireParams,
   type AcquireResult,
   DAEMON_PROTOCOL_VERSION,
   type DoneResult,
@@ -96,14 +97,38 @@ interface Waiter {
   timer: NodeJS.Timeout;
 }
 
+/** A number of calls, those of a session that named itself taken back at most once. */
+class CallCount {
+  private bySession = new Map<string, number>();
+
+  constructor(public total: number) {}
+
+  add(session?: string): void {
+    this.total++;
+    if (session) this.bySession.set(session, (this.bySession.get(session) ?? 0) + 1);
+  }
+
+  drop(session?: string): void {
+    if (session) {
+      const made = this.bySession.get(session);
+      if (!made) return;
+      this.bySession.set(session, made - 1);
+    }
+    this.total--;
+  }
+
+  dropAll(session: string): void {
+    this.total -= this.bySession.get(session) ?? 0;
+    this.bySession.delete(session);
+  }
+}
+
 /** The `acquire`, `rejoin` and `claim` calls that rely on a request. */
 interface Calls {
   /** Those not given up, and one for whoever already had the request when the count starts. */
-  relying: number;
-  /** Those of them made for a session that named itself. */
-  bySession: Map<string, number>;
+  relying: CallCount;
   /** Those of them told of its permit. */
-  granted: number;
+  granted: CallCount;
 }
 
 /**
@@ -630,7 +655,7 @@ export class Daemon {
     // on every response so the next tool result always carries them.
     if (agentId) result = { ...(result as object), pending: this.machine.pending(agentId) };
     this.send(sock, { id: msg.id, ok: true, result }, (delivered) => {
-      if (msg.method === "acquire" && !delivered) this.acquireUnread(result as AcquireResult, msg.params?.session as string | undefined);
+      if (msg.method === "acquire" && !delivered) this.acquireUnread(result as AcquireResult, msg.params as unknown as AcquireParams);
     });
     this.maybeScheduleSelfRestart(clientVersion);
   }
@@ -746,7 +771,7 @@ export class Daemon {
       if (found.state === "denied") return [found, params.agentId];
       const { requestId } = found.entry;
       const calls = this.callsOf(requestId, found.created ? "none" : found.state === "granted" ? "permit" : "request");
-      this.addCall(calls, params.session);
+      calls.relying.add(params.session);
       try {
         let { state, entry } = this.claimOffered(found);
         const waitMs = Math.min(Math.max(0, params.waitMs ?? 0), m.config.maxWaitMs);
@@ -756,10 +781,10 @@ export class Daemon {
           // The offer is left to the other calls of the request.
           ({ state, entry } = givenUp && now.state === "offered" ? { state: "queued", entry: now.entry } : this.claimOffered(now));
         }
-        if (state === "granted") calls.granted++;
+        if (state === "granted") calls.granted.add(params.session);
         return [{ state, entry, counted: true } as AcquireResult, params.agentId];
       } catch (err) {
-        this.dropCall(calls, params.session);
+        calls.relying.drop(params.session);
         throw err;
       }
     },
@@ -772,8 +797,8 @@ export class Daemon {
     claim: ({ offerToken, ...caller }) => {
       const res = this.machine.claim(offerToken, caller);
       const calls = this.callsOf(res.entry.requestId, "request");
-      calls.relying++;
-      calls.granted++;
+      calls.relying.add();
+      calls.granted.add();
       return [res, res.entry.agentId];
     },
 
@@ -798,7 +823,7 @@ export class Daemon {
 
     rejoin: ({ session, ...params }) => {
       const entry = this.machine.rejoin(params);
-      this.addCall(this.callsOf(entry.requestId, "request"), session);
+      this.callsOf(entry.requestId, "request").relying.add(session);
       return [{ state: entry.state, entry, counted: true }, entry.agentId];
     },
 
@@ -946,25 +971,10 @@ export class Daemon {
   private callsOf(requestId: string, known: "none" | "request" | "permit"): Calls {
     let calls = this.calls.get(requestId);
     if (!calls) {
-      calls = { relying: known === "none" ? 0 : 1, bySession: new Map(), granted: known === "permit" ? 1 : 0 };
+      calls = { relying: new CallCount(known === "none" ? 0 : 1), granted: new CallCount(known === "permit" ? 1 : 0) };
       this.calls.set(requestId, calls);
     }
     return calls;
-  }
-
-  private addCall(calls: Calls, session?: string): void {
-    calls.relying++;
-    if (session) calls.bySession.set(session, (calls.bySession.get(session) ?? 0) + 1);
-  }
-
-  /** A call of a session that has ended was taken back with it. */
-  private dropCall(calls: Calls, session?: string): void {
-    if (session) {
-      const made = calls.bySession.get(session);
-      if (!made) return;
-      calls.bySession.set(session, made - 1);
-    }
-    calls.relying--;
   }
 
   /**
@@ -979,10 +989,10 @@ export class Daemon {
     if (entry?.state !== "held") return undefined;
     const calls = this.calls.get(entry.id);
     if (calls) {
-      this.dropCall(calls, session);
-      calls.granted--;
-      if (entry.phase === "claimed" && calls.granted <= 0) {
-        if (calls.relying <= 0) return undefined;
+      calls.relying.drop(session);
+      calls.granted.drop(session);
+      if (entry.phase === "claimed" && calls.granted.total <= 0) {
+        if (calls.relying.total <= 0) return undefined;
         m.offerAgain(permitToken);
       }
     }
@@ -993,8 +1003,8 @@ export class Daemon {
   private keepGivenUpRequest(params: RpcParams<"cancel">, session?: string): EntrySnapshot | undefined {
     const entry = this.machine.requestToCancel(params);
     const calls = this.calls.get(entry.id);
-    if (calls) this.dropCall(calls, session);
-    const wanted = !calls || calls.relying > 0 || entry.state === "held";
+    calls?.relying.drop(session);
+    const wanted = !calls || calls.relying.total > 0 || entry.state === "held";
     return wanted ? this.machine.snapshot(entry) : undefined;
   }
 
@@ -1003,20 +1013,22 @@ export class Daemon {
     const entry = this.machine.requestToCancel(params);
     const calls = this.calls.get(entry.id);
     if (calls && entry.state !== "held") {
-      calls.relying -= calls.bySession.get(session) ?? 0;
-      calls.bySession.delete(session);
-      if (calls.relying <= 0) return undefined;
+      calls.relying.dropAll(session);
+      if (calls.relying.total <= 0) return undefined;
     }
     return this.machine.snapshot(entry);
   }
 
-  /** The client was gone when its `acquire` was answered: its permit is released unless the agent has the request by another call. */
-  private acquireUnread({ state, entry }: AcquireResult, session?: string): void {
+  /**
+   * The client was gone when its `acquire` was answered: its permit is released unless the agent has the request by
+   * another call.
+   */
+  private acquireUnread({ state, entry }: AcquireResult, { session }: AcquireParams): void {
     const calls = entry && this.calls.get(entry.requestId);
     if (!calls || this.stopped) return;
-    this.dropCall(calls, session);
-    if (state === "granted") calls.granted--;
-    if (calls.relying > 0) return;
+    calls.relying.drop(session);
+    if (state === "granted") calls.granted.drop(session);
+    if (calls.relying.total > 0) return;
     this.calls.delete(entry.requestId);
     const current = this.machine.ownerSnapshotById(entry.requestId);
     if (current?.state !== "held" || current.phase !== "claimed") return;

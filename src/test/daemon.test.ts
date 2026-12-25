@@ -236,6 +236,17 @@ test("a permit granted to two calls is released once both are given up, and stay
   assert.equal((await a.request("status")).pools[0].used, 0);
 });
 
+test("a call made for a session is taken back once, however often it gives its permit up (#145)", async (t) => {
+  const { a, free } = await blockedAcquires(t, 0);
+  await free();
+  const ask = async (session: string) => (await a.request("acquire", ACQ("B", "op", { session }))).entry.permitToken;
+  const permitToken = await ask("s1");
+  assert.equal(await ask("s2"), permitToken);
+  const giveUp = async (session: string) => (await a.request("release", { permitToken, givenUp: true, session })).releasedNow;
+  assert.deepEqual([await giveUp("s1"), await giveUp("s1")], [false, false]);
+  assert.equal(await giveUp("s2"), true);
+});
+
 test("end_wait answers the acquire it names, on its own connection only", async (t) => {
   const { a, blocked, pendingB } = await blockedAcquires(t, 1);
   let answered = false;

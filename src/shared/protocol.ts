@@ -467,7 +467,7 @@ export interface ReleaseParams {
    * is still wanted. Daemons up to 1.7.4 release it.
    */
   givenUp?: boolean;
-  /** The `session` of the `acquire` given up. */
+  /** The `session` of the `acquire` given up: a call already taken back is not counted twice. */
   session?: string;
 }
 export interface ReleaseResult {

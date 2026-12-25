@@ -4,7 +4,7 @@
  *
  * The exit codes are in args.ts, as the help prints them.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { resolve } from "node:path";
@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { LLClient, withClient } from "../shared/client.js";
 import { cursorAt } from "../shared/event-cursor.js";
-import { type AcquireResult, type AdminListResult, type ErrorCode, type EventsResult, type HolderDiag, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type StatusResult } from "../shared/protocol.js";
+import { type AcquireResult, type AdminListResult, type ErrorCode, type EventsResult, type HolderDiag, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type ReleaseResult, type StatusResult } from "../shared/protocol.js";
 import { MAX_REASON, boundedOpKey, printable, printableJson, printableLines } from "../shared/text.js";
 import { waitForTurn, waitForTurnAnswer } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
@@ -692,13 +692,17 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
     await step(client.connect());
     let permitToken = givenPermit;
     if (!permitToken) {
-      const request = acquireParams({
-        agentLabel: S("label") || "load-lock run",
-        opKey: S("op-key") || `run/${described}/${Date.now()}-${process.pid}`,
-        reason: S("reason") || described,
-        waitMs: B("no-queue") ? 0 : (N("wait-ms") ?? 5_000),
-      });
-      asked = { ...request, named: S("op-key") !== "", at: Date.now() };
+      const named = S("op-key") !== "";
+      const request = {
+        ...acquireParams({
+          agentLabel: S("label") || "load-lock run",
+          opKey: S("op-key") || `run/${described}/${Date.now()}-${process.pid}`,
+          reason: S("reason") || described,
+          waitMs: B("no-queue") ? 0 : (N("wait-ms") ?? 5_000),
+        }),
+        ...(named ? { session: `run/${randomUUID()}` } : {}),
+      };
+      asked = { ...request, unnamed: !named, at: Date.now() };
       let acquired: AcquireResult;
       try {
         acquired = await step(client.request<AcquireResult>("acquire", request));
@@ -711,7 +715,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       const { entry } = acquired;
       if (acquired.state !== "granted") {
         const waiting = entry.state === "paused" ? "paused" : "queued";
-        if (asked.named) fail(notGranted(entry), 68, waiting);
+        if (!asked.unnamed) fail(notGranted(entry), 68, waiting);
         const left = await step(giveBack());
         fail(
           left === "nothing left"
@@ -732,6 +736,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
         startJobUnderPermit(client, permitToken, jobArgv.length === 1 ? jobArgv[0] : jobArgv, {
           cwd: resolve(S("cwd")),
           stdio: B("capture") ? "file" : "inherit",
+          givenUp: asked && givenUpBy(asked),
           onSpawn: (started, outputFile) => {
             pid = started;
             if (outputFile !== undefined) captured = { outputFile, pid };
@@ -770,13 +775,17 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
   }
 }
 
-/** A request of `run`: `named` by the user's `--op-key`, asked for `at` that time. */
+/** A request of `run`, asked for `at` that time: `unnamed` without `--op-key`, else made for a `session` of this run alone. */
 interface AskedRequest {
   agentId: string;
   opKey: string;
-  named: boolean;
+  unnamed?: boolean;
+  session?: string;
   at: number;
 }
+
+/** Lets the daemon keep a permit that another call of the same `--op-key` was told of. */
+const givenUpBy = ({ session }: AskedRequest) => (session ? { givenUp: true, session } : undefined);
 
 /** What remains of a request given back: the one kept, waiting or held, or no answer from the daemon. */
 type GivenBack = "nothing left" | "unknown" | OwnerEntrySnapshot;
@@ -786,20 +795,29 @@ type GivenBack = "nothing left" | "unknown" | OwnerEntrySnapshot;
  * the run asked, if nothing started under it. The client gives back what an
  * `acquire` that timed out obtains: a request is named once that is over.
  */
-async function giveBackRequest(client: LLClient, { agentId, opKey, named, at }: AskedRequest): Promise<GivenBack> {
+async function giveBackRequest(client: LLClient, asked: AskedRequest): Promise<GivenBack> {
+  const { agentId, opKey, unnamed, at } = asked;
+  const find = async (): Promise<OwnerEntrySnapshot | undefined> => {
+    const { offers, queue, paused, held } = await client.request<PendingResult>("pending", { agentId });
+    return [...offers, ...queue, ...paused, ...held].find((e) => e.opKey === opKey || e.opKey === boundedOpKey(opKey));
+  };
   // A request may turn into an offer or a permit between the look and the cancel.
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await client.givenBack();
-      const { offers, queue, paused, held } = await client.request<PendingResult>("pending", { agentId });
-      const entry = [...offers, ...queue, ...paused, ...held].find((e) => e.opKey === opKey || e.opKey === boundedOpKey(opKey));
+      const entry = await find();
       if (!entry) return "nothing left";
       if (entry.state !== "held") {
-        if (named && client.givingBack()) continue;
-        if (named) return entry;
+        if (!unnamed && client.givingBack()) continue;
+        if (!unnamed) return entry;
         await client.request("cancel", { requestId: entry.requestId, agentId });
       } else if (entry.phase === "claimed" && entry.since >= at) {
-        await client.request("release", { permitToken: entry.permitToken, reason: "given back: no command started under it" });
+        const { releasedNow } = await client.request<ReleaseResult>("release", {
+          permitToken: entry.permitToken,
+          reason: "given back: no command started under it",
+          ...givenUpBy(asked),
+        });
+        if (!releasedNow) return (await find()) ?? "nothing left";
       } else return entry;
       return "nothing left";
     } catch {
@@ -826,6 +844,8 @@ function notGranted(entry: OwnerEntrySnapshot): string {
   return [
     paused
       ? `request ${id} is paused: its offer expired or was declined; the command was not started. Put it back in the queue, then sleep until its turn:`
+      : entry.state === "offered"
+      ? `request ${id} has an offer; the command was not started. Claim it, then run the command under the permit it prints:`
       : `queued at position ${entry.position ?? "?"} (request ${id}); the command was not started. Sleep until its turn, then run the command under the permit it prints:`,
     ...(paused ? [`  load-lock rejoin --id ${id}${agentFlag(entry)}`] : []),
     `  load-lock wait --id ${id}${agentFlag(entry)}`,

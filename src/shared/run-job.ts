@@ -13,7 +13,7 @@ import { constants as osConstants } from "node:os";
 
 import type { LLClient } from "./client.js";
 import { captureOutput, type JobOutput, outputForCaller } from "./job-output.js";
-import { type ErrorCode, isUnknownMethod, type PermitInfoResult, ProtocolError, type StatusResult } from "./protocol.js";
+import { type ErrorCode, isUnknownMethod, type PermitInfoResult, ProtocolError, type ReleaseParams, type ReleaseResult, type StatusResult } from "./protocol.js";
 import { killProcessGroup, processGroupAlive } from "./transport.js";
 import type { WaitableAdapterJob } from "./wait-completion.js";
 
@@ -39,6 +39,8 @@ export interface StartJobOpts {
    * the output in a file, whose path `onSpawn` is given, and is "inherit" when no file can be made.
    */
   stdio?: "capture" | "inherit" | "file";
+  /** The `acquire` that got the permit, for a caller that gives it up when the command cannot start: another call told of the permit keeps it. */
+  givenUp?: Pick<ReleaseParams, "givenUp" | "session">;
   /** Called as soon as the command runs, before its permit is associated. */
   onSpawn?: (pid: number, outputFile?: string) => void;
   /** Called as soon as the command has ended, whatever its background processes and its permit become. */
@@ -86,11 +88,8 @@ export async function startJobUnderPermit(
     if (!info) throw new JobStartError("cannot_start", `${cause}; fix it and run again with the same permit, or release it`);
     // Another call may have started a job under the same token meanwhile: its permit stays.
     if (!(await permitInfo(client, permitToken).catch(() => info))?.startable) throw new JobStartError("cannot_start", cause);
-    const releaseError = await release(client, permitToken, "failure");
-    throw new JobStartError(
-      "cannot_start",
-      releaseError ? `${cause}; the permit could not be released (${releaseError.message})` : `${cause}; the permit was released, acquire again once it is fixed`,
-    );
+    const released = await release(client, permitToken, "failure", opts.givenUp);
+    throw new JobStartError("cannot_start", `${cause}; ${whatBecame(released, opts.givenUp !== undefined)}`);
   }
 
   output?.started(child);
@@ -282,7 +281,8 @@ async function settlePermit(client: LLClient, job: PermitJob): Promise<void> {
     return;
   }
   job.output?.finish();
-  job.releaseError = await release(client, job.permitToken, job.exitCode === 0 ? "success" : "failure");
+  const released = await release(client, job.permitToken, job.exitCode === 0 ? "success" : "failure");
+  job.releaseError = released instanceof Error ? released : undefined;
   job.permitReleased = job.releaseError === undefined;
 }
 
@@ -315,11 +315,23 @@ async function outlivesShell(pgid: number, graceMs = GROUP_EXIT_GRACE_MS): Promi
   return false;
 }
 
+/** What became of the permit of a command that cannot start. */
+function whatBecame(released: ReleaseResult | Error | undefined, givenUp: boolean): string {
+  if (released instanceof Error) return `the permit could not be released (${released.message})`;
+  const state = released?.entry?.state;
+  if (givenUp && (state === "held" || state === "offered")) return `another call relies on its request, which stays ${state}`;
+  return "the permit was released, acquire again once it is fixed";
+}
+
 /** Releases the permit; a token the daemon no longer holds is a release already done. */
-async function release(client: LLClient, permitToken: string, outcome: "success" | "failure"): Promise<Error | undefined> {
+async function release(
+  client: LLClient,
+  permitToken: string,
+  outcome: "success" | "failure",
+  givenUp: StartJobOpts["givenUp"] = {},
+): Promise<ReleaseResult | Error | undefined> {
   try {
-    await client.request("release", { permitToken, outcome });
-    return undefined;
+    return await client.request<ReleaseResult>("release", { permitToken, outcome, ...givenUp });
   } catch (err) {
     return err instanceof ProtocolError && err.code === "stale_token" ? undefined : (err as Error);
   }
