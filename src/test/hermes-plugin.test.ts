@@ -64,6 +64,16 @@ test("hermes plugin: the tools take the parameters of the shared table (#19)", {
   );
 });
 
+test("wait_for_turn says the same of granted everywhere: follow next_action, and never start again work that runs (#147)", { skip: noPython }, () => {
+  const { stdout } = spawnSync("python3", ["-B", "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); import schemas; print(json.dumps(schemas.WAIT_FOR_TURN_DESC))", pluginDir], { encoding: "utf8" });
+  const hermes: string = JSON.parse(stdout);
+  const granted = (description: string) => description.split("\n").find((line) => line.startsWith("- granted:"));
+  const shared = granted(TOOLS.find((tool) => tool.name === "wait_for_turn")!.description);
+  assert.match(shared!, /follow next_action.*never start again work that already runs/);
+  assert.equal(granted(hermes), shared);
+  assert.match(hermes, /exit_code 69 with state "granted".*do not start it again, follow next_action/);
+});
+
 test("hermes plugin: configure without the version it was read at is refused (#19)", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const call = hermesTools(d, t);

@@ -27,13 +27,14 @@ DECLINE_DESC = "Explicitly decline an offered permit (e.g. you are mid light-wor
 REJOIN_DESC = "Rejoin the FIFO queue after your offer expired or you declined. Paused requests never auto-recycle — rejoining is your explicit choice."
 
 WAIT_FOR_TURN_DESC = """Bounded blocking sleep for one of your queued/offered/paused requests: "sleep until it is my turn". Returns a STRUCTURED result on every path — never an error for a normal resolution:
-- granted: capacity reached you and the offer was AUTO-CLAIMED on your behalf (permit_token included, auto_claimed: true) — start the heavy work now;
+- granted: you hold the permit (permit_token included; auto_claimed: true when this call claimed the offer on your behalf) — follow next_action: start the heavy work now, but never start again work that already runs;
 - still_queued: timed out; you are still queued — queue_position, queue_length and holders (who is ahead of you) included; call again to keep sleeping;
 - paused: the offer expired or was declined meanwhile; next_action has rejoin instructions;
 - cancelled: the request was cancelled meanwhile;
 - reclaimed: the permit was claimed elsewhere, then reclaimed meanwhile; acquire again;
 - not_found: the request ended; acquire again — or it belongs to another agent_id, which next_action names.
-Input: request_id (default: your oldest offered, then front-most queued, then oldest paused request), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs config — load_lock_get_config shows the cap). timeout_ms 0 = check-only. The wait holds NO permit and NO capacity (it is light work); a daemon restart mid-wait is handled transparently: the request survives it under the same request_id; offer tokens do not."""
+Input: request_id (default: your oldest offered, then front-most queued, then oldest paused request), timeout_ms (default 600000, clamped to the machine's maxTurnWaitMs config — load_lock_get_config shows the cap). timeout_ms 0 = check-only. The wait holds NO permit and NO capacity (it is light work); a daemon restart mid-wait is handled transparently: the request survives it under the same request_id; offer tokens do not.
+exit_code 69 with state "granted" means that the work of this request is already running: do not start it again, follow next_action."""
 
 PENDING_DESC = "List your outstanding offers (claim these NOW — they expire), queue positions, paused and held requests."
 
