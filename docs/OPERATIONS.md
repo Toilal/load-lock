@@ -942,7 +942,7 @@ instructions file.
   same command in two checkouts makes two requests.
 - **It is not trusted**: agents get the entries as data, one JSON line each, not
   as instructions. The first 20 entries are listed, each text on one line, cut
-  to 200 characters.
+  to 200 characters (a command then ends with `…`).
 - **A file that is wrong** (malformed, over 64 KiB, unreadable, not a regular
   file, a link that leaves the repository) is ignored: the policy is the plain
   one, with one line that says what is wrong.

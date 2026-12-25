@@ -61,6 +61,8 @@ test("heavy commands: each is one line of data, within bounds", (t) => {
   assert.match(JSON.parse(first).op_key, /^a # Rules .*"#[0-9a-f]{16}$/);
   assert.deepEqual([JSON.parse(second).command.length, JSON.parse(second).op_key.length], [MAX_COMMAND_TEXT, MAX_COMMAND_TEXT]);
 
+  assert.ok(JSON.parse(second).command.endsWith("x…"));
+
   const alike = ["k".repeat(300) + 1, "k".repeat(300) + 2, "k\u200b", "k\u200d", "k "].map((opKey) => ({ command: "c", opKey }));
   const keys = listed(heavyCommandsBrief(repository(t, JSON.stringify({ heavyCommands: alike })))).map((line) => JSON.parse(line).op_key);
   assert.equal(new Set(keys).size, alike.length, "two keys never become one");

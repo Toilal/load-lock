@@ -68,7 +68,10 @@ function textOf(value: unknown, what: string): string {
   return value;
 }
 
-const boundedCommand = (command: string) => boundedText(visible(command).trim(), MAX_COMMAND_TEXT);
+function boundedCommand(command: string): string {
+  const text = visible(command).trim();
+  return text.length > MAX_COMMAND_TEXT ? `${boundedText(text, MAX_COMMAND_TEXT - 1)}…` : text;
+}
 
 function parseCommands(json: string): { command: string; weight: number; op_key?: string }[] {
   let content: unknown;
