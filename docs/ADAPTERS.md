@@ -132,7 +132,8 @@ What it registers:
   or a wait whose work already runs (69, `granted`).
 - A local Python job registry for `run_with_permit` mirroring the MCP
   server's semantics: spawn via `load-lock run --permit ... -- <cmd>`,
-  output ring buffer, watcher/reaper threads, auto-release on exit,
+  output in a file (`--capture`) so that the job outlives Hermes, or through
+  pipes with a CLI that has no such flag, watcher/reaper threads, auto-release on exit,
   `job_status` / `job_stop` / `wait_for_completion(job_id)`. A command that was
   refused is told from one that ran by the `--status-file` of `load-lock run`,
   or by the text of the refusal when the CLI has no such flag, and the three
@@ -188,7 +189,7 @@ normally touches:
 | Method | Purpose |
 | --- | --- |
 | `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?, session?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity or others wait for it (idempotent per agent+opKey, and `invalid` when the live request is in another pool; `counted: true` when the daemon takes `givenUp`, see below). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client). Free text is stored bounded and cleaned: compare requests by `requestId`, not by the `opKey` sent |
-| `end_wait {callId}` | ends the wait of the `acquire` sent on this connection in the message of that `id`: it is answered at once, `queued`. Unknown to daemons up to 1.7.4 |
+| `end_wait {callId}` | ends the wait of the `acquire` sent on this connection in the message of that `id`: it is answered at once, `queued`, even when the request has just been offered: the offer is not claimed for it. Unknown to daemons up to 1.7.4 |
 | `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work). For an offer that ended: `offer_expired` when it expired or was declined, `wrong_state` when the request was cancelled, and `details.cause` says which (`expired`, `declined`, `cancelled`); send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
 | `release {permitToken, outcome?, reason?, givenUp?, session?}` | `outcome` (`success` or `failure`, any text is accepted) and `reason` are the `outcome` and the `detail` of the `released` event, cleaned and bounded; daemons up to 1.7.4 ignore them. Idempotent: `releasedNow` is false for a permit that had already ended, and `entry.endCause` says how (`released`, `job_ended`, `start_deadline`, `lease_expired`, `admin`) |
 | `cancel {requestId, agentId?, harness?, admin?, givenUp?, session?, endedSession?}` / `rejoin {requestId, agentId?, harness?, session?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |

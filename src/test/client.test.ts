@@ -232,7 +232,7 @@ for (const lost of ["before", "after"]) {
         methods.push(name);
         if (name === "hook_once") send({ id, ok: true, result: { first: true } });
         else if (name === "hold") send({ id, ok: true, result: { first: before === 0 } });
-        else if (method === "pending") send({ id, ok: true, result: { offers, queue: offers.length ? [] : [entry] } });
+        else if (method === "pending") send({ id, ok: true, result: { offers, queue: offers.length ? [] : [entry], held: [] } });
         else if (method === "events" && before === 0) send({ id, ok: false, error: { code: "internal", message: "busy" } });
         else if (method === "events") send({ id, ok: true, result: { events: [], latestEventId: 9, epoch: 1 } });
         else if (nth === 1 && lost === "before") s.destroy();
