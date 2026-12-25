@@ -494,6 +494,7 @@ test("isProcessAlive: a process whose main thread exited lives as long as its ot
   const { pid } = trackChild(spawn("python3", ["-c", script], { stdio: "ignore" }), t);
   await until("its main thread exited", () => / Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8")), 5_000, 20);
   assert.equal(isProcessAlive(pid!), true);
+  assert.equal(isRunning(pid!), true, "the test cleanups see it too");
 });
 
 test("isProcessAlive: a process that exited and was never reaped is not alive", { skip: !LINUX }, async (t) => {

@@ -206,6 +206,22 @@ test("opencode: claim, cancel and rejoin act as the session", async (t) => {
   assert.equal((await call("cancel", { request_id: queued.request_id })).entry.state, "cancelled");
 });
 
+test("opencode: a permit is labelled with the agent that took it (#135)", async (t) => {
+  const call = await openCodeTools(t, await startDaemon(t));
+  const { execute } = call.registered.find((tool) => tool.name === "acquire")!;
+  for (const [agent, label] of [
+    ["build", "opencode:build"],
+    [{ name: "plan" }, "opencode:plan"],
+    [{ id: "review" }, "opencode:review"],
+    [undefined, "opencode:agent"],
+  ] as const) {
+    const { content } = await execute({ reason: "test", op_key: label }, { sessionID: "ses_1", agent });
+    const [holder] = (await call("status")).pools[0].holders;
+    assert.equal(holder.agentLabel, label);
+    await call("release", { permit_token: JSON.parse(content[0].text).permit_token });
+  }
+});
+
 test("opencode: a heartbeat renews the untracked permits taken as other agents (#20)", async (t) => {
   const d = await startDaemon(t);
   const c = d.client();

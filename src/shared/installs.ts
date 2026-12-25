@@ -45,7 +45,7 @@ export function pathBinCandidates(platform: NodeJS.Platform = process.platform, 
  */
 export function pathInstall(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): PkgRootInfo | null {
   for (const binPath of pathBinCandidates(platform, env)) {
-    const found = installOf(binPath);
+    const found = installOf(binPath, platform);
     if (found) return found;
   }
   return null;
@@ -53,16 +53,16 @@ export function pathInstall(platform: NodeJS.Platform = process.platform, env: N
 
 /**
  * The copy a PATH binary runs, or null: the package its links lead to, else,
- * for a shim or wrapper script, the one around its directory.
+ * for a shim or wrapper script, the one around its directory, or on Windows
+ * the one npm puts in the node_modules beside its shim.
  */
-export function packageOfBin(binPath: string): PkgRootInfo | null {
-  return enclosingPackage(dirname(realpathOr(binPath))) ?? enclosingPackage(dirname(binPath));
-}
-
-/** The install behind a PATH binary, or null. */
-function installOf(binPath: string): PkgRootInfo | null {
-  // npm on Windows: <prefix>\load-lock.cmd next to <prefix>\node_modules.
-  return packageOfBin(binPath) ?? enclosingPackage(join(dirname(binPath), "node_modules", PKG_NAME), 1);
+export function installOf(binPath: string, platform: NodeJS.Platform = process.platform): PkgRootInfo | null {
+  const dir = dirname(binPath);
+  return (
+    enclosingPackage(dirname(realpathOr(binPath))) ??
+    enclosingPackage(dir) ??
+    (isWindows(platform) ? enclosingPackage(join(dir, "node_modules", PKG_NAME), 1) : null)
+  );
 }
 
 /**
@@ -81,7 +81,7 @@ export function hostInstalls(platform: NodeJS.Platform = process.platform, env: 
     } catch {
       continue;
     }
-    const found = installOf(binPath);
+    const found = installOf(binPath, platform);
     if (found) out.push(found);
   }
   return out;
