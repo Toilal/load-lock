@@ -58,6 +58,7 @@ import {
   EventsParams,
   EventsResult,
   GetConfigResult,
+  HolderAhead,
   HolderDiag,
   JournalEntry,
   MachineConfig,
@@ -72,11 +73,13 @@ import {
   RejoinParams,
   ReleaseParams,
   ReleaseResult,
+  StatsResult,
   StatusResult,
 } from "../shared/protocol.js";
 import { withoutAdapterCopies } from "../shared/configure.js";
 import { boundedRequestText, boundedText, MAX_LABEL, MAX_OUTCOME, MAX_REASON } from "../shared/text.js";
 import { checkConfigChanges, checkNewPoolName, readJournalEntry } from "../shared/validate.js";
+import { EndedPermits } from "./stats.js";
 import { checkWeight } from "../shared/weight.js";
 
 import { randomBytes } from "node:crypto";
@@ -128,6 +131,10 @@ interface Entry {
   leaseDeadline?: number;
   lastSeen?: number;
   enqueuedAt?: number;
+  /** Unknown for a permit that a daemon up to 1.7.4 journaled. */
+  requestedAt?: number;
+  /** See AcquireParams.unnamed. */
+  unnamed?: boolean;
   endCause?: EndCause;
   /** Journal fields this version doesn't know (written by a newer daemon); written back as-is (issue #51). */
   journalExtra?: Record<string, unknown>;
@@ -153,7 +160,8 @@ interface PastOffer {
 const JOURNAL_FIELDS: Record<keyof JournalEntry, true> = {
   formatVersion: true, requestId: true, pool: true, agentId: true, harness: true, agentLabel: true, cwd: true, opKey: true,
   reason: true, weight: true, permitToken: true, phase: true, pid: true, pgid: true, pidStartTime: true, claimedAt: true,
-  startDeadline: true, startedAt: true, state: true, enqueuedAt: true,
+  startDeadline: true, startedAt: true, state: true, enqueuedAt: true, requestedAt: true,
+  unnamed: true,
 };
 /**
  * Journal entry fields this version understands; everything else is carried through (issue #51).
@@ -183,6 +191,8 @@ function entryOf(j: JournalEntry) {
     opKey: j.opKey,
     reason: j.reason,
     weight: j.weight,
+    requestedAt: j.requestedAt,
+    unnamed: j.unnamed,
     journalExtra: journalExtra(j),
   };
 }
@@ -200,8 +210,15 @@ function journaled(e: Entry) {
     opKey: e.opKey,
     reason: e.reason,
     weight: e.weight,
+    requestedAt: e.requestedAt,
+    unnamed: e.unnamed,
   };
 }
+
+const RECLAIMED: Record<EndCause, boolean> = { released: false, job_ended: false, start_deadline: true, lease_expired: true, admin: true };
+
+/** What the stats count a request under. */
+const operationOf = (e: Entry): string => (e.unnamed && e.reason) || e.opKey;
 
 const ownKey = (agentId: string, opKey: string) => `${agentId}\u0000${opKey}`;
 const rid = () => "req_" + randomBytes(12).toString("hex");
@@ -218,6 +235,7 @@ export class Machine {
   private pastOffers = new Map<string, PastOffer>(); // by offer token, for precise errors
   private events: MachineEvent[] = [];
   private nextEventId = 1;
+  private endedPermits = new EndedPermits();
   private clock: () => number;
   startedAt: number;
 
@@ -481,6 +499,8 @@ export class Machine {
         opKey,
         reason,
         weight,
+        unnamed: p.unnamed,
+        requestedAt: this.now(),
         state: "held",
         since: this.now(),
         startedAt: undefined,
@@ -506,6 +526,8 @@ export class Machine {
       opKey,
       reason,
       weight,
+      unnamed: p.unnamed,
+      requestedAt: this.now(),
       state: "queued",
       since: this.now(),
     };
@@ -651,7 +673,7 @@ export class Machine {
   // ------------------------------------------------------------------ release
 
   /** Idempotent release: a second release returns the terminal state. */
-  release(permitToken: string, { outcome = "", reason = "" }: Omit<ReleaseParams, "permitToken"> = {}): ReleaseResult {
+  release(permitToken: string, { outcome = "", reason = "", unused = false }: Omit<ReleaseParams, "permitToken"> = {}): ReleaseResult {
     const id = this.permitTokens.get(permitToken);
     if (!id) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     const e = this.entries.get(id)!;
@@ -662,7 +684,7 @@ export class Machine {
     this.finish(e, "released", "released", {
       outcome: boundedText(outcome.trim(), MAX_OUTCOME).trim() || undefined,
       detail: boundedText(reason.trim(), MAX_REASON).trim() || undefined,
-    });
+    }, unused);
     return { entry: this.snapshot(e), releasedNow: true };
   }
 
@@ -677,8 +699,17 @@ export class Machine {
     this.finish(e, "auto_released", "job_ended", { detail: cause });
   }
 
-  private finish(e: Entry, eventType: EventType, cause: EndCause, says: Pick<MachineEvent, "outcome" | "detail">): void {
+  private finish(e: Entry, eventType: EventType, cause: EndCause, says: Pick<MachineEvent, "outcome" | "detail">, unused = false): void {
     const pool = e.pool;
+    if (!unused) {
+      this.endedPermits.add({
+        operation: operationOf(e),
+        agentId: e.agentId,
+        waitMs: e.requestedAt === undefined ? undefined : Math.max(0, e.since - e.requestedAt),
+        heldMs: Math.max(0, this.now() - e.since),
+        reclaimed: RECLAIMED[cause],
+      });
+    }
     e.state = "released";
     e.endCause = cause;
     e.since = this.now();
@@ -884,6 +915,29 @@ export class Machine {
       pools,
       events: { latestEventId: this.latestEventId() },
     };
+  }
+
+  // ------------------------------------------------------------------- stats
+
+  stats(): StatsResult {
+    return { since: this.startedAt, ...this.endedPermits.report() };
+  }
+
+  /** Undefined when no permit of the operations that hold the pool has ended. A holder past its usual time may never end: it comes last. */
+  holderAhead(pool: string): HolderAhead | undefined {
+    let first: HolderAhead | undefined;
+    const sooner = (a: HolderAhead, b: HolderAhead) => {
+      const [left, other] = [a, b].map((h) => h.usualHoldMs - h.heldForMs);
+      return left < 0 === other < 0 ? Math.abs(left) < Math.abs(other) : left >= 0;
+    };
+    for (const e of this.entries.values()) {
+      if (e.pool !== pool || e.state !== "held") continue;
+      const usualHoldMs = this.endedPermits.usualHoldMs(operationOf(e));
+      if (usualHoldMs === undefined) continue;
+      const holder = { usualHoldMs, heldForMs: Math.max(0, this.now() - e.since) };
+      if (!first || sooner(holder, first)) first = holder;
+    }
+    return first;
   }
 
   /** Held permits — input for daemon liveness sweeps and CLI recovery. */
@@ -1211,6 +1265,7 @@ export class Machine {
         state: j.state === "paused" ? "paused" : "queued",
         since: j.state === "paused" ? Math.min(j.claimedAt, this.now()) : this.now(),
         enqueuedAt: j.enqueuedAt ?? j.claimedAt,
+        requestedAt: j.requestedAt ?? j.enqueuedAt ?? j.claimedAt,
       };
       this.entries.set(e.id, e);
       this.byKey.set(ownKey(e.agentId, e.opKey), e.id);

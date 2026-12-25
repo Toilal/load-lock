@@ -611,4 +611,5 @@ test("acquire: a permit granted once every client that asked is gone is released
     return (await eventsOf(c, "late")).at(-1) === "released";
   });
   assert.equal((await c.request("status")).pools[0].used, 0);
+  assert.deepEqual((await c.request("stats")).operations, [], "nobody used it");
 });

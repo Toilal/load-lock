@@ -8,9 +8,9 @@ import { POLICY_BRIEF } from "../policy/text.js";
 import { agentGuideText } from "../shared/agent-guide.js";
 import { attachPid } from "../shared/attach-pid.js";
 import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../shared/configure.js";
-import { acquireNextAction, releaseNote, START_WORK } from "../shared/next-action.js";
+import { acquireNextAction, releaseNote, START_WORK, waitEstimate } from "../shared/next-action.js";
 import { requestWithOffers, withOffers } from "../shared/offers.js";
-import type { AcquireResult, EntrySnapshot, OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
+import type { AcquireResult, EntrySnapshot, HolderAhead, OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJobResult, unknownJobResult } from "../shared/run-job.js";
 import { waitForLocalJob, waitForTrackedJob } from "../shared/wait-completion.js";
 import { WaitAbortedError } from "../shared/wait-start.js";
@@ -51,6 +51,8 @@ const requestAs = (input: MaybeAs, host: ToolHost, method: string, params: Recor
 
 const relay = (input: MaybeAs, host: ToolHost, method: string, params: Record<string, unknown>) =>
   requestWithOffers(host.client, callerOf(input, host).agentId, method, params);
+
+const aheadAnswer = (ahead: HolderAhead | undefined) => ahead && { usual_hold_ms: ahead.usualHoldMs, held_for_ms: ahead.heldForMs };
 
 /** Has the adapter renew the lease of the permits of this agent. */
 function keepAlive(host: ToolHost, entry?: EntrySnapshot | null): void {
@@ -107,6 +109,7 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
       keepAlive(host, res.entry);
       if (res.entry) host.onRequest?.(res.entry, res.counted);
       const e: Partial<OwnerEntrySnapshot> = res.entry ?? {};
+      const ahead = res.state === "queued" ? res.ahead : undefined;
       return answer(input, host, {
         state: res.state,
         request_id: e.requestId,
@@ -117,6 +120,8 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
         start_deadline: e.startDeadline,
         reason: e.reason,
         next_action: acquireNextAction(res),
+        estimate: waitEstimate(ahead),
+        ahead: aheadAnswer(ahead),
         entry: res.entry,
         pending: res.pending,
       });
@@ -219,6 +224,8 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
             res.state === "offered"
               ? "Capacity was free: you have a new offer — claim(offer_token) now."
               : `Queued at position ${res.entry?.position ?? "?"}; continue light work.`,
+          estimate: waitEstimate(res.ahead),
+          ahead: aheadAnswer(res.ahead),
           entry: res.entry,
         },
         res.pending,

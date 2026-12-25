@@ -1046,6 +1046,8 @@ load-lock help
 load-lock doctor
 # human view: usage, holders w/ phase+pid, offers, queue, paused, each with its request id
 load-lock status
+# how long permits were waited for and held, per operation and per agent; --json for the figures in ms
+load-lock stats
 # your own offers/queue entries (JSON)
 load-lock pending
 # the events so far, then new ones as they happen (grants, offers, releases, reclaims...), one JSON per line, across daemon restarts; with --since, only those after it
@@ -1057,6 +1059,16 @@ load-lock recover list
 # admin release: prints the holder and its job, then releases without asking
 load-lock recover force-release --id <request-id>
 ```
+
+`stats` helps to choose the capacity. It gives the count, the median and the
+longest wait (from the request to the permit) and hold (from the permit to its
+end) of the permits that ended since the daemon started. Permits taken back
+(never started, lease expired, force-released) are counted apart, and those
+given back because no command could start are left out. An operation is
+the op key, or the reason for a `load-lock run` without `--op-key`. The daemon
+keeps in memory the last 100 permits of each of the 200 operations used last, and
+writes none of it: a restart empties the figures. `stats` starts no daemon, and
+exits 69 when none runs.
 
 `doctor` starts the daemon when none runs. It exits 69 when it cannot reach one,
 and 0 with warnings only. A `capacity` line gives the capacity of the pool `heavy`
@@ -1075,7 +1087,7 @@ A pool paused with a capacity of 0 gets none.
 | 64 | Usage: the command line is wrong, nothing was done. |
 | 65 | Refused by the daemon (invalid value, unknown request id or pool, `version_conflict`), or a config file left as it is. |
 | 68 | Not granted yet (queued, paused, denied), or the job of `wait --job` still runs. |
-| 69 | An offer, a request or a permit that cannot be used as asked: `offer_expired`, `stale_token`, `wrong_state`, or `denied` as another agent's. For `acquire` and `wait --id`: the work of this request already runs; the JSON still says `granted`, with its `phase`, and stderr what to do. For `wait`: a request that is gone, whose id is unknown, or that is live under another agent id, then given as `owner_agent_id`: do not acquire again. For `doctor` and `service status`: no daemon runs, or none answers. |
+| 69 | An offer, a request or a permit that cannot be used as asked: `offer_expired`, `stale_token`, `wrong_state`, or `denied` as another agent's. For `acquire` and `wait --id`: the work of this request already runs; the JSON still says `granted`, with its `phase`, and stderr what to do. For `wait`: a request that is gone, whose id is unknown, or that is live under another agent id, then given as `owner_agent_id`: do not acquire again. For `doctor`, `service status` and `stats`: no daemon runs, or none answers. |
 | 70 | Internal error, daemon unreachable, failed `service` or `update`. |
 
 `load-lock run` exits with the code of its command; its own codes are below.

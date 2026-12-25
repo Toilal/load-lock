@@ -264,6 +264,9 @@ export interface JournalEntry {
   state?: "held" | "queued" | "paused";
   /** When the request last entered the queue (queued and paused only) — restores FIFO order. */
   enqueuedAt?: number;
+  /** When the request was made, and AcquireParams.unnamed. Absent from journals of daemons up to 1.7.4. */
+  requestedAt?: number;
+  unnamed?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -446,9 +449,21 @@ export const MAX_WAIT_MS = 600_000;
 /** `counted`: the daemon counts the calls told of the request, and takes `givenUp`. Daemons up to 1.7.4 do not. */
 export type AcquireResult =
   | { state: "granted"; entry: OwnerEntrySnapshot; counted?: true }
-  | { state: "queued"; entry: OwnerEntrySnapshot; counted?: true }
+  | { state: "queued"; entry: OwnerEntrySnapshot; counted?: true; ahead?: HolderAhead }
   | { state: "paused"; entry: OwnerEntrySnapshot; counted?: true }
   | { state: "denied"; entry: null }; // subscribeIfBusy: false and no capacity, or others wait for it; nothing was queued
+
+/**
+ * The holder expected to end first in the pool of a queued request: an
+ * estimate, given when permits of its operation have ended before. Daemons up
+ * to 1.7.4 never send it.
+ */
+export interface HolderAhead {
+  /** Median hold duration of its operation. */
+  usualHoldMs: number;
+  /** How long it has held its permit. */
+  heldForMs: number;
+}
 
 export interface ClaimParams {
   offerToken: string;
@@ -479,6 +494,8 @@ export interface ReleaseParams {
   givenUp?: boolean;
   /** The `session` of the `acquire` given up: a call already taken back is not counted twice. */
   session?: string;
+  /** No work started under the permit: the stats leave it out, as one `givenUp`. Daemons up to 1.7.4 ignore it. */
+  unused?: boolean;
 }
 export interface ReleaseResult {
   entry: EntrySnapshot;
@@ -534,6 +551,8 @@ export interface RejoinResult {
   entry: OwnerEntrySnapshot;
   /** See AcquireResult. */
   counted?: true;
+  /** When queued. */
+  ahead?: HolderAhead;
 }
 
 /** Start job: associate a claimed permit with a real process. Atomic wrt reclamation. */
@@ -604,6 +623,35 @@ export interface PendingResult {
 
 export interface StatusParams {
   pool?: string;
+}
+
+export interface DurationStats {
+  medianMs: number;
+  longestMs: number;
+}
+export interface PermitStats {
+  count: number;
+  /** From the request to the grant. Absent when it is known for none, as `held` without any permit. */
+  wait?: DurationStats;
+  /** From the grant to the end. */
+  held?: DurationStats;
+}
+export interface EndedPermitStats {
+  /** Released by their owner, or whose job has ended. */
+  completed: PermitStats;
+  /** Taken back: never started, lease expired, or force-released. */
+  reclaimed: PermitStats;
+}
+/** The permits that ended since the daemon started, the operation or the agent of the latest one first. */
+export interface StatsResult {
+  /** When the count started: the start of the daemon, epoch ms. */
+  since: number;
+  /** An operation is the op key of its requests, or their reason when nobody can name that key again (AcquireParams.unnamed). */
+  operations: ({ operation: string } & EndedPermitStats)[];
+  /** On the same permits. An agent has no label here: a label is that of one permit, and agents may share it. */
+  agents: ({ agentId: string } & EndedPermitStats)[];
+  /** The last permits of each operation, and the operations used last, that the figures are about. */
+  kept: { permitsPerOperation: number; operations: number };
 }
 
 export interface GetConfigResult {
@@ -829,6 +877,7 @@ export interface RpcMethods {
   heartbeat: { params: HeartbeatParams; result: DoneResult };
   pending: { params: PendingParams; result: PendingResult };
   status: { params: StatusParams; result: StatusResult };
+  stats: { params: NoParams; result: StatsResult };
   get_config: { params: NoParams; result: GetConfigResult };
   configure: { params: ConfigureParams; result: ConfigureResult };
   inspect: { params: NoParams; result: InspectResult };
