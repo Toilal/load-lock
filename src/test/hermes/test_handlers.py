@@ -360,6 +360,21 @@ class Jobs(FakeCli):
         self.assertEqual(self.end(job_id)["permit_released"], True)
 
 
+class Heartbeats(FakeCli):
+    def test_a_heartbeat_starts_no_daemon(self):
+        beat = tools.Heartbeat(interval_s=0.01)
+        beat.touch("hermes:s1")
+        sent = []
+
+        def run_cli(args, env=None, **_):
+            sent.append((args, env))
+            beat.stop()
+
+        with mock.patch.object(runtime, "run_cli", run_cli):
+            beat._run()
+        self.assertEqual(sent, [(["heartbeat", "--agent", "hermes:s1"], {"LOAD_LOCK_NO_SPAWN": "1"})])
+
+
 class Slash(FakeCli):
     def test_pending_is_that_of_the_session(self):
         tools.slash_load_lock("pending", session_id="s1")
