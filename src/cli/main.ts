@@ -12,7 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { LLClient, withClient } from "../shared/client.js";
 import { cursorAt } from "../shared/event-cursor.js";
-import { type AcquireResult, type AdminListResult, type ErrorCode, type EventsResult, type HolderDiag, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type RejoinResult, type ReleaseResult, type StatsResult, type StatusResult, isUnknownMethod } from "../shared/protocol.js";
+import { type AcquireResult, type AdminListResult, type ErrorCode, type EventsResult, type HolderDiag, type OwnerEntrySnapshot, type PendingResult, ProtocolError, RUN_LABEL, type RejoinResult, type ReleaseResult, type StatsResult, type StatusResult, isUnknownMethod } from "../shared/protocol.js";
 import { MAX_REASON, boundedOpKey, printable, printableJson, printableLines } from "../shared/text.js";
 import { waitForTurn, waitForTurnAnswer } from "../shared/wait-turn.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
@@ -715,7 +715,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       const named = S("op-key") !== "";
       const request = {
         ...acquireParams({
-          agentLabel: S("label") || "load-lock run",
+          agentLabel: S("label") || RUN_LABEL,
           opKey: S("op-key") || `run/${described}/${Date.now()}-${process.pid}`,
           reason: S("reason") || described,
           waitMs: B("no-queue") ? 0 : (N("wait-ms") ?? 5_000),

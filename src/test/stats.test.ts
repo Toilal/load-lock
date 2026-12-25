@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { formatStats } from "../cli/stats.js";
 import { Machine, defaultConfig } from "../core/state.js";
 import { EndedPermits, OPERATIONS_KEPT, PERMITS_KEPT, type EndedPermit } from "../core/stats.js";
-import type { AcquireParams, JournalEntry, StatsResult } from "../shared/protocol.js";
+import { type AcquireParams, type JournalEntry, RUN_LABEL, type StatsResult } from "../shared/protocol.js";
 
 const SECOND = 1_000;
 
@@ -183,6 +183,12 @@ test("a queued request is told of the holder expected to end first, when that is
   assert.deepEqual(m.holderAhead("heavy"), { usualHoldMs: 600 * SECOND, heldForMs: 81 * SECOND }, "the short one is late, and may never end");
   pass(600);
   assert.deepEqual(m.holderAhead("heavy"), { usualHoldMs: 600 * SECOND, heldForMs: 681 * SECOND }, "all are late: the one that is the least so");
+});
+
+test("stats: the label of `load-lock run` does not hide the one an agent gave", () => {
+  const ended = new EndedPermits();
+  for (const [agentId, agentLabel] of [["a", "Bee"], ["a", undefined], ["a", RUN_LABEL], ["b", RUN_LABEL], ["c", undefined]] as const) ended.add(permit({ agentId, agentLabel }));
+  assert.deepEqual(ended.report().agents.map((g) => [g.agentId, g.agentLabel]), [["c", undefined], ["b", RUN_LABEL], ["a", "Bee"]]);
 });
 
 // ---------------------------------------------------------------- text output

@@ -475,6 +475,9 @@ export interface ClaimResult {
   entry: OwnerEntrySnapshot;
 }
 
+/** The label `load-lock run` gives its permits without `--label`: it says nothing of the agent. */
+export const RUN_LABEL = "load-lock run";
+
 export interface ReleaseParams {
   permitToken: string;
   /** How the work ended, usually "success" or "failure"; any text is accepted. */
