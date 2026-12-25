@@ -724,6 +724,14 @@ test("mcp: an acquire blocked as a job starts and the stdin of the server ends t
   assert.deepEqual([offers.map((o: EntrySnapshot) => o.opKey), held], [["next"], []]);
 });
 
+test("mcp: the server exits when an answer finds its stdout broken, its stdin still open (#53)", async (t) => {
+  const { child, send, exited } = bareMcp(t, await startDaemon(t), "gone");
+  child.stdout!.destroy();
+  send("status", {});
+  await exited();
+  assert.equal(child.exitCode, 0);
+});
+
 test("mcp: what job_stop ends is killed even when the stdin of the server ends meanwhile (#53)", async (t) => {
   const d = await startDaemon(t);
   const c = d.client();

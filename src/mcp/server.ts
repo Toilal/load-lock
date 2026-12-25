@@ -162,7 +162,7 @@ export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "hear
   const harnessGone = new AbortController();
   const gone = new Promise((resolve) => harnessGone.signal.addEventListener("abort", resolve, { once: true }));
   for (const event of ["end", "close"]) process.stdin.once(event, () => harnessGone.abort());
-  process.stdout.on("error", () => {});
+  process.stdout.on("error", () => harnessGone.abort());
   const starts: Promise<PermitJob>[] = [];
   const calls = new Set<Promise<ToolResult>>();
   const onCall = (call: Promise<ToolResult>): void => {
