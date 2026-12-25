@@ -12,7 +12,8 @@ import { connectMcp, openCodeTools } from "./surfaces.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { LLClient } from "../shared/client.js";
-import { waitForTurn, WaitAbortedError } from "../shared/wait-turn.js";
+import { WaitAbortedError } from "../shared/wait-start.js";
+import { waitForTurn } from "../shared/wait-turn.js";
 import { TOOLS } from "../tools/table.js";
 
 const ACQ = (agentId: string, opKey: string, extra: Record<string, unknown> = {}) => ({

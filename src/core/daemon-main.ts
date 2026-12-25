@@ -6,8 +6,8 @@
  */
 import { Daemon } from "./daemon.js";
 import { openLog } from "./log.js";
-import { stateDir as defaultStateDir } from "./persist.js";
 import { ProtocolError } from "../shared/protocol.js";
+import { stateDir as defaultStateDir } from "../shared/transport.js";
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(name);

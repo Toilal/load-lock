@@ -526,6 +526,29 @@ limit, for instance) is recorded in `daemon.json`, shown by `doctor`, and
 leaves the main socket serving. Windows has no sandbox socket: no sandbox
 recipe uses its named pipe.
 
+## Package entry points
+
+What the package exports is frozen: an entry listed here stays under the same
+name, since configs, adapters and installed copies resolve them. Any other
+path is internal, and importing it is refused. `src/test/package.test.ts`
+compares this list with `package.json` and with what is packed.
+
+| Specifier | What it is |
+|---|---|
+| `@aron98/load-lock` | the OpenCode plugin |
+| `@aron98/load-lock/tui` | the OpenCode TUI panel |
+| `@aron98/load-lock/shared/client`, `@aron98/load-lock/shared/client.js` | the client of the daemon |
+| `@aron98/load-lock/shared/protocol`, `@aron98/load-lock/shared/protocol.js` | the wire types |
+| `@aron98/load-lock/policy/text`, `@aron98/load-lock/policy/text.js` | the policy texts |
+| `@aron98/load-lock/mcp/server`, `@aron98/load-lock/mcp/server.js` | the MCP server |
+| `@aron98/load-lock/core/daemon`, `@aron98/load-lock/core/daemon.js` | the daemon, to run in-process |
+| `@aron98/load-lock/dist/core/daemon-main.js` | the daemon's executable |
+| `@aron98/load-lock/dist/cli/main.js` | the `load-lock` executable |
+| `@aron98/load-lock/dist/mcp/main.js` | the `load-lock-mcp` executable |
+| `@aron98/load-lock/dist/adapters/opencode/plugin.js` | the OpenCode plugin, by its file |
+| `@aron98/load-lock/dist/adapters/opencode/tui.js` | the OpenCode TUI panel, by its file |
+| `@aron98/load-lock/dist/shared/client.js` | the client, by its file |
+
 ## Extension points
 
 The protocol already carries weights (a request may ask for >1 units of

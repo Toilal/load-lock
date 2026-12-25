@@ -21,7 +21,7 @@
 # litellm service; the claude container never sees it.
 services:
   litellm:
-    image: ghcr.io/berriai/litellm:main-latest
+    image: ghcr.io/berriai/litellm:v1.115.1
     # NB: --no-db was removed in recent litellm builds; the proxy runs fine
     # without a database as long as no DB-backed features are requested.
     command: ["--config", "/app/config.yaml", "--port", "4000"]

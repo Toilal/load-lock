@@ -47,8 +47,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /pkg
 COPY --from=builder /src/*.tgz ./
-# codex is version-pinned for reproducible verification; bump deliberately.
-# Exec mode never injects MCP tools at 0.16x (upstream bug, openai/codex#38689);
+# The harnesses are version-pinned for reproducible verification; bump deliberately.
+# codex: exec mode never injects MCP tools at 0.16x (upstream bug, openai/codex#38689);
 # the interactive TUI path plus docker/codex-api-shim.js handle it (see
 # docker/verify-codex.sh for the full story).
 RUN { [ "$LOAD_LOCK_GLOBAL" = 0 ] || npm install -g ./*.tgz; } \
@@ -57,7 +57,7 @@ RUN { [ "$LOAD_LOCK_GLOBAL" = 0 ] || npm install -g ./*.tgz; } \
       # --allow-scripts: npm 11 blocks package postinstall scripts by default;
       # claude-code's install.cjs sets up bundled ripgrep + platform files and
       # the CLI is unreliable without it.
-      claude-code)  npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code ;; \
+      claude-code)  npm install -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code@2.1.352 ;; \
       *) echo "unknown HARNESS: $HARNESS" >&2; exit 64 ;; \
     esac \
  && mkdir -p /workspace
@@ -98,6 +98,7 @@ RUN chown -R node:node /opt/load-lock-repo
 # claude-pty.py drives the interactive TUI through a pty for the parts of
 # verification that need an idle session or slash commands (/compact,
 # async await-offer wake).
+COPY docker/verify-lib.sh /usr/local/bin/verify-lib.sh
 COPY docker/verify-codex.sh /usr/local/bin/verify-codex.sh
 COPY docker/verify-claude-code.sh /usr/local/bin/verify-claude-code.sh
 COPY docker/verify-claude-plugin-lib.sh /usr/local/bin/verify-claude-plugin-lib.sh

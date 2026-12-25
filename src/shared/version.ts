@@ -12,6 +12,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { enclosingPackage, type PkgRootInfo } from "./pkginfo.js";
 import { DAEMON_PROTOCOL_VERSION } from "./protocol.js";
 
 let cached: string | undefined;
@@ -37,6 +38,11 @@ export function packageRoot(): string {
   return join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 }
 
+/** THIS copy, by its package.json; null when it cannot be read. */
+export function ownPackage(): PkgRootInfo | null {
+  return enclosingPackage(packageRoot());
+}
+
 /** Version of THIS copy of load-lock (the on-disk install running now). */
 export function packageVersion(): string {
   if (cached === undefined) {
@@ -54,30 +60,45 @@ export function packageVersion(): string {
 }
 
 /**
- * Best-effort dotted-version comparison ("1.2.1" vs "1.10.0"): numeric
- * segments compared left to right, missing segments as 0, non-numeric
- * prefixes of a segment ("2-beta" → 2) tolerated. Returns -1 / 0 / 1.
- * Unparseable input never throws — it compares as 0.0.0, so the daemon
- * never acts (restarts) on a garbage version.
+ * Semver precedence: numbers left to right, a prerelease below its release,
+ * build metadata ignored. Lenient: a missing segment is 0, and so is one that
+ * does not start with a digit, so that garbage never throws nor passes for a
+ * newer version. The launcher and the Hermes plugin hold a copy, compared by
+ * src/test/parity-cases.json. Returns -1 / 0 / 1.
  */
 export function compareVersions(a: string, b: string): number {
   const pa = parse(a);
   const pb = parse(b);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i] ?? 0;
-    const y = pb[i] ?? 0;
+  for (let i = 0; i < Math.max(pa.numbers.length, pb.numbers.length); i++) {
+    const x = pa.numbers[i] ?? 0;
+    const y = pb.numbers[i] ?? 0;
     if (x !== y) return x < y ? -1 : 1;
+  }
+  return comparePrereleases(pa.prerelease, pb.prerelease);
+}
+
+/** The order of two prereleases, as their dot-separated identifiers; none is a release. */
+function comparePrereleases(a: string[], b: string[]): number {
+  if (!a.length || !b.length) return Math.sign(b.length - a.length);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i];
+    const y = b[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const numeric = [x, y].map((id) => /^\d+$/.test(id));
+    if (numeric[0] !== numeric[1]) return numeric[0] ? -1 : 1;
+    const [p, q] = numeric[0] ? [Number(x), Number(y)] : [x, y];
+    if (p !== q) return p < q ? -1 : 1;
   }
   return 0;
 }
 
-function parse(v: string): number[] {
-  return v
-    .split(".")
-    .map((seg) => {
-      const m = /^(\d+)/.exec(seg.trim());
-      return m ? Number(m[1]) : 0;
-    });
+function parse(v: string): { numbers: number[]; prerelease: string[] } {
+  const [, core, prerelease] = /^([^-+]*)(?:-([^+]*))?/.exec(v)!;
+  return {
+    numbers: core.split(".").map((segment) => Number(/^\s*(\d+)/.exec(segment)?.[1] ?? 0)),
+    prerelease: prerelease ? prerelease.split(".") : [],
+  };
 }
 
 /** What to say when the daemon speaks another protocol version than this copy. Nothing is refused: see DAEMON_PROTOCOL_VERSION. */

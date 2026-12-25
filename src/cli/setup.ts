@@ -407,8 +407,6 @@ export function planConverge(inv: Inventory, opts: PlanOptions): Plan {
 
 export interface ApplyOptions {
   project: string;
-  /** dist/ of the running copy (what `install` is called with). */
-  binDir?: string;
 }
 
 export interface ApplyResult {
@@ -436,7 +434,7 @@ export async function applyPlan(inv: Inventory, plan: Plan, opts: ApplyOptions):
         const manual: string[] = [];
         done.push(...[...removeClaudeLoose(c, manual), ...manual].map((d) => `${h.harness}: ${d}`));
       } else {
-        const install = { harness: h.harness, project: opts.project, binDir: opts.binDir };
+        const install = { harness: h.harness, project: opts.project };
         // A refusal must come before the hooks of the project are removed.
         await installCommand({ ...install, check: true });
         const d = DESCRIPTORS[h.harness];

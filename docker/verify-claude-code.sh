@@ -67,15 +67,8 @@ else
 fi
 has_phase() { [[ ",$PHASES," == *",${1},"* ]]; }
 
-note() { printf '\n===== %s =====\n' "$*"; }
+. "$(dirname "$0")/verify-lib.sh"
 now_ms() { date +%s%3N; }
-
-permit_of() { node -e 'process.stdout.write((JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).entry||{}).permitToken ?? "")' "$1"; }
-state_of() { node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).state ?? "")' "$1"; }
-
-# Strip ANSI escapes / control chars from a raw pty log, then join wrapped
-# lines so word-wrapped phrases still grep cleanly.
-clean_log() { perl -pe 's/\e\[[0-9;?]*[a-zA-Z]//g; s/\e\][^\e\x07]*(?:\e\\|\x07)?//g; s/[\x00-\x08\x0b-\x1f]//g' "$1" | tr '\n' ' '; }
 
 wait_pool_free() {
   for _ in $(seq 1 90); do
@@ -121,7 +114,7 @@ RESULTS=/workspace/results.txt
 result() { echo "RESULT $*" | tee -a "$RESULTS"; }
 
 if [ "$MODE" = plugin ]; then
-  . /usr/local/bin/verify-claude-plugin-lib.sh
+  . "$(dirname "$0")/verify-claude-plugin-lib.sh"
   plugin_preflight
   has_phase s1 && phase_s1
   has_phase s2 && phase_s2

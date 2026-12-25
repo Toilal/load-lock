@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { PKG_NAME } from "../../shared/pkginfo.js";
+import { isJsonObject } from "../../shared/validate.js";
 import type { Integration, Owner } from "./types.js";
 
 export function readText(file: string): string | undefined {
@@ -24,9 +25,7 @@ export function readJson(file: string): any {
   }
 }
 
-export function isObject(v: unknown): v is Record<string, any> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
+export const isObject: (v: unknown) => v is Record<string, any> = isJsonObject;
 
 /** Do two paths name one file or directory, links resolved? */
 export function sameFile(a: string, b: string): boolean {

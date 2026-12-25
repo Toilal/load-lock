@@ -632,8 +632,9 @@ A sidecar's env was verified from omac's source only, not live.
 ### Tier 4 — Aider (manual CLI)
 
 No MCP/hooks; nothing to install. Agents (or humans) use the CLI directly in
-the shell: `load-lock acquire ... && load-lock run -- <cmd>` handles
-acquire→run→release in one command line.
+the shell: `load-lock run --op-key <key> --reason <why> -- <cmd>` handles
+acquire→run→release in one command. No `acquire` before it: that would be a
+second permit.
 
 ## Live dashboard surfaces (issue #10)
 
@@ -757,13 +758,13 @@ Labels stay human-readable: session-derived ids get a short holder label
 - Config-tested: Gemini CLI, Copilot CLI, Cline, Roo Code, Goose (installer
   round-trips, temp HOME; real harnesses not installed on the verification
   machine).
-- Core daemon/protocol/CLI + adapters: 125 automated tests + scripted 3-worktree demo
+- Core daemon/protocol/CLI + adapters: automated tests + scripted 3-worktree demo
   (three independent agent processes, real git worktrees, one pool), including
-  9 dashboard tests (view-model shaping, event-cursor resume across a daemon
+  the dashboard (view-model shaping, event-cursor resume across a daemon
   restart, reconnect, and a `load-lock dashboard --once` render smoke test),
-  9 bounded-wait tests (multi-process `wait_for_turn`: FIFO wake with
+  the bounded waits (multi-process `wait_for_turn`: FIFO wake with
   auto-claim, timeout/pause/cancel/restart/abort paths, `maxTurnWaitMs` cap,
-  MCP snake_case round trip) and 5 omac installer contract tests
+  MCP snake_case round trip) and the contract of the omac installer
   (populated-profile preservation, idempotent re-install, missing-profile
   creation, global-install read grant, broken-profile refusal).
 - Proposed (researched capabilities, generic adapter only):

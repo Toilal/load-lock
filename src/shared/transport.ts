@@ -1,9 +1,9 @@
 /**
- * Cross-platform transport seam: endpoint paths, liveness probing, stale
- * endpoint cleanup, and process-group termination.
+ * Cross-platform transport seam: endpoint paths, liveness probing, and
+ * process-group termination.
  *
  * POSIX (Linux/macOS): Unix-domain socket at `<state dir>/daemon.sock`,
- * stale-socket cleanup by unlink, process groups via kill(-pgid, sig).
+ * process groups via kill(-pgid, sig).
  * A second socket for sandboxed clients is alone in `<state dir>/sandbox/`,
  * so a sandbox can be granted that directory and nothing else.
  *
@@ -16,10 +16,10 @@
  * job termination uses `taskkill /PID <pid> /T` to kill the tree.
  */
 import { connect } from "node:net";
-import { readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { win32 as winPath, posix as posixPath } from "node:path";
 import { spawn } from "node:child_process";
+import { someProcess } from "./proc-stat.js";
 
 export const DEFAULT_PIPE_NAME = "load-lock";
 
@@ -72,6 +72,11 @@ export function resolveStateDir(
   }
   const xdg = env.XDG_STATE_HOME || pathJoin(platform, env.HOME || userHome(), ".local", "state");
   return pathJoin(platform, xdg, "load-lock");
+}
+
+/** The state directory of this process. */
+export function stateDir(override?: string): string {
+  return resolveStateDir(process.platform, process.env, override);
 }
 
 /**
@@ -137,6 +142,11 @@ export function resolveSocketPath(
   return omacSandboxMarker(env) ? sandboxSocketPath(dir) : mainSocketPath(dir);
 }
 
+/** The transport endpoint of this process. */
+export function socketPath(override?: string): string {
+  return resolveSocketPath(process.platform, process.env, override);
+}
+
 /**
  * Probe whether a daemon is listening on the endpoint (UDS or named
  * pipe — Node's connect handles both). Never throws.
@@ -161,21 +171,6 @@ export function probeTransport(path: string): Promise<boolean> {
       done(false);
     });
   });
-}
-
-/**
- * Remove a stale endpoint left behind by a crashed daemon.
- * POSIX: unlink the socket file (a crashed daemon leaves it behind).
- * Windows: no-op — named pipes are kernel objects and vanish when the
- * last handle closes, so there is nothing to clean up.
- */
-export function removeStaleEndpoint(path: string, platform: NodeJS.Platform = process.platform): void {
-  if (isWindows(platform)) return;
-  try {
-    unlinkSync(path);
-  } catch {
-    /* already gone — fine */
-  }
 }
 
 /**
@@ -223,19 +218,5 @@ export function processGroupAlive(pgid: number, platform: NodeJS.Platform = proc
     return (err as NodeJS.ErrnoException).code === "EPERM";
   }
   if (platform !== "linux") return true;
-  let pids: string[];
-  try {
-    pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
-  } catch {
-    return true;
-  }
-  return pids.some((pid) => {
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      const [state, , pgrp] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      return Number(pgrp) === pgid && state !== "Z" && state !== "X";
-    } catch {
-      return false;
-    }
-  });
+  return someProcess((stat) => stat.pgid === pgid && stat.state !== "Z" && stat.state !== "X") ?? true;
 }

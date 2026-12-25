@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { LLClient, withClient } from "../shared/client.js";
@@ -75,8 +75,8 @@ function printOutcome({ report, text, manual }: Outcome): void {
 }
 
 // Session-derived default identity (issue #49): one id per harness session,
-// so CLI-driven agents on one machine no longer share `cli:$USER@$HOSTNAME`
-// (that remains the fallback when no session can be found).
+// so CLI-driven agents on one machine are told apart. `cli:$USER@$HOSTNAME`
+// is the fallback when no session can be found.
 let identity: SessionIdentity | undefined;
 function sessionId(): SessionIdentity {
   return (identity ??= sessionIdentity({
@@ -557,7 +557,6 @@ async function main(): Promise<void> {
         await installCommand({
           harness: S("harness"),
           project: S("project", process.cwd()),
-          binDir: import.meta.dirname ? join(import.meta.dirname, "..") : undefined,
           legacy: B("legacy"),
           pin: pinFrom(args.values.pin as string | undefined),
         }),
@@ -579,8 +578,7 @@ async function main(): Promise<void> {
         out({ inventory: inv, plan }, () => formatInventory(inv) + "\n" + formatPlan(plan));
         return;
       }
-      const binDir = import.meta.dirname ? join(import.meta.dirname, "..") : undefined;
-      const applied = await applyPlan(inv, plan, { project, binDir });
+      const applied = await applyPlan(inv, plan, { project });
       const after = inventory({ project });
       out({ inventory: after, plan, applied: applied.done, failed: applied.failed }, () => formatInventory(after) + "\n" + formatPlan(plan, applied));
       if (applied.failed.length) process.exitCode = 65;

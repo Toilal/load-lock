@@ -13,7 +13,8 @@ import { requestWithOffers, withOffers } from "../shared/offers.js";
 import type { AcquireResult, EntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJobResult, unknownJobResult } from "../shared/run-job.js";
 import { waitForLocalJob, waitForTrackedJob } from "../shared/wait-completion.js";
-import { waitForTurn, waitForTurnAnswer, WaitAbortedError } from "../shared/wait-turn.js";
+import { WaitAbortedError } from "../shared/wait-start.js";
+import { waitForTurn, waitForTurnAnswer } from "../shared/wait-turn.js";
 import { defineTool, type Tool, type ToolHost, ToolRefusedError } from "./tool.js";
 
 const text = (description: string) => ({ type: "string", description }) as const;

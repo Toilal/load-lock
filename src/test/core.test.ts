@@ -863,7 +863,7 @@ test("events: increasing ids, owner filtering, token stripping", () => {
 test("journal: tracked-alive kept, tracked-dead released, claimed keeps deadline, untracked fresh lease", () => {
   const cfg = defaultConfig();
   cfg.pools = { heavy: { capacity: 4 } };
-  const { m, advance } = mk(cfg);
+  const { m } = mk(cfg);
   const a = grant(m, A, "alive");
   m.startJob(a.permitToken!, 111, 111, "start-111");
   const b = grant(m, B, "dead");

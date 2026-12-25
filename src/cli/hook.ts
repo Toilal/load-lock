@@ -24,11 +24,11 @@
  *    (idle wakeup). loop_count > 0 guards against followup loops. Verified
  *    against the official docs only (contract-tested, not live-verified).
  */
-import { isAbsolute, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { cancelWaiting } from "../shared/cancel-waiting.js";
 import { LLClient, unreachableBrief } from "../shared/client.js";
 import { HARNESS_SESSION_ENV, harnessArgv, harnessProcess, sessionIdentity } from "../shared/identity.js";
+import { within } from "../shared/paths.js";
 import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { MAX_CWD, boundedText } from "../shared/text.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
@@ -168,8 +168,7 @@ async function endSession(sessionId: string): Promise<void> {
 /** One is the other, or a folder of it. */
 function sameWorkspace(a: string, b: string): boolean {
   [a, b] = [a, b].map((path) => boundedText(path, MAX_CWD));
-  const inside = (path: string) => path.split(sep)[0] !== ".." && !isAbsolute(path);
-  return inside(relative(a, b)) || inside(relative(b, a));
+  return within(a, b) || within(b, a);
 }
 
 /**

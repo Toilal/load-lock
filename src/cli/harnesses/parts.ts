@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { shortPolicy } from "../../policy/text.js";
+import { within } from "../../shared/paths.js";
 import {
   ConfigFileError,
   checkMdSection,
@@ -21,7 +22,7 @@ import {
   writeJsonConfig,
 } from "../md-section.js";
 import { hooksIn, isObject, mcpEntry, mcpServersIn, readJson, readText, withoutInstallerHooks } from "./entries.js";
-import { hookLine, within, type Package } from "./package.js";
+import { hookLine, type Package } from "./package.js";
 import type { Harness, Integration, Part } from "./types.js";
 
 // ------------------------------------------------------------------- reading

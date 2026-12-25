@@ -48,14 +48,7 @@ set -eu
 STATE_DIR="$(node -e 'const{join}=require("node:path"),os=require("node:os");process.stdout.write(join(process.env.XDG_STATE_HOME||join(os.homedir(),".local","state"),"load-lock"))')"
 cd /workspace
 
-note() { printf '\n===== %s =====\n' "$*"; }
-
-permit_of() { node -e 'process.stdout.write((JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).entry||{}).permitToken ?? "")' "$1"; }
-state_of() { node -e 'process.stdout.write(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).state ?? "")' "$1"; }
-
-# Strip ANSI escapes / control chars from a raw pty log, then join wrapped
-# lines so word-wrapped phrases still grep cleanly.
-clean_log() { perl -pe 's/\e\[[0-9;?]*[a-zA-Z]//g; s/\e\][^\e\x07]*(?:\e\\|\x07)?//g; s/[\x00-\x08\x0b-\x1f]//g' "$1" | tr '\n' ' '; }
+. "$(dirname "$0")/verify-lib.sh"
 
 note "doctor"
 load-lock service stop >/dev/null 2>&1 || true
