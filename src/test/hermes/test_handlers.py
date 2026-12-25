@@ -395,6 +395,28 @@ class Jobs(FakeCli):
         self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
         self.released(job_id)
 
+    def test_stop_says_that_it_cannot_tell_when_the_daemon_misses_one_answer(self):
+        job_id = self.start("sleep 60 >/dev/null 2>&1 & sleep 0.5")
+        self.end(job_id)
+        entry = tools._held_entry("prm_fake")
+        with mock.patch.object(tools, "_held_entry", side_effect=[entry, RuntimeError("timed out"), entry]):
+            self.assert_unknown(tools.h_job_stop({"job_id": job_id}))
+        self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
+        self.released(job_id)
+
+    def test_stop_says_that_it_cannot_tell_which_of_several_runs_left_the_processes(self):
+        job_id = self.start("sleep 60 >/dev/null 2>&1 & sleep 0.5")
+        self.end(job_id)
+        first = tools.JOBS.get(job_id)
+        second = tools.Job(first.proc, "true", "prm_fake", "hermes:s1", first.spawned_ms)
+        second.exit_code = 0
+        with mock.patch.dict(tools.JOBS._jobs, {second.id: second}):
+            got = tools.h_job_stop({"job_id": job_id})
+        self.assertEqual((got["stopping"], got["permit_released"]), (False, False))
+        self.assertNotIn("had already exited", got["note"])
+        self.assertIn("several runs", got["note"])
+        self.assertIn(f"process group {self.group()}", got["note"])
+
     def assert_unknown(self, answer):
         self.assertEqual((answer["stopping"], answer["permit_released"]), (False, False), answer)
         self.assertNotIn("had already exited", answer["note"])

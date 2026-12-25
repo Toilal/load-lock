@@ -274,6 +274,10 @@ _SETTLE_S = 5.0
 _GROUP_WATCH_S = 5.0
 
 
+class SeveralRuns(Exception):
+    """Several runs may have started what holds a permit."""
+
+
 class Job:
     __slots__ = (
         "id", "proc", "command", "permit_token", "agent", "spawned_ms", "ended_ms", "started_at",
@@ -315,11 +319,6 @@ class Job:
     @property
     def permit_released(self) -> bool:
         return self.done.is_set() and not self.permit_held
-
-    @property
-    def settled(self) -> bool:
-        """Whether the daemon has said if processes of the job are left."""
-        return self.done.is_set() and not self.permit_held.startswith(_NOT_ASKED)
 
     @property
     def refusal(self) -> str:
@@ -661,16 +660,16 @@ class JobManager:
         if job not in runs:
             return None
         if len(runs) > 1:
-            raise LookupError("several runs may have started it")
+            raise SeveralRuns("several runs may have started them")
         return entry["pgid"]
 
-    def stop(self, job: Job) -> bool:
+    def stop(self, job: Job) -> Tuple[bool, str]:
         """SIGTERM what the job runs, then SIGKILL after _KILL_AFTER_S what is
-        left of it. False when there is nothing new to stop, or when the daemon
-        has not said yet whether there is (see Job.settled)."""
+        left of it. Whether it is being stopped, and, when it is not known
+        whether processes of it are left to stop, why."""
         if job.proc.poll() is None:
             if job.stop_sent:
-                return False
+                return True, ""
             job.stop_sent = True
             job.stop_requested = not job.command_ended
             try:
@@ -680,22 +679,24 @@ class JobManager:
         else:
             # The command has exited: only its background processes may be left.
             if not job.done.wait(_SETTLE_S):
-                return False
+                return (True, "") if job.stop_sent else (False, "the daemon has not answered yet; call load_lock_job_stop again")
             job.refresh_permit()
-            if not job.permit_held:
-                return False
+            if not job.permit_held or job.refusal:
+                return False, ""
             try:
                 group = self._own_group(job)
-            except Exception:
-                return False
+            except SeveralRuns as exc:
+                return False, f"{exc}; {job.permit_held}"
+            except Exception as exc:
+                return False, f"{_NOT_ASKED} ({exc}); call load_lock_job_stop again"
             if group is None:
-                return False
+                return False, ""
             _signal_group(group, signal.SIGTERM)
         threading.Thread(
             target=self._escalate, args=(job,), daemon=True,
             name=f"load-lock-kill-{job.id}",
         ).start()
-        return True
+        return True, ""
 
     def _escalate(self, job: Job) -> None:
         """SIGKILL what is left of a job.
@@ -1220,23 +1221,17 @@ def h_job_stop(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     job = JOBS.get(job_id) if job_id else None
     if job is None:
         return {"ok": False, "error": "unknown job_id"}
-    stopping = JOBS.stop(job)
-    still_stopping = stopping or (job.stop_sent and job.running)
-    if not still_stopping:
+    stopping, unknown = JOBS.stop(job)
+    if not stopping and not unknown:
         job.refresh_permit()
-    settled, permit_held = job.settled, job.permit_held
-    refused = _refusal_answer(job)
-    envelope = refused or {**job.snapshot(), "ok": True}
-    envelope["stopping"] = still_stopping
-    if not still_stopping:
-        envelope["permit_released"] = settled and not permit_held
-        if settled or refused:
-            envelope["note"] = "The job had already exited." + (f" Its permit is not released: {permit_held}." if permit_held else "")
-        else:
-            envelope["note"] = (
-                "load-lock run has exited, but it is not known yet whether processes of the job are left: "
-                f"{permit_held or 'the daemon has not answered yet'}. Call load_lock_job_stop again to end them."
-            )
+    envelope = _refusal_answer(job) or {**job.snapshot(), "ok": True}
+    envelope["stopping"] = stopping
+    if unknown:
+        envelope["permit_released"] = False
+        envelope["note"] = f"load-lock run has exited, but it is not known yet whether processes of the job are left: {unknown}."
+    elif not stopping:
+        envelope["permit_released"] = job.permit_released
+        envelope["note"] = "The job had already exited." + (f" Its permit is not released: {job.permit_held}." if job.permit_held else "")
     return envelope
 
 
