@@ -47,12 +47,13 @@ type RunRefusal = ErrorCode | "usage" | "busy" | "queued" | "paused" | "cannot_s
 
 let statusFile = cmd === "run" && S("status-file") ? resolve(S("status-file")) : undefined;
 let commandStarted = false;
+let commandExitCode: number | undefined;
 
 /** Tells the caller of `run` what became of the command, apart from the output and the exit code, which may be the command's own. */
 function reportRun(refusal?: { code: RunRefusal; message: string }): void {
   if (statusFile === undefined) return;
   try {
-    writeFileSync(statusFile, printableJson({ started: commandStarted, ...refusal }) + "\n", { mode: 0o600 });
+    writeFileSync(statusFile, printableJson({ started: commandStarted, ...(refusal ?? { exitCode: commandExitCode }) }) + "\n", { mode: 0o600 });
   } catch (err) {
     process.stderr.write(`load-lock: warning: cannot write the status file: ${(err as Error).message}\n`);
   }
@@ -724,6 +725,10 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
             reportRun();
             if (stopping) killProcessGroup(started, "SIGKILL");
           },
+          onExit: (code) => {
+            commandExitCode = code;
+            reportRun();
+          },
         }),
       );
     } catch (err) {
@@ -731,8 +736,8 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       if (err instanceof JobStartError) fail(err.message, err.code === "cannot_start" ? 127 : 69, err.code);
       throw err;
     }
-    statusFile = undefined;
     const code = await job.exitPromise;
+    statusFile = undefined;
     await job.releasePromise;
     if (job.signal) process.stderr.write(`load-lock: command killed by ${job.signal}\n`);
     if (job.heldByBackground) {

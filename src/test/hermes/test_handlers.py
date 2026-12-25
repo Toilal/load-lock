@@ -276,6 +276,33 @@ class Jobs(FakeCli):
         self.answers(run={"exit": code, "stderr": stderr})
         return tools.h_run_with_permit({"permit_token": "prm_fake", "command": "true"}, session_id="s1")
 
+    def test_a_refusal_that_comes_later_is_told_by_every_tool(self):
+        """The run is refused after load_lock_run_with_permit has answered `running`."""
+        status = {"started": False, "code": "stale_token", "message": "permit no longer startable (gone)"}
+        for help_text, answer in (
+            ("LOAD_LOCK_PERMIT --status-file", {"status": status}),
+            ("LOAD_LOCK_PERMIT", {"stderr": "load-lock: permit no longer startable (gone)"}),
+        ):
+            with self.subTest(help_text):
+                self.answers(help={"stdout": help_text}, run={"sleep": 1, "exit": 69, **answer})
+                job_id = self.start("true")
+                self.assertEqual(tools.h_job_status({"job_id": job_id})["running"], True)
+                waited = self.end(job_id)
+                self.assertEqual((waited["state"], waited["ok"]), ("failed", False))
+                self.assertEqual(waited["error"], "load-lock: permit no longer startable (gone)")
+                self.assertEqual(tools.h_job_status({"job_id": job_id}), waited)
+                stopped = tools.h_job_stop({"job_id": job_id})
+                self.assertEqual({**stopped, **waited}, stopped)
+                self.assertEqual((stopped["stopping"], stopped["note"]), (False, "The job had already exited."))
+
+    def test_a_command_that_exits_as_a_refusal_does_is_none(self):
+        self.answers(help={"stdout": "LOAD_LOCK_PERMIT --status-file"}, run={
+            "exit": 69, "stderr": "load-lock: permit no longer startable (gone)", "status": {"started": True, "exitCode": 69},
+        })
+        job_id = tools.h_run_with_permit({"permit_token": "prm_fake", "command": "exit 69"}, session_id="s1")["job_id"]
+        for got in (tools.h_job_status({"job_id": job_id}), tools.h_job_stop({"job_id": job_id})):
+            self.assertEqual((got["ok"], got["exit_code"], got.get("state"), got.get("error")), (True, 69, None, None))
+
     def test_a_cli_without_a_status_file_is_understood_by_its_text(self):
         for code, text in (
             (127, "cannot start command: ENOENT"),
@@ -348,6 +375,57 @@ class Jobs(FakeCli):
         self.assertTrue(tools.h_job_status({"job_id": first})["running"])
         tools.h_job_stop({"job_id": first})
         self.released(first)
+
+    def test_a_group_ends_with_its_last_process_reaped_or_not(self):
+        read, write = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.setsid()
+            os.write(write, b"x")
+            signal.pause()
+        os.read(read, 1)
+        self.assertTrue(tools._group_alive(pid))
+        os.kill(pid, signal.SIGKILL)
+        if Path("/proc/self/stat").exists():
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+            self.assertFalse(tools._group_alive(pid))
+        os.waitpid(pid, 0)
+        self.assertFalse(tools._group_alive(pid))
+
+    def test_a_process_that_lives_holds_the_permit_at_once(self):
+        job_id = self.start("sleep 60 >/dev/null 2>&1 & sleep 0.5")
+        got = self.end(job_id)
+        self.assertEqual(got["permit_released"], False)
+        self.assertIn("processes still run under it", got["next_action"])
+        self.assertFalse([call for call in self.calls() if call[0] == "wait"])
+
+    def test_a_permit_another_run_may_start_under_is_not_given_back(self):
+        """The permit is claimed, its two runs on their way, and one of them is stopped."""
+        self.answers(
+            run={"sleep": 3, "exit": 0},
+            status={"stdout": {"pools": [{"pool": "heavy", "holders": [{"agentId": "hermes:s1"}]}]}},
+            pending={"stdout": {"held": [{"requestId": "r", "phase": "claimed", "permitToken": "prm_fake"}]}},
+        )
+        first, second = self.start("true"), self.start("true")
+        for job_id, releases in ((first, 0), (second, 1)):
+            tools.h_job_stop({"job_id": job_id})
+            self.end(job_id)
+            self.assertEqual(len([call for call in self.calls() if call[0] == "release"]), releases)
+
+    def test_two_runs_stopped_together_give_their_permit_back(self):
+        self.answers(
+            run={"sleep": 20, "exit": 0},
+            status={"stdout": {"pools": [{"pool": "heavy", "holders": [{"agentId": "hermes:s1"}]}]}},
+            pending={"stdout": {"held": [{"requestId": "r", "phase": "claimed", "permitToken": "prm_fake"}]}},
+        )
+        both = [self.start("true"), self.start("true")]
+        ask = tools._permit_holder
+        with mock.patch.object(tools, "_permit_holder", lambda token: time.sleep(2) or ask(token)):
+            for job_id in both:
+                tools.h_job_stop({"job_id": job_id})
+            for job_id in both:
+                self.end(job_id)
+        self.assertTrue([call for call in self.calls() if call[0] == "release"])
 
     def test_the_run_survives_a_daemon_that_cannot_be_asked(self):
         job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
