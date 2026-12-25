@@ -795,8 +795,9 @@ const givenUpBy = ({ unnamed, session }: AskedRequest) => (unnamed ? undefined :
 type GivenBack = "nothing left" | "unknown" | (OwnerEntrySnapshot & { usedByAnother?: true });
 
 /**
- * Cancels a request nobody else can name, and releases a permit granted since
- * the run asked, if nothing started under it. The client gives back what an
+ * Cancels a request nobody else can name, and gives up a permit granted since
+ * the run asked, if nothing started under it: one of an `--op-key` is released
+ * only when no other call has it, and offered again when one still waits. The client gives back what an
  * `acquire` that timed out obtains: a request is named once that is over.
  */
 async function giveBackRequest(client: LLClient, asked: AskedRequest): Promise<GivenBack> {
