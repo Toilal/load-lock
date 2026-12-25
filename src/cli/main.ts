@@ -55,7 +55,7 @@ function out(v: unknown, human?: () => string): void {
   process.stdout.write((human && !B("json") ? printableLines(human()) : printableJson(v, 2)) + "\n");
 }
 
-/** With --json, what is left to the user goes to stderr too, for whoever reads only the exit code. */
+/** With --json, a file that could not be edited is told on stderr too, for whoever does not read the document. */
 function printOutcome({ report, text, manual }: Outcome): void {
   out(report, () => text);
   if (B("json")) for (const m of manual) process.stderr.write(`load-lock: ${printable(m)}\n`);

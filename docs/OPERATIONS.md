@@ -234,8 +234,9 @@ values and writes nothing. Hermes is refused too: its plugin is
 installed as [its README](../plugins/hermes/README.md) says.
 
 With `--json`, `install` and `uninstall` print one document,
-`{"harness", "action", "steps"}`: `steps` lists what was done, then what is left
-to do by hand, which goes to stderr too. A refusal prints its message on stderr
+`{"harness", "action", "steps"}`: `steps` lists what was done and what is left
+for you to do. What is left because a file could not be edited goes to stderr
+too. A refusal prints its message on stderr
 and nothing on stdout.
 
 ### `load-lock setup`: what is installed where

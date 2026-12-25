@@ -39,7 +39,7 @@ export interface InstallReport {
   /** The harness by its own name, not the alias given. */
   harness: string;
   action: "install" | "uninstall";
-  /** What was done, then what the user still has to do by hand. */
+  /** What was done and what the user still has to do. */
   steps: string[];
 }
 
