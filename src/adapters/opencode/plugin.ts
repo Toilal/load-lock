@@ -23,6 +23,7 @@ import { cancelWaiting } from "../../shared/cancel-waiting.js";
 import { processGroup } from "../../shared/identity.js";
 import { checkInput } from "../../shared/input-schema.js";
 import { agentGuidePath } from "../../shared/agent-guide.js";
+import { poolsBrief } from "../../shared/pool-names.js";
 import { detectCliDrift } from "../../shared/drift.js";
 import { packageVersion } from "../../shared/version.js";
 import { guideOrBrief, TOOLS } from "../../tools/table.js";
@@ -38,11 +39,7 @@ const jobs = new Map<string, PermitJob>();
 
 async function statusBrief(): Promise<string> {
   try {
-    const st = (await client.request("status", {})) as any;
-    const parts = st.pools.map(
-      (p: any) => `pool "${p.pool}": ${p.used}/${p.capacity} in use${p.queue.length ? `, ${p.queue.length} queued` : ""}`,
-    );
-    return `load-lock now: ${parts.join("; ")}.`;
+    return poolsBrief((await client.request("status", {})).pools);
   } catch (err) {
     return unreachableBrief(err);
   }

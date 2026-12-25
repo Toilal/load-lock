@@ -325,6 +325,19 @@ export function startShortLeaseDaemon(t: CleanupScope, capacity = 1): Promise<Da
   return startDaemon(t, dir);
 }
 
+/** A pool name that `configure` refuses for a new pool. */
+export const STORED_POOL = "my pool";
+export const STORED_POOL_BRIEF = 'load-lock now: pool "heavy": 0/1 in use; another pool: 1/2 in use.';
+
+/** A daemon whose stored config has STORED_POOL, with one of its two permits held. */
+export async function startStoredPoolDaemon(t: CleanupScope): Promise<DaemonHandle> {
+  const dir = tempDir("ll-pool-", t);
+  writeFileSync(join(dir, "config.json"), JSON.stringify({ config: { pools: { heavy: { capacity: 1 }, [STORED_POOL]: { capacity: 2 } } } }));
+  const d = await startDaemon(t, dir);
+  await d.client().request("acquire", { pool: STORED_POOL, agentId: "holder", opKey: "h", reason: "holding" });
+  return d;
+}
+
 /** Restart the daemon of `d` as a client's next request is in flight: its connection drops with no answer. */
 export async function restartDuringNextRequest(d: DaemonHandle): Promise<void> {
   await d.stop();

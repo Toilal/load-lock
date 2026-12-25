@@ -9,6 +9,7 @@
  * lost setting.
  */
 import { ConfigChange, JournalEntry, MachineConfig, MAX_WAIT_MS, ProtocolError, type RpcMethod, type RpcParams } from "./protocol.js";
+import { isPoolName, POOL_NAME_FORM } from "./pool-names.js";
 import { MAX_PREFIXED_LABEL, boundedRequestText } from "./text.js";
 
 type JsonObject = Record<string, unknown>;
@@ -148,13 +149,22 @@ function checkPools(pools: unknown): void {
   const entries = Object.entries(pools as JsonObject);
   if (entries.length === 0) throw invalid("pools names no pool");
   for (const [name, value] of entries) {
-    checkMapKey("pool name", name);
+    if (!isMapKey(name)) throw badPoolName(name);
     const { capacity, create, remove } = strictObject(`pool "${name}"`, value, ["capacity", "create", "remove"]);
     if (create !== undefined) expectKind(`pool "${name}": create`, create, flag);
     if (remove !== undefined) expectKind(`pool "${name}": remove`, remove, flag);
     if (!remove) checkCapacity(name, capacity);
     else if (capacity !== undefined || create) throw invalid(`pool "${name}": remove goes with neither capacity nor create`);
   }
+}
+
+/** Throws unless a new pool can be named `name`; a stored one may have another name. */
+export function checkNewPoolName(name: string): void {
+  if (!isPoolName(name)) throw badPoolName(name);
+}
+
+function badPoolName(name: string): ProtocolError {
+  return invalid(`a new pool cannot be named "${name}"; a pool name is made of ${POOL_NAME_FORM}`);
 }
 
 function checkGuidance(guidance: unknown): void {

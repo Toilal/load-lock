@@ -121,24 +121,3 @@ Full guide: \`load-lock agent-guide\`.
  */
 export const SETUP_HINT =
   "Wiring: `load-lock setup` lists this machine's load-lock integrations per harness; `load-lock setup --yes` converges them to the recommended layout (hooks for idle wakeups, policy that survives compaction).";
-
-export function policyWithContext(statusSummary: string, configSummary?: string): string {
-  let s = POLICY_BRIEF + "\n\n";
-  s += statusSummary;
-  if (configSummary) s += "\n" + configSummary;
-  return s;
-}
-
-export function statusLine(st: {
-  pools: { pool: string; capacity: number; used: number; holders: { agentLabel?: string; reason: string }[]; queue: unknown[] }[];
-  cpu?: { effectiveCores?: number };
-}): string {
-  const parts: string[] = [];
-  for (const p of st.pools) {
-    const who = p.holders.map((h) => h.agentLabel || h.reason).join(", ");
-    parts.push(
-      `pool "${p.pool}": ${p.used}/${p.capacity} in use (held+offers)${p.queue.length ? `, ${p.queue.length} queued` : ""}${who ? `, held by: ${who}` : ""}`,
-    );
-  }
-  return `load-lock status: ${parts.join("; ")}`;
-}

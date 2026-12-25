@@ -764,6 +764,10 @@ Semantics of changes:
   `--remove` (`remove: true` alone) removes one. A pool with live requests and
   the last pool cannot be removed. `acquire` uses `heavy` when no
   pool is named: once `heavy` is removed, every caller has to name one.
+  The name of a new pool is made of letters, digits, `.`, `_` and `-`, 64
+  characters at most. A pool already stored under another name keeps working,
+  and can be resized or removed; the status line of a new session calls it
+  "another pool".
 - **Guidance per agent** (`guidance.agent`, tools only) — `remove: true` removes
   the entry of an agent; the 50 most recently updated are kept.
 
