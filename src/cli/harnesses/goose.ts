@@ -9,7 +9,7 @@ import { mcpEntry, readText, type EntryOwner } from "./entries.js";
 import type { Package } from "./package.js";
 import { FALLBACK_TIER, NO_WAKEUP_NOTE, readForInstall, sectionPart, writeWithout } from "./parts.js";
 import { configHome, type Ctx, type HarnessDescriptor, type Integration, type Part } from "./types.js";
-import { flowListOf, marksIn, outlineOf, scalarOf, type YamlNode, type YamlOutline } from "./yaml-lines.js";
+import { QUOTED, flowListOf, marksIn, outlineOf, scalarOf, type YamlNode, type YamlOutline } from "./yaml-lines.js";
 
 // goose config.yaml is YAML. Rather than a full parser (a new dependency, and
 // a formatting-destroying one), we do a careful line-oriented block-mapping
@@ -72,7 +72,7 @@ function gooseCommand(lines: string[], start: number): GooseCommand {
   const name = FIELD.exec(lines[start].trim());
   const body = lines.slice(start + 1, gooseEntryEnd(lines, start)).filter(isContent);
   if (!name || (name[3] ?? "").replace(/^#.*/, "") !== "" || !body.length) return { certain: false };
-  let certain = !body.some((l) => /^ *\t/.test(l) || marksIn(l, "&").length);
+  let certain = !body.some((l) => /^ *\t/.test(l) || marksIn(l.replace(QUOTED, '""'), "&").length);
   const indent = indentOf(body[0]);
   const values = new Map<string, { value: string; below: string[] }>();
   let last: { value: string; below: string[] } | undefined;

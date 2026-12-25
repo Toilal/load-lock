@@ -11,7 +11,7 @@ const SCALAR = new RegExp(String.raw`^(${STRING}|${PLAIN_START}${PLAIN_REST})${C
 const FLOW_ITEM = String.raw`(?:${STRING}|${PLAIN_START}(?:[^:#,\[\]{}]|:(?=[^\s,\[\]{}])|(?<=\S)#)*)`;
 const FLOW_LIST = new RegExp(String.raw`^\[[ \t]*(${FLOW_ITEM}(?:,[ \t]*${FLOW_ITEM})*)[ \t]*,?[ \t]*\]${COMMENT}$`);
 const KEY = new RegExp(String.raw`^(${STRING}|(?:${PLAIN_START}|[-?:](?=\S))${PLAIN_REST})[ \t]*:(?:[ \t]+(.*))?$`);
-const QUOTED = new RegExp(STRING, "g");
+export const QUOTED = new RegExp(STRING, "g");
 
 /** A YAML string on one line; undefined when it is anything else. */
 export function scalarOf(text: string): string | undefined {
@@ -31,10 +31,9 @@ export function flowListOf(text: string): (string | undefined)[] | undefined {
   return items?.map((item) => scalarOf(item.trim()));
 }
 
-/** The names a line gives with `&` (anchors) or uses with `*` (aliases). */
+/** The names a line may give with `&` (anchors) or use with `*` (aliases): those in a string or a comment count too. */
 export function marksIn(line: string, sign: "&" | "*"): string[] {
-  const bare = line.replace(QUOTED, '""').replace(/(^|\s)#.*/, "");
-  return [...bare.matchAll(new RegExp(String.raw`(?:^|[\s,[{])[${sign}]([^\s,\[\]{}]+)`, "g"))].map((m) => m[1]);
+  return [...line.matchAll(new RegExp(String.raw`(?:^|[\s,:[{])[${sign}]([^\s,\[\]{}]+)`, "g"))].map((m) => m[1]);
 }
 
 export interface YamlNode {

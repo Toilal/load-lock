@@ -596,10 +596,26 @@ test("goose: a load-lock extension of the user's that install cannot replace is 
     assert.match(await box.ok(["uninstall", "--harness", "goose"]), /kept extensions\.load-lock/);
     assert.equal(box.read(GOOSE), text);
   }
-  const shared = `extensions:\n  load-lock:\n    envs: &env {A: b}\n  developer:\n    envs: *env\n`;
-  await refusal(box, shared, /an alias, \*env on line 5, of an anchor on line 3/);
-  await box.ok(["setup", "--yes"]);
-  assert.equal(box.read(GOOSE), shared);
+});
+
+test("goose: a load-lock extension of the user's with an anchor used elsewhere is not replaced, however the alias is written (#100)", async (t) => {
+  const box = sandbox(t);
+  const entry = "extensions:\n  load-lock:\n    envs: &env {A: b}\n    cmd: npx\n";
+  for (const developer of [
+    "  developer:\n    envs: *env\n",
+    "  developer: {name: it's, envs: *env, note: that's}\n",
+    '  developer: {"name":"x","envs":*env}\n',
+    "  developer:\n    all: [*env]\n",
+  ]) {
+    await refusal(box, entry + developer, /an alias, \*env on line \d, of an anchor on line 3/);
+    await box.ok(["setup", "--yes"]);
+    assert.equal(box.read(GOOSE), entry + developer);
+  }
+  for (const developer of ["  developer:\n    envs: {}\n", "  developer:\n    name: it's *other, that's\n"]) {
+    box.write(GOOSE, entry + developer);
+    await box.ok(["install", "--harness", "goose"]);
+    assert.equal(withoutBlock(box.read(GOOSE)), `extensions:\n${developer}`);
+  }
 });
 
 test("goose: an entry of ours whose anchor is used elsewhere is left by uninstall, with the reason (#100)", async (t) => {
