@@ -7,10 +7,10 @@ interface Daemon {
 }
 
 /** Refuses a weight that the pool never admits; a pool of capacity 0 is paused and takes 1. */
-export function checkWeight(pool: string, weight: number, capacity: number): void {
+export function checkWeight(pool: string, weight: number, capacity: number, advice = "ask for"): void {
   const heaviest = Math.max(1, capacity);
   if (weight <= heaviest) return;
-  throw new ProtocolError("invalid", `weight ${weight} can never be admitted: pool "${pool}" has a capacity of ${capacity}; ask for a weight of ${heaviest} at most`);
+  throw new ProtocolError("invalid", `weight ${weight} can never be admitted: pool "${pool}" has a capacity of ${capacity}; ${advice} a weight of ${heaviest} at most`);
 }
 
 /**

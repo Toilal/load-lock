@@ -402,6 +402,32 @@ test("a pool of capacity 0 queues requests of weight 1 and refuses heavier ones"
   assert.equal(m.pending(A).offers.length, 1);
 });
 
+test("a paused request rejoins only while the capacity can admit it (#40)", () => {
+  const { m } = withPools({ heavy: 4 });
+  const holder = grant(m, A, "hold", { weight: 4 });
+  const { requestId } = ask(m, B, { weight: 3 }).entry!;
+  m.release(holder.permitToken!);
+  m.decline(offerOf(m, B));
+
+  configure(m, { pools: { heavy: { capacity: 2 } } });
+  assert.throws(() => m.rejoin({ requestId, agentId: B }), { code: "invalid", message: /has a capacity of 2; raise the capacity, or cancel this request and acquire again with a weight of 2 at most/ });
+  assert.equal(m.pending(B).paused[0].requestId, requestId, "it stays paused");
+  assert.equal(ask(m, C, { weight: 1 }).state, "granted", "the pool goes on");
+
+  configure(m, { pools: { heavy: { capacity: 4 } } });
+  assert.equal(m.rejoin({ requestId, agentId: B }).state, "offered");
+});
+
+test("a request of weight 1 rejoins a paused pool, of capacity 0 (#40)", () => {
+  const { m } = withPools({ heavy: 1 });
+  const holder = grant(m, A, "hold");
+  const { requestId } = ask(m, B).entry!;
+  m.release(holder.permitToken!);
+  m.decline(offerOf(m, B));
+  configure(m, { pools: { heavy: { capacity: 0 } } });
+  assert.equal(m.rejoin({ requestId, agentId: B }).state, "queued");
+});
+
 test("a queued request that a capacity decrease makes too heavy stays queued, and its agent finds it again", () => {
   const { m } = withPools({ heavy: 3 });
   const held = grant(m, A);
@@ -671,6 +697,7 @@ for (const seed of [1, 2, 3]) {
     const poolsNow = () => m.status().pools;
     const idsOf = (list: { requestId: string }[]) => list.map((e) => e.requestId);
     const all = (list: "holders" | "offers" | "queue" | "paused") => idsOf(poolsNow().flatMap((p) => p[list]));
+    const rejoinable = () => poolsNow().flatMap((p) => idsOf(p.paused.filter((e) => e.weight <= Math.max(1, p.capacity))));
     const counts = { offered: 0, over: 0 };
 
     const steps: Record<string, () => string | undefined> = {
@@ -684,7 +711,7 @@ for (const seed of [1, 2, 3]) {
       claim: () => void m.claimByRequestId(pick(all("offers"))!),
       decline: () => void m.decline(pick(m.allOffers())!.offerToken!),
       cancel: () => void m.cancel({ requestId: pick([...all("queue"), ...all("offers"), ...all("paused")])! }),
-      rejoin: () => m.rejoin({ requestId: pick(all("paused"))! }).requestId,
+      rejoin: () => m.rejoin({ requestId: pick(rejoinable())! }).requestId,
       configure: () => void configure(m, { pools: { [pick(["heavy", "gpu"])!]: { capacity: below(5) } } }),
       tick: () => {
         advance(below(40_000));
@@ -697,7 +724,7 @@ for (const seed of [1, 2, 3]) {
       claim: () => all("offers").length > 0,
       decline: () => all("offers").length > 0,
       cancel: () => all("queue").length + all("offers").length + all("paused").length > 0,
-      rejoin: () => all("paused").length > 0,
+      rejoin: () => rejoinable().length > 0,
     };
 
     for (let i = 0; i < 3_000; i++) {

@@ -774,6 +774,7 @@ export class Machine {
     const e = this.entryById(p.requestId);
     this.checkOwner(e, p);
     if (e.state !== "paused") throw new ProtocolError("wrong_state", `request is ${e.state}; only paused requests can rejoin`);
+    checkWeight(e.pool, e.weight, this.capacity(e.pool), "raise the capacity, or cancel this request and acquire again with");
     e.state = "queued";
     e.since = this.now();
     this.enqueue(e);
