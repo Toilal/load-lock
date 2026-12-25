@@ -99,6 +99,7 @@ function findingsOf(h: Harness, list: Integration[]): string[] {
     if (i.stale) f.push(`stale ${i.kind} entry (${i.detail} in ${i.file}) points at a missing copy${i.copy ? ` ${i.copy}` : ""}`);
     if (i.legacy && i.owner === "installer" && !i.stale) f.push(`${i.detail} in ${i.file} is not loaded: re-run \`load-lock install --harness ${h}\` to replace it`);
     if (i.wide) f.push(`${i.file} grants the sandbox the whole state dir: re-run \`load-lock install --harness omac\` to grant the sandbox socket only`);
+    if (i.ungranted) f.push(`${i.file} does not grant the sandbox the running copy of load-lock (${i.ungranted})`);
     if (i.kind === "plugin" && i.enabled === false) f.push(`plugin ${i.detail} is installed but disabled`);
     if (i.kind === "plugin" && i.owner === "ace") f.push(`ACE skills-dir plugin at ${i.file} (whether Claude Code loads it is unverified, see #63)`);
   }
@@ -268,7 +269,7 @@ function needsRefresh(h: HarnessInventory): boolean {
   }
   const d = DESCRIPTORS[h.harness];
   if (d.provides.some((k) => installerOwned(L, k).length === 0)) return true;
-  if (L.some((i) => i.owner === "installer" && (i.stale || i.wide))) return true;
+  if (L.some((i) => i.owner === "installer" && (i.stale || i.wide || i.ungranted))) return true;
   const hooks = installerOwned(L, "hooks");
   if (new Set(hooks.map((i) => i.copy)).size > 1) return true;
   const wired = hooks.map((i) => i.detail.split(", "));

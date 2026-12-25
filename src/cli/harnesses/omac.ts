@@ -13,7 +13,7 @@ import { PKG_NAME } from "../../shared/pkginfo.js";
 import { resolveStateDir, sandboxDir } from "../../shared/transport.js";
 import { ConfigFileError, readJsonConfig } from "../md-section.js";
 import { isObject, isPackageDir, readJson, sameFile } from "./entries.js";
-import { runningPackage, type Package } from "./package.js";
+import { inPrunableCache, runningPackage, type Package } from "./package.js";
 import { arrayAt, objectAt, prepareJson, writeJsonWithout } from "./parts.js";
 import { configHome, type Ctx, type HarnessDescriptor, type Part } from "./types.js";
 
@@ -47,8 +47,10 @@ function omacReadGrant(pkg: Package): string | null {
 
 const omacDir = (c: Ctx) => path.join(configHome(c), "omac");
 
+/** Install grants no git checkout: a grant on one is the user's. */
 const isPackageTree = (entry: string, readTree: string | null) =>
-  entry === readTree || entry.endsWith(path.join("node_modules", PKG_NAME)) || isPackageDir(entry);
+  !fs.existsSync(path.join(entry, ".git")) &&
+  (entry === readTree || entry.endsWith(path.join("node_modules", PKG_NAME)) || isPackageDir(entry));
 
 /** The grants install writes, or wrote: the whole state dir is a wider one a profile may still hold. */
 const GRANTS: [section: string, key: string, isOurs: (entry: string, stateDir: string, readTree: string | null) => boolean][] = [
@@ -67,6 +69,20 @@ function grantsIn(profile: Record<string, any>, c: Ctx) {
     const kept = list.filter((e) => !isOurs(e, stateDir, readTree));
     return kept.length === list.length ? [] : [{ section, key, kept, wide: key === "allow_unix_dir" && list.includes(stateDir) }];
   });
+}
+
+/**
+ * The tree of the running copy, when install would grant it and the profile
+ * does not. A cache copy is not one to grant while the profile has a copy
+ * that is still there.
+ */
+function ungrantedTree(profile: Record<string, any>, c: Ctx): string | undefined {
+  const tree = omacReadGrant(runningPackage());
+  if (!tree) return undefined;
+  const list: unknown = isObject(profile.filesystem) ? profile.filesystem.read : undefined;
+  const granted = Array.isArray(list) ? list.filter((e) => typeof e === "string") : [];
+  if (granted.some((e) => sameFile(e, tree))) return undefined;
+  return inPrunableCache(tree, c.platform, c.env) && granted.some(isPackageDir) ? undefined : tree;
 }
 
 /** Read grants on a path that is gone, which may have been a copy of load-lock. */
@@ -94,7 +110,18 @@ function grantsPart(c: Ctx): Part {
       const grants = isObject(profile) ? grantsIn(profile, c) : [];
       if (!grants.length) return [];
       const detail = grants.map((g) => `${g.section}.${g.key}`).join(", ");
-      return [{ kind: "grants", scope: "user", file, detail, owner: "installer", ...(grants.some((g) => g.wide) ? { wide: true } : {}) }];
+      const ungranted = ungrantedTree(profile, c);
+      return [
+        {
+          kind: "grants",
+          scope: "user",
+          file,
+          detail,
+          owner: "installer",
+          ...(grants.some((g) => g.wide) ? { wide: true } : {}),
+          ...(ungranted ? { ungranted } : {}),
+        },
+      ];
     },
     prepare(pkg) {
       const existed = fs.existsSync(file);

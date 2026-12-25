@@ -44,6 +44,8 @@ export interface Integration {
   enabled?: boolean;
   /** omac grants only: the whole state dir is granted, not just the sandbox socket's directory. */
   wide?: boolean;
+  /** omac grants only: the package root of the running copy, when the sandbox needs a read grant on it and has none. */
+  ungranted?: string;
   /** OpenCode plugins only: the load-lock version the entry pins or points at, when known. */
   version?: string | null;
   /** OpenCode plugins only: the harness does not load it; `install` replaces it. */
