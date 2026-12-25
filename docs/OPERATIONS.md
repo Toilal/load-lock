@@ -609,7 +609,7 @@ When two calls of one agent rely on the same request, `wait_for_turn` (or
 started under it. If that call is given up, the permit is offered again and its
 token is refused. The wait therefore looks again for up to 3 s, never past its
 own `timeout_ms` nor half of the time left to start the work, and claims the permit if it is offered again. It answers at
-once when it claimed the permit itself or when work has started.
+once when its own claim was answered or when work has started.
 
 A token can still be refused (`stale_token`) when the other call is given up
 after those 3 s, or after a wait that ended sooner: near its `timeout_ms`, or a
