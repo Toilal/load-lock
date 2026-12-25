@@ -1,6 +1,6 @@
 /** LLClient: its connection, its subscription across daemon restarts, and late answers. */
 import { cliMainPath, daemonEnv, type DaemonHandle, daemonMainPath, daemonsIn, delay, onCleanup, runNode, setEnv, startDaemon, tempDir, trackChild, until, type CleanupScope } from "./testutil.js";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer, type Socket } from "node:net";
@@ -439,21 +439,27 @@ test("acquire: a request that two calls timed out on is given back", async (t) =
 });
 
 /** Clients of one agent blocked on one `acquire`, timed out as `timeouts` say, before the permit is free. */
-async function grantedTogether(t: CleanupScope, timeouts: (number | undefined)[]) {
+async function grantedTogether(t: TestContext, timeouts: (number | undefined)[]) {
   const d = await startDaemon(t);
   const c = clientOf(d, t);
   const { entry } = await c.request("acquire", ACQ("holder"));
   const clients = timeouts.map(() => clientOf(d, t));
-  const asked = [];
+  for (const client of clients) await client.connect();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const waiting: Promise<any>[] = [];
+  const lost: Promise<void>[] = [];
   for (const [i, client] of clients.entries()) {
-    asked.push(client.request("acquire", { ...ACQ("me", "build"), waitMs: 5_000 }, { timeoutMs: timeouts[i] }));
+    const call = client.request("acquire", { ...ACQ("me", "build"), waitMs: 5_000 }, { timeoutMs: timeouts[i] });
+    if (timeouts[i]) lost.push(assert.rejects(call, /timeout/));
+    else waiting.push(call);
     await client.request("hello");
   }
-  const lost = asked.filter((_, i) => timeouts[i]).map((call) => assert.rejects(call, /timeout/));
+  t.mock.timers.tick(100);
   await Promise.all(lost);
+  t.mock.timers.reset();
   for (const client of [...clients, ...clients]) await client.request("hello");
   await c.request("release", { permitToken: entry.permitToken });
-  const granted = await Promise.all(asked.filter((_, i) => !timeouts[i]));
+  const granted = await Promise.all(waiting);
   return { c, granted };
 }
 
