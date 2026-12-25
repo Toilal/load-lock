@@ -45,6 +45,7 @@ const FLAGS = {
   remove: { type: "boolean" },
   since: { type: "number", value: "<id>" },
   "start-timeout-ms": { type: "number", value: "<ms>" },
+  "status-file": { type: "string", value: "<file>" },
   timeout: { type: "number", value: "<ms>" },
   "untracked-lease-ms": { type: "number", value: "<ms>" },
   "wait-ms": { type: "number", value: "<ms>" },
@@ -95,7 +96,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
     title: "waiting & running",
     items: [
       { names: ["wait"], desc: "sleep until a queued request's turn (--id), auto-claiming the offer — or until a heavy job finishes (--job), which exits 0 whatever the job's own exit code, unknown to the daemon", optional: ["id", "job", "agent", "timeout"] },
-      { names: ["run"], desc: "acquire (or reuse, with --permit or LOAD_LOCK_PERMIT) a permit and run a command under it, exiting with its code", optional: ["permit", "op-key", "reason", "pool", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue"], runs: true },
+      { names: ["run"], desc: "acquire (or reuse, with --permit or LOAD_LOCK_PERMIT) a permit and run a command under it, exiting with its code; --status-file gets in JSON whether the command started and, when the run refused it, why", optional: ["permit", "op-key", "reason", "pool", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue", "status-file"], runs: true },
     ],
   },
   {

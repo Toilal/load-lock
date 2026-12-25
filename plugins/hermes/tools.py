@@ -34,7 +34,9 @@ import os
 import random
 import re
 import signal
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -165,11 +167,13 @@ class Heartbeat:
 _OUTPUT_CHUNKS = 200
 _OUTPUT_TAIL_CHARS = 4000
 
-# How the last line of `load-lock run` starts when the command does not run.
+# How the last line of a `load-lock run` that has no --status-file starts when the command does not run.
 _NOT_STARTED = tuple(
     "load-lock: " + text
     for text in ("cannot start command", "permit no longer startable", "permit already in use", "permit not associated")
 )
+
+_STATUS_FILE = "status.json"
 
 # How long the processes of a job may take to end after SIGTERM.
 _KILL_AFTER_S = 5.0
@@ -183,10 +187,10 @@ class Job:
     __slots__ = (
         "id", "proc", "command", "permit_token", "agent", "spawned_ms", "ended_ms", "started_at",
         "exited_at", "exit_code", "output", "lock", "done", "stop_requested",
-        "permit_held",
+        "permit_held", "status_dir", "status",
     )
 
-    def __init__(self, proc, command: str, permit_token: str, agent: str, spawned_ms: float):
+    def __init__(self, proc, command: str, permit_token: str, agent: str, spawned_ms: float, status_dir: str = ""):
         self.id = "job_%d_%s" % (proc.pid, "".join(random.choices("abcdefghijklmnopqrstuvwxyz0123456789", k=6)))
         self.proc = proc
         self.command = command
@@ -203,6 +207,9 @@ class Job:
         self.stop_requested = False
         # Who still holds the permit once the CLI has exited, in words; "" when nobody does.
         self.permit_held = ""
+        self.status_dir = status_dir
+        # What the CLI wrote to its --status-file; None when it has none or wrote nothing.
+        self.status: Optional[Dict[str, Any]] = None
 
     @property
     def running(self) -> bool:
@@ -215,12 +222,30 @@ class Job:
     @property
     def refusal(self) -> str:
         """Why the command does not run, or "" when it did."""
+        if self.status is not None:
+            return f"load-lock: {self.status.get('message')}" if "code" in self.status else ""
         if self.exit_code not in (EXIT_CANNOT_START, EXIT_PROTOCOL, EXIT_WAIT_FAIL):
             return ""
         # The command's own output may leave no line break before it.
         last = (self.tail().splitlines() or [""])[-1]
         starts = [last.find(text) for text in _NOT_STARTED if text in last]
         return last[min(starts):] if starts else ""
+
+    @property
+    def stopped(self) -> bool:
+        """Whether job_stop ended it, before its command started included."""
+        return self.stop_requested and (not self.refusal or (self.status or {}).get("code") == "interrupted")
+
+    def read_status(self) -> None:
+        """Take what the CLI, now over, wrote to its --status-file, and remove the file."""
+        if not self.status_dir:
+            return
+        try:
+            status = json.loads((Path(self.status_dir) / _STATUS_FILE).read_text(encoding="utf-8"))
+            self.status = status if isinstance(status, dict) else None
+        except (OSError, ValueError):
+            pass
+        shutil.rmtree(self.status_dir, ignore_errors=True)
 
     def refresh_permit(self) -> None:
         """Ask again about a permit that was still held at the last answer."""
@@ -312,23 +337,33 @@ class JobManager:
         prefix, _source = runtime.resolve_runtime()
         argv = ["run"]
         env = runtime.child_env(job=True)
-        if runtime.run_reads_permit_env():
+        run_help = runtime.run_help()
+        if "LOAD_LOCK_PERMIT" in run_help:
             env["LOAD_LOCK_PERMIT"] = permit_token
         else:
             argv += ["--permit", permit_token]
         if cwd:
             argv += ["--cwd", cwd]
+        status_dir = ""
+        if "--status-file" in run_help:
+            status_dir = tempfile.mkdtemp(prefix="load-lock-run-")
+            argv += ["--status-file", os.path.join(status_dir, _STATUS_FILE)]
         argv += ["--", command]
         argv = prefix + argv
         spawned_ms = time.time() * 1000
-        proc = subprocess.Popen(
-            argv,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL,
-            env=env,
-        )
-        job = Job(proc, command, permit_token, agent, spawned_ms)
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                env=env,
+            )
+        except BaseException:
+            if status_dir:
+                shutil.rmtree(status_dir, ignore_errors=True)
+            raise
+        job = Job(proc, command, permit_token, agent, spawned_ms, status_dir)
         with self._lock:
             self._jobs[job.id] = job
             if len(self._jobs) > 256:  # bound memory: forget long-dead jobs
@@ -372,6 +407,7 @@ class JobManager:
         job.ended_ms = time.time() * 1000
         # Background processes keep the pipe open, so its end may never come.
         err_pump.join(0.2)
+        job.read_status()
         job.permit_held = _permit_holder(job.permit_token)
         job.exit_code = code
         job.done.set()
@@ -835,7 +871,7 @@ def wait_local_job(job: Job, timeout_ms: int) -> Dict[str, Any]:
     """Bounded sleep over a local job; mirrors waitForLocalJob semantics."""
     if job.done.wait(max(timeout_ms, 0) / 1000.0):
         job.refresh_permit()
-        if job.refusal:
+        if job.refusal and not job.stopped:
             envelope = job.snapshot()
             envelope.update({
                 "state": "failed",

@@ -272,6 +272,33 @@ class Jobs(FakeCli):
         self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
         self.released(job_id)
 
+    def run_refused(self, code, stderr):
+        self.answers(run={"exit": code, "stderr": stderr})
+        return tools.h_run_with_permit({"permit_token": "prm_fake", "command": "true"}, session_id="s1")
+
+    def test_a_cli_without_a_status_file_is_understood_by_its_text(self):
+        for code, text in (
+            (127, "cannot start command: ENOENT"),
+            (65, "cannot start command: ENOENT"),
+            (69, "permit no longer startable (gone)"),
+            (69, "permit already in use (it runs)"),
+            (69, "permit not associated (gone)"),
+        ):
+            for before in ("", "some output\n", "no line break"):
+                with self.subTest(text, before=before):
+                    got = self.run_refused(code, f"{before}load-lock: {text}")
+                    self.assertEqual((got["state"], got["ok"], got["error"]), ("failed", False, f"load-lock: {text}"))
+        self.assertEqual(self.run_refused(69, "a failed test")["state"], "finished")
+        self.assertFalse([call for call in self.calls() if "--status-file" in call])
+
+    def test_a_run_stopped_before_its_command_starts_is_stopped(self):
+        status = {"started": False, "code": "interrupted", "message": "SIGTERM received; the command was not started"}
+        self.answers(help={"stdout": "LOAD_LOCK_PERMIT --status-file"}, run={"sleep": 1, "exit": 143, "status": status})
+        job_id = self.start("true")
+        with mock.patch.object(tools.JOBS.get(job_id).proc, "terminate"):
+            tools.h_job_stop({"job_id": job_id})
+        self.assertEqual(self.end(job_id)["state"], "stopped_by_request")
+
     def test_stop_asks_again_once_the_run_is_over(self):
         job_id = self.start(f"(trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done) & wait")
         self.wait_for("ready")

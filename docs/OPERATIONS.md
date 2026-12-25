@@ -974,6 +974,17 @@ Recovery policy summary:
   behind, except a request named by `--op-key`, whose id it prints, and a permit
   the caller already held (`--permit`, or taken earlier under the same key):
   that one is released only when the command cannot start.
+- The command may exit with these codes too. A script that must tell them apart
+  passes `--status-file <file>`: `load-lock run` writes there, in JSON,
+  `{"started": true}` once the command runs, and when it refuses the command
+  `{"started": false, "code": "...", "message": "..."}`, the message being the
+  one on stderr. `started` is `true` beside a `code` when the command had started
+  and was killed. The codes are `usage`, `cannot_start`, `busy` (nothing is left
+  in the queue), `queued`, `paused`, `interrupted` (a signal came first), and
+  those of the daemon: `stale_token` and `wrong_state` for a permit that is gone
+  or already in use, `unavailable`, `invalid`, `not_found`, `internal`... An empty
+  file means that the run was killed before it could tell. A file that cannot be
+  written is refused, exit 64.
 - When the final release of `load-lock run` fails (daemon restarting), it warns
   on stderr and keeps the command's exit code; the sweep releases the permit.
 - A claimed-but-never-started permit is reclaimed after the start deadline.

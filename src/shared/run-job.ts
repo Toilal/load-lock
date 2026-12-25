@@ -12,7 +12,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 
 import type { LLClient } from "./client.js";
-import { isUnknownMethod, type PermitInfoResult, ProtocolError, type StatusResult } from "./protocol.js";
+import { type ErrorCode, isUnknownMethod, type PermitInfoResult, ProtocolError, type StatusResult } from "./protocol.js";
 import { killProcessGroup, processGroupAlive } from "./transport.js";
 import type { WaitableAdapterJob } from "./wait-completion.js";
 
@@ -41,7 +41,8 @@ export interface StartJobOpts {
 /** The command does not run under the permit; the message says why and what to do next. */
 export class JobStartError extends Error {
   constructor(
-    readonly reason: "cannot_start" | "not_startable",
+    /** "cannot_start", or why the permit was refused or lost. */
+    readonly code: "cannot_start" | ErrorCode,
     message: string,
   ) {
     super(message);
@@ -220,17 +221,17 @@ function refusal(info: PermitInfoResult): ProtocolError {
 }
 
 function notStartable(cause: Error, outcome: string): JobStartError {
-  const code = cause instanceof ProtocolError ? cause.code : undefined;
+  const code = cause instanceof ProtocolError ? cause.code : "internal";
   if (code === "stale_token") {
-    return new JobStartError("not_startable", `permit no longer startable (${cause.message}); ${outcome}; acquire again`);
+    return new JobStartError(code, `permit no longer startable (${cause.message}); ${outcome}; acquire again`);
   }
   if (code === "wrong_state") {
     return new JobStartError(
-      "not_startable",
+      code,
       `permit already in use (${cause.message}); ${outcome}; wait for the work it covers to finish, or release it if there is none`,
     );
   }
-  return new JobStartError("not_startable", `permit not associated (${cause.message}); ${outcome}`);
+  return new JobStartError(code, `permit not associated (${cause.message}); ${outcome}`);
 }
 
 /** Spawns `command` as the leader of its own process group; rejects when it did not start. */
