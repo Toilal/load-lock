@@ -85,12 +85,14 @@ export function configHome(c: Ctx): string {
   return xdg && xdg.trim() ? path.resolve(xdg) : path.join(c.home, ".config");
 }
 
+export type OpenCodePin = "path" | "version" | "none";
+
 /** The options of `install` that change what a harness gets. */
 export interface HarnessOptions {
   /** claude-code: install the loose wiring even when the plugin is enabled (#62). */
   legacy?: boolean;
-  /** opencode: `path` | `version` | `none` (#110); default `path`, or `version` from a cache copy. */
-  pin?: string;
+  /** opencode (#110); default `path`, or `version` from a cache copy. */
+  pin?: OpenCodePin;
 }
 
 /** Writes what was prepared and says what it did; what the user has to do goes to `notices`. */

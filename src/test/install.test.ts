@@ -733,6 +733,7 @@ test("a harness that is missing or unknown exits 64 with one line and the valid 
     [["uninstall"], `uninstall: --harness is required (valid: ${VALID})`],
     [["uninstall", "--harness", "generic"], `uninstall: unknown harness "generic" (valid: ${VALID})`],
     [["install", "--harness", "opencode", "--pin", "latest"], 'install: --pin must be path, version or none (got "latest")'],
+    [["install", "--harness", "codex", "--pin", "latest"], 'install: --pin must be path, version or none (got "latest")'],
     [["install", "--harness", "opencode", "--pin", ""], 'install: --pin must be path, version or none (got "")'],
   ];
   for (const [args, message] of cases) {

@@ -12,7 +12,7 @@ import { UsageError } from "./args.js";
 import { findHarness } from "./harnesses/index.js";
 import { packageOf, type Package } from "./harnesses/package.js";
 import { configsOf, integrationsOf } from "./harnesses/scan.js";
-import { HARNESSES, ctxOf, type HarnessDescriptor, type HarnessOptions } from "./harnesses/types.js";
+import { HARNESSES, ctxOf, type HarnessDescriptor, type HarnessOptions, type OpenCodePin } from "./harnesses/types.js";
 import { ConfigFileError } from "./md-section.js";
 
 export interface InstallOptions extends HarnessOptions {
@@ -26,6 +26,12 @@ export interface InstallOptions extends HarnessOptions {
 export interface UninstallOptions {
   harness: string;
   project: string;
+}
+
+/** The value of `--pin`, refused when wrong even for a harness that does not use it. */
+export function pinFrom(value: string | undefined): OpenCodePin | undefined {
+  if (value === undefined || value === "path" || value === "version" || value === "none") return value;
+  throw new UsageError(`install: --pin must be path, version or none (got "${value}")`);
 }
 
 /** What `--json` prints. */

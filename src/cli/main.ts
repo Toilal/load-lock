@@ -25,7 +25,7 @@ import { isWindows, probeTransport, killProcessGroup } from "../shared/transport
 import { packageVersion, compareVersions, protocolNote, skewHint } from "../shared/version.js";
 import { type BooleanFlag, COMMAND_GROUPS, type Command, type NumberFlag, type StringFlag, UsageError, describe, findCommand, parseArgs } from "./args.js";
 import { findInstalledCopies } from "./copies.js";
-import { type Outcome, installCommand, uninstallCommand } from "./install.js";
+import { type Outcome, installCommand, pinFrom, uninstallCommand } from "./install.js";
 import { ConfigFileError } from "./md-section.js";
 import { hookCommand } from "./hook.js";
 import { topCommand } from "./top.js";
@@ -616,7 +616,7 @@ async function main(): Promise<void> {
           project: S("project", process.cwd()),
           binDir: import.meta.dirname ? join(import.meta.dirname, "..") : undefined,
           legacy: B("legacy"),
-          pin: args.values.pin as string | undefined,
+          pin: pinFrom(args.values.pin as string | undefined),
         }),
       );
       return;
