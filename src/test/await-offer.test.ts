@@ -43,11 +43,11 @@ function fire(d: DaemonHandle, event: string, input: Record<string, unknown> = {
 
 /** A daemon, and requests of the session queued behind a holder. */
 async function sessionOn(t: CleanupScope) {
-  const daemon = await startDaemon(t);
+  const d = await startDaemon(t);
   const cwd = tempDir("ll-await-", t);
   const hookCalls = tempDir("ll-calls-", t);
   const waitCalls = tempDir("ll-calls-", t);
-  const d = { ...daemon, env: { ...daemon.env, NODE_OPTIONS: `--import=${ANNOUNCE}`, ANNOUNCE_DIR: hookCalls } };
+  d.env = { ...d.env, NODE_OPTIONS: `--import=${ANNOUNCE}`, ANNOUNCE_DIR: hookCalls };
   /** Resolves once `count` processes had an answer to each of `calls`. */
   const answered = (dir: string, count: number, calls: string[]) =>
     until(`${calls} answered to ${count}`, () => {
