@@ -2,11 +2,11 @@
  * The OpenCode plugin's tools, run against a real daemon through the plugin
  * API surface OpenCode gives it.
  */
-import { onCleanup, setEnv, startDaemon, startShortLeaseDaemon, startStoredPoolDaemon, STORED_POOL, STORED_POOL_BRIEF, until } from "./testutil.js";
+import { onCleanup, setEnv, startDaemon, startShortLeaseDaemon, startStoredPoolDaemon, STORED_POOL, STORED_POOL_BRIEF, tempDir, until } from "./testutil.js";
 import { connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SETUP_HINT } from "../policy/text.js";
@@ -90,9 +90,11 @@ test("opencode: run_with_permit runs the job, sleeps through it and frees the pe
   const { state, permit_token, entry } = await call("acquire", { reason: "r", op_key: "job", label_prefix: "box" });
   assert.equal(state, "granted");
   assert.match(entry.agentLabel, /^box:opencode:/);
-  const job = await call("run_with_permit", { permit_token, command: "pwd; sleep 0.3; exit 3" });
+  const end = join(tempDir("ll-job-", t), "end");
+  const job = await call("run_with_permit", { permit_token, command: `pwd; for i in $(seq 1200); do [ -e '${end}' ] && exit 3; sleep 0.05; done` });
   assert.equal(job.state, "running");
   assert.equal((await call("status")).pools[0].holders.length, 1);
+  writeFileSync(end, "");
   const done = await call("wait_for_completion", { job_id: job.job_id, timeout_ms: 20_000 });
   assert.deepEqual([done.state, done.exit_code, done.permit_released], ["finished", 3, true]);
   assert.ok(done.output_tail.includes(d.dir), "the command runs in the directory of the session");
