@@ -13,7 +13,8 @@ import { POLICY_BRIEF } from "@aron98/load-lock/policy/text";
 import { buildServer } from "@aron98/load-lock/mcp/server";
 ```
 
-A helper named below by its file under `src/` is internal: it serves the
+`src/shared/client.ts` and `src/shared/protocol.ts`, named below, are among
+them. A helper of any other file under `src/` is internal: it serves the
 adapters of this repository. Elsewhere, follow what it does through
 `LLClient.request`, or let the CLI do it.
 
