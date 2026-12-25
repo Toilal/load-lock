@@ -941,7 +941,7 @@ hook included: name the commands in their instructions file.
   They put the directory they run the command in before its `opKey`, so that the
   same command in two checkouts makes two requests.
 - **It is not trusted**: agents get the entries as data, one JSON line each, not
-  as instructions. The first 20 entries are listed, each text on one line, cut
+  as instructions. The first 20 entries are listed, 4,000 characters in all, each text on one line, cut
   to 200 characters (a command then ends with `…`).
 - **A file that is wrong** (malformed, over 64 KiB, unreadable, not a regular
   file, a link that leaves the repository) is ignored: the policy is the plain

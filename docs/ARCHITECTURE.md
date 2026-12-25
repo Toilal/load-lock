@@ -440,7 +440,7 @@ The heavy commands a repository declares in `.load-lock.json` stand between the
 brief and that line. One reader, `src/shared/heavy-commands.ts`, serves the hooks
 and the OpenCode plugin; the Hermes plugin asks the CLI for its text. The file
 belongs to whoever wrote the repository, so it is read within bounds (a regular
-file of the repository, 64 KiB, 20 entries) and given as JSON strings without
+file of the repository, 64 KiB, 20 entries, a list of 4,000 characters) and given as JSON strings without
 control or invisible characters; what is wrong with it is told without quoting it.
 
 Policy is short (one brief, no repeated reminders), reinforced by tool

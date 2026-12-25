@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { HEAVY_COMMANDS_FILE, heavyCommandsBrief, MAX_COMMAND_TEXT, MAX_FILE_BYTES, MAX_HEAVY_COMMANDS } from "../shared/heavy-commands.js";
+import { HEAVY_COMMANDS_FILE, heavyCommandsBrief, MAX_COMMAND_TEXT, MAX_FILE_BYTES, MAX_HEAVY_COMMANDS, MAX_LIST_LENGTH } from "../shared/heavy-commands.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 
 const DECLARED = JSON.stringify({ heavyCommands: [{ command: "npm test", weight: 2, opKey: "tests" }, { command: "make" }] });
@@ -73,6 +73,12 @@ test("heavy commands: each is one line of data, within bounds", (t) => {
   const brief = heavyCommandsBrief(repository(t, JSON.stringify({ heavyCommands: many })));
   assert.equal(listed(brief).length, MAX_HEAVY_COMMANDS);
   assert.match(brief, /\(the first 20 of 25\)/);
+
+  const long = many.map(({ command }) => ({ command: command.padEnd(MAX_COMMAND_TEXT, '"'), opKey: command.padEnd(MAX_COMMAND_TEXT, '"') }));
+  const bounded = heavyCommandsBrief(repository(t, JSON.stringify({ heavyCommands: long })));
+  assert.ok(listed(bounded).join("\n").length <= MAX_LIST_LENGTH);
+  assert.match(bounded, /\(the first 4 of 25\)/);
+  assert.ok(POLICY_BRIEF.length + SETUP_HINT.length + bounded.length < 9_000, "leaves room for the state of the machine");
 });
 
 test("heavy commands: the same command in two directories is asked for under two op keys", async (t) => {
