@@ -17,7 +17,7 @@ export function realpathOr(path: string): string {
 }
 
 /** The nearest directory from `dir` up that holds a `.git`, or null. */
-function gitRoot(dir: string): string | null {
+export function gitRoot(dir: string): string | null {
   for (;;) {
     if (existsSync(join(dir, ".git"))) return dir;
     const parent = dirname(dir);

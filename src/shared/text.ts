@@ -37,9 +37,9 @@ export const boundedText = (value: string, max: number): string => {
 /**
  * An op key as stored. One that is cut or cleaned ends with a hash of the
  * whole, so that two keys stay distinct. Stable: a stored key gives itself.
+ * `clean` is the key without the characters it must not hold.
  */
-export function boundedOpKey(opKey: string): string {
-  const clean = printable(opKey);
+export function boundedOpKey(opKey: string, clean = printable(opKey)): string {
   if (clean === opKey && opKey.length <= MAX_OP_KEY) return opKey;
   const hash = createHash("sha256").update(opKey).digest("hex").slice(0, KEY_HASH_LENGTH);
   return `${cut(clean, MAX_OP_KEY - KEY_HASH_LENGTH - 1)}#${hash}`;

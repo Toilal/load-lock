@@ -1371,6 +1371,22 @@ def _machine_line() -> str:
         return ""
 
 
+def _heavy_commands() -> str:
+    """What the repository of the session declares as heavy, in the words of the CLI; "" when it has none to give."""
+    try:
+        if runtime.terminal_backend() != "local":  # the commands run in another file system
+            return ""
+        from agent.runtime_cwd import resolve_agent_cwd
+
+        code, stdout, _stderr = runtime.run_cli(
+            ["hook", "hermes", "heavy-commands"], json_output=False, timeout_s=15.0,
+            stdin=json.dumps({"cwd": str(resolve_agent_cwd())}),
+        )
+        return stdout.strip() if code == 0 else ""
+    except Exception:
+        return ""
+
+
 def pre_llm_call(**kwargs):
     """Inject the policy brief on the first turn and after compaction.
 
@@ -1400,9 +1416,9 @@ def pre_llm_call(**kwargs):
         if not inject:
             return None
         text = policy.policy_brief() + _HERMES_NOTE
-        line = _machine_line()
-        if line:
-            text += "\n\n" + line
+        for part in (_heavy_commands(), _machine_line()):
+            if part:
+                text += "\n\n" + part
         return {"context": text}
     except Exception:
         return None  # a broken hook must never disturb the session

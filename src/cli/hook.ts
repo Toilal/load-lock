@@ -24,10 +24,12 @@
  *    (idle wakeup). loop_count > 0 guards against followup loops. Verified
  *    against the official docs only (contract-tested, not live-verified).
  */
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { cancelWaiting } from "../shared/cancel-waiting.js";
 import { LLClient, unreachableBrief } from "../shared/client.js";
 import { GIVE_BACK_POLL_MS, GiveBackWindow } from "../shared/give-back.js";
+import { heavyCommandsBrief } from "../shared/heavy-commands.js";
 import { HARNESS_SESSION_ENV, harnessArgv, harnessProcess, sessionIdentity } from "../shared/identity.js";
 import { within } from "../shared/paths.js";
 import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
@@ -329,18 +331,36 @@ export async function hookCommand(rest: string[]): Promise<void> {
     case "codex/subagent-start": {
       // Occurrence = SessionStart source (startup/resume/compact/...): a
       // later compaction must re-inject; duplicates of one firing must not.
+      // What the repository declares has a key of its own: a session that goes
+      // on in another repository gets the list of that one, and the policy keeps
+      // the key it has in every version.
+      const declared = heavyCommandsBrief(cwd);
+      const occurrence = input.source ?? input.agent_id;
+      const digest = createHash("sha256").update(declared).digest("hex");
       const c = new LLClient({ spawnDaemon: false });
       let machine: string;
       try {
         await c.connect();
-        if (!(await firstHook(c, harness, event, input.session_id, { occurrence: input.source ?? input.agent_id }))) return;
+        const listIsNew = declared !== "" && (await firstHook(c, harness, "heavy-commands", input.session_id, { occurrence: `${occurrence ?? ""}#${digest}` }));
+        if (!(await firstHook(c, harness, event, input.session_id, { occurrence }))) {
+          if (listIsNew) process.stdout.write(declared + "\n");
+          return;
+        }
         machine = await machineBrief(c);
       } catch (err) {
         machine = unreachableBrief(err); // no dedupe possible
       } finally {
         c.close();
       }
-      process.stdout.write(POLICY_BRIEF + "\n\n" + SETUP_HINT + "\n\n" + machine + "\n");
+      process.stdout.write([POLICY_BRIEF, SETUP_HINT, declared, machine].filter(Boolean).join("\n\n") + "\n");
+      return;
+    }
+
+    // The Hermes plugin asks for this part of its brief alone. Copies up to
+    // 1.7.4 answer nothing, as to any event they do not know.
+    case "hermes/heavy-commands": {
+      const declared = heavyCommandsBrief(cwd);
+      if (declared) process.stdout.write(declared + "\n");
       return;
     }
 

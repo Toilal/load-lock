@@ -17,7 +17,8 @@ This plugin brings that budget into Hermes:
   introspection, bounded honest waits, and machine inspection.
 - **Policy at session start** — the 7-rule budget brief is injected into
   the first turn (and re-injected after compaction) so the agent knows the
-  rules before it touches a compiler.
+  rules before it touches a compiler, with the heavy commands that the
+  repository declares in its `.load-lock.json` (needs a CLI newer than 1.7.4).
 - **Permit heartbeats** — the untracked permits of an open session are kept
   alive automatically, for 4 hours at most after its last load-lock call; a
   dead session's permits are reclaimed by the daemon
