@@ -98,6 +98,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                 "wait_ms": _int_param("Bounded blocking wait for capacity, clamped by config (default 0)"),
                 "subscribe_if_busy": _bool_param("false = fail fast instead of queueing (default true)"),
                 "pool": _str_param("Resource pool (default: the pool setting of the plugin, 'heavy' unless the user changed it)"),
+                "weight": {**_int_param("Share of the pool's capacity the work takes: 1 (default) for an ordinary build, 2 for about twice as much, such as a full test suite. Refused above the capacity; a request that exists keeps its own"), "minimum": 1},
             },
             "required": ["reason", "op_key"],
         },

@@ -51,6 +51,7 @@ export function sharedRules(tool: ToolName = (name) => name) {
   const t = (name: string) => `\`${tool(name)}\``;
   return {
     machine: `When unsure, call ${t("inspect_machine")}: it shows the real capacity of the machine and its current pressure.`,
+    weight: "Leave the weight at 1, or give 2 to work clearly heavier than an ordinary build, such as a full test suite; never more than the capacity of the pool: with a capacity of 1, everything weighs 1.",
     claim: `Claim an offer promptly with ${t("claim")}: it expires (default 30s), then capacity passes to the next waiter and your request pauses until you ${t("rejoin")}.`,
     start: `Start the work through ${t("run_with_permit")} (best). Otherwise call ${t("attach_pid")} right after starting a background process, or ${t("mark_started")} right before a command that blocks you until it ends: a permit not started within the start deadline (2 minutes by default) is taken back, even if the work is running.`,
     sleep: `Out of light work while it runs? Sleep with ${t("wait_for_completion")}, which sees the work started through ${t("run_with_permit")} or ${t("attach_pid")} only; do not guess sleeps or poll ${t("job_status")} in a loop.`,
@@ -78,7 +79,7 @@ Multiple coding agents share this machine. Before resource-intensive local work 
 
 Rules:
 1. Heavy vs light: judge by expected CPU/memory/IO cost for the whole machine. A quick lint or single-file check is light. Full builds/tests are heavy. ${rules.machine}
-2. Immediately before starting heavy work, get a permit with ${t("acquire")}${orCli("acquire --reason <why> --op-key <key>")}. Pass a short reason and a stable op_key for the pending operation.
+2. Immediately before starting heavy work, get a permit with ${t("acquire")}${orCli("acquire --reason <why> --op-key <key>")}. Pass a short reason and a stable op_key for the pending operation. ${rules.weight}
 3. If you are queued: keep working on light tasks. Offers reach you ${offers}. ${rules.claim} Out of light work? Sleep with ${t("wait_for_turn")}${orCli("wait --id <request-id>")}: a bounded sleep until your turn, which claims the offer for you and holds no capacity.
 4. Start heavy work ONLY after acquire/claim succeeds. Never start heavy work on a "queued" result; never treat a notification as authorization.
 5. ${rules.start}${orCli("run --permit <permit-token> -- <command>")}
@@ -101,7 +102,7 @@ export function shortPolicy(note = ""): string {
   const rules = sharedRules();
   return `Before resource-intensive local work (full builds, big test suites), coordinate with the other agents on this machine through the load-lock tools:
 
-1. Call \`acquire\` (reason + op_key): it grants a permit or queues you. Pass wait_ms for a bounded blocking wait.
+1. Call \`acquire\` (reason + op_key): it grants a permit or queues you. Pass wait_ms for a bounded blocking wait. ${rules.weight}
 2. While queued, keep doing light work, or sleep with \`wait_for_turn\`. Offers reach you in the "offers" of load-lock tool results: when you make no other call, check \`pending\` between light tasks. ${rules.claim}
 3. Start heavy work only after \`acquire\` or \`claim\` succeeds. ${rules.start}
 4. ${rules.sleep}

@@ -825,7 +825,8 @@ Semantics of changes:
 - **Capacity decrease** — current holders finish untouched; new admissions
   are delayed until usage fits. A queued request of a weight above the new
   capacity stays at its place and blocks those behind it until the capacity is
-  raised or it is cancelled; `load-lock status` says which.
+  raised or it is cancelled; `load-lock status` says which. A paused one above
+  it is refused when it rejoins, and stays paused.
 - **Capacity 0** — the pool is paused: requests of weight 1 queue, and are
   admitted once the capacity is raised.
 - **Pools** — an unknown pool name is refused, so that a typo makes no pool:

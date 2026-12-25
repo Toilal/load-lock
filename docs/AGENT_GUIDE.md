@@ -65,6 +65,13 @@ limits* (the machine may have 8 logical cores but a 2-core cgroup quota —
 never assume "N cores means N jobs"). Use `get_config`/`configure` when the
 budget genuinely needs adjustment.
 
+**How heavy** is the `weight` of `acquire` (`--weight` of `load-lock acquire`
+and `load-lock run`): the share of the capacity that the work takes. Leave the
+weight at 1, or give 2 to work clearly heavier than an ordinary build, such as
+a full test suite; never more than the capacity of the pool: with a capacity of
+1, everything weighs 1. In a pool of capacity 4, two requests of weight 2 run
+together and a third one waits. A weight above the capacity is refused.
+
 ## 2. Core flow
 
 ```
@@ -126,7 +133,8 @@ Notes on the details:
 
 - `op_key` makes duplicate acquires idempotent: if your pending request for
   the same op already exists, `acquire` returns it instead of a second one;
-  name the same pool again, another one is refused.
+  name the same pool again, another one is refused. It keeps the weight it
+  has, which the answer shows.
   Use a stable key per distinct operation (e.g. `build/auth-module`), and
   different keys for different operations. When the work of that key already
   runs, the answer is still `granted`, but its `next_action` says not to start
