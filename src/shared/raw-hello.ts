@@ -33,8 +33,8 @@ function rawRequest(method: string, sockPath: string, timeoutMs: number): Promis
     const sock = connect(sockPath, () => {
       sock.write(JSON.stringify({ id: 1, method, params: {} }) + "\n");
     });
-    sock.on("data", (chunk) => {
-      buf += chunk.toString("utf8");
+    sock.setEncoding("utf8").on("data", (chunk) => {
+      buf += chunk;
       const idx = buf.indexOf("\n");
       if (idx === -1) return;
       try {

@@ -582,6 +582,24 @@ test("a line that is not a request object is refused and the daemon keeps runnin
   assert.equal(byId(8)[0].result.pid, d.child.pid, "the same daemon still answers");
 });
 
+test("a character whose bytes come in two chunks is stored as sent (#50)", async (t) => {
+  const d = await startDaemon(t);
+  const { conn, answers } = await rawConnection(d.sock, t);
+  const cwd = "/tmp/été 🔒";
+  const line = (id: number, method: string, params: object) => Buffer.from(JSON.stringify({ id, method, params }) + "\n");
+  const acquire = line(2, "acquire", ACQ("A", "op1", { cwd }));
+  const cut = acquire.indexOf("🔒") + 2;
+  // The answer to the first line tells that the daemon has read the half character sent with it.
+  conn.write(Buffer.concat([line(1, "hello", {}), acquire.subarray(0, cut)]));
+  await until("the first line is answered", () => answers().length === 1, 5_000, 20);
+  conn.write(acquire.subarray(cut));
+  await until("the second line is answered", () => answers().length === 2, 5_000, 20);
+
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  assert.equal((await c.request("status", {})).pools[0]!.holders[0]!.cwd, cwd);
+});
+
 test("RPC params of the wrong type are refused with the field's name, unknown ones ignored", async (t) => {
   const d = await startDaemon(t);
   const c = d.client();

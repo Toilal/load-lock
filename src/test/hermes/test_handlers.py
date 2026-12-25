@@ -174,6 +174,12 @@ class Jobs(FakeCli):
     def end(self, job_id):
         return tools.h_wait_for_completion({"job_id": job_id, "timeout_ms": 20_000})
 
+    def test_output_cut_inside_a_character_is_kept_as_written(self):
+        stream, job = mock.Mock(), mock.Mock()
+        stream.read1.side_effect = [b"caf\xc3", b"\xa9 \xf0\x9f", b"\x94\x92 \xc3", b""]
+        tools.JobManager._pump(stream, job)
+        self.assertEqual("".join(call.args[0] for call in job.append.call_args_list), "café 🔒 \ufffd")
+
     def test_a_checkpoint_is_no_failure(self):
         job_id = self.start("sleep 60")
         got = tools.h_wait_for_completion({"job_id": job_id, "timeout_ms": 0})
