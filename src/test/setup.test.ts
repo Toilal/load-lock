@@ -627,7 +627,7 @@ test("setup: a goose block without its end marker is a finding, and --yes refuse
   const before = snapshot(sb.root);
   const says = `${file} has a damaged load-lock block`;
   const { findings } = harness(await setupJson(sb), "goose");
-  assert.ok(findings.some((x: string) => x.includes(says) && x.includes("line 2")), findings.join("\n"));
+  assert.ok(findings.some((x: string) => x.includes(says) && x.includes("line 2") && x.endsWith(": load-lock does not edit it")), findings.join("\n"));
   const r = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
   assert.equal(r.code, 65, r.stdout + r.stderr);
   assert.ok(r.stdout.includes(says), r.stdout);
