@@ -925,7 +925,7 @@ and 0 with warnings only.
 | 64 | Usage: the command line is wrong, nothing was done. |
 | 65 | Refused by the daemon (invalid value, unknown request id or pool, `version_conflict`), or a config file left as it is. |
 | 68 | Not granted yet (queued, paused, denied), or the job of `wait --job` still runs. |
-| 69 | An offer, a request or a permit that cannot be used as asked: `offer_expired`, `stale_token`, `wrong_state`, or `denied` as another agent's. For `doctor` and `service status`: no daemon reached. |
+| 69 | An offer, a request or a permit that cannot be used as asked: `offer_expired`, `stale_token`, `wrong_state`, or `denied` as another agent's. For `doctor` and `service status`: no daemon runs, or none answers. |
 | 70 | Internal error, daemon unreachable, failed `service` or `update`. |
 
 `load-lock run` exits with the code of its command; its own codes are below.

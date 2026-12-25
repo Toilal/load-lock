@@ -24,7 +24,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { answeringSocket, noSpawnReason, nothingAnswers, withClient } from "../shared/client.js";
 import { isWindows, probeTransport } from "../shared/transport.js";
 import { compareVersions, packageVersion, skewHint } from "../shared/version.js";
-import type { HelloResult } from "../shared/protocol.js";
+import { type HelloResult, ProtocolError } from "../shared/protocol.js";
 import { rawHello, rawStatus } from "../shared/raw-hello.js";
 import { lockHolder } from "../core/daemon-lock.js";
 import { isProcessAlive } from "../core/daemon.js";
@@ -212,18 +212,19 @@ async function holderElsewhere(dir: string, sock: string): Promise<{ pid: number
   return locked && locked.socket !== sock && isProcessAlive(locked.pid, locked.startTime) ? locked : daemonElsewhere(dir, sock);
 }
 
-/** The daemon's `hello`, or why there is none to ask. Never starts one. */
-export async function serviceStatus(): Promise<{ running: true; hello: HelloResult } | { running: false; socket: string; reason: string }> {
+/** The daemon's `hello`, or why there is none; `running` is null when one listens, or may, without answering. Never starts one. */
+export async function serviceStatus(): Promise<{ running: true; hello: HelloResult } | { running: false | null; socket: string; reason: string }> {
   try {
-    return { running: true, hello: await withClient((c) => c.request<HelloResult>("hello", {}), { spawnDaemon: false }) };
+    return { running: true, hello: await withClient((c) => c.request<HelloResult>("hello", {}, 5_000), { spawnDaemon: false }) };
   } catch (e) {
-    if (!nothingAnswers(e)) throw e;
+    if (!(e instanceof ProtocolError && e.code === "unavailable")) throw e;
     const socket = await answeringSocket();
+    if (!nothingAnswers(e)) return { running: null, socket, reason: `no answer from the daemon on ${socket}: ${e.message}` };
     const other = await holderElsewhere(stateDir(), socket);
     const reason =
       `daemon not running on ${socket}` +
       (other ? `; daemon pid ${other.pid} serves ${stateDir()} on ${other.socket}` : "") +
-      (noSpawnReason() ? `, or out of reach of this client: ${(e as Error).message}` : "");
+      (noSpawnReason() ? `, or out of reach of this client: ${e.message}` : "");
     return { running: false, socket, reason };
   }
 }

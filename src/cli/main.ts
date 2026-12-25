@@ -442,7 +442,7 @@ async function main(): Promise<void> {
       if (sub === "status") {
         const status = await serviceStatus();
         if (!status.running) {
-          out({ running: false, socket: status.socket, reason: status.reason }, () => `load-lock: ${status.reason}`);
+          out({ running: status.running, socket: status.socket, reason: status.reason }, () => `load-lock: ${status.reason}`);
           process.exitCode = 69;
           return;
         }
