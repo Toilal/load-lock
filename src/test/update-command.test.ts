@@ -172,6 +172,11 @@ test("classifySelf: bun global / npm global / opencode cache / repo / unknown", 
   assert.equal(repo.kind, "repo-checkout");
   assert.ok(repo.detail.includes("git"), "detail names git");
 
+  // a node_modules below the .git: installed there, as under ~/.nvm (#163)
+  const installed = classifySelf(join(base, "repo", "lib", "node_modules", "@aron98", "load-lock"), { ...ctx, npmGlobalRoot: null });
+  assert.equal(installed.kind, "unknown");
+  assert.match((planUpdate(installed) as { remedy: string }).remedy, /npm i -g @aron98\/load-lock@latest/);
+
   // unknown: nothing matches and no .git above (temp dirs under TMP_BASE)
   let hasGitAbove = false;
   for (let dir = base; ; ) {

@@ -8,7 +8,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { gitRoot, realpathOr, within } from "../../shared/paths.js";
+import { checkoutRoot, realpathOr, within } from "../../shared/paths.js";
 import { PKG_NAME } from "../../shared/pkginfo.js";
 import { resolveStateDir, sandboxDir } from "../../shared/transport.js";
 import { ConfigFileError, readJsonConfig } from "../md-section.js";
@@ -42,25 +42,14 @@ const ENV_ENTRY = "LOAD_LOCK_*"; // allow_vars trailing-* prefix (verified: acce
  */
 function omacReadGrant(pkg: Package): string | null {
   const root = realpathOr(pkg.root);
-  return isCheckout(root) ? null : root;
-}
-
-/**
- * Is this directory a git checkout, or part of one? Not when a `node_modules`
- * stands between it and the `.git`: it was installed there, below a clone
- * such as `~/.nvm` or Homebrew's prefix.
- */
-function isCheckout(dir: string): boolean {
-  const real = realpathOr(dir);
-  const root = gitRoot(real);
-  return root !== null && !path.relative(root, real).split(path.sep).includes("node_modules");
+  return checkoutRoot(root) ? null : root;
 }
 
 const omacDir = (c: Ctx) => path.join(configHome(c), "omac");
 
 /** Install grants no git checkout: a grant on one is the user's. */
 const isPackageTree = (entry: string, readTree: string | null) =>
-  !isCheckout(entry) &&
+  !checkoutRoot(entry) &&
   (entry === readTree || entry.endsWith(path.join("node_modules", PKG_NAME)) || isPackageDir(entry));
 
 /** The grants install writes, or wrote: the whole state dir is a wider one a profile may still hold. */

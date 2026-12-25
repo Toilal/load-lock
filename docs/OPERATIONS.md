@@ -667,7 +667,7 @@ detected package manager — or refuses honestly rather than guessing:
 | npm global (under `npm root -g`)        | `npm i -g @aron98/load-lock@latest`                                |
 | opencode's cache copy (`$XDG_CACHE_HOME` or `~/.cache`, then `/opencode/…`, on every platform) | refuses — opencode manages this copy and refreshes it on its own schedule |
 | npx cache copy (`~/.npm/_npx/<hash>/…`, since #57) | refuses — it is whatever version the launching `npx -y @aron98/load-lock@<pin>` pins; bump that pin (MCP/skill config or ACE artifact) |
-| a git checkout (nearest `.git`)         | refuses — update it via your git workflow (`git pull` etc.)        |
+| a git checkout (nearest `.git`, with no `node_modules` in between) | refuses — update it via your git workflow (`git pull` etc.)        |
 | anything else                           | refuses — "cannot tell how this copy was installed"                 |
 
 npm is started without a shell: from `PATH`, or on Windows, where it is a

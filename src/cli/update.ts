@@ -24,7 +24,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { compareVersions, packageVersion } from "../shared/version.js";
-import { gitRoot, realpathOr, within } from "../shared/paths.js";
+import { checkoutRoot, realpathOr, within } from "../shared/paths.js";
 import { npxCacheRoot, opencodeCacheRoot, PKG_NAME } from "../shared/pkginfo.js";
 import { userHome } from "../shared/transport.js";
 import { thisCopy } from "./copies.js";
@@ -76,8 +76,7 @@ function isUnder(dir: string, root: string): boolean {
  *    manages this copy and refreshes it on its own schedule
  *  - npx cache copy (<npm cache>/_npx/...) → refuse: whatever launches it
  *    via `npx @aron98/load-lock@<pin>` (skill / ACE / MCP entry) owns the pin
- *  - repo checkout (nearest .git found by walking up, like the omac
- *    read-grant logic) → refuse with a pointer to the git workflow
+ *  - repo checkout (as for the omac read grant: checkoutRoot) → refuse with a pointer to the git workflow
  *  - anything else → unknown → refuse honestly rather than guessing
  */
 export function classifySelf(pkgRoot: string, ctx: ClassifyCtx): SelfLocation {
@@ -94,7 +93,7 @@ export function classifySelf(pkgRoot: string, ctx: ClassifyCtx): SelfLocation {
   if (ctx.npxRoot && isUnder(pkgRoot, ctx.npxRoot)) {
     return { kind: "npx-cache", path: pkgRoot, detail: `npx cache copy under ${ctx.npxRoot}` };
   }
-  const checkout = gitRoot(pkgRoot);
+  const checkout = checkoutRoot(pkgRoot);
   if (checkout) return { kind: "repo-checkout", path: pkgRoot, detail: `git checkout (.git at ${checkout})` };
   return { kind: "unknown", path: pkgRoot, detail: "not a recognized bun/npm global, opencode/npx cache, or git checkout location" };
 }
