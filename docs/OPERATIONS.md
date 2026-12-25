@@ -978,7 +978,7 @@ Recovery policy summary:
   passes `--status-file <file>`: `load-lock run` writes there, in JSON,
   `{"started": true}` once the command runs, and when it refuses the command
   `{"started": false, "code": "...", "message": "..."}`, the message being the
-  one on stderr. `started` is `true` beside a `code` when the command had started
+  one on stderr, where a signal may print none. `started` is `true` beside a `code` when the command had started
   and was killed. The codes are `usage`, `cannot_start`, `busy` (nothing is left
   in the queue), `queued`, `paused`, `interrupted` (a signal came first), and
   those of the daemon: `stale_token` and `wrong_state` for a permit that is gone
