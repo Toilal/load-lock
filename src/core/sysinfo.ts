@@ -18,6 +18,8 @@ export interface MachineSources {
   root?: string;
   /** The file that gives the cgroup of the process. */
   procCgroup?: string;
+  /** The file that lists the mounts of the process. */
+  mountInfo?: string;
   os?: Pick<typeof os, "cpus" | "availableParallelism" | "loadavg" | "totalmem" | "freemem">;
   platform?: NodeJS.Platform;
   /** The output of `vm_stat`, asked on macOS only. */
@@ -131,6 +133,11 @@ function cpuTimes(stat: string): Map<number, { busy: number; total: number }> {
   return times;
 }
 
+/** Whether lxcfs, or a file system like it, stands in for a file of `/proc`. */
+function procReplaced(mountInfo: string, file: "stat" | "meminfo"): boolean {
+  return new RegExp(`^(\\S+ ){4}/proc/${file} .* - fuse(\\.\\S+)? `, "m").test(readIfExists(mountInfo) ?? "");
+}
+
 const MINUTE_MS = 60_000;
 /** The kernel counts in ticks of 10 ms: a shorter time says little. */
 const MIN_SPAN_MS = 1_000;
@@ -154,7 +161,6 @@ export interface CpuUseSources {
 export class CpuUse {
   private samples: { at: number; view: string; times: ReturnType<typeof cpuTimes> }[] = [];
   private readonly sources: Required<CpuUseSources>;
-  /** lxcfs, or a file system like it, stands in for `/proc/stat`. */
   private readonly statReplaced: boolean;
 
   constructor(sources: CpuUseSources = {}) {
@@ -168,7 +174,7 @@ export class CpuUse {
       now: () => performance.now(),
       ...sources,
     };
-    this.statReplaced = /^(\S+ ){4}\/proc\/stat .* - fuse(\.\S+)? /m.test(readIfExists(this.sources.mountInfo) ?? "");
+    this.statReplaced = procReplaced(this.sources.mountInfo, "stat");
   }
 
   /** The CPUs of the machine that are online, those of the host in a container. */
@@ -283,15 +289,15 @@ const BYTES_PER_UNIT = 8 * 1024 ** 3;
 /** The firmware, the kernel and an integrated GPU keep some of the memory installed: the system reports up to this share less. */
 const MEMORY_KEPT = 0.07;
 
-/** A rule of thumb from the size of the machine: a unit of capacity takes these cores and this memory. A cgroup limit is exact. */
-function suggestCapacity(effectiveCores: number, memTotal: number, cgMemLimit: number | null): number {
-  const memoryUnits = Math.min(memTotal / (1 - MEMORY_KEPT), cgMemLimit ?? Infinity) / BYTES_PER_UNIT;
+/** A rule of thumb from the size of the machine: a unit of capacity takes these cores and this memory. A limit is exact. */
+function suggestCapacity(effectiveCores: number, memInstalled: number, memLimit: number): number {
+  const memoryUnits = Math.min(memInstalled / (1 - MEMORY_KEPT), memLimit) / BYTES_PER_UNIT;
   return Math.max(1, Math.floor(Math.min(effectiveCores / CORES_PER_UNIT, memoryUnits)));
 }
 
 export function inspectMachine(
   config?: MachineConfig,
-  { root = "/sys/fs/cgroup", procCgroup = "/proc/self/cgroup", os: system = os, platform = process.platform, vmStat = runVmStat, cpuUse }: MachineSources = {},
+  { root = "/sys/fs/cgroup", procCgroup = "/proc/self/cgroup", mountInfo = "/proc/self/mountinfo", os: system = os, platform = process.platform, vmStat = runVmStat, cpuUse }: MachineSources = {},
 ): InspectResult {
   const cpus = system.cpus();
   const ownCgroups = readIfExists(procCgroup);
@@ -328,7 +334,9 @@ export function inspectMachine(
 
   const pools: Record<string, PoolConfig> = config?.pools ?? { heavy: { capacity: 1 } };
   const capacities = Object.entries(pools).map(([name, { capacity }]) => `${name} ${capacity}`);
-  const suggestedCapacity = suggestCapacity(effectiveCores, memTotal, cgMemLimit);
+  // The total that lxcfs shows is the limit of its container.
+  const memLimit = Math.min(cgMemLimit ?? Infinity, procReplaced(mountInfo, "meminfo") ? memTotal : Infinity);
+  const suggestedCapacity = suggestCapacity(effectiveCores, memTotal, memLimit);
   // Capacity 0 pauses the pool on purpose.
   const ruleOfThumb = pools.heavy?.capacity
     ? `As a rule of thumb, a capacity of ${suggestedCapacity} suits the heavy pool for these cores and this memory: one unit for each ` +

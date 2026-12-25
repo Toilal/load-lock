@@ -24,12 +24,16 @@ interface Planted {
   own?: string;
   platform?: NodeJS.Platform;
   vmStat?: string;
+  /** The content of `/proc/self/mountinfo`; no such file without it. */
+  mounts?: string;
 }
 
 /** Inspects a machine, of 32 GiB with 24 of them available by default, whose cgroup file system holds `files`. */
-function inspect(t: TestContext, files: Record<string, string>, { cores = 8, usable = cores, cpuUse, load = 0, total = 32 * GIB, free = 24 * GIB, config, own, platform = "linux", vmStat }: Planted = {}) {
+function inspect(t: TestContext, files: Record<string, string>, { cores = 8, usable = cores, cpuUse, load = 0, total = 32 * GIB, free = 24 * GIB, config, own, platform = "linux", vmStat, mounts }: Planted = {}) {
   const root = tempDir("ll-cgroup-", t);
-  const procCgroup = join(tempDir("ll-proc-", t), "cgroup");
+  const proc = tempDir("ll-proc-", t);
+  const [procCgroup, mountInfo] = [join(proc, "cgroup"), join(proc, "mountinfo")];
+  if (mounts !== undefined) writeFileSync(mountInfo, mounts + "\n");
   if (own !== undefined) writeFileSync(procCgroup, own + "\n");
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(dirname(join(root, name)), { recursive: true });
@@ -37,7 +41,7 @@ function inspect(t: TestContext, files: Record<string, string>, { cores = 8, usa
   }
   const cpu = { model: " Test CPU " } as os.CpuInfo;
   const system: MachineSources["os"] = { cpus: () => Array(cores).fill(cpu), availableParallelism: () => usable, loadavg: () => [load, 0, 0], totalmem: () => total, freemem: () => free };
-  return inspectMachine(config, { root, procCgroup, os: system, platform, vmStat: () => vmStat, cpuUse });
+  return inspectMachine(config, { root, procCgroup, mountInfo, os: system, platform, vmStat: () => vmStat, cpuUse });
 }
 
 const v2 = (cpuMax: string, memoryMax = "max", memoryCurrent = "0") => ({
@@ -146,6 +150,15 @@ test("inspect: in a container, the suggested capacity follows its limits, not th
     assert.deepEqual([suggested(limits(24, 64)), suggested(limits(48, 16)), suggested(limits(2, 4))], [3, 2, 1]);
   }
   assert.equal(suggested({}, 16), 2, "the CPUs left by a cpuset");
+});
+
+test("inspect: the suggested capacity takes the total memory of a container of lxcfs for its limit, which is exact", (t) => {
+  const mount = (path: string, type: string) => `26 1 0:24 / /proc rw,nosuid shared:5 - proc proc rw\n700 26 0:50 ${path} ${path} rw,nosuid - ${type} lxcfs rw`;
+  const suggested = (gib: number, mounts?: string, files = v2("max 100000")) => inspect(t, files, { cores: 16, total: gib * GIB, free: GIB, mounts }).loadLock.suggestedCapacity;
+  const lxcfs = mount("/proc/meminfo", "fuse.lxcfs");
+  assert.deepEqual([15, 15.5, 16].map((gib) => suggested(gib, lxcfs)), [1, 1, 2]);
+  assert.equal(suggested(16, lxcfs, v2("max 100000", String(15 * GIB))), 1, "a limit that is seen too");
+  assert.deepEqual([suggested(15), suggested(15, mount("/proc/stat", "fuse.lxcfs")), suggested(15, mount("/proc/meminfo", "proc"))], [2, 2, 2], "the memory of a machine");
 });
 
 test("inspect: another suggestion leaves the configured capacity as it is", (t) => {
