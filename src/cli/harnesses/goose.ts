@@ -38,21 +38,25 @@ function gooseChildIndent(lines: string[], extIdx: number): string | undefined {
   return next === undefined ? undefined : /^ +/.exec(next)?.[0];
 }
 
-/** Remove our marked child block(s) from a goose config.yaml text. */
-function gooseRemoveMarked(lines: string[]): string[] {
+/** Remove our marked child block(s) from a goose config.yaml text; throws a ConfigFileError when a marker is unpaired: the extent of its block is unknown. */
+function gooseRemoveMarked(file: string, lines: string[]): string[] {
+  const damaged = (what: string) => new ConfigFileError(file, `has a damaged load-lock block, to restore or remove by hand (${what})`);
+  const unterminated = (begin: number) => damaged(`the begin marker on line ${begin + 1} has no end marker, "${GOOSE_END}", after it`);
   const out: string[] = [];
-  let skipping = false;
-  for (const line of lines) {
-    if (/^\s+# load-lock:begin \(managed by `load-lock install`\)$/.test(line)) {
-      skipping = true;
-      continue;
+  let begin = -1;
+  for (const [i, line] of lines.entries()) {
+    const content = line.trim();
+    if (content === GOOSE_BEGIN) {
+      if (begin !== -1) throw unterminated(begin);
+      begin = i;
+    } else if (content === GOOSE_END) {
+      if (begin === -1) throw damaged(`the end marker on line ${i + 1} has no begin marker, "${GOOSE_BEGIN}", before it`);
+      begin = -1;
+    } else if (begin === -1) {
+      out.push(line);
     }
-    if (skipping && /^\s+# load-lock:end$/.test(line)) {
-      skipping = false;
-      continue;
-    }
-    if (!skipping) out.push(line);
   }
+  if (begin !== -1) throw unterminated(begin);
   return out;
 }
 
@@ -111,7 +115,7 @@ function gooseUpsertExtension(file: string, text: string, pkg: Package): string 
   if (flow) {
     throw new ConfigFileError(file, "has an `extensions:` value that is not a block mapping, which load-lock does not edit");
   }
-  let lines = gooseRemoveMarked(text.split("\n"));
+  let lines = gooseRemoveMarked(file, text.split("\n"));
   lines = gooseDropChildlessTaggedHeader(lines);
 
   const extIdx = lines.findIndex((l) => /^extensions:\s*(#.*)?$/.test(l));
@@ -128,8 +132,8 @@ function gooseUpsertExtension(file: string, text: string, pkg: Package): string 
 }
 
 /** Remove our extension from a goose config.yaml text (idempotent, no-op safe). */
-function gooseRemoveExtension(text: string): string {
-  let lines = gooseRemoveMarked(text.split("\n"));
+function gooseRemoveExtension(file: string, text: string): string {
+  let lines = gooseRemoveMarked(file, text.split("\n"));
   lines = gooseDropChildlessTaggedHeader(lines);
   return lines.join("\n");
 }
@@ -162,6 +166,7 @@ function extensionPart(c: Ctx): Part {
   const file = path.join(gooseDir(c), "config.yaml");
   return {
     configs: [file],
+    checkConfigs: () => void gooseRemoveMarked(file, readConfigText(file).split("\n")),
     scan: () => extensionIn(file),
     prepare(pkg) {
       const [text, next] = readForInstall(
@@ -180,7 +185,7 @@ function extensionPart(c: Ctx): Part {
     },
     remove() {
       const text = readConfigText(file);
-      const next = gooseRemoveExtension(text);
+      const next = gooseRemoveExtension(file, text);
       return next === text ? [] : writeWithout(file, next, next.trim() === "", "extensions.load-lock", gooseDir(c));
     },
   };

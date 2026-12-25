@@ -619,6 +619,21 @@ test("setup: a config.toml or config.yaml install would refuse is a finding (#2)
   }
 });
 
+test("setup: a goose block without its end marker is a finding, and --yes refuses it, the wiring being complete (#46)", async (t) => {
+  const sb = sandbox(t);
+  await install(sb, "goose");
+  const file = join(sb.home, ".config", "goose", "config.yaml");
+  writeFileSync(file, readFileSync(file, "utf8").replace("  # load-lock:end\n", "  developer:\n    enabled: true\n"));
+  const before = snapshot(sb.root);
+  const says = `${file} has a damaged load-lock block`;
+  const { findings } = harness(await setupJson(sb), "goose");
+  assert.ok(findings.some((x: string) => x.includes(says) && x.includes("line 2")), findings.join("\n"));
+  const r = await runCli(sb, ["setup", "--yes", "--project", sb.project]);
+  assert.equal(r.code, 65, r.stdout + r.stderr);
+  assert.ok(r.stdout.includes(says), r.stdout);
+  assert.deepEqual(snapshot(sb.root), before);
+});
+
 test("setup --yes: a read-only file it has to clean stops the harness before its hooks are removed (#2)", { skip: process.getuid?.() === 0 }, async (t) => {
   const sb = sandbox(t);
   await install(sb, "codex");
