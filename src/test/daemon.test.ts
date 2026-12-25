@@ -188,6 +188,23 @@ test("a permit granted to two blocked acquires is kept when only the client of t
   assert.deepEqual((await pendingB()).held.map((e: any) => e.permitToken), [entry.permitToken]);
 });
 
+test("a permit granted to a client already gone is offered again when an earlier call waits for the request (#169)", async (t) => {
+  const { d, a, blocked, free, pendingB } = await blockedAcquires(t, 1);
+  const { entry } = await a.request("acquire", ACQ("B", "op"));
+  const cut = assert.rejects(blocked[0].answer, /connection closed/);
+  d.child.kill("SIGSTOP");
+  const freed = free();
+  blocked[0].c.close();
+  d.child.kill("SIGCONT");
+  await Promise.all([cut, freed]);
+  await until("the permit is offered again", async () => (await pendingB()).offers.length === 1, 5_000, 20);
+  const [offer] = (await pendingB()).offers;
+  assert.equal(offer.requestId, entry.requestId);
+  const { events } = await a.request("events", { agentId: "B" });
+  assert.deepEqual(events.filter((ev: any) => ev.entry?.requestId === entry.requestId).map((ev: any) => ev.type), ["queued", "offered", "claimed", "offered"]);
+  assert.equal((await a.request("claim", { offerToken: offer.offerToken })).entry.state, "held");
+});
+
 test("a call given up gives its request or permit back for its owner only, and no token is shown", async (t) => {
   const { a, free, pendingB } = await blockedAcquires(t, 0);
   const { entry } = await a.request("acquire", ACQ("B", "op"));

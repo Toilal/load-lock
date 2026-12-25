@@ -27,6 +27,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { cancelWaiting } from "../shared/cancel-waiting.js";
 import { LLClient, unreachableBrief } from "../shared/client.js";
+import { GIVE_BACK_POLL_MS, GiveBackWindow } from "../shared/give-back.js";
 import { HARNESS_SESSION_ENV, harnessArgv, harnessProcess, sessionIdentity } from "../shared/identity.js";
 import { within } from "../shared/paths.js";
 import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
@@ -214,10 +215,6 @@ const WAIT_ENDED = ["claimed", "cancelled", "paused"];
 /** Longer than a `load-lock wait` or a Stop hook running at the same time takes to deal with an offer. */
 const SETTLE_MS = 1_000;
 
-/** Longer than a client takes to give back the permit of a call it gave up. */
-const GIVE_BACK_MS = 3_000;
-const GIVE_BACK_POLL_MS = 250;
-
 function awaitOfferMs(): number {
   const ms = Number(process.env.LOAD_LOCK_AWAIT_MS);
   return ms > 0 ? Math.min(ms, 2 ** 31 - 1) : AWAIT_OFFER_MS;
@@ -273,18 +270,13 @@ async function awaitOffer(harness: string, event: string, input: HookInput, cwd:
     };
     const done = setTimeout(finish, awaitOfferMs());
     let latest = 0;
-    let giveBackBy: number | undefined;
+    const giveBack = new GiveBackWindow();
     /** Undefined once a later look has taken over. */
     const lookSettled = async (): Promise<SessionWait | undefined> => {
       const mine = ++latest;
       for (;;) {
         const seen = await sessionWait(c, harness, sessionId, cwd);
-        if (seen.waiting || !seen.claimed) {
-          giveBackBy = undefined;
-          return seen;
-        }
-        giveBackBy ??= Date.now() + GIVE_BACK_MS;
-        if (Date.now() >= giveBackBy) return seen;
+        if (!giveBack.lookAgain(!seen.waiting && seen.claimed)) return seen;
         await delay(GIVE_BACK_POLL_MS);
         if (mine !== latest) return undefined;
       }

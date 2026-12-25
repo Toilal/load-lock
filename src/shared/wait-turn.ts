@@ -29,6 +29,7 @@ import {
 } from "./protocol.js";
 import { LLClient } from "./client.js";
 import { heldNextAction, START_WORK } from "./next-action.js";
+import { GIVE_BACK_POLL_MS, GiveBackWindow } from "./give-back.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { printableJson } from "./text.js";
 import { DEFAULT_WAIT_MS, POLL_MS, requestAtWaitStart, sleep, waitBudget, WaitAbortedError } from "./wait-start.js";
@@ -176,6 +177,8 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   };
 
   let lastQueued: OwnerEntrySnapshot | undefined;
+  /** The permit last seen, which another call may give back: the answer once that time is over, even from a daemon gone since. */
+  let unsettled: WaitForTurnResult | undefined;
 
   /** What the daemon's own state says of the request; undefined while it is still waiting its turn. */
   const resolvedByState = async (): Promise<WaitForTurnResult | undefined> => {
@@ -190,6 +193,11 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
         if (ended) return ended;
         const elsewhere = await ownedByAnother();
         if (elsewhere) return elsewhere;
+        if (unsettled) {
+          return outcome("not_found", "Another of your calls had the permit, and the request has ended since. See what that call did before you acquire again.", {
+            detail: "the permit was claimed by another call, and the daemon no longer lists the request",
+          });
+        }
         return outcome("not_found", "Request not found — it ended. acquire again, then wait_for_turn.", {
           detail: "the daemon does not list this request for this agent",
         });
@@ -226,6 +234,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   };
 
   let failure: unknown;
+  const giveBack = new GiveBackWindow();
   while (true) {
     if (signal?.aborted) throw new WaitAbortedError();
 
@@ -237,7 +246,9 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     }
     try {
       const resolved = await resolvedByState();
-      if (resolved) return resolved;
+      const claimedByAnother = resolved?.autoClaimed === false && resolved.entry?.phase === "claimed";
+      if (resolved && !claimedByAnother) return resolved;
+      unsettled = resolved;
       failure = undefined;
     } catch (err) {
       if (err instanceof WaitAbortedError) throw err;
@@ -245,8 +256,15 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     }
 
     const remain = deadline - Date.now();
-    if (checkOnly || remain <= 0) break;
-    await sleep(Math.min(pollMs, remain), signal);
+    const over = checkOnly || remain <= 0;
+    const startDeadline = unsettled?.entry?.startDeadline;
+    if (!giveBack.lookAgain(unsettled !== undefined, startDeadline) || over) {
+      const stands = !failure || startDeadline === undefined || Date.now() < startDeadline;
+      if (unsettled && stands) return unsettled;
+      unsettled = undefined;
+    }
+    if (over) break;
+    await sleep(Math.min(unsettled ? GIVE_BACK_POLL_MS : pollMs, remain), signal);
   }
 
   // ---- timed out (or check-only) ----
