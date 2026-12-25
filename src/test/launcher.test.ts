@@ -193,6 +193,13 @@ test("exit codes: hooks pass 0/2 through and swallow the rest; the MCP server pa
   const s = run(sb, ["hook", "claude-code", "session-start"], { FAKE_EXIT: "1" });
   assert.equal(s.status, 0);
   assert.doesNotMatch(s.stdout, /npm i -g/);
+  const silent = plantPkg(join(sb.dir, "silent"), "99.0.0");
+  writeFileSync(join(silent, "dist", "cli", "main.js"), "process.exit(1);\n");
+  rmSync(join(sb.bin, "load-lock"));
+  linkOnPath(sb, silent);
+  const failed = run(sb, ["hook", "claude-code", "session-start"]);
+  assert.equal(failed.status, 0);
+  assert.match(failed.stdout, /^load-lock: the SessionStart hook failed, .*It ran load-lock 99\.0\.0 \(.*silent\)/);
   assert.equal(run(sb, ["--bin", "load-lock-mcp"], { FAKE_EXIT: "3" }, "").status, 3);
 });
 
@@ -211,7 +218,9 @@ test("timeout: a stalled hook is killed and exits 0 fast; await-offer is not bou
   const r = run(sb, ["hook", "claude-code", "session-start"], env);
   assert.equal(r.status, 0);
   assert.ok(r.ms < 10_000, `took ${r.ms}ms`);
-  assert.match(r.stdout, /npm i -g/); // nothing came out, so the hint does
+  // Nothing came out: one line says what happened, not that no runtime was found.
+  assert.match(r.stdout, /^load-lock: the SessionStart hook was stopped after 0\.3 s without an answer.*npx cache.*\n$/);
+  assert.doesNotMatch(r.stdout, /found no runtime|npm i -g/);
 
   linkOnPath(sb, plantPkg(join(sb.dir, "pkg"), "99.0.0"));
   const w = spawnSync(process.execPath, [LAUNCHER, "hook", "claude-code", "await-offer"], {

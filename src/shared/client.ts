@@ -180,10 +180,10 @@ export class LLClient {
     }
     if (refused) throw new ProtocolError("unavailable", accessDenied(refused));
     if (noSpawnRequested()) {
-      throw new ProtocolError("unavailable", noSpawnError(this.socketPath()));
+      throw new ProtocolError("unavailable", noSpawnError(this.socketPath()), NOTHING_ANSWERS);
     }
     if (!spawn || !this.opts.spawnDaemon) {
-      throw new ProtocolError("unavailable", `load-lock daemon is not running on ${this.socketPath()}`);
+      throw new ProtocolError("unavailable", `load-lock daemon is not running on ${this.socketPath()}`, NOTHING_ANSWERS);
     }
     try {
       await ensureDaemon(this.stateDirPath(), this.socketPath(), this.closing.signal);
@@ -529,6 +529,18 @@ export function envLabelPrefix(env: NodeJS.ProcessEnv = process.env): string | u
   return v || undefined;
 }
 
+const NOTHING_ANSWERS = { nothingAnswers: true };
+
+/** Whether a client that may not start a daemon failed because none listens: not for a refused access, nor for one that answers badly. */
+export function nothingAnswers(err: unknown): boolean {
+  return err instanceof ProtocolError && err.details === NOTHING_ANSWERS;
+}
+
+/** What a session is told, in place of the state of the machine, when its client could neither reach nor start a daemon. */
+export function unreachableBrief(err: unknown): string {
+  return `load-lock daemon is not reachable right now: ${(err as Error).message}\nEach load-lock tool call tries again.`;
+}
+
 function accessDenied(sockPath: string): string {
   return (
     `access to the load-lock socket ${sockPath} is denied: it belongs to another user, or a sandbox forbids it — ` +
@@ -556,6 +568,14 @@ function daemonMainPath(): string {
   // memory — resolve to the PATH-installed CLI's daemon entry instead of
   // spawning an ENOENT forever.
   return resolveDaemonEntry(own);
+}
+
+function startFailure(stateDir: string, sockPath: string): string {
+  const command = [process.execPath, daemonMainPath(), "--state-dir", stateDir, "--socket", sockPath].map((word) => JSON.stringify(word)).join(" ");
+  return (
+    `load-lock daemon did not come up within 10s on ${sockPath}: the end of ${join(stateDir, "daemon.log")} says why, if it got that far; ` +
+    `else start it in a terminal to see: ${command}`
+  );
 }
 
 /** Age of a spawn lock whose holder is taken for dead. */
@@ -644,7 +664,7 @@ export async function ensureDaemon(stateDir: string, sockPath: string, signal?: 
       if (await probe(sockPath)) return;
       await delay(250, undefined, { signal });
     }
-    throw new ProtocolError("unavailable", "load-lock daemon did not come up within 10s; run `load-lock doctor`");
+    throw new ProtocolError("unavailable", startFailure(stateDir, sockPath));
   } finally {
     if (holding) removeSpawnLock(lockDir);
   }

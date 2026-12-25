@@ -2,7 +2,7 @@
  * The OpenCode plugin's tools, run against a real daemon through the plugin
  * API surface OpenCode gives it.
  */
-import { onCleanup, startDaemon, until } from "./testutil.js";
+import { onCleanup, setEnv, startDaemon, until } from "./testutil.js";
 import { connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -65,6 +65,16 @@ test("opencode: a wrong input is refused with the names of the tool's own parame
 test("opencode: the injected context carries the setup hint (#19)", async (t) => {
   const call = await openCodeTools(t, await startDaemon(t));
   assert.ok((await call.context()).includes(SETUP_HINT));
+});
+
+test("opencode: without a daemon, the injected context has the client's own explanation (#37)", async (t) => {
+  const d = await startDaemon(t);
+  const call = await openCodeTools(t, d);
+  setEnv({ LOAD_LOCK_NO_SPAWN: "1" }, t);
+  await d.stop();
+  const context = await call.context();
+  assert.match(context, /not reachable right now: .*LOAD_LOCK_NO_SPAWN is set/);
+  assert.doesNotMatch(context, /auto-starts/);
 });
 
 test("opencode: run_with_permit runs the job, sleeps through it and frees the permit (#19)", async (t) => {

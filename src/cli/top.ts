@@ -1,5 +1,5 @@
 /**
- * `load-lock dashboard` (hidden compat alias: `load-lock top`) — portable,
+ * `load-lock dashboard` (alias: `load-lock top`) — portable,
  * zero-dependency full-screen terminal dashboard for the machine-wide
  * budget. Uses the library's own client + protocol
  * (never scrapes CLI output); live updates come from the `watch` event
@@ -33,7 +33,7 @@ const SGR: Record<Role, string> = { base: "", dim: "2", accent: "36", good: "32"
 
 const HINTS = [
   "q quit · r resync · read-only viewer — light work, never acquires a permit",
-  "force-release is an admin action gated behind an explicit confirm (not available here; use the OpenCode panel or load-lock recover force-release)",
+  "force-release is not available here: use the OpenCode panel, which asks to confirm, or load-lock recover force-release, which does not",
 ];
 
 const colored = ({ text, role }: Segment): string => (SGR[role] ? `\x1b[${SGR[role]}m${text}\x1b[0m` : text);

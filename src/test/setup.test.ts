@@ -349,6 +349,32 @@ test("setup converge: loose hooks that lack one install writes are completed, th
   }
 });
 
+test("setup --yes says what became of each step, and doctor which hooks are missing (#37)", async (t) => {
+  const sb = sandbox(t);
+  for (const h of ["codex", "claude-code"]) await install(sb, h);
+  const doctor = async () => {
+    const r = await runCli({ ...sb, env: { ...sb.env, LOAD_LOCK_NO_SPAWN: "1" } }, ["doctor", "--json"]);
+    const { hooks, warnings } = JSON.parse(r.stdout);
+    return [Object.fromEntries(hooks.map((w: any) => [w.harness, [w.state, w.missing]])), warnings.filter((w: string) => w.includes("hooks missing")).length];
+  };
+  assert.deepEqual(await doctor(), [{ "claude-code": ["wired", []], codex: ["wired", []] }, 0]);
+
+  const hooksFile = join(sb.home, ".codex", "hooks.json");
+  const { Stop, ...others } = JSON.parse(readFileSync(hooksFile, "utf8")).hooks;
+  assert.ok(Stop);
+  writeJsonFile(hooksFile, { hooks: others });
+  writeJsonFile(join(sb.project, ".mcp.json"), { mcpServers: { "load-lock": { command: "npx", args: ["-y", "@aron98/load-lock", "mcp"] } } });
+  assert.deepEqual(await doctor(), [{ "claude-code": ["wired", []], codex: ["incomplete", ["Stop:stop"]] }, 1]);
+
+  const yes = () => runCli(sb, ["setup", "--yes", "--project", sb.project]);
+  const first = (await yes()).stdout;
+  assert.match(first, /\nplan:\n/);
+  assert.match(first, /^ {2}applied +codex +install /m);
+  assert.match(first, /^ {2}left to you +claude-code +manual /m);
+  assert.match(first, /\ndone:\n {2}- codex: /);
+  assert.doesNotMatch((await yes()).stdout, /done:/, "only the manual step is left");
+});
+
 test("setup converge: from the home directory, whose settings are read twice, complete hooks are left and others converge", async (t) => {
   const sb = sandbox(t);
   const home = { ...sb, project: sb.home };

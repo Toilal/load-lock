@@ -148,15 +148,15 @@ for (const [name, open] of Object.entries(adapters)) {
   });
 }
 
-test("run: a command that cannot start exits 65 with the permit released", async (t) => {
+test("run: a command that cannot start exits 127 with the permit released", async (t) => {
   const d = await startDaemon(t);
   const c = await connected(t, d);
   const missing = join(d.dir, "missing");
   const cwd = await runCli(d, ["run", "--cwd", missing, "--", "true"]);
-  assert.equal(cwd.code, 65, cwd.stderr);
+  assert.equal(cwd.code, 127, cwd.stderr);
   assert.ok(cwd.stderr.includes(missing), cwd.stderr);
   const binary = await runCli(d, ["run", "--", missing, "arg"]);
-  assert.equal(binary.code, 65, binary.stderr);
+  assert.equal(binary.code, 127, binary.stderr);
   assert.match(binary.stderr, /cannot start command: .*ENOENT/);
   assert.deepEqual(await holders(c), []);
 });

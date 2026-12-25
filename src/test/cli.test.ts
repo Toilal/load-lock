@@ -1,6 +1,6 @@
 /**
  * CLI dispatch tests (issue #22): `dashboard` as the primary name of the
- * live dashboard (with `top` as a hidden compat alias) and the `help`
+ * live dashboard (with `top` as its alias) and the `help`
  * command (bare `load-lock`, `--help`, `-h`, `help`, `help <command>`),
  * plus the unknown-command pointer to `load-lock help`.
  *
@@ -8,10 +8,12 @@
  * real CLI against a real daemon (piped stdout, so `--once` behavior is
  * exercised both explicitly and via the non-TTY auto-once fallback).
  */
-import { daemonEnv, type DaemonHandle, onCleanup, runCli, startDaemon, tempDir } from "./testutil.js";
+import { type CleanupScope, daemonEnv, type DaemonHandle, onCleanup, runCli, startDaemon, tempDir, until } from "./testutil.js";
 import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, readdirSync } from "node:fs";
 import { createServer } from "node:net";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { COMMAND_GROUPS, parseArgs } from "../cli/args.js";
 import { DAEMON_PROTOCOL_VERSION } from "../shared/protocol.js";
@@ -32,7 +34,7 @@ after(async () => {
 test("load-lock help prints a grouped one-screen usage", async () => {
   const r = await runCli(d, ["help"]);
   assert.equal(r.code, 0);
-  for (const group of ["permit operations:", "waiting & running:", "read-only:", "service & diagnostics:", "setup & docs:"]) {
+  for (const group of ["permit operations:", "waiting & running:", "read-only:", "configuration:", "service & diagnostics:", "setup & docs:"]) {
     assert.ok(r.stdout.includes(group), `group "${group}" present`);
   }
   // Every command (primary names and aliases) gets a one-liner.
@@ -295,7 +297,7 @@ test("status says which queued request the capacity no longer lets in", async (t
   await c.request("configure", { expectedVersion: 2, changes: { pools: { heavy: { capacity: 1 } } }, reason: "r", author: "t" });
   c.close();
   const { stdout } = await runCli(own, ["status"]);
-  assert.match(stdout, /queued #1: .*big.*\(weight 2: not admitted before the capacity is raised\)\n  queued #2: .*small[^(\n]*(\n|$)/);
+  assert.match(stdout, /queued #1: .*big.*\(weight 2: not admitted before the capacity is raised\) \[req_\w+\]\n  queued #2: .*small[^(\n]*(\n|$)/);
 });
 
 test("doctor and service status show a daemon of another protocol version", async (t) => {
@@ -339,4 +341,116 @@ test("claim, acquire and wait name a permit just obtained the same", async (t) =
   const [waiting] = (await json("pending", "--agent", "c")).offers;
   const waited = await json("wait", "--id", waiting.requestId, "--agent", "c");
   assert.deepEqual([first.state, claimed.state, waited.state], ["granted", "granted", "granted"]);
+});
+
+// ------------------------------------------------- exit codes and reports (#37)
+
+/** An environment whose daemon is not running. */
+const stopped = (t: CleanupScope) => {
+  const dir = tempDir("ll-stopped-", t);
+  return { dir, env: daemonEnv(dir) };
+};
+
+test("a claim, a decline or a rejoin that fails exits with the code the help gives for it", async (t) => {
+  const own = await startDaemon(t);
+  const c = own.client();
+  onCleanup(t, () => c.close());
+  await c.request("configure", { expectedVersion: 1, changes: { offerTimeoutMs: 1000 }, reason: "r", author: "t" });
+  const held = await c.request("acquire", { agentId: "A", opKey: "k", reason: "r" });
+  const { entry } = await c.request("acquire", { agentId: "B", opKey: "k", reason: "r" });
+  const id = entry.requestId;
+  await c.request("release", { permitToken: held.entry.permitToken });
+  const [offer] = (await c.request("pending", { agentId: "B" })).offers;
+  await until("the offer expires", async () => (await c.request("pending", { agentId: "B" })).paused.length === 1);
+
+  const help = (await runCli(own, ["help"])).stdout;
+  const [, documented] = /^ {2}(\d+) +an offer, a request or a permit that cannot be used as asked: expired/m.exec(help)!;
+  assert.equal(documented, "69");
+  for (const [args, message] of [
+    [["claim", "--offer", offer.offerToken, "--agent", "B"], /claim window elapsed/],
+    [["decline", "--offer", offer.offerToken], /claim window elapsed/],
+    [["claim", "--offer", "nope"], /unknown offer token/],
+    [["rejoin", "--id", id, "--agent", "C"], /belongs to another agent/],
+    [["recover", "force-release", "--id", id], /only held permits/],
+    [["release", "--permit", "nope"], /./],
+  ] as const) {
+    const r = await runCli(own, [...args]);
+    assert.equal(String(r.code), documented, `${args.join(" ")}: ${r.stdout}${r.stderr}`);
+    assert.match(r.stderr, message);
+  }
+  assert.equal((await runCli(own, ["rejoin", "--id", "nope"])).code, 65, "an unknown id");
+});
+
+test("status lists the paused requests with the id that rejoin and cancel take", async (t) => {
+  const own = await startDaemon(t);
+  const c = own.client();
+  onCleanup(t, () => c.close());
+  const ids: string[] = [];
+  const held = await c.request("acquire", { agentId: "H", opKey: "k", reason: "r" });
+  for (const agentId of ["A", "B"]) ids.push((await c.request("acquire", { agentId, opKey: "k", reason: `work of ${agentId}` })).entry.requestId);
+  await c.request("release", { permitToken: held.entry.permitToken });
+  for (const agentId of ["A", "B"]) await c.request("decline", { offerToken: (await c.request("pending", { agentId })).offers[0].offerToken });
+
+  const { stdout } = await runCli(own, ["status"]);
+  assert.deepEqual([...stdout.matchAll(/^ {2}paused: (\w) — work of \w .*\[(req_\w+)\]$/gm)].map((m) => [m[1], m[2]]), [["A", ids[0]], ["B", ids[1]]], stdout);
+  assert.equal((await runCli(own, ["rejoin", "--id", ids[0], "--agent", "A"])).code, 0);
+});
+
+test("service status says that a stopped daemon is not running, and starts none", async (t) => {
+  const { dir, env } = stopped(t);
+  for (const noSpawn of ["0", "1"]) {
+    const r = await runCli({ env: { ...env, LOAD_LOCK_NO_SPAWN: noSpawn } }, ["service", "status"]);
+    assert.equal(r.code, 69, r.stderr);
+    assert.match(r.stdout, /^load-lock: daemon not running on .*daemon\.sock/);
+    assert.equal(r.stdout.includes("LOAD_LOCK_NO_SPAWN is set"), noSpawn === "1");
+  }
+  const json = await runCli({ env }, ["service", "status", "--json"]);
+  assert.deepEqual([json.code, JSON.parse(json.stdout).running], [69, false]);
+  assert.deepEqual(readdirSync(dir), []);
+
+  const elsewhere = await runCli({ env: { ...d.env, LOAD_LOCK_SOCKET: env.LOAD_LOCK_SOCKET } }, ["service", "status"]);
+  assert.equal(elsewhere.code, 69);
+  assert.ok(elsewhere.stdout.includes(`daemon pid ${d.child.pid} serves ${d.dir} on ${d.sock}`), elsewhere.stdout);
+  assert.equal(JSON.parse((await runCli(d, ["service", "status", "--json"])).stdout).running, true);
+});
+
+test("doctor says first that the daemon is unreachable, and exits 69", async (t) => {
+  const { dir, env } = stopped(t);
+  const r = await runCli({ env: { ...env, LOAD_LOCK_NO_SPAWN: "1" } }, ["doctor"]);
+  assert.equal(r.code, 69, r.stderr);
+  assert.match(r.stdout, /^load-lock doctor: \d+ warning\(s\)\n {2}! the daemon is unreachable: .*LOAD_LOCK_NO_SPAWN is set/);
+  assert.ok(r.stdout.includes(join(dir, "daemon.log")), "names the log");
+
+  const ok = await runCli({ env }, ["doctor", "--json"]);
+  assert.equal(ok.code, 0, ok.stderr);
+  const report = JSON.parse(ok.stdout);
+  assert.deepEqual([report.daemonStarted, report.socketExists, existsSync(report.log)], [true, true, true], "the state after the start");
+  assert.ok(!("procs" in report));
+  const human = await runCli({ env }, ["doctor"]);
+  assert.equal(human.code, 0);
+  assert.match(human.stdout, new RegExp(`^daemon +pid ${report.hello.pid}, v[\\d.]+$`, "m"));
+});
+
+test("service start tells a start from a daemon found; stop says how many requests wait", async (t) => {
+  const { env } = stopped(t);
+  const service = async (sub: string) => (await runCli({ env }, ["service", sub])).stdout;
+  assert.match(await service("start"), /daemon started, running on pid/);
+  assert.match(await service("start"), /daemon was already running on pid/);
+  assert.match(await service("restart"), /\(pid \d+\) stopped\nload-lock: daemon started/, "nothing waits");
+  for (const agent of ["A", "B", "C"]) await runCli({ env }, ["acquire", "--op-key", "k", "--reason", "r", "--agent", agent]);
+  assert.match(await service("restart"), /stopped; 2 requests were waiting \(2 queued, 0 offered\)/);
+  assert.match((await runCli({ env }, ["status"])).stdout, /, 2 queued/, "they are back");
+  assert.match(await service("stop"), /2 requests were waiting/);
+});
+
+test("recover force-release prints the holder and its job, then releases", async (t) => {
+  const own = await startDaemon(t);
+  const acquire = async () => JSON.parse((await runCli(own, ["acquire", "--op-key", "k", "--reason", "the build", "--agent", "A"])).stdout).entry.requestId;
+  const release = (id: string, ...flags: string[]) => runCli(own, ["recover", "force-release", "--id", id, ...flags]);
+  const id = await acquire();
+  const { stdout } = await release(id);
+  assert.match(stdout, new RegExp(`${id} \\[claimed\\] A — the build\\n.*claimed .*\\nload-lock: force-released ${id}\\n$`));
+  const again = await acquire();
+  const doc = JSON.parse((await release(again, "--json")).stdout);
+  assert.deepEqual([doc.released, doc.holder.entry.reason], [again, "the build"]);
 });

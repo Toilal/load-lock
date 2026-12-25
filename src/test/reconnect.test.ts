@@ -691,4 +691,6 @@ test("ensureDaemon: unreadable daemon entry fails the probe, does not crash the 
   assert.equal(code, 0, `child must exit cleanly (stderr: ${err})`);
   assert.match(out, /unavailable/);
   assert.match(out, /did not come up/);
+  assert.ok(out.includes(join(dir, "daemon.log")) && out.includes("/nonexistent/load-lock-daemon-main.js"), `where to look: ${out}`);
+  assert.doesNotMatch(out, /doctor/);
 });

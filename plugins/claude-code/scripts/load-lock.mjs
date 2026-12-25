@@ -23,7 +23,8 @@
  * downloading), the run is bounded by LOAD_LOCK_LAUNCHER_TIMEOUT_MS (default
  * 15s; not applied to the long-lived `await-offer` watcher), and any failure
  * exits 0. Exit 2 passes through (await-offer's asyncRewake signal). On
- * SessionStart a failure prints one install hint instead of the policy.
+ * SessionStart a failure prints one line instead of the policy: how to
+ * install, or what became of the runtime that was found.
  * Other modes (the MCP server) pass the child's exit code through.
  *
  * PACKAGE_SPEC is kept equal to package.json's version by
@@ -167,7 +168,7 @@ export function resolveRuntime(bin, rest, opts = {}) {
   const fromPath = pathCopy(env, platform, entry);
   const local = fromPath && compareVersions(fromPath.version, PIN) >= 0 ? fromPath : stateCopy(env, platform, entry);
   if (local) {
-    return { command: execPath, args: [join(local.root, entry), ...rest], shell: false, source: local.source, version: local.version };
+    return { command: execPath, args: [join(local.root, entry), ...rest], shell: false, source: local.source, version: local.version, root: local.root };
   }
   const npx = npxCommand(env, platform, execPath);
   if (!npx) return null;
@@ -180,6 +181,15 @@ function installHint() {
     `load-lock: the plugin found no runtime (no \`load-lock\` >= ${PIN} on PATH, no known copy, ` +
     `and ${PACKAGE_SPEC} is not in the npx cache yet). Its MCP server fetches it via npx on first start; ` +
     `or install it once with \`npm i -g ${PACKAGE_NAME}\`. load-lock hooks stay inactive until then.\n`
+  );
+}
+
+/** Printed instead of the policy when a runtime was found and gave none. */
+function failureHint(rt, limit) {
+  const why = limit ? `was stopped after ${limit / 1000} s without an answer (LOAD_LOCK_LAUNCHER_TIMEOUT_MS)` : "failed";
+  return (
+    `load-lock: the SessionStart hook ${why}, so the load-lock policy is missing from this session. ` +
+    `It ran load-lock ${rt.version} (${rt.source === "npx" ? "npx cache" : rt.root}); \`load-lock doctor\` may tell why. The load-lock tools may still work.\n`
   );
 }
 
@@ -201,13 +211,13 @@ function main(argv) {
   // Hook mode: never fail the harness. Exit 2 is await-offer's wakeup.
   // Exit only after stdout drained (pipes can be asynchronous).
   let done = false;
-  const finish = (code, ranOutput) => {
+  const finish = (code, ranOutput, hint = installHint()) => {
     if (done) return;
     done = true;
     let exit = code ?? 1;
     let out = "";
     if (hook && exit !== 0 && exit !== 2) {
-      if (sessionStart && !ranOutput) out = installHint();
+      if (sessionStart && !ranOutput) out = hint;
       exit = 0;
     }
     process.stdout.write(out, () => process.exit(exit));
@@ -254,7 +264,7 @@ function main(argv) {
     hook && argv[2] !== "await-offer" && limit > 0
       ? setTimeout(() => {
           kill("SIGKILL");
-          finish(1, wrote);
+          finish(1, wrote, failureHint(rt, limit));
         }, limit)
       : null;
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
@@ -267,7 +277,7 @@ function main(argv) {
   });
   child.on("close", (code, signal) => {
     if (timer) clearTimeout(timer);
-    finish(signal ? 1 : code, wrote);
+    finish(signal ? 1 : code, wrote, rt.source === "npx" ? undefined : failureHint(rt));
   });
 }
 

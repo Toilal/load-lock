@@ -27,7 +27,7 @@
 import { isAbsolute, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { cancelWaiting } from "../shared/cancel-waiting.js";
-import { LLClient } from "../shared/client.js";
+import { LLClient, unreachableBrief } from "../shared/client.js";
 import { HARNESS_SESSION_ENV, harnessArgv, harnessProcess, sessionIdentity } from "../shared/identity.js";
 import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { MAX_CWD, boundedText } from "../shared/text.js";
@@ -80,8 +80,8 @@ async function machineBrief(): Promise<string> {
     } finally {
       c.close();
     }
-  } catch {
-    return "load-lock daemon is not reachable right now; it will auto-start on your first load-lock tool call. Use the tools per the policy above when doing heavy work.";
+  } catch (err) {
+    return unreachableBrief(err);
   }
 }
 
@@ -327,16 +327,17 @@ export async function hookCommand(rest: string[]): Promise<void> {
       // later compaction must re-inject; duplicates of one firing must not.
       const c = new LLClient();
       let first = true;
+      let unreachable: string | undefined;
       try {
         await c.connect();
         first = await firstHook(c, harness, event, input.session_id, { occurrence: input.source ?? input.agent_id });
-      } catch {
-        /* daemon down: no dedupe possible; machineBrief explains */
+      } catch (err) {
+        unreachable = unreachableBrief(err); // no dedupe possible
       } finally {
         c.close();
       }
       if (!first) return;
-      process.stdout.write(POLICY_BRIEF + "\n\n" + SETUP_HINT + "\n\n" + (await machineBrief()) + "\n");
+      process.stdout.write(POLICY_BRIEF + "\n\n" + SETUP_HINT + "\n\n" + (unreachable ?? (await machineBrief())) + "\n");
       return;
     }
 

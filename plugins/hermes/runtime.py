@@ -38,12 +38,13 @@ BIN = "dist/cli/main.js"
 
 # Exit-code convention shared with every load-lock adapter (src/cli/main.ts):
 # 0 ok, 64 usage, 65 protocol, 68 not granted / still running, 69 offer/wait fail,
-# 70 internal.
+# 70 internal; of `run`, 127 the command cannot start (65 up to 1.7.4).
 EXIT_USAGE = 64
 EXIT_PROTOCOL = 65
 EXIT_PENDING = 68
 EXIT_WAIT_FAIL = 69
 EXIT_INTERNAL = 70
+EXIT_CANNOT_START = 127
 
 
 class RuntimeNotFound(Exception):
