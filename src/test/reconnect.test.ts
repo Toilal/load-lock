@@ -137,6 +137,18 @@ test("feed: a daemon that dies under a live feed is shown down, not started; the
   assert.equal(v.daemon!.daemonVersion, packageVersion(), "respawned daemon runs the current code");
 });
 
+test("feed: a refused force-release still has the feed reconnect at once (#126)", async (t) => {
+  const c = new MockClient("1.4.0");
+  c.refuses = "nobody answers";
+  const feed = new DashboardFeed(c, { driftCheckMs: 0, slowRefreshMs: 0, reconnectBaseMs: 60_000 });
+  onCleanup(t, () => feed.stop());
+  await assert.rejects(feed.start());
+  await new Promise((r) => setImmediate(r));
+  c.refuses = undefined;
+  await assert.rejects(feed.forceRelease("req_gone"), /unsupported method admin_release/);
+  await until("the feed is live", () => feed.currentState() === "live", 1_000, 5);
+});
+
 test("feed: a force-release starts the daemon that is down, and the feed goes live (#126)", async (t) => {
   const d = await startDaemon(t);
   const c = d.client();

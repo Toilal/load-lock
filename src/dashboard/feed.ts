@@ -381,8 +381,11 @@ export class DashboardFeed {
    * Returns the reclaimed request's one-line description for toasts.
    */
   async forceRelease(requestId: string): Promise<void> {
-    await this.client.request<{ ok: boolean }>("admin_release", { requestId });
-    await this.reload().catch(() => {});
+    try {
+      await this.client.request<{ ok: boolean }>("admin_release", { requestId });
+    } finally {
+      await this.reload().catch(() => {});
+    }
   }
 
   /**
