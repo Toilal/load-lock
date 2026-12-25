@@ -7,6 +7,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatStats } from "../cli/stats.js";
 import { FootprintSampler, footprintSupported } from "../core/footprint.js";
+import { processIds, procStat } from "../shared/proc-stat.js";
 import { loadState } from "../core/persist.js";
 import { Machine, defaultConfig } from "../core/state.js";
 import { EndedPermits, type EndedPermit } from "../core/stats.js";
@@ -61,13 +62,13 @@ test("sampler: the CPU time of the group since the first sample, and its highest
 });
 
 /** The CPU seconds counted in each of `steps`, 10 s apart: the processes there, as their pid, parent, own seconds and those of their reaped children. */
-function counted(t: CleanupScope, steps: [pid: number, ppid: number, own: number, reaped: number, startTime?: number][][]): number[] {
+function counted(t: CleanupScope, steps: [pid: number, ppid: number, own: number, reaped: number, startTime?: number, pgid?: number][][]): number[] {
   const p = plantedProc(t);
   let there: number[] = [];
   return steps.map((processes, i) => {
     there.filter((pid) => !processes.some(([other]) => other === pid)).forEach(p.end);
     there = processes.map(([pid]) => pid);
-    for (const [pid, ppid, own, reaped, startTime] of processes) p.put(pid, { pgid: 10, ppid, startTime, ticks: [own * 100, 0, reaped * 100, 0] });
+    for (const [pid, ppid, own, reaped, startTime, pgid = 10] of processes) p.put(pid, { pgid, ppid, startTime, ticks: [own * 100, 0, reaped * 100, 0] });
     const { r } = p.after(10);
     return r ? Math.round(r.cores * i * 10) : 0;
   });
@@ -77,7 +78,6 @@ const endings: [string, Parameters<typeof counted>[1], number[]][] = [
   ["reaped by its parent", [[[10, 1, 0, 0], [11, 10, 0, 0]], [[10, 1, 0, 0], [11, 10, 5, 0]], [[10, 1, 0, 7]]], [0, 5, 7]],
   ["never seen, reaped by its parent", [[[10, 1, 0, 0]], [[10, 1, 0, 4]]], [0, 4]],
   ["reaped after its parent was read", [[[10, 1, 0, 0], [11, 10, 0, 0]], [[10, 1, 0, 0], [11, 10, 6, 0]], [[10, 1, 0, 0]], [[10, 1, 0, 6]], [[10, 1, 0, 6]]], [0, 6, 6, 6, 6]],
-  ["reaped before its parent was read", [[[10, 1, 0, 0], [11, 10, 0, 0]], [[10, 1, 0, 6], [11, 10, 6, 0]], [[10, 1, 0, 6]]], [0, 12, 6]],
   ["reaped with its parent by their own", [[[10, 1, 0, 0], [11, 10, 0, 0], [12, 11, 0, 0]], [[10, 1, 0, 0], [11, 10, 1, 0], [12, 11, 5, 0]], [[10, 1, 0, 8]]], [0, 6, 8]],
   ["reaped outside of the group, another running", [[[11, 1, 0, 50], [12, 1, 0, 0]], [[11, 1, 3, 50], [12, 1, 2, 0]], [[12, 1, 9, 0]], [[12, 1, 12, 0]]], [0, 5, 12, 15]],
   ["reaped outside of the group with its parent", [[[11, 1, 0, 0], [12, 11, 0, 0], [13, 1, 0, 0]], [[11, 1, 1, 0], [12, 11, 2, 0], [13, 1, 0, 0]], [[13, 1, 4, 0]]], [0, 3, 7]],
@@ -85,12 +85,49 @@ const endings: [string, Parameters<typeof counted>[1], number[]][] = [
   ["its parent's pid given to another process", [[[11, 1, 0, 0, 5], [12, 11, 0, 0]], [[11, 1, 0, 0, 5], [12, 11, 4, 0]], [[11, 1, 1, 0, 6]]], [0, 4, 5]],
   ["not reaped by its parent, which goes on", [[[10, 1, 0, 50], [11, 10, 20, 0]], [[10, 1, 0, 50], [11, 10, 25, 0]], [[10, 1, 0, 50]], [[10, 1, 3, 50]]], [0, 5, 5, 8]],
   ["reaped outside of the group after its parent, reaped inside", [[[9, 1, 0, 0], [10, 9, 0, 0], [11, 10, 0, 0]], [[9, 1, 0, 0], [10, 9, 1, 0], [11, 10, 6, 0]], [[9, 1, 0, 1]], [[9, 1, 2, 1]]], [0, 7, 7, 9]],
+  ["reaped by a parent that ended after its last read", [[[9, 1, 0, 0], [10, 9, 0, 0], [11, 10, 0, 0]], [[9, 1, 0, 0], [10, 9, 0, 0], [11, 10, 6, 0]], [[9, 1, 0, 0], [10, 9, 0, 0]], [[9, 1, 0, 0]], [[9, 1, 0, 7]]], [0, 6, 6, 6, 7]],
+  ["reaped by nobody, others never seen after it", [[[10, 1, 0, 0], [11, 10, 0, 0]], [[10, 1, 0, 0], [11, 10, 20, 0]], [[10, 1, 0, 0]], [[10, 1, 0, 0]], [[10, 1, 0, 5]]], [0, 20, 20, 20, 25]],
+  ["reaped after others never seen", [[[10, 1, 0, 0], [11, 10, 0, 0]], [[10, 1, 0, 30], [11, 10, 5, 0]], [[10, 1, 0, 35]]], [0, 35, 35]],
+  ["reaped by its parent long after it left the group", [[[10, 1, 0, 0], [11, 10, 0, 0]], [[10, 1, 0, 0], [11, 10, 6, 0]], [[10, 1, 0, 0], [11, 10, 7, 0, 11, 11]], [[10, 1, 0, 0], [11, 10, 7, 0, 11, 11]], [[10, 1, 0, 8]]], [0, 6, 7, 7, 8]],
+  ["reaped by its parent, never seen in the group", [[[10, 1, 0, 0], [11, 10, 5, 0, 11, 11]], [[10, 1, 0, 0], [11, 10, 9, 0, 11, 11]], [[10, 1, 0, 9]]], [0, 0, 9]],
+  ["back in the group that it had left", [[[10, 1, 0, 0], [11, 10, 0, 0]], [[10, 1, 0, 0], [11, 10, 6, 0, 11, 11]], [[10, 1, 0, 0], [11, 10, 8, 0]], [[10, 1, 0, 9]]], [0, 6, 8, 9]],
   ["there before the first sample", [[[10, 1, 0, 0], [11, 10, 30, 0]], [[10, 1, 0, 33]], [[10, 1, 0, 33], [12, 10, 1, 0]]], [0, 3, 4]],
   ["one of many", [[[10, 1, 0, 0], [11, 10, 0, 0], [12, 10, 0, 0]], [[10, 1, 0, 0], [11, 10, 4, 0], [12, 10, 4, 0]], [[10, 1, 0, 9], [12, 10, 8, 0]], [[10, 1, 0, 19]]], [0, 8, 17, 19]],
 ];
 for (const [how, steps, seconds] of endings) {
   test(`sampler: the CPU time of a process that ended, ${how}`, (t) => assert.deepEqual(counted(t, steps), seconds));
 }
+
+test("sampler: a process that its parent reaps while the group is read is counted once", (t) => {
+  const p = plantedProc(t);
+  for (const pid of [5, 6]) p.put(pid, { pgid: 10, ticks: [0, 0, 0, 0] });
+  const [first, second] = processIds(p.procRoot)!.map(Number);
+  const parent = (reaped: number) => p.put(second, { pgid: 10, startTime: 1, ticks: [0, 0, reaped, 0] });
+  const child = (own: number) => p.put(first, { pgid: 10, ppid: second, startTime: 2, ticks: [own, 0, 0, 0] });
+  parent(0);
+  child(0);
+  const jobs = [{ requestId: "r", pgid: 10 }];
+  let ms = 0;
+  let reaps = false;
+  const sampler = new FootprintSampler({
+    procRoot: p.procRoot,
+    now: () => ms,
+    readStat: (pid) => {
+      const stat = procStat(pid, p.procRoot);
+      if (reaps && pid === first) {
+        reaps = false;
+        p.end(first);
+        parent(600);
+      }
+      return stat;
+    },
+  });
+  sampler.sample(jobs);
+  child(600);
+  ms = 6_000;
+  reaps = true;
+  assert.equal(sampler.sample(jobs).get("r")!.cores, 1);
+});
 
 test("sampler: a job no longer asked for is forgotten, and no job means no read", (t) => {
   const p = plantedProc(t);

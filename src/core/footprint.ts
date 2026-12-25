@@ -16,11 +16,12 @@ export interface SampledJob {
   pgid: number;
 }
 
-/** The processes of a group in one sample, by pid. */
+/** The processes of a job in one sample, by pid: those of its group, and those that an earlier sample saw there. */
 type Group = Map<number, ProcStat>;
 
 interface Track {
   since: number;
+  group: Group;
   cpu: GroupCpu;
   memoryBytes: number;
 }
@@ -29,6 +30,7 @@ interface Track {
 export interface FootprintSources {
   procRoot?: string;
   now?: () => number;
+  readStat?: (pid: number) => ProcStat | null;
 }
 
 export const footprintSupported = (platform: NodeJS.Platform = process.platform): boolean => platform === "linux";
@@ -37,28 +39,31 @@ export class FootprintSampler {
   private tracks = new Map<string, Track>();
   private readonly procRoot: string;
   private readonly now: () => number;
+  private readonly readStat: (pid: number) => ProcStat | null;
 
-  constructor({ procRoot = "/proc", now = () => performance.now() }: FootprintSources = {}) {
+  constructor({ procRoot = "/proc", now = () => performance.now(), readStat = (pid) => procStat(pid, procRoot) }: FootprintSources = {}) {
     this.procRoot = procRoot;
     this.now = now;
+    this.readStat = readStat;
   }
 
   /** Reads the groups of `jobs`, forgets the others, and gives the footprint of the jobs followed long enough. */
   sample(jobs: SampledJob[]): Map<string, Footprint> {
     const tracks = new Map<string, Track>();
     const footprints = new Map<string, Footprint>();
-    const groups = jobs.length ? this.readGroups(new Set(jobs.map(({ pgid }) => pgid))) : undefined;
+    const groups = jobs.length ? this.readGroups(jobs) : undefined;
     const at = this.now();
-    for (const { requestId, pgid } of jobs) {
-      const group = groups?.get(pgid);
+    for (const { requestId } of jobs) {
+      const group = groups?.get(requestId);
       let track = this.tracks.get(requestId);
       if (group) {
-        track ??= { since: at, cpu: new GroupCpu(group), memoryBytes: 0 };
+        track ??= { since: at, group, cpu: new GroupCpu(group), memoryBytes: 0 };
         track.cpu.update(group);
+        track.group = group;
         track.memoryBytes = Math.max(track.memoryBytes, this.residentBytes(group));
         const span = at - track.since;
         if (span >= MIN_SPAN_MS) {
-          const cores = track.cpu.used() / TICKS_PER_SECOND / (span / 1000);
+          const cores = track.cpu.usedTicks / TICKS_PER_SECOND / (span / 1000);
           footprints.set(requestId, { cores, memoryBytes: track.memoryBytes });
         }
       }
@@ -68,13 +73,27 @@ export class FootprintSampler {
     return footprints;
   }
 
-  private readGroups(pgids: Set<number>): Map<number, Group> {
-    const groups = new Map<number, Group>();
-    for (const pid of processIds(this.procRoot) ?? []) {
-      const stat = procStat(pid, this.procRoot);
-      if (!stat || !pgids.has(stat.pgid)) continue;
-      const group = groups.get(stat.pgid) ?? new Map();
-      groups.set(stat.pgid, group.set(Number(pid), stat));
+  private readGroups(jobs: SampledJob[]): Map<string, Group> {
+    const jobsOf = (pid: number, stat: ProcStat) =>
+      jobs.filter(({ requestId, pgid }) => {
+        const seen = this.tracks.get(requestId)?.group;
+        return stat.pgid === pgid || (seen !== undefined && isIn(seen, pid, stat));
+      });
+    const found: [number, ProcStat][] = [];
+    for (const pid of (processIds(this.procRoot) ?? []).map(Number)) {
+      const stat = this.readStat(pid);
+      if (stat && jobsOf(pid, stat).length) found.push([pid, stat]);
+    }
+    // Read again, each parent before its children: one reaped meanwhile is then missing, never counted twice.
+    found.sort(([, a], [, b]) => Number(a.startTime) - Number(b.startTime));
+    const groups = new Map<string, Group>();
+    for (const [pid, { startTime }] of found) {
+      const stat = this.readStat(pid);
+      if (stat?.startTime !== startTime) continue;
+      for (const { requestId } of jobsOf(pid, stat)) {
+        const group = groups.get(requestId) ?? new Map();
+        groups.set(requestId, group.set(pid, stat));
+      }
     }
     return groups;
   }
@@ -94,59 +113,55 @@ export class FootprintSampler {
 }
 
 interface ProcessCpu {
-  first: ProcStat;
-  last: ProcStat;
-  /** Counted already, for descendants that ended: their time comes again with that of the children it reaps. */
-  inheritedTicks: number;
+  stat: ProcStat;
+  /** Counted while descendants ran that ended since the sample before: due to come again in its reaped time, by the next sample at the latest. */
+  dueTicks: number;
 }
 
 /**
- * The CPU time that a group used since its first sample. Each process counts for its own time, and for the time of
- * the children it reaped beyond what was counted while they ran. That holds for a child that nobody in the group
- * reaped, and for one that is reaped while a sample is taken.
+ * The CPU time that a group used since its first sample: the rise of the own time of each process, and that of its
+ * reaped time beyond what was counted of its descendants while they ran. A descendant whose time does not come by the
+ * sample that follows was reaped by nobody of the group.
  */
 class GroupCpu {
+  usedTicks = 0;
   private processes: Map<number, ProcessCpu>;
-  private endedTicks = 0;
 
   constructor(group: Group) {
-    this.processes = new Map([...group].map(([pid, stat]) => [pid, { first: stat, last: stat, inheritedTicks: 0 }]));
+    this.processes = new Map([...group].map(([pid, stat]) => [pid, { stat, dueTicks: 0 }]));
   }
 
   update(group: Group): void {
-    const isThere = (pid: number, { last }: ProcessCpu) => group.get(pid)?.startTime === last.startTime;
-    for (const [pid, ended] of this.processes) {
-      if (isThere(pid, ended)) continue;
-      this.endedTicks += ticksOf(ended);
-      const heir = this.ancestor(ended, isThere);
-      if (heir) heir.inheritedTicks += ended.last.ownTicks + ended.last.reapedTicks;
+    const due = new Map<number, number>();
+    for (const [pid, { stat, dueTicks }] of this.processes) {
+      if (isIn(group, pid, stat)) continue;
+      const heir = this.livingAncestor(group, stat);
+      if (heir !== undefined) due.set(heir, (due.get(heir) ?? 0) + stat.ownTicks + stat.reapedTicks + dueTicks);
     }
-    const known = this.processes;
-    this.processes = new Map();
+    const processes = new Map<number, ProcessCpu>();
     for (const [pid, stat] of group) {
-      const before = known.get(pid);
-      const same = before?.last.startTime === stat.startTime ? before : undefined;
-      this.processes.set(pid, same ? { ...same, last: stat } : { first: { ...stat, ownTicks: 0, reapedTicks: 0 }, last: stat, inheritedTicks: 0 });
+      const known = this.processes.get(pid);
+      const before = known && isIn(group, pid, known.stat) ? known : undefined;
+      const added = due.get(pid) ?? 0;
+      const reaped = stat.reapedTicks - (before?.stat.reapedTicks ?? 0);
+      const beyondDue = reaped - (before?.dueTicks ?? 0) - added;
+      this.usedTicks += stat.ownTicks - (before?.stat.ownTicks ?? 0) + Math.max(0, beyondDue);
+      processes.set(pid, { stat, dueTicks: Math.min(added, Math.max(0, -beyondDue)) });
     }
+    this.processes = processes;
   }
 
-  used(): number {
-    return [...this.processes.values()].reduce((sum, process) => sum + ticksOf(process), this.endedTicks);
-  }
-
-  /** The closest one that is still there. */
-  private ancestor(process: ProcessCpu, isThere: (pid: number, process: ProcessCpu) => boolean): ProcessCpu | undefined {
+  private livingAncestor(group: Group, { ppid }: ProcStat): number | undefined {
     const seen = new Set<number>();
-    for (let pid = process.last.ppid; !seen.has(pid); ) {
-      const parent = this.processes.get(pid);
-      if (!parent || isThere(pid, parent)) return parent;
+    for (let pid = ppid; !seen.has(pid); ) {
+      const parent = this.processes.get(pid)?.stat;
+      if (!parent) return undefined;
+      if (isIn(group, pid, parent)) return pid;
       seen.add(pid);
-      pid = parent.last.ppid;
+      pid = parent.ppid;
     }
     return undefined;
   }
 }
 
-function ticksOf({ first, last, inheritedTicks }: ProcessCpu): number {
-  return last.ownTicks - first.ownTicks + Math.max(0, last.reapedTicks - first.reapedTicks - inheritedTicks);
-}
+const isIn = (group: Group, pid: number, { startTime }: ProcStat) => group.get(pid)?.startTime === startTime;

@@ -1083,7 +1083,7 @@ setting is off. What they do not tell:
 - A job that ends before the first sweep that comes a second after its start has no
   figure, and the last seconds of any job, 5 at most, are not covered.
 - A process that left the group (`setsid`, a daemon, the containers of `docker run` and
-  `docker build`) is missed. So is most of the CPU time of short processes left behind by
+  `docker build`) is missed, unless a sample saw it in the group before. So is most of the CPU time of short processes left behind by
   their parent: one that ends between two samples counts only through a parent in the
   group that waited for it, as `make`, `xargs` and shells do. A permit without a
   process, or tracked by its pid alone, has no figure.
