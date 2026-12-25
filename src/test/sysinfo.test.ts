@@ -5,13 +5,16 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import type os from "node:os";
 import { dirname, join } from "node:path";
-import { inspectMachine, type MachineSources } from "../core/sysinfo.js";
+import { CpuUse, inspectMachine, type MachineSources } from "../core/sysinfo.js";
 
 const GIB = 1024 ** 3;
 const USED = 1.875 * GIB;
 
 interface Planted {
   cores?: number;
+  /** The CPUs that the process may run on, all of them by default. */
+  usable?: number;
+  cpuUse?: MachineSources["cpuUse"];
   load?: number;
   free?: number;
   /** The content of `/proc/self/cgroup`; no such file without it. */
@@ -21,7 +24,7 @@ interface Planted {
 }
 
 /** Inspects a machine of 32 GiB, 24 of them available, whose cgroup file system holds `files`. */
-function inspect(t: TestContext, files: Record<string, string>, { cores = 8, load = 0, free = 24 * GIB, own, platform = "linux", vmStat }: Planted = {}) {
+function inspect(t: TestContext, files: Record<string, string>, { cores = 8, usable = cores, cpuUse, load = 0, free = 24 * GIB, own, platform = "linux", vmStat }: Planted = {}) {
   const root = tempDir("ll-cgroup-", t);
   const procCgroup = join(tempDir("ll-proc-", t), "cgroup");
   if (own !== undefined) writeFileSync(procCgroup, own + "\n");
@@ -30,8 +33,8 @@ function inspect(t: TestContext, files: Record<string, string>, { cores = 8, loa
     writeFileSync(join(root, name), content + "\n");
   }
   const cpu = { model: " Test CPU " } as os.CpuInfo;
-  const system: MachineSources["os"] = { cpus: () => Array(cores).fill(cpu), loadavg: () => [load, 0, 0], totalmem: () => 32 * GIB, freemem: () => free };
-  return inspectMachine(undefined, { root, procCgroup, os: system, platform, vmStat: () => vmStat });
+  const system: MachineSources["os"] = { cpus: () => Array(cores).fill(cpu), availableParallelism: () => usable, loadavg: () => [load, 0, 0], totalmem: () => 32 * GIB, freemem: () => free };
+  return inspectMachine(undefined, { root, procCgroup, os: system, platform, vmStat: () => vmStat, cpuUse });
 }
 
 const v2 = (cpuMax: string, memoryMax = "max", memoryCurrent = "0") => ({
@@ -97,6 +100,81 @@ test("inspect: under a quota, the CPU pressure is that of the machine or of the 
   const own = "0::/app.slice/job.service";
   assert.equal(inspect(t, nested(50, 0, "200000 100000", "max 100000"), { own }).pressure.loadPressure, "high", "siblings use up the quota of the slice");
   assert.equal(inspect(t, nested(50, 0, "700000 100000", "200000 100000"), { own }).pressure.loadPressure, "low", "the tighter quota is that of the unit");
+});
+
+test("inspect: the effective cores are no more than the CPUs that the process may run on", (t) => {
+  const cores = (usable: number, files = {}) => inspect(t, files, { cores: 16, usable }).cpu;
+  assert.deepEqual([cores(2).effectiveCores, cores(2).logicalCores], [2, 16]);
+  assert.equal(cores(2, v2("400000 100000")).effectiveCores, 2, "a wider quota");
+  assert.equal(cores(4, v2("200000 100000")).effectiveCores, 2, "a tighter quota");
+});
+
+/** `/proc/stat` of a machine whose CPUs were busy, then idle or waiting for a disk, for these ticks. */
+const procStat = (cpus: [busy: number, idle: number][]) =>
+  ["cpu  1 1 1 1 1 1 1 1 1 1", ...cpus.map(([busy, idle], i) => `cpu${i} ${busy - 4} 1 1 ${idle / 2} ${idle / 2} 1 1 0 ${busy - 4} 0`), "intr 1 2"].join("\n");
+
+/** The CPUs that a process may run on, sampled on a planted `/proc`. */
+function plantedUse(t: TestContext, allowed: string) {
+  const dir = tempDir("ll-proc-", t);
+  const [status, stat] = [join(dir, "status"), join(dir, "stat")];
+  let now = 0;
+  const set = (list: string) => writeFileSync(status, `Name:\tnode\nCpus_allowed:\tff\nCpus_allowed_list:\t${list}\nMems_allowed_list:\t0\n`);
+  set(allowed);
+  const at = (ms: number, cpus: [number, number][]) => {
+    now = ms;
+    writeFileSync(stat, procStat(cpus));
+  };
+  return { use: new CpuUse(status, stat, () => now), at, set };
+}
+
+test("inspect: with some of the CPUs only, the CPU pressure is that of these CPUs", (t) => {
+  const pressure = (load: number, busy: [number, number, number, number], files = {}) => {
+    const { use, at } = plantedUse(t, "0,2");
+    at(0, busy.map(() => [100, 100]));
+    use.sample();
+    at(10_000, busy.map((share) => [100 + share * 10, 100 + (100 - share) * 10]));
+    return inspect(t, files, { cores: 4, usable: 2, load, cpuUse: use }).pressure;
+  };
+  assert.equal(pressure(0.5, [100, 0, 100, 0]).loadPressure, "high", "work from elsewhere saturates them");
+  assert.equal(pressure(40, [0, 100, 0, 100]).loadPressure, "low", "the rest of the machine is busy");
+  assert.deepEqual([60, 62, 90, 92].map((busy) => pressure(0, [busy, 0, busy, 0]).loadPressure), ["low", "moderate", "moderate", "high"]);
+  assert.match(pressure(3, [100, 0, 50, 0]).note, /1-min load per effective core: 1\.5, usable CPUs 75% busy over the last minute \(moderate\)/);
+
+  const waits = { ...v2("100000 100000"), "cpu.pressure": "some avg10=0.00 avg60=50.00 avg300=0.00 total=1" };
+  assert.equal(pressure(0, [50, 0, 50, 0], waits).loadPressure, "high", "work waits for the quota");
+  assert.equal(pressure(0, [50, 0, 50, 0], v1("100000", "-1")).loadPressure, "high", "the use of a quota that tells no waiting");
+  assert.equal(pressure(0, [50, 0, 50, 0], v1("300000", "-1")).loadPressure, "low", "a quota wider than these CPUs");
+});
+
+test("inspect: with some of the CPUs only and no measure of them, the load counts per effective core", (t) => {
+  const { use } = plantedUse(t, "0-1");
+  assert.equal(inspect(t, {}, { cores: 16, usable: 2, load: 3, cpuUse: use }).pressure.loadPressure, "high");
+  const waits = { ...v2("max 100000"), "cpu.pressure": "some avg10=0.00 avg60=50.00 avg300=0.00 total=1" };
+  assert.doesNotMatch(inspect(t, waits, { cores: 16, usable: 2, cpuUse: use }).pressure.note, /waiting/, "the root of the cgroups is the whole machine");
+});
+
+test("cpu use: it is that of the last minute, on the CPUs allowed now", (t) => {
+  const { use, at, set } = plantedUse(t, "0-1");
+  assert.equal(use.lastMinute(), null, "nothing to read");
+  use.sample();
+  at(0, [[100, 100], [100, 100], [100, 100]]);
+  assert.equal(use.lastMinute(), null, "no sample");
+  use.sample();
+  at(999, [[200, 100], [200, 100], [200, 100]]);
+  assert.equal(use.lastMinute(), null, "too short");
+  at(30_000, [[3100, 100], [100, 3100], [100, 3100]]);
+  assert.deepEqual(use.lastMinute(), { busy: 1, allowed: 2 });
+  use.sample();
+  at(90_000, [[3100, 6100], [100, 9100], [6100, 3100]]);
+  use.sample();
+  assert.deepEqual(use.lastMinute(), { busy: 0, allowed: 2 }, "what is older than a minute is left out");
+  set("1-2");
+  assert.deepEqual(use.lastMinute(), { busy: 1, allowed: 2 });
+  set("0-2");
+  assert.equal(use.lastMinute(), null, "all the CPUs");
+  use.sample();
+  set("0-1");
+  assert.equal(use.lastMinute(), null, "samples start again");
 });
 
 test("inspect: the memory counts against the limit of the cgroup, else against the machine's", (t) => {
