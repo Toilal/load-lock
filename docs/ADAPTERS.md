@@ -73,7 +73,9 @@ the Python copy of the Hermes plugin to the same names and parameters.
   offer up, and tells one that no longer stands.
   A client of your own must do the same: `watch` ends with its connection, so
   send it again on each new one, then pull `events` from your cursor and epoch.
-- Inject `POLICY_BRIEF` on session start and after every compaction.
+- Inject `POLICY_BRIEF` on session start and after every compaction, followed by
+  `heavyCommandsBrief(cwd)` (`src/shared/heavy-commands.ts`), what the repository
+  of the session declares as heavy, or nothing.
 - When the harness tells that a session is over, cancel what it still waits
   for: `cancelWaiting` (`src/shared/cancel-waiting.ts`). A request it made under
   another agent id may be shared: name the `session` in its `acquire` and
@@ -90,7 +92,8 @@ Codex CLI use this): keep the stock MCP server (`load-lock-mcp` binary,
 `load-lock mcp`, or `node .../dist/mcp/main.js`) for tools, and add hook handlers that shell out
 to the CLI:
 
-- `load-lock hook <harness> session-start` → prints `POLICY_BRIEF` +
+- `load-lock hook <harness> session-start` → prints `POLICY_BRIEF`,
+  the heavy commands the repository of `cwd` declares and the
   machine summary for context injection (register for post-compaction too,
   if the harness has a compact matcher).
 - `load-lock hook <harness> stop` → checks the offers of the
@@ -149,7 +152,9 @@ What it registers:
 - `pre_llm_call` hook injecting `POLICY_BRIEF` on the first turn and
   re-injecting after compaction (the `post_compaction` hook on 0.23+,
   with a shrinking-history heuristic as the fallback for older builds),
-  plus a best-effort machine status line, or that no daemon runs.
+  plus the heavy commands the repository of the session declares, as
+  `load-lock hook hermes heavy-commands` prints them (a CLI up to 1.7.4 prints
+  nothing), and a best-effort machine status line, or that no daemon runs.
 - `on_session_finalize` cancelling the session's waiting requests (those it
   made under another `agent_id` with `load-lock cancel --ended-session`), and a
   background heartbeat thread (every 15 s) so the untracked permits of an

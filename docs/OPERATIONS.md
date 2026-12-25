@@ -912,6 +912,39 @@ suggestion. Agents are expected to consult it before proposing capacity.
   on Linux and, on macOS, the free, speculative, inactive and purgeable pages of
   `vm_stat`, or the free ones alone when it cannot be read.
 
+### Heavy commands of a repository
+
+A repository can say which of its commands are heavy, so that every agent
+working in it gets the same answer. Put a `.load-lock.json` at its root:
+
+```json
+{
+  "heavyCommands": [
+    { "command": "npm test", "weight": 2, "opKey": "tests" },
+    { "command": "docker compose build" }
+  ]
+}
+```
+
+`weight` (1 by default) and `opKey` are optional. The list is added to the
+policy of a session at its start and after a compaction by the hooks of Claude
+Code and Codex CLI and by the Hermes plugin (Hermes 0.18 or later, terminal on
+this machine), and at every model call by the OpenCode plugin. A harness wired
+with the MCP server only does not get it: name the commands in its
+instructions file.
+
+- **Which file**: the nearest one from the working directory of the session up
+  to the root of its git repository, never above. Each worktree reads its own.
+  Outside a git repository, none is read.
+- **What agents do with it**: they still ask for the permit themselves. The
+  file runs nothing, and changes neither the capacity nor the configuration.
+- **It is not trusted**: agents get the entries as data, one JSON line each, not
+  as instructions. The first 20 entries are listed, each text on one line, cut
+  to 200 characters.
+- **A file that is wrong** (malformed, over 64 KiB, unreadable, not a regular
+  file, a link that leaves the repository) is ignored: the policy is the plain
+  one, with one line that says what is wrong.
+
 ## Dashboard: watching the budget live
 
 Two read-only viewers surface the machine-wide state in real time. Both use

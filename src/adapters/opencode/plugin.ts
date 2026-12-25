@@ -20,6 +20,7 @@ import type { EntrySnapshot, MachineEvent } from "../../shared/protocol.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../../policy/text.js";
 import type { PermitJob } from "../../shared/run-job.js";
 import { cancelWaiting, type RequestAs } from "../../shared/cancel-waiting.js";
+import { heavyCommandsBrief } from "../../shared/heavy-commands.js";
 import { processGroup } from "../../shared/identity.js";
 import { checkInput } from "../../shared/input-schema.js";
 import { agentGuidePath } from "../../shared/agent-guide.js";
@@ -143,7 +144,8 @@ const plugin: Plugin.Plugin = {
 
     // ------------------------------------------- policy on every model call
     void ctx.session.hook("context", async (event) => {
-      event.system.push({ type: "text", text: POLICY_BRIEF + "\n\n" + SETUP_HINT + "\n\n" + (await statusBrief()) + DRIFT_NOTE });
+      const parts = [POLICY_BRIEF, SETUP_HINT, heavyCommandsBrief(ctx.location.directory), await statusBrief()];
+      event.system.push({ type: "text", text: parts.filter(Boolean).join("\n\n") + DRIFT_NOTE });
     });
 
     // -------------------------------------------------- idle wakeup via watch

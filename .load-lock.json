@@ -1,0 +1,3 @@
+{
+  "heavyCommands": [{ "command": "npm test", "weight": 2, "opKey": "tests" }]
+}
