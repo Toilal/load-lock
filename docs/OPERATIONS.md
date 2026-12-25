@@ -431,9 +431,21 @@ counting it as an active plugin.
 - Sandbox socket: `<state dir>/sandbox/daemon.sock`, alone in its directory:
   what [sandboxed clients](#sandboxes) are given (not on Windows). When it
   cannot be opened, `doctor` says why and the main socket still serves.
-- Permissions (not on Windows): the state dir and `sandbox/` are `0700`, the
+- Output of the `run_with_permit` jobs: `<state dir>/jobs/`, one file per job,
+  removed when the job is over (after a day, by a later job, when the process
+  that started it was killed). A file is left there, to remove by hand, when
+  nothing proves that its job is over: the name of the host or the container
+  changed since, or the process was killed just as the job started
+  (`starting_*.log`). As with a shell redirection, a file takes as much disk as the command
+  writes, a command fails to write once the disk is full, and
+  `> /dev/stderr` or `> /dev/stdout` in a script empties it first, on Linux:
+  `>&2`, or `>>`, does not. A process that leaves the process group of its job
+  (`setsid`, a server that detaches) goes on writing to the removed file, whose
+  space is freed when it ends: give it a log of its own.
+- Permissions (not on Windows): the state dir, `jobs/` and `sandbox/` are `0700`, the
   sockets and every file `0600`, whatever the umask. Each daemon start applies
-  them to what is already there. A state dir named by `LOAD_LOCK_STATE_DIR`
+  them to what is already there, but for `jobs/`, restricted when a job starts;
+  its files are created `0600`. A state dir named by `LOAD_LOCK_STATE_DIR`
   that already exists keeps its own mode; its files and sockets are still
   `0600`. What cannot be set is listed in the warnings of `status`.
 - `LOAD_LOCK_SOCKET_MODE`: `0600` (default) or `0660`, to

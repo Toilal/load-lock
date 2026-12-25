@@ -250,7 +250,9 @@ you — pick the best available:
    `wait_for_completion(job_id)` (or pass `wait: true` to fire-and-wait in
    one call); quick-check with `job_status(job_id)`; kill with
    `job_stop(job_id)`. Do **not** manually release a permit you handed to
-   `run_with_permit`.
+   `run_with_permit`. The output goes to a file, as with `cmd >log 2>&1`: in a
+   script, write to stderr with `>&2`, since `> /dev/stderr` or
+   `> /dev/stdout` first empties what the job wrote so far.
 2. **`attach_pid(permit_token, pid)`** — you spawned the process yourself;
    the daemon tracks its process group and releases once every process in it
    has exited. Works for `... &` background jobs whose parent shell exits. The
