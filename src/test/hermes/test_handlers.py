@@ -4,6 +4,7 @@ python3 -m unittest discover -s src/test/hermes
 """
 
 import codecs
+import errno
 import functools
 import importlib.util
 import json
@@ -379,6 +380,50 @@ class Jobs(FakeCli):
                     self.assertEqual((got["state"], got["ok"], got["error"]), ("failed", False, f"load-lock: {text}"))
         self.assertEqual(self.run_refused(69, "a failed test")["state"], "finished")
         self.assertFalse([call for call in self.calls() if "--status-file" in call])
+
+    def test_a_cli_that_captures_no_output_gives_it_through_pipes(self):
+        for help_text in ("LOAD_LOCK_PERMIT --status-file", "LOAD_LOCK_PERMIT", "LOAD_LOCK_PERMIT --capture"):
+            with self.subTest(help_text):
+                self.answers(help={"stdout": help_text})
+                job_id = self.start("sleep 0.5; echo out; echo err >&2; exit 3")
+                got = self.end(job_id)
+                self.assertEqual((got["exit_code"], sorted(got["output_tail"].split())), (3, ["err", "out"]))
+        self.assertFalse([call for call in self.calls() if "--capture" in call])
+
+    def ended_job(self):
+        """A job whose processes have ended, and the file of its output."""
+        ended = subprocess.Popen(["true"], start_new_session=True)
+        ended.wait()
+        path = self.dir / "output"
+        path.write_text("written")
+        job = tools.Job(ended, "true", "prm_fake", "hermes:s1", 0)
+        job.status = {"started": True, "output_file": str(path), "pid": ended.pid}
+        return job, path
+
+    def test_an_output_that_cannot_be_read_now_is_kept(self):
+        job, path = self.ended_job()
+        with mock.patch.object(tools, "open", side_effect=OSError(errno.EMFILE, "too many files"), create=True):
+            self.assertFalse(job.finish_output())
+            self.assertEqual(job.tail(), "")
+        self.assertTrue(path.exists())
+        self.assertTrue(job.finish_output())
+        self.assertEqual((job.tail(), path.exists()), ("written", False))
+
+    def test_without_process_groups_an_output_is_over_once_the_permit_is_released(self):
+        job, path = self.ended_job()
+        self.addCleanup(setattr, os, "killpg", os.killpg)
+        del os.killpg
+        job.permit_held = "the daemon could not be asked"
+        job.done.set()
+        with mock.patch.object(tools, "_permit_holder", side_effect=[("held", ""), ("", "")]):
+            self.assertEqual([job.finish_output(), path.exists()], [False, True])
+            self.assertEqual([job.finish_output(), path.exists()], [True, False])
+
+    def test_an_output_somebody_removed_is_over(self):
+        job, path = self.ended_job()
+        path.unlink()
+        self.assertTrue(job.finish_output())
+        self.assertEqual(job.tail(), "")
 
     def test_a_job_runs_without_a_temporary_directory(self):
         self.answers(help={"stdout": "LOAD_LOCK_PERMIT --status-file"})

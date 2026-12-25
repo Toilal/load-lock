@@ -142,15 +142,18 @@ gone. Windows has no process groups: the permit is released when the command
 exits.
 
 **A job needs no reader.** The output of a `run_with_permit` job goes to a file
-of `<state dir>/jobs`, for the MCP server and the OpenCode plugin
+of `<state dir>/jobs`, for the MCP server, the OpenCode plugin and Hermes
 (`src/shared/job-output.ts`), so a job that writes goes on when the process that
-started it dies. The tools read the last 16 KiB of it. The file is removed by
+started it dies. The tools read the last 16 KiB of it, Hermes the last 4000 characters. The file is removed by
 the process that started the job, once the job is over, or when that process
-exits if the command has exited. A process that is killed leaves the file: a
+exits if the command has exited. A process that is killed leaves the file, and so
+does Hermes when it ends before the job and its background processes: a
 later job removes it once no process of its job runs and nothing was written to
 it for a day. Where no file can be made there, as in a sandbox that does not see the state
 dir, the output goes through pipes that the starting process reads, and a job
-that writes ends with it. `load-lock run` passes its own output on instead.
+that writes ends with it. `load-lock run` passes its own output on instead,
+except with `--capture`, which Hermes uses: it makes the file and names it in its
+`--status-file`, for its caller to read and remove.
 
 **Identity.** Per-agent identity is derived from the harness session
 (issues #49/#50): an explicit `agent_id` / `--agent` / `LOAD_LOCK_AGENT`

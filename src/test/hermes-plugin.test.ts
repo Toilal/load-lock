@@ -2,8 +2,8 @@ import { type CleanupScope, cliMainPath, type DaemonHandle, daemonsIn, delay, on
 import type { EntrySnapshot } from "../shared/protocol.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -181,17 +181,21 @@ for line in sys.stdin:
 `;
 
 /** Calls the plugin's handlers, in one Python process, against the daemon. */
-function hermesTools(d: DaemonHandle, t: CleanupScope, noSpawn = "1"): (name: string, args: unknown, context?: Record<string, string>) => Promise<any> {
+function hermesTools(d: DaemonHandle, t: CleanupScope, noSpawn = "1"): ((name: string, args: unknown, context?: Record<string, string>) => Promise<any>) & { hermes: ChildProcess } {
   const python = trackChild(
-    spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cliMainPath], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: noSpawn }, stdio: ["pipe", "pipe", "inherit"] }),
+    spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cliMainPath], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: noSpawn }, stdio: ["pipe", "pipe", "inherit"], detached: true }),
     t,
   );
   const lines = createInterface({ input: python.stdout! })[Symbol.asyncIterator]();
-  return async (name, args, context = {}) => {
+  const call = async (name: string, args: unknown, context = {}) => {
     python.stdin!.write(JSON.stringify([name, args, context]) + "\n");
     return JSON.parse((await lines.next()).value as string);
   };
+  return Object.assign(call, { hermes: python });
 }
+
+/** The files of the outputs of the jobs. */
+const outputs = (d: DaemonHandle) => (existsSync(join(d.dir, "jobs")) ? readdirSync(join(d.dir, "jobs")) : []);
 
 test("hermes plugin: job results say what became of the command and its permit", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
@@ -228,6 +232,7 @@ test("hermes plugin: job results say what became of the command and its permit",
 
   const dots = await run(await acquire("dots"), "echo first; for i in $(seq 300); do printf .; sleep 0.002; done");
   assert.match(dots.output_tail, /^first\n\.{300}$/, "small writes all stay in the tail");
+  assert.deepEqual(outputs(d), [], "no output is left");
 
   const permit = await acquire("background");
   const bg = await run(permit, "printf unterminated >&2; sleep 60 >/dev/null 2>&1 & true");
@@ -254,6 +259,9 @@ test("hermes plugin: job results say what became of the command and its permit",
     assert.equal((await call(tool, input)).permit_released, true, `${tool} asks again`);
   }
 
+  await until("the output of the background processes is removed", () => outputs(d).length === 0, 15_000, 50);
+  assert.equal((await call("h_job_status", { job_id: bg.job_id })).output_tail, bg.output_tail);
+
   for (const code of [65, 69, 127]) {
     const own = await run(await acquire(`own ${code}`), `echo 'load-lock: permit no longer startable (gone)' >&2; exit ${code}`);
     assert.deepEqual([...outcome(own), own.error], ["finished", true, code, true, undefined], "the command ran, whatever it says and exits with");
@@ -278,6 +286,74 @@ test("hermes plugin: job results say what became of the command and its permit",
   assert.match(unreachable.next_action, /could not be asked/);
   assert.deepEqual([unreachable.state, unreachable.exit_code], ["failed", 70], "the command was not started");
   assert.deepEqual(readdirSync(tmp), [], "no status file is left");
+});
+
+const deaths: [string, (hermes: ChildProcess) => unknown][] = [
+  ["ends", (hermes) => hermes.stdin!.end()],
+  ["is killed", (hermes) => hermes.kill("SIGKILL")],
+  ["is interrupted from its terminal", (hermes) => process.kill(-hermes.pid!, "SIGINT")],
+];
+for (const [death, end] of deaths) {
+  test(`hermes plugin: a job that keeps writing goes to its end when Hermes ${death}, and a later job removes its output (#142)`, { skip: noPython }, async (t) => {
+    // Only the run releases the permit in time.
+    const d = await startDaemon(t, undefined, undefined, { LOAD_LOCK_SWEEP_MS: "60000" });
+    const tmp = tempDir("ll-hermes-tmp-", t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    const permit = async (opKey: string) => (await c.request("acquire", { agentId: "hermes", opKey, reason: "test" })).entry.permitToken;
+    const call = hermesTools({ ...d, env: { ...d.env, TMPDIR: tmp } }, t);
+    const done = join(d.dir, "done");
+    const job = await call("h_run_with_permit", { permit_token: await permit("job"), command: `for i in $(seq 25); do echo $i || exit 1; sleep 0.2; done; touch '${done}'` });
+    assert.equal(job.state, "running");
+    await until("the permit is tracked", async () => (await c.request("status")).pools[0].holders[0]?.phase === "running_tracked");
+    end(call.hermes);
+    await until("Hermes is gone", () => call.hermes.exitCode !== null || call.hermes.signalCode !== null);
+    // The run then warns that it cannot write its status file, and nobody reads that.
+    for (const name of readdirSync(tmp)) rmSync(join(tmp, name), { recursive: true });
+    assert.equal(existsSync(done), false, "Hermes is gone before the job ends");
+
+    await until("the job reaches its last command", () => existsSync(done), 15_000, 50);
+    await until("the permit is released", async () => (await c.request("status")).pools[0].holders.length === 0, 5_000, 50);
+    const released = (await c.request("events")).events.filter((e: any) => e.type === "released");
+    assert.deepEqual(released.map((e: any) => e.outcome), ["success"], "by the run, which knows the outcome");
+
+    const [left] = outputs(d);
+    const path = join(d.dir, "jobs", left);
+    assert.match(readFileSync(path, "utf8"), /^1\n2\n[^]*\n25\n$/);
+    const old = new Date(Date.now() - 25 * 3600_000);
+    utimesSync(path, old, old);
+    const later = await hermesTools(d, t)("h_run_with_permit", { permit_token: await permit("later"), command: "echo ok", wait: true, wait_timeout_ms: 20_000 });
+    assert.equal(later.output_tail, "ok\n");
+    assert.deepEqual(outputs(d), []);
+  });
+}
+
+test("hermes plugin: the output of a job is read from its file while it runs, and bounded (#142)", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const permit = async (opKey: string) => (await c.request("acquire", { agentId: "hermes", opKey, reason: "test" })).entry.permitToken;
+  const go = join(d.dir, "go");
+  const cut = await call("h_run_with_permit", { permit_token: await permit("cut"), command: `printf 'a\\342\\202'; while [ ! -e '${go}' ]; do sleep 0.05; done; printf '\\254'; exit 4` });
+  await until("it writes", async () => (await call("h_job_status", { job_id: cut.job_id })).output_tail === "a");
+  assert.equal(outputs(d).length, 1);
+  writeFileSync(go, "");
+  const ended = await call("h_wait_for_completion", { job_id: cut.job_id, timeout_ms: 20_000 });
+  assert.deepEqual([ended.output_tail, ended.exit_code, ended.permit_released], ["a€", 4, true]);
+  assert.deepEqual(outputs(d), []);
+
+  for (const offset of [0, 1, 2, 3]) {
+    const file = join(d.dir, "text");
+    writeFileSync(file, "🔒".repeat(9_000) + "x".repeat(offset));
+    const { output_tail } = await call("h_run_with_permit", { permit_token: await permit(`long ${offset}`), command: `cat '${file}'`, wait: true, wait_timeout_ms: 20_000 });
+    assert.equal(output_tail, "🔒".repeat(4_000 - offset) + "x".repeat(offset));
+  }
+
+  rmSync(join(d.dir, "jobs"), { recursive: true });
+  writeFileSync(join(d.dir, "jobs"), "mine");
+  const piped = await call("h_run_with_permit", { permit_token: await permit("piped"), command: "echo out; echo err >&2; exit 3", wait: true, wait_timeout_ms: 20_000 });
+  assert.deepEqual([piped.output_tail.split("\n").sort(), piped.exit_code], [["", "err", "out"], 3], "no file can be made");
 });
 
 test("hermes plugin: a job stopped before its command starts gives its permit back (#107)", { skip: noPython }, async (t) => {
@@ -726,7 +802,7 @@ test("hermes plugin: the permit token stays out of the arguments of the CLI", { 
   };
 
   const current = await runWith({});
-  assert.match(current.args, /^\["run","--status-file","[^"]+","--","exit 3"\]$/m);
+  assert.match(current.args, /^\["run","--status-file","[^"]+","--capture","--","exit 3"\]$/m);
   for (const name of ["attach-pid", "mark-started", "release"]) assert.ok(current.args.includes(`["${name}"`), name);
   for (const token of [current.permit, current.tracked, current.untracked]) assert.ok(!current.args.includes(token), current.args);
 
