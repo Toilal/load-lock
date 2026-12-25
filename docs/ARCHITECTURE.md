@@ -453,9 +453,9 @@ the same load-lock hook several times. The daemon is the singleton, so it
 drops duplicates: each hook handler first calls `hook_once` with the key
 `(harness, session_id, event, occurrence)`; only the first caller acts, the
 rest exit 0 silently. The occurrence separates legitimate repeats:
-SessionStart uses its `source` (a later `compact` re-injects the policy) and a
-digest of the heavy commands of the repository, if it declares any (a session
-resumed in another repository gets the list of that one),
+SessionStart uses its `source` (a later `compact` re-injects the policy),
+the heavy commands of the repository have a key of their own, with their digest
+(a session resumed in another repository gets the list of that one),
 Stop hooks (Claude Code, Codex, Cursor) use the offer token being delivered
 (each offer becomes at most one continuation per session, and the Claude Code
 watcher marks the one it tells of with the same key). Keys expire on

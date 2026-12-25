@@ -157,11 +157,17 @@ test("hooks: the policy lists what the repository of the session declares, and i
 test("hooks: duplicates give the list once, and a session that goes on in another repository gets the list of that one", async (t) => {
   const { env } = await startDaemon(t);
   const [one, other] = [repository(t, DECLARED), repository(t, '{"heavyCommands":[{"command":"cargo build"}]}')];
-  const twice = await Promise.all([1, 2].map(() => sessionStart(env, HOOKS[0], one)));
-  assert.deepEqual(twice.map((out) => out.includes(LISTED[0])).sort(), [false, true]);
-  assert.ok(twice.includes(""));
-  assert.deepEqual(listed(added(await sessionStart(env, HOOKS[0], other))), ['{"command":"cargo build","weight":1}']);
+  assert.deepEqual(listed(added(await sessionStart(env, HOOKS[0], one))), LISTED);
+  assert.equal(await sessionStart(env, HOOKS[0], one), "");
+  assert.equal(await sessionStart(env, HOOKS[0], other), heavyCommandsBrief(other) + "\n");
   assert.equal(await sessionStart(env, HOOKS[0], other), "");
+});
+
+test("hooks: beside a copy that knows no list, the policy is given once, and the list too", async (t) => {
+  const d = await startDaemon(t);
+  const one = repository(t, DECLARED);
+  await d.client().request("hook_once", { harness: "claude-code", sessionId: "s1", event: "session-start", occurrence: "startup" });
+  assert.equal(await sessionStart(d.env, HOOKS[0], one), heavyCommandsBrief(one) + "\n");
 });
 
 test("opencode: each model call has what the repository of the session declares (AC-1, AC-2, AC-3)", async (t) => {

@@ -331,16 +331,21 @@ export async function hookCommand(rest: string[]): Promise<void> {
     case "codex/subagent-start": {
       // Occurrence = SessionStart source (startup/resume/compact/...): a
       // later compaction must re-inject; duplicates of one firing must not.
-      // What the repository declares is part of it: a session that goes on in
-      // another repository gets the list of that one.
+      // What the repository declares has a key of its own: a session that goes
+      // on in another repository gets the list of that one, and the policy keeps
+      // the key it has in every version.
       const declared = heavyCommandsBrief(cwd);
-      const source = input.source ?? input.agent_id;
-      const occurrence = declared ? `${source ?? ""}#${createHash("sha256").update(declared).digest("hex")}` : source;
+      const occurrence = input.source ?? input.agent_id;
+      const digest = createHash("sha256").update(declared).digest("hex");
       const c = new LLClient({ spawnDaemon: false });
       let machine: string;
       try {
         await c.connect();
-        if (!(await firstHook(c, harness, event, input.session_id, { occurrence }))) return;
+        const listIsNew = declared !== "" && (await firstHook(c, harness, "heavy-commands", input.session_id, { occurrence: `${occurrence ?? ""}#${digest}` }));
+        if (!(await firstHook(c, harness, event, input.session_id, { occurrence }))) {
+          if (listIsNew) process.stdout.write(declared + "\n");
+          return;
+        }
         machine = await machineBrief(c);
       } catch (err) {
         machine = unreachableBrief(err); // no dedupe possible
