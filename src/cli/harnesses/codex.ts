@@ -39,26 +39,33 @@ interface Table extends Span {
   entries: Span[];
 }
 
-/** The statements of a TOML text, blank lines and comments left out; a value may take several lines. */
-function statementsIn(text: string): [start: number, end: number][] {
+/** The statements of a TOML text, blank lines and comments left out; a value may take several lines. `unclosed`: where a bracket that is never closed opens. */
+function statementsIn(text: string): { statements: [start: number, end: number][]; unclosed?: number } {
   const out: [start: number, end: number][] = [];
   let start = 0;
   let depth = 0;
+  let opened = 0;
   const close = (end: number) => {
     if (/^\s*[^\s#]/.test(text.slice(start, end))) out.push([start, end]);
     start = end;
   };
   for (const { 0: token, index } of text.matchAll(TOKEN)) {
-    if (token === "[" || token === "{") depth++;
+    if (token === "[" || token === "{") {
+      if (depth <= 0) opened = index;
+      depth++;
+    }
     else if (token === "]" || token === "}") depth--;
     else if (token === "\n" && depth <= 0) {
       close(index + 1);
       depth = 0;
     }
   }
-  if (depth <= 0) close(text.length);
-  else out.push([start, start]);
-  return out;
+  if (depth <= 0) {
+    close(text.length);
+    return { statements: out };
+  }
+  out.push([start, start]);
+  return { statements: out, unclosed: opened };
 }
 
 /**
@@ -68,7 +75,7 @@ function statementsIn(text: string): [start: number, end: number][] {
  */
 function tablesIn(text: string): Table[] {
   const tables: Table[] = [{ keys: [], start: 0, body: 0, end: text.length, entries: [] }];
-  for (const [start, end] of statementsIn(text)) {
+  for (const [start, end] of statementsIn(text).statements) {
     const statement = text.slice(start, end).trim();
     const last = tables[tables.length - 1];
     const assigned = ASSIGNMENT.exec(statement);
@@ -132,6 +139,13 @@ function findBlock(text: string): [start: number, end: number] | undefined {
   return tablesIn(text).some((t) => t.keys.length === 2 && isOurName(t.keys) && isInside(t, block)) ? block : undefined;
 }
 
+/** Throws a ConfigFileError when a bracket that is never closed hides what follows it, our table included. */
+function checkClosed(file: string, text: string): void {
+  const { unclosed } = statementsIn(text);
+  if (unclosed === undefined || findBlock(text)) return;
+  throw new ConfigFileError(file, `is not valid TOML (the bracket opened on line ${text.slice(0, unclosed).split("\n").length} is never closed)`);
+}
+
 const blockOf = (pkg: Package) => `[mcp_servers.load-lock]\ncommand = ${JSON.stringify(pkg.node)}\nargs = [${JSON.stringify(pkg.mcp)}]\n`;
 
 /** `[mcp_servers.<name>]` tables that run load-lock. */
@@ -156,12 +170,14 @@ function serversIn(file: string): Integration[] {
 function serverPart(file: string, root: string | undefined): Part {
   return {
     configs: [file],
+    checkConfigs: () => checkClosed(file, readConfigText(file)),
     scan: () => serversIn(file),
     prepare(pkg) {
       const block = `${TAG}\n${blockOf(pkg)}`;
       const [text, next] = readForInstall(
         () => {
           const text = readConfigText(file);
+          checkClosed(file, text);
           const found = findBlock(text);
           let next = text;
           if (found) next = text.slice(0, found[0]) + block + text.slice(found[1]);
@@ -180,7 +196,10 @@ function serverPart(file: string, root: string | undefined): Part {
     remove() {
       const text = readConfigText(file);
       const found = findBlock(text);
-      if (!found) return [];
+      if (!found) {
+        if (BLOCK.test(text)) checkClosed(file, text);
+        return [];
+      }
       let rest = text;
       for (const [start, end] of ourSpans(text, found).reverse()) {
         const after = rest.slice(end);
