@@ -12,7 +12,7 @@ import { gitRoot, realpathOr, within } from "../../shared/paths.js";
 import { PKG_NAME } from "../../shared/pkginfo.js";
 import { resolveStateDir, sandboxDir } from "../../shared/transport.js";
 import { ConfigFileError, readJsonConfig } from "../md-section.js";
-import { isObject, isPackageDir, readJson, sameFile } from "./entries.js";
+import { isObject, isPackageDir, readJson } from "./entries.js";
 import { inPrunableCache, runningPackage, type Package } from "./package.js";
 import { arrayAt, objectAt, prepareJson, writeJsonWithout } from "./parts.js";
 import { configHome, type Ctx, type HarnessDescriptor, type Part } from "./types.js";
@@ -125,15 +125,14 @@ function grantsPart(c: Ctx): Part {
         },
       ];
     },
-    prepare(pkg, { copiesInUse }) {
+    prepare(pkg) {
       const existed = fs.existsSync(file);
       const stateDir = resolveStateDir(c.platform, c.env);
       const socketDir = sandboxDir(stateDir);
       const readTree = omacReadGrant(pkg);
       let grants: string[] = [];
       let narrowed = false;
-      let otherTrees: string[] = [];
-      let stillUsed: string[] = [];
+      let goneCopies: string[] = [];
       const write = prepareJson(file, (profile) => {
         const filesystem = objectAt(file, profile, "filesystem");
         grants = addGrant(file, filesystem, "allow_unix_dir", socketDir);
@@ -141,11 +140,8 @@ function grantsPart(c: Ctx): Part {
         if (narrowed) filesystem.allow_unix_dir = filesystem.allow_unix_dir.filter((e: string) => e !== stateDir);
         if (readTree) {
           grants.push(...addGrant(file, filesystem, "read", readTree));
-          const others: string[] = filesystem.read.filter((e: string) => isPackageTree(e, readTree) && !sameFile(e, readTree));
-          const inUse = others.length ? copiesInUse() : [];
-          stillUsed = others.filter((e) => inUse.some((copy) => sameFile(copy, e)));
-          otherTrees = others.filter((e) => !stillUsed.includes(e));
-          if (otherTrees.length) filesystem.read = filesystem.read.filter((e: string) => !otherTrees.includes(e));
+          goneCopies = filesystem.read.filter((e: string) => isPackageTree(e, null) && path.isAbsolute(e) && !fs.existsSync(e));
+          if (goneCopies.length) filesystem.read = filesystem.read.filter((e: string) => !goneCopies.includes(e));
         }
         grants.push(...addGrant(file, objectAt(file, profile, "environment"), "allow_vars", ENV_ENTRY));
       });
@@ -153,7 +149,7 @@ function grantsPart(c: Ctx): Part {
         write();
         const actions: string[] = [];
         if (!existed) actions.push(`created ${file} (omac's user-global sandbox profile)`);
-        else if (grants.length || narrowed || otherTrees.length) actions.push(`grants merged into ${file}`);
+        else if (grants.length || narrowed || goneCopies.length) actions.push(`grants merged into ${file}`);
         else actions.push(`all grants already present in ${file} — nothing to do`);
         for (const g of grants) {
           if (g === ENV_ENTRY) {
@@ -165,8 +161,7 @@ function grantsPart(c: Ctx): Part {
           }
         }
         if (narrowed) actions.push(`filesystem.allow_unix_dir -= ${stateDir} (replaced by ${socketDir})`);
-        for (const tree of otherTrees) actions.push(`filesystem.read -= ${tree} (another copy of load-lock, replaced by ${readTree})`);
-        for (const tree of stillUsed) actions.push(`kept filesystem.read ${tree}: a harness may still run that copy of load-lock, which its entries name, PATH finds or a cache holds`);
+        for (const tree of goneCopies) actions.push(`filesystem.read -= ${tree} (a copy of load-lock that is gone, replaced by ${readTree})`);
         if (!readTree) actions.push(`skipped filesystem.read: load-lock lives in a repo checkout (${pkg.root}) — the omac workdir grant already covers it`);
         return actions;
       };

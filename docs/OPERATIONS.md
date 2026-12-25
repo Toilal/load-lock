@@ -1509,17 +1509,15 @@ the entries an install of any copy added):
   `LOAD_LOCK_LABEL_PREFIX`, …).
 - `filesystem.read` += the installed package tree — **only when
   load-lock lives outside an already-granted workdir** (see gotcha 1). It
-  replaces the grant of another copy: a path that ends in
-  `node_modules/@aron98/load-lock`, or a directory whose `package.json` has that
-  name; one that a harness may still run keeps
-  its grant (its entries name it, `load-lock` on `PATH` leads to it, as the
-  Claude Code plugin runs it, or it is in the npx or opencode cache).
-  `uninstall` removes them all, and only reports a granted path that
-  no longer exists. A grant on a git checkout of load-lock (a directory that
-  holds a `.git`) is the user's: both keep it. `setup` plans an install when the
-  running copy needs this grant and the profile does not have it. Run from the
-  npx or opencode cache, it only asks for a global install, and only when every
-  copy granted is gone.
+  replaces the grants of copies that are gone: absolute paths that end in
+  `node_modules/@aron98/load-lock`. The grant of another copy that still exists
+  stays, as a harness may run it. `uninstall` removes the grants of every copy
+  (those paths, and the directories whose `package.json` has that name), and only
+  reports any other granted path that no longer exists. A grant on a git
+  checkout of load-lock (a directory that holds a `.git`) is the user's: both
+  keep it. `setup` plans an install when the running copy needs this grant and
+  the profile does not have it. Run from the npx or opencode cache, it only asks
+  for a global install, and only when every copy granted is gone.
 
 **What was verified, and what was not.** The omac runs recorded below (0.11.0
 and 0.14.0) used a grant on the whole state dir and the main socket. The grant

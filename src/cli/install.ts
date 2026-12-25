@@ -9,11 +9,10 @@
 import fs from "node:fs";
 import { AGENT_TOOLS } from "../policy/text.js";
 import { UsageError } from "./args.js";
-import { findInstalledCopies } from "./copies.js";
-import { DESCRIPTORS, findHarness } from "./harnesses/index.js";
+import { findHarness } from "./harnesses/index.js";
 import { runningPackage, type Package } from "./harnesses/package.js";
-import { configsOf, copiesRunBy, integrationsOf } from "./harnesses/scan.js";
-import { HARNESSES, ctxOf, type HarnessDescriptor, type HarnessOptions, type OpenCodePin, type PrepareOptions } from "./harnesses/types.js";
+import { configsOf, integrationsOf } from "./harnesses/scan.js";
+import { HARNESSES, ctxOf, type HarnessDescriptor, type HarnessOptions, type OpenCodePin } from "./harnesses/types.js";
 import { ConfigFileError } from "./md-section.js";
 
 export interface InstallOptions extends HarnessOptions {
@@ -98,12 +97,8 @@ export async function installCommand(opts: InstallOptions): Promise<Outcome> {
   if (!d) return genericOutcome(pkg);
 
   const c = ctxOf(opts);
-  const given: PrepareOptions = {
-    ...opts,
-    copiesInUse: () => [...copiesRunBy(Object.values(DESCRIPTORS), c), ...findInstalledCopies(c.platform, c.env).map((copy) => copy.path)],
-  };
-  const instead = d.installInstead?.(c, pkg, given);
-  const writes = instead ? [instead] : d.parts(c).map((p) => p.prepare(pkg, given));
+  const instead = d.installInstead?.(c, pkg, opts);
+  const writes = instead ? [instead] : d.parts(c).map((p) => p.prepare(pkg, opts));
   const manual: string[] = [];
   const steps = opts.check ? [] : writes.flatMap((write) => write(manual));
   if (!opts.check && !instead) steps.push(...(d.installNotes?.(c, pkg) ?? []));
