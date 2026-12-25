@@ -515,6 +515,12 @@ test("omac: the read grant of an earlier copy goes with install and uninstall, t
   await ok(["uninstall", "--harness", "omac"], cli(second));
   assert.deepEqual(reads(), theirs);
 
+  const link = join(home, "link");
+  symlinkSync(second, link);
+  write(PROFILE, { filesystem: { read: [link, `${second}/`, first, second] } });
+  await ok(["install", "--harness", "omac"], cli(second));
+  assert.deepEqual(reads(), [link, `${second}/`, second], "other spellings of the running copy");
+
   const gone = join(home, "gone");
   write(PROFILE, { filesystem: { read: [gone, second] } });
   assert.match(await ok(["uninstall", "--harness", "omac"], cli(second)), new RegExp(`kept filesystem\\.read ${gone} in `));

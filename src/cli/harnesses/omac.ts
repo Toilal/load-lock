@@ -11,7 +11,7 @@ import path from "node:path";
 import { PKG_NAME } from "../../shared/pkginfo.js";
 import { resolveStateDir, sandboxDir } from "../../shared/transport.js";
 import { ConfigFileError, readJsonConfig } from "../md-section.js";
-import { isObject, isPackageDir, readJson } from "./entries.js";
+import { isObject, isPackageDir, readJson, sameFile } from "./entries.js";
 import { packageOf, type Package } from "./package.js";
 import { arrayAt, objectAt, prepareJson, writeJsonWithout } from "./parts.js";
 import { configHome, type Ctx, type HarnessDescriptor, type Part } from "./types.js";
@@ -121,7 +121,7 @@ function grantsPart(c: Ctx): Part {
         if (narrowed) filesystem.allow_unix_dir = filesystem.allow_unix_dir.filter((e: string) => e !== stateDir);
         if (readTree) {
           grants.push(...addGrant(file, filesystem, "read", readTree));
-          otherTrees = filesystem.read.filter((e: string) => e !== readTree && isPackageTree(e, readTree));
+          otherTrees = filesystem.read.filter((e: string) => isPackageTree(e, readTree) && !sameFile(e, readTree));
           if (otherTrees.length) filesystem.read = filesystem.read.filter((e: string) => !otherTrees.includes(e));
         }
         grants.push(...addGrant(file, objectAt(file, profile, "environment"), "allow_vars", ENV_ENTRY));
