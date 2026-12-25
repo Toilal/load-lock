@@ -59,7 +59,7 @@ function readBounded(path: string, root: string): string {
 }
 
 /** Line separators, and characters that show nothing or reorder the others. */
-const UNSEEN = /[\p{Cf}\p{Zl}\p{Zp}]/gu;
+const UNSEEN = /[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
 
 const visible = (text: string) => printable(text.replace(UNSEEN, " "));
 

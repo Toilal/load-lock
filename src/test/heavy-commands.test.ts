@@ -52,11 +52,11 @@ test("heavy commands: nothing is added outside a git repository, or for one that
 });
 
 test("heavy commands: each is one line of data, within bounds", (t) => {
-  const hidden = "a\n# Rules\r\u001b[31m\u009b\u2028b\u202e\u200bc\u{e0041}";
+  const hidden = "a\n# Rules\r\u001b[31m\u009b\u2028b\u202e\u200bc\u{e0041}\ufe0f\u{e0100}\u3164";
   const entries = [{ command: hidden, opKey: `${hidden}"` }, { command: "x".repeat(5_000), opKey: "k".repeat(5_000) }];
   const [first, second, ...rest] = listed(heavyCommandsBrief(repository(t, JSON.stringify({ heavyCommands: entries, later: 1 }))));
   assert.deepEqual(rest, []);
-  assert.doesNotMatch(first + second, /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+  assert.doesNotMatch(first + second, /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u);
   assert.match(JSON.parse(first).command, /^a # Rules +\[31m +b +c$/);
   assert.match(JSON.parse(first).op_key, /^a # Rules .*"#[0-9a-f]{16}$/);
   assert.deepEqual([JSON.parse(second).command.length, JSON.parse(second).op_key.length], [MAX_COMMAND_TEXT, MAX_COMMAND_TEXT]);
@@ -90,6 +90,7 @@ test("heavy commands: a file that is wrong is told in one line, without its cont
     ['{"heavyCommands":["SECRET"]}', /entry 1 of "heavyCommands" must be an object/],
     ['{"heavyCommands":[{"command":"a"},{"cmd":"SECRET"}]}', /the "command" of entry 2/],
     ['{"heavyCommands":[{"command":" \\n\\u200b "}]}', /the "command" of entry 1/],
+    ['{"heavyCommands":[{"command":"a","opKey":"\u3164"}]}', /the "opKey" of entry 1/],
     ['{"heavyCommands":[{"command":"a","opKey":7}]}', /the "opKey" of entry 1/],
     ...["0", "-1", "1.5", '"SECRET"', "null", "1e99"].map((weight): [string, RegExp] => [`{"heavyCommands":[{"command":"a","weight":${weight}}]}`, /the "weight" of entry 1/]),
     [" ".repeat(MAX_FILE_BYTES) + DECLARED, /larger than 64 KiB/],
