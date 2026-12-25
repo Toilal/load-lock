@@ -836,7 +836,8 @@ suggestion. Agents are expected to consult it before proposing capacity.
   that started it. An agent under a tighter limit of its own is not covered: it
   reads the figures of the daemon. The other way round, a daemon started from a
   limited unit reports the limits of that unit to every agent, until it restarts
-  from elsewhere.
+  from elsewhere (`load-lock service restart`). So does one started by a command
+  under `taskset`, whose CPUs it inherits.
 - **CPU pressure.** The load average is that of the whole machine. Under a CPU
   quota, the pressure is the higher of the load per logical core and of the share
   of the last minute in which work under the quota waited for a CPU (`cpu.pressure` of cgroup v2: above 2% is moderate, above 10%
