@@ -14,7 +14,7 @@ Install the published package, not this folder. Add it to the `plugins` array
 of `~/.config/opencode/opencode.json`, then restart OpenCode:
 
 ```json
-{ "plugins": ["@aron98/load-lock@1.7.4"] }
+{ "plugins": ["@aron98/load-lock@1.8.0-toilal.1"] }
 ```
 
 OpenCode downloads that version once and keeps it. If the load-lock CLI is

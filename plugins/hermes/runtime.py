@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 PACKAGE_NAME = "@aron98/load-lock"
-PACKAGE_SPEC = "@aron98/load-lock@1.7.4"
+PACKAGE_SPEC = "@aron98/load-lock@1.8.0-toilal.1"
 # Minimum CLI version the adapter needs (decline/heartbeat landed in 1.7.0).
 # Derived from PACKAGE_SPEC so check-pins keeps a single source of truth.
 PIN = PACKAGE_SPEC.rsplit("@", 1)[1]
