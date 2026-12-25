@@ -18,6 +18,8 @@ const notSampled = footprintSupported() ? false : "sampled on Linux only";
 
 interface Planted {
   pgid: number;
+  ppid?: number;
+  startTime?: number;
   /** utime, stime, cutime and cstime. */
   ticks: [number, number, number, number];
   rssMib?: number;
@@ -30,10 +32,10 @@ function plantedProc(t: CleanupScope) {
   return {
     sampler,
     procRoot,
-    put(pid: number, { pgid, ticks, rssMib }: Planted) {
+    put(pid: number, { pgid, ppid = 1, startTime = pid, ticks, rssMib }: Planted) {
       const dir = join(procRoot, String(pid));
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "stat"), `${pid} (a) b) R 1 ${pgid} ${pgid} 0 -1 4194304 1 2 3 4 ${ticks.join(" ")} 20 0 1 0 99 1000 10`);
+      writeFileSync(join(dir, "stat"), `${pid} (a) b) R ${ppid} ${pgid} ${pgid} 0 -1 4194304 1 2 3 4 ${ticks.join(" ")} 20 0 1 0 ${startTime} 1000 10`);
       writeFileSync(join(dir, "status"), `Name:\ta\n${rssMib === undefined ? "" : `VmRSS:\t ${rssMib * 1024} kB\n`}Threads:\t1\n`);
     },
     end: (pid: number) => rmSync(join(procRoot, String(pid)), { recursive: true }),
@@ -57,23 +59,33 @@ test("sampler: the CPU time of the group since the first sample, and its highest
   assert.deepEqual(p.after(1.5), { r: { cores: 2, memoryBytes: 40 * MIB } });
 });
 
-test("sampler: a process that ended counts through the parent that reaped it, and is lost without one", (t) => {
+/** The CPU seconds counted in each of `steps`, 10 s apart: the processes there, as their pid, parent, own seconds and those of their reaped children. */
+function counted(t: CleanupScope, steps: [pid: number, ppid: number, own: number, reaped: number, startTime?: number][][]): number[] {
   const p = plantedProc(t);
-  p.put(10, { pgid: 10, ticks: [0, 0, 0, 0], rssMib: 1 });
-  p.put(11, { pgid: 10, ticks: [0, 0, 0, 0], rssMib: 1 });
-  p.after(0);
-  p.put(11, { pgid: 10, ticks: [200, 0, 0, 0] });
-  assert.equal(p.after(2).r.cores, 1);
-  p.end(11);
-  p.put(10, { pgid: 10, ticks: [0, 0, 250, 50], rssMib: 1 });
-  assert.equal(p.after(1).r.cores, 1, "3 s of CPU in 3 s");
-  p.put(12, { pgid: 10, ticks: [300, 0, 0, 0], rssMib: 1 });
-  assert.equal(p.after(3).r.cores, 1);
-  p.end(12);
-  assert.equal(p.after(0).r.cores, 1, "what was seen of it stays");
-  p.put(10, { pgid: 10, ticks: [600, 0, 250, 50], rssMib: 1 });
-  assert.equal(p.after(6).r.cores, 1, "and the others go on counting");
-});
+  let there: number[] = [];
+  return steps.map((processes, i) => {
+    there.filter((pid) => !processes.some(([other]) => other === pid)).forEach(p.end);
+    there = processes.map(([pid]) => pid);
+    for (const [pid, ppid, own, reaped, startTime] of processes) p.put(pid, { pgid: 10, ppid, startTime, ticks: [own * 100, 0, reaped * 100, 0] });
+    const { r } = p.after(10);
+    return r ? Math.round(r.cores * i * 10) : 0;
+  });
+}
+
+const endings: [string, Parameters<typeof counted>[1], number[]][] = [
+  ["reaped by its parent", [[[10, 1, 0, 0], [11, 10, 0, 0]], [[10, 1, 0, 0], [11, 10, 5, 0]], [[10, 1, 0, 7]]], [0, 5, 7]],
+  ["never seen, reaped by its parent", [[[10, 1, 0, 0]], [[10, 1, 0, 4]]], [0, 4]],
+  ["reaped after its parent was read", [[[10, 1, 0, 0], [11, 10, 0, 0]], [[10, 1, 0, 0], [11, 10, 6, 0]], [[10, 1, 0, 0]], [[10, 1, 0, 6]], [[10, 1, 0, 6]]], [0, 6, 0, 6, 6]],
+  ["reaped before its parent was read", [[[10, 1, 0, 0], [11, 10, 0, 0]], [[10, 1, 0, 6], [11, 10, 6, 0]], [[10, 1, 0, 6]]], [0, 12, 6]],
+  ["reaped with its parent by their own", [[[10, 1, 0, 0], [11, 10, 0, 0], [12, 11, 0, 0]], [[10, 1, 0, 0], [11, 10, 1, 0], [12, 11, 5, 0]], [[10, 1, 0, 8]]], [0, 6, 8]],
+  ["reaped outside of the group, another running", [[[11, 1, 0, 50], [12, 1, 0, 0]], [[11, 1, 3, 50], [12, 1, 2, 0]], [[12, 1, 9, 0]], [[12, 1, 12, 0]]], [0, 5, 12, 15]],
+  ["reaped outside of the group with its parent", [[[11, 1, 0, 0], [12, 11, 0, 0], [13, 1, 0, 0]], [[11, 1, 1, 0], [12, 11, 2, 0], [13, 1, 0, 0]], [[13, 1, 4, 0]]], [0, 3, 7]],
+  ["its pid given to another process", [[[10, 1, 0, 0], [11, 1, 0, 0, 5]], [[10, 1, 0, 0], [11, 1, 8, 0, 5]], [[10, 1, 0, 0], [11, 1, 1, 0, 6]]], [0, 8, 9]],
+  ["its parent's pid given to another process", [[[11, 1, 0, 0, 5], [12, 11, 0, 0]], [[11, 1, 0, 0, 5], [12, 11, 4, 0]], [[11, 1, 1, 0, 6]]], [0, 4, 5]],
+];
+for (const [how, steps, seconds] of endings) {
+  test(`sampler: the CPU time of a process that ended, ${how}`, (t) => assert.deepEqual(counted(t, steps), seconds));
+}
 
 test("sampler: a job no longer asked for is forgotten, and no job means no read", (t) => {
   const p = plantedProc(t);
