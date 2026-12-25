@@ -199,6 +199,11 @@ test("exit codes: hooks pass 0/2 through and swallow the rest; the MCP server pa
   linkOnPath(sb, silent);
   const failed = run(sb, ["hook", "claude-code", "session-start"]);
   assert.equal(failed.status, 0);
+  rmSync(join(sb.bin, "load-lock"));
+  const npxCli = join(sb.dir, "npx-cli.js");
+  writeFileSync(npxCli, "process.exit(1);");
+  const npx = run(sb, ["hook", "claude-code", "session-start"], { LOAD_LOCK_LAUNCHER_NPX_CLI: npxCli });
+  assert.match(npx.stdout, /is not in the npx cache yet, or fails from there\)/);
   assert.match(failed.stdout, /^load-lock: the SessionStart hook failed, .*It ran load-lock 99\.0\.0 \(.*silent\)/);
   assert.equal(run(sb, ["--bin", "load-lock-mcp"], { FAKE_EXIT: "3" }, "").status, 3);
 });

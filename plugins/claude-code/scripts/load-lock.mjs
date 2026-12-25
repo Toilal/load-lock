@@ -179,7 +179,7 @@ export function resolveRuntime(bin, rest, opts = {}) {
 function installHint() {
   return (
     `load-lock: the plugin found no runtime (no \`load-lock\` >= ${PIN} on PATH, no known copy, ` +
-    `and ${PACKAGE_SPEC} is not in the npx cache yet). Its MCP server fetches it via npx on first start; ` +
+    `and ${PACKAGE_SPEC} is not in the npx cache yet, or fails from there). Its MCP server fetches it via npx on first start; ` +
     `or install it once with \`npm i -g ${PACKAGE_NAME}\`. load-lock hooks stay inactive until then.\n`
   );
 }

@@ -541,8 +541,8 @@ Hook mode (`hook ...`) never breaks or stalls a session:
   `await-offer` watcher.
 - Any failure exits 0; exit 2 passes through (the `asyncRewake` wakeup).
   A failed SessionStart that printed nothing prints one line instead of the
-  policy: how to install load-lock when no runtime was found, else that the
-  one it names failed or was stopped at the time limit.
+  policy: how to install load-lock when no runtime was found or npx failed,
+  else that the one it names failed or was stopped at the time limit.
 
 The MCP server mode passes the runtime's exit code through and reports a
 missing runtime on stderr. `LOAD_LOCK_LAUNCHER_DEBUG=1` prints the chosen
