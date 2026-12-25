@@ -150,8 +150,9 @@ export class CpuUse {
   private read() {
     const list = /^Cpus_allowed_list:\s*(\S+)$/m.exec(readIfExists(this.procStatus) ?? "")?.[1];
     if (!list) return undefined;
-    const allowed = parseCpuList(list);
     const times = cpuTimes(readIfExists(this.procStat) ?? "");
+    // The list may name CPUs that are offline, which `/proc/stat` leaves out.
+    const allowed = parseCpuList(list).filter((cpu) => times.has(cpu));
     return allowed.length < times.size ? { at: this.now(), allowed, times } : undefined;
   }
 
@@ -233,7 +234,8 @@ export function inspectMachine(
   const { quota, period, waiting } = cgroupCpuLimit(root, ownCgroups);
   const logical = cpus.length || 1;
   const quotaCpus = quota !== null && period ? quota / period : Infinity;
-  const effectiveCores = Math.max(1, Math.floor(Math.min(logical, quotaCpus, system.availableParallelism())));
+  const usable = system.availableParallelism();
+  const effectiveCores = Math.max(1, Math.floor(Math.min(logical, quotaCpus, usable)));
   const loadavg = system.loadavg();
   const memTotal = system.totalmem();
   const memFree = system.freemem();
@@ -249,7 +251,9 @@ export function inspectMachine(
   // The load is that of the whole machine: it does not tell whether a quota is used up.
   const cpuWait = quotaCpus < logical ? waiting : null;
   // Nor whether the CPUs that the process may run on are the busy ones.
-  const use = cpuUse?.lastMinute() ?? null;
+  const measured = cpuUse?.lastMinute() ?? null;
+  // Fewer CPUs measured than may be used: `/proc/stat` numbers them otherwise, as lxcfs does in a container.
+  const use = measured && measured.allowed >= usable ? measured : null;
   const cpuBusy = use && Math.min(1, use.busy / (cpuWait === null ? Math.min(use.allowed, quotaCpus) : use.allowed));
   const load = cpuBusy !== null ? 0 : cpuWait === null ? loadPerCore : loadavg[0] / logical;
   const above = (perCore: number, wait: number, busy: number) => load > perCore || (cpuWait ?? 0) > wait || (cpuBusy ?? 0) > busy;

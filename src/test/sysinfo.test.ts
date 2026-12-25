@@ -153,6 +153,22 @@ test("inspect: with some of the CPUs only and no measure of them, the load count
   assert.doesNotMatch(inspect(t, waits, { cores: 16, usable: 2, cpuUse: use }).pressure.note, /waiting/, "the root of the cgroups is the whole machine");
 });
 
+test("cpu use: the CPUs that are offline are neither usable nor of the machine", (t) => {
+  const measured = (allowed: string) => {
+    const { use, at } = plantedUse(t, allowed);
+    at(0, [[100, 100], [100, 100]]);
+    use.sample();
+    at(10_000, [[1100, 100], [100, 1100]]);
+    return use;
+  };
+  assert.deepEqual(measured("0,2").lastMinute(), { busy: 1, allowed: 1 }, "as many CPUs as those online");
+  assert.deepEqual(measured("0,2-7").lastMinute(), { busy: 1, allowed: 1 });
+  assert.equal(measured("0-7").lastMinute(), null, "all those online");
+  assert.equal(measured("4-5").lastMinute(), null, "none that is online");
+  const renumbered = inspect(t, {}, { cores: 2, load: 3, cpuUse: measured("1-2") });
+  assert.equal(renumbered.pressure.loadPressure, "high", "a container that numbers its CPUs from 0");
+});
+
 test("cpu use: it is that of the last minute, on the CPUs allowed now", (t) => {
   const { use, at, set } = plantedUse(t, "0-1");
   assert.equal(use.lastMinute(), null, "nothing to read");
