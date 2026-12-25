@@ -46,13 +46,13 @@ async function askOffers(client: OfferSource, agentId: string): Promise<OwnerEnt
 /**
  * The offer of an `offered` event. A pushed one carries its token; one caught
  * up on after a disconnection does not, and may be claimed or expired since:
- * undefined when it no longer stands.
+ * undefined when it no longer stands. Starts no daemon.
  */
 export async function standingOffer(
   client: OfferSource,
   ev: MachineEvent,
 ): Promise<Pick<OwnerEntrySnapshot, "offerToken" | "offerExpiresAt"> | undefined> {
   if (ev.offerToken) return { offerToken: ev.offerToken, offerExpiresAt: ev.entry?.offerExpiresAt };
-  const { offers } = (await client.request("pending", { agentId: ev.targetAgent })) as PendingResult;
+  const { offers } = (await client.request("pending", { agentId: ev.targetAgent }, { spawnDaemon: false })) as PendingResult;
   return offers.find((o) => o.requestId === ev.entry?.requestId);
 }
