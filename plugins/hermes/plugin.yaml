@@ -33,7 +33,7 @@ provides_tools:
 provides_hooks:
   - pre_llm_call
   - post_compaction
-  - on_session_end
+  - on_session_finalize
   - pre_tool_call
 requires_env: []
 

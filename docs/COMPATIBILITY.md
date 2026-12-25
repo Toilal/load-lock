@@ -48,7 +48,7 @@ allow-listed environment.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **OpenCode** (v2) | Native plugin, `load_lock_*` (better than MCP) | Context hook every model call | Yes (hook re-fires per model call) | Yes — `session.synthetic` at execution boundary (live-verified; never interrupts in-flight shell) | Yes (live-verified) | Full: `run_with_permit` tracked jobs + session heartbeats | **Implemented + live-verified** |
 | **Claude Code** | MCP `mcp__load-lock__*` (user scope) — live-verified round-trip | `SessionStart` hook plain-stdout context (live-verified: model quoted the brief verbatim) | Yes (`SessionStart` without a matcher) — live-verified after `/compact` | Yes — `Stop` hook decision-block + async `await-offer` (`asyncRewake`), both live-verified | Yes, via asyncRewake (live-verified; the wake text itself is not rendered by the TTY, but the wake drives the full claim lifecycle) | Full via MCP `run_with_permit` + server heartbeats (live-verified incl. a job outliving the claude process) | **Implemented + live-verified** |
-| **Hermes Agent** | Native plugin, `load_lock_*` (19 tools wrapping the CLI) | `pre_llm_call` hook, first turn + after compaction | Yes — `post_compaction` hook (0.23+), history-shrink heuristic fallback on older builds | No idle-wakeup hook — tool-boundary `pending` in the results that act on a request or a permit (not `decline`) + `wait_for_turn` (documented gap, tier-3 baseline) | No | Full: local job registry for `run_with_permit`, per-session heartbeat thread, `on_session_end` queue cleanup | **Implemented + live-verified** (validate + doctor + live flow on 0.23.0; tool surface also verified on 0.19.0) |
+| **Hermes Agent** | Native plugin, `load_lock_*` (19 tools wrapping the CLI) | `pre_llm_call` hook, first turn + after compaction | Yes — `post_compaction` hook (0.23+), history-shrink heuristic fallback on older builds | No idle-wakeup hook — tool-boundary `pending` in the results that act on a request or a permit (not `decline`) + `wait_for_turn` (documented gap, tier-3 baseline) | No | Full: local job registry for `run_with_permit`, per-session heartbeat thread, `on_session_finalize` queue cleanup | **Implemented + live-verified** (validate + doctor + live flow on 0.23.0; tool surface also verified on 0.19.0) |
 | **Codex CLI** | MCP `mcp__load-lock__*` (config.toml) | `SessionStart` + `SubagentStart` additionalContext; `~/.codex/AGENTS.md` | Yes (SessionStart matcher `compact`) | Yes — `Stop` hook `decision:"block"` continuation | Partial: async background hooks do NOT start a new turn (documented limitation); stop-hook covers turn boundaries | Full via MCP `run_with_permit` + server heartbeats | **Implemented + live-verified** (interactive TUI in Docker; exec-mode MCP blocked upstream — see Tier 2 notes) |
 | **Gemini CLI** | Yes (`settings.json` mcpServers, first-class installer) | `GEMINI.md` global (config `context.fileName`) | Via global GEMINI.md (always loaded) | No hooks — `wait_for_turn` bounded sleep is the primary idle mechanism | No | Via MCP `run_with_permit` only | **Implemented (fallback tier, config-tested)** |
 | **GitHub Copilot CLI** | Yes (`~/.copilot/mcp-config.json`, merge-only installer; verify with `copilot mcp list`) | `~/.copilot/copilot-instructions.md` (marked section) | Via global instructions file | Hooks reported in ecosystem content but **not verified in official docs** — none installed; `wait_for_turn` bounded sleep is the primary idle mechanism | Unverified | Via MCP `run_with_permit` only | **Implemented (fallback tier, config-tested)** |
@@ -632,8 +632,9 @@ A sidecar's env was verified from omac's source only, not live.
 ### Tier 4 — Aider (manual CLI)
 
 No MCP/hooks; nothing to install. Agents (or humans) use the CLI directly in
-the shell: `load-lock acquire ... && load-lock run -- <cmd>` handles
-acquire→run→release in one command line.
+the shell: `load-lock run --op-key <key> --reason <why> -- <cmd>` handles
+acquire→run→release in one command. No `acquire` before it: that would be a
+second permit.
 
 ## Live dashboard surfaces (issue #10)
 
@@ -714,7 +715,7 @@ Labels stay human-readable: session-derived ids get a short holder label
 | Harness | Identity | Notes |
 | --- | --- | --- |
 | OpenCode | plugin context `sessionID` (also MCP `_meta` when used); CLI via `OPENCODE_SESSION_ID` (same id); the tools also take explicit `agent_id` | automatic |
-| Hermes | plugin handlers derive `hermes:<session_id>` from tool-call kwargs (falls back to task_id, else `hermes:pid-N`); `on_session_end` looks up the same id | automatic |
+| Hermes | plugin handlers derive `hermes:<session_id>` from tool-call kwargs (falls back to task_id, else `hermes:pid-N`); a session that a compaction made keeps the id of the one it continues; `on_session_finalize` looks up the same id | automatic |
 | Claude Code | hooks get `session_id`; CLI and MCP server via `CLAUDE_CODE_SESSION_ID`, else the harness ancestor; MCP tools also take explicit `agent_id` | automatic; explicit `agent_id` still wins |
 | Codex | hooks, CLI and MCP server via harness ancestor process; MCP tools also take explicit `agent_id` | same |
 | Cursor | hooks (`conversation_id`, no `cwd`: `workspace_roots[0]` stands for it), CLI and MCP server via harness ancestor process; MCP tools also take explicit `agent_id` | same |
@@ -757,13 +758,13 @@ Labels stay human-readable: session-derived ids get a short holder label
 - Config-tested: Gemini CLI, Copilot CLI, Cline, Roo Code, Goose (installer
   round-trips, temp HOME; real harnesses not installed on the verification
   machine).
-- Core daemon/protocol/CLI + adapters: 125 automated tests + scripted 3-worktree demo
+- Core daemon/protocol/CLI + adapters: automated tests + scripted 3-worktree demo
   (three independent agent processes, real git worktrees, one pool), including
-  9 dashboard tests (view-model shaping, event-cursor resume across a daemon
+  the dashboard (view-model shaping, event-cursor resume across a daemon
   restart, reconnect, and a `load-lock dashboard --once` render smoke test),
-  9 bounded-wait tests (multi-process `wait_for_turn`: FIFO wake with
+  the bounded waits (multi-process `wait_for_turn`: FIFO wake with
   auto-claim, timeout/pause/cancel/restart/abort paths, `maxTurnWaitMs` cap,
-  MCP snake_case round trip) and 5 omac installer contract tests
+  MCP snake_case round trip) and the contract of the omac installer
   (populated-profile preservation, idempotent re-install, missing-profile
   creation, global-install read grant, broken-profile refusal).
 - Proposed (researched capabilities, generic adapter only):

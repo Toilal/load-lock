@@ -45,6 +45,7 @@ const FLAGS = {
   remove: { type: "boolean" },
   since: { type: "number", value: "<id>" },
   "start-timeout-ms": { type: "number", value: "<ms>" },
+  "status-file": { type: "string", value: "<file>" },
   timeout: { type: "number", value: "<ms>" },
   "untracked-lease-ms": { type: "number", value: "<ms>" },
   "wait-ms": { type: "number", value: "<ms>" },
@@ -82,12 +83,12 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
     items: [
       { names: ["acquire"], desc: "request a permit", required: ["op-key", "reason"], optional: ["pool", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue"] },
       { names: ["claim"], desc: "claim an offered permit before its window expires (--agent: the one that acquired)", required: ["offer"], optional: ["agent"] },
-      { names: ["release"], desc: "release a held permit", required: ["permit"], optional: ["outcome", "reason"] },
+      { names: ["release"], desc: "release a held permit, given by --permit or LOAD_LOCK_PERMIT", optional: ["permit", "outcome", "reason"] },
       { names: ["cancel"], desc: "cancel a queued/offered/paused request of yours; --admin cancels anyone's and force-releases a held permit", required: ["id"], optional: ["agent", "admin"] },
       { names: ["decline"], desc: "decline an offered permit (capacity passes to the next waiter)", required: ["offer"] },
       { names: ["rejoin"], desc: "rejoin the queue after your offer expired or you declined", required: ["id"], optional: ["agent"] },
-      { names: ["mark-started"], desc: "mark a permit as started when no pid can be attached", required: ["permit"] },
-      { names: ["attach-pid"], desc: "tie a running process and its process group to a permit (auto-release on exit)", required: ["permit", "pid"] },
+      { names: ["mark-started"], desc: "mark a permit, given by --permit or LOAD_LOCK_PERMIT, as started when no pid can be attached", optional: ["permit"] },
+      { names: ["attach-pid"], desc: "tie a running process and its process group to a permit, given by --permit or LOAD_LOCK_PERMIT (auto-release on exit)", required: ["pid"], optional: ["permit"] },
       { names: ["heartbeat"], desc: "renew the untracked-permit lease of an agent (adapters call this periodically)", optional: ["agent"] },
     ],
   },
@@ -95,7 +96,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
     title: "waiting & running",
     items: [
       { names: ["wait"], desc: "sleep until a queued request's turn (--id), auto-claiming the offer — or until a heavy job finishes (--job), which exits 0 whatever the job's own exit code, unknown to the daemon", optional: ["id", "job", "agent", "timeout"] },
-      { names: ["run"], desc: "acquire (or reuse, with --permit or LOAD_LOCK_PERMIT) a permit and run a command under it, exiting with its code", optional: ["permit", "op-key", "reason", "pool", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue"], runs: true },
+      { names: ["run"], desc: "acquire (or reuse, with --permit or LOAD_LOCK_PERMIT) a permit and run a command under it, exiting with its code; --status-file gets in JSON whether the command started and, when the run refused it, why", optional: ["permit", "op-key", "reason", "pool", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue", "status-file"], runs: true },
     ],
   },
   {

@@ -5,9 +5,9 @@
  * The exit codes are in args.ts, as the help prints them.
  */
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, statSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { LLClient, withClient } from "../shared/client.js";
@@ -42,7 +42,24 @@ const S = (k: StringFlag, d = "") => (args.values[k] as string | undefined) ?? d
 const N = (k: NumberFlag) => args.values[k] as number | undefined;
 const B = (k: BooleanFlag) => args.values[k] === true;
 
-function fail(msg: string, code = 64): never {
+/** Why `run` does not run its command, as its --status-file says. */
+type RunRefusal = ErrorCode | "usage" | "busy" | "queued" | "paused" | "cannot_start" | "interrupted";
+
+let statusFile = cmd === "run" && S("status-file") ? resolve(S("status-file")) : undefined;
+let commandStarted = false;
+
+/** Tells the caller of `run` what became of the command, apart from the output and the exit code, which may be the command's own. */
+function reportRun(refusal?: { code: RunRefusal; message: string }): void {
+  if (statusFile === undefined) return;
+  try {
+    writeFileSync(statusFile, printableJson({ started: commandStarted, ...refusal }) + "\n", { mode: 0o600 });
+  } catch (err) {
+    process.stderr.write(`load-lock: warning: cannot write the status file: ${(err as Error).message}\n`);
+  }
+}
+
+function fail(msg: string, code = 64, refusal: RunRefusal = code === 64 ? "usage" : "internal"): never {
+  reportRun({ code: refusal, message: msg });
   process.stderr.write(`load-lock: ${msg}\n`);
   process.exit(code);
 }
@@ -58,8 +75,8 @@ function printOutcome({ report, text, manual }: Outcome): void {
 }
 
 // Session-derived default identity (issue #49): one id per harness session,
-// so CLI-driven agents on one machine no longer share `cli:$USER@$HOSTNAME`
-// (that remains the fallback when no session can be found).
+// so CLI-driven agents on one machine are told apart. `cli:$USER@$HOSTNAME`
+// is the fallback when no session can be found.
 let identity: SessionIdentity | undefined;
 function sessionId(): SessionIdentity {
   return (identity ??= sessionIdentity({
@@ -73,6 +90,21 @@ function defaultAgent(): string {
 
 /** The holder and the reason of a request, on one line. */
 const holderText = (e: { agentLabel?: string; agentId: string; reason: string }) => printable(`${e.agentLabel || e.agentId} — ${e.reason}`);
+
+/**
+ * The permit of `--permit`, else of LOAD_LOCK_PERMIT, which keeps it out of the
+ * process arguments. The variable is removed: to call before anything is
+ * started, as neither a job nor an auto-spawned daemon may inherit it.
+ */
+function takePermit(): string | undefined {
+  const fromEnv = process.env.LOAD_LOCK_PERMIT;
+  delete process.env.LOAD_LOCK_PERMIT;
+  const permit = (args.values.permit as string | undefined) ?? fromEnv;
+  if (permit === "") fail(`${cmd}: ${args.values.permit === undefined ? "LOAD_LOCK_PERMIT" : "--permit"} is empty`);
+  return permit;
+}
+
+const requirePermit = (): string => takePermit() ?? fail(`${cmd}: --permit <token> or LOAD_LOCK_PERMIT required`);
 
 /** A held permit, for whoever is about to take it back. */
 const holderDiagText = ({ entry, diagnostics }: HolderDiag) => `  ${entry.requestId} [${entry.phase}] ${holderText(entry)}\n    ${diagnostics.note}`;
@@ -304,7 +336,7 @@ async function main(): Promise<void> {
     }
 
     case "release": {
-      const token = S("permit") || fail("release: --permit <token> required");
+      const token = requirePermit();
       const r = await withClient((c) => c.request("release", { permitToken: token, outcome: S("outcome") || undefined, reason: S("reason") || undefined }));
       out({ ...r, note: releaseNote(r) });
       return;
@@ -333,13 +365,13 @@ async function main(): Promise<void> {
     }
 
     case "mark-started": {
-      const token = S("permit") || fail("mark-started: --permit <token> required");
+      const token = requirePermit();
       out(await withClient((c) => c.request("mark_started", { permitToken: token })));
       return;
     }
 
     case "attach-pid": {
-      const token = S("permit") || fail("attach-pid: --permit <token> required");
+      const token = requirePermit();
       const pid = N("pid") || fail("attach-pid: --pid required");
       out(await withClient((c) => attachPid(c, token, pid, [harnessGroup()])));
       return;
@@ -407,12 +439,18 @@ async function main(): Promise<void> {
     // ----------------------------------------------------------- run helper
     case "run": {
       if (rest.length === 0) fail("run: missing command: load-lock run [flags] -- <cmd>");
-      if (args.values.permit === "") fail("run: --permit is empty");
-      // Taken out before anything is started: neither the job nor an auto-spawned daemon inherits it.
-      const envPermit = process.env.LOAD_LOCK_PERMIT;
-      delete process.env.LOAD_LOCK_PERMIT;
-      if (envPermit === "" && args.values.permit === undefined) fail("run: LOAD_LOCK_PERMIT is empty");
-      await runWithPermit(rest, S("permit") || envPermit);
+      if (args.values["status-file"] === "") fail("run: --status-file is empty");
+      if (statusFile !== undefined) {
+        try {
+          // Writing to a pipe waits for its reader, with the command already running.
+          if (statSync(statusFile, { throwIfNoEntry: false })?.isFile() === false) throw new Error(`${statusFile} is not a regular file`);
+          writeFileSync(statusFile, "", { mode: 0o600 });
+        } catch (err) {
+          statusFile = undefined;
+          fail(`run: cannot write --status-file: ${(err as Error).message}`);
+        }
+      }
+      await runWithPermit(rest, takePermit());
       return;
     }
 
@@ -520,7 +558,6 @@ async function main(): Promise<void> {
         await installCommand({
           harness: S("harness"),
           project: S("project", process.cwd()),
-          binDir: import.meta.dirname ? join(import.meta.dirname, "..") : undefined,
           legacy: B("legacy"),
           pin: pinFrom(args.values.pin as string | undefined),
         }),
@@ -542,8 +579,7 @@ async function main(): Promise<void> {
         out({ inventory: inv, plan }, () => formatInventory(inv) + "\n" + formatPlan(plan));
         return;
       }
-      const binDir = import.meta.dirname ? join(import.meta.dirname, "..") : undefined;
-      const applied = await applyPlan(inv, plan, { project, binDir });
+      const applied = await applyPlan(inv, plan, { project });
       const after = inventory({ project });
       out({ inventory: after, plan, applied: applied.done, failed: applied.failed }, () => formatInventory(after) + "\n" + formatPlan(plan, applied));
       if (applied.failed.length) process.exitCode = 65;
@@ -603,6 +639,8 @@ const GIVE_BACK_MS = 3_000;
  * A run whose command does not start gives back the permit it was granted and
  * cancels its request, except one that `--op-key` names: that one may be older
  * than the run, keeps its place, and the output tells how to follow it.
+ *
+ * The command is not told of `--status-file`: what the file says is the run's.
  */
 async function runWithPermit(jobArgv: string[], givenPermit: string | undefined): Promise<void> {
   const described = describeCommand(jobArgv.join(" "));
@@ -628,7 +666,8 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
     }
     stopping ??= giveBack().then((left) => {
       const code = 128 + constants.signals[signal];
-      if (typeof left === "object") fail(notGranted(left), code);
+      if (typeof left === "object") fail(notGranted(left), code, "interrupted");
+      reportRun({ code: "interrupted", message: `${signal} received; the command ${commandStarted ? "had started and was killed" : "was not started"}` });
       process.exit(code);
     });
   };
@@ -652,21 +691,23 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       } catch (err) {
         if (!(err instanceof ProtocolError && err.code === "unavailable")) throw err;
         const left = await giveBack();
-        fail(typeof left === "object" ? `${err.message}\n${notGranted(left)}` : err.message, 70);
+        fail(typeof left === "object" ? `${err.message}\n${notGranted(left)}` : err.message, 70, err.code);
       }
-      if (acquired.state === "denied") fail(`run: pool "${request.pool}" is busy and --no-queue was given; the command was not started`, 68);
+      if (acquired.state === "denied") fail(`run: pool "${request.pool}" is busy and --no-queue was given; the command was not started`, 68, "busy");
       const { entry } = acquired;
       if (acquired.state !== "granted") {
-        if (asked.named) fail(notGranted(entry), 68);
+        const waiting = entry.state === "paused" ? "paused" : "queued";
+        if (asked.named) fail(notGranted(entry), 68, waiting);
         const left = await step(giveBack());
         fail(
           left === "nothing left"
             ? `run: pool "${request.pool}" is busy; the command was not started and its request was cancelled. Give it an --op-key <key> to keep its place in the queue and be told how to wait for its turn`
             : `${notGranted(entry)}\n  or cancel it: load-lock cancel --id ${entry.requestId}${agentFlag(entry)}`,
           68,
+          left === "nothing left" ? "busy" : waiting,
         );
       }
-      if (entry.phase !== "claimed") fail(`permit already in use: request ${entry.requestId} has the same --op-key and is ${entry.phase}; the command was not started; ${untilItEnds(entry)}`, 69);
+      if (entry.phase !== "claimed") fail(`permit already in use: request ${entry.requestId} has the same --op-key and is ${entry.phase}; the command was not started; ${untilItEnds(entry)}`, 69, "wrong_state");
       permitToken = entry.permitToken!;
     }
 
@@ -679,15 +720,18 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
           stdio: "inherit",
           onSpawn: (started) => {
             pid = started;
+            commandStarted = true;
+            reportRun();
             if (stopping) killProcessGroup(started, "SIGKILL");
           },
         }),
       );
     } catch (err) {
       await giveBack();
-      if (err instanceof JobStartError) fail(err.message, err.reason === "cannot_start" ? 127 : 69);
+      if (err instanceof JobStartError) fail(err.message, err.code === "cannot_start" ? 127 : 69, err.code);
       throw err;
     }
+    statusFile = undefined;
     const code = await job.exitPromise;
     await job.releasePromise;
     if (job.signal) process.stderr.write(`load-lock: command killed by ${job.signal}\n`);
@@ -788,7 +832,7 @@ const PROTOCOL_EXIT: Record<ErrorCode, number> = {
 };
 
 main().catch((e) => {
-  if (e instanceof ProtocolError) fail(e.message, PROTOCOL_EXIT[e.code] ?? 65);
+  if (e instanceof ProtocolError) fail(e.message, PROTOCOL_EXIT[e.code] ?? 65, e.code);
   if (e instanceof UsageError) fail(e.message);
   if (e instanceof ConfigFileError) fail(e.message, 65);
   fail((e as Error)?.stack ?? String(e), 70);

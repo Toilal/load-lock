@@ -17,8 +17,7 @@
  * others; start_job is therefore atomic wrt reclamation.
  */
 import { createServer, Server, Socket } from "node:net";
-import { existsSync, lstatSync, mkdirSync, unlinkSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { readdirSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, resolve as resolvePath } from "node:path";
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
@@ -26,7 +25,7 @@ import { StringDecoder } from "node:string_decoder";
 import { Machine, type FoundRequest } from "./state.js";
 import { DaemonLock } from "./daemon-lock.js";
 import { openLog } from "./log.js";
-import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal, socketPath as defaultSocket, stateDir as defaultStateDir } from "./persist.js";
+import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal } from "./persist.js";
 import { inspectMachine } from "./sysinfo.js";
 import {
   type AcquireResult,
@@ -46,10 +45,11 @@ import {
 import { completionOutcome, stillRunning } from "../shared/completion.js";
 import { MAX_CWD, boundedText } from "../shared/text.js";
 import { checkRpcParams, isJsonObject, isRpcMethod } from "../shared/validate.js";
-import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath } from "../shared/transport.js";
+import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath, socketPath as defaultSocket, stateDir as defaultStateDir } from "../shared/transport.js";
 import { createStateDir, restrictStateDir, setMode, socketDirMode, sandboxSocketMode, PRIVATE_FILE_MODE } from "../shared/permissions.js";
 import { hostInstalls } from "../shared/installs.js";
 import { parentPid, processGroup, psProcessTable, psReader, runPs, type ProcRow, type PsRunner } from "../shared/identity.js";
+import { type ProcStat, procStat, someProcess } from "../shared/proc-stat.js";
 import { packageVersion, packageRoot, compareVersions } from "../shared/version.js";
 import { DaemonInfo, RuntimeCopy, daemonElsewhere, inspectPackageRoot, loadRuntimes, mergeRuntime, saveDaemonInfo, saveRuntimes } from "../shared/runtimes.js";
 
@@ -1189,9 +1189,11 @@ export interface LivenessOptions {
 
 /**
  * Liveness checker for one batch of checks (one sweep, one restore, one
- * diagnose). Per platform:
+ * diagnose). A tracked job is alive if its pid is (same start time) or if any
+ * process of its group is: subprocesses and background jobs outlive their
+ * parent. Per platform:
  *
- * - Linux: /proc/<pid>/stat start time (field 22) defeats pid reuse; the
+ * - Linux: the start time in /proc/<pid>/stat defeats pid reuse; the
  *   process-group scan walks /proc.
  * - macOS (issue #116): ONE `ps -A -o pid=,pgid=,lstart=` snapshot, taken
  *   lazily on the first check and shared by every later check of this
@@ -1200,7 +1202,8 @@ export interface LivenessOptions {
  *   (1 s resolution). The group scan looks for any snapshot row with the
  *   job's pgid. When ps fails, both degrade to the kill(pid, 0) fallback:
  *   no reuse defense, no group scan (unknown).
- * - Windows: signal 0 only; no start time, no process groups (documented).
+ * - Windows: signal 0 only; no start time, no process groups, so a permit is
+ *   released once the main pid dies even if children survive (documented).
  *
  * A permit recorded without a start time (attached by an older daemon, or
  * when the start time was unreadable) is checked for existence only.
@@ -1223,16 +1226,11 @@ export function livenessChecker(opts: LivenessOptions = {}): JobLiveness {
       if (!row) return expectedStartTime !== undefined && table() !== null ? "dead" : signaled();
       return expectedStartTime === undefined || row.startTime === expectedStartTime ? "alive" : "reused";
     }
-    try {
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      const close = stat.lastIndexOf(")");
-      const fields = stat.slice(close + 2).split(" ");
-      if (expectedStartTime !== undefined && fields[19] !== expectedStartTime) return "reused"; // field 22 overall (1-based), minus pid + comm
-      return hasExited(fields) ? "dead" : "alive";
-    } catch {
-      // /proc unavailable: signal 0, no pid-reuse defense.
-      return signaled();
-    }
+    const stat = procStat(pid);
+    // Without a /proc: signal 0, no pid-reuse defense.
+    if (!stat) return signaled();
+    if (expectedStartTime !== undefined && stat.startTime !== expectedStartTime) return "reused";
+    return hasExited(stat) ? "dead" : "alive";
   };
 
   const groupAlive = (pgid: number): boolean | null => {
@@ -1243,7 +1241,7 @@ export function livenessChecker(opts: LivenessOptions = {}): JobLiveness {
       for (const row of t.values()) if (row.pgid === pgid) return true;
       return false;
     }
-    return scanProcessGroup(pgid);
+    return someProcess((stat) => stat.pgid === pgid && !hasExited(stat));
   };
 
   return (pid, pgid, pidStartTime) => {
@@ -1290,71 +1288,23 @@ export function isProcessAlive(pid: number, expectedStartTime?: string, platform
 }
 
 /**
- * Job liveness: a tracked job is alive if its pid is alive (start-time
- * matched) OR any process in its process group is alive — covering
- * subprocesses and background jobs that outlive their parent. null when
- * the group scan is unavailable and no pid is known (unknown =>
- * conservative keep). Windows: no process groups — only the main pid is
- * checked, so a permit is released once the main pid dies even if children
- * survive (documented limitation; adapters kill the tree via taskkill /T).
- * One-off; see livenessChecker for batching.
+ * Whether a process of /proc exited but was never reaped, which a container's
+ * init may leave for good. With threads left, only the main one has exited.
  */
-export function jobAlive(pid?: number, pgid?: number, pidStartTime?: string, platform: NodeJS.Platform = process.platform, ps?: PsRunner): boolean | null {
-  return livenessChecker({ platform, ps })(pid, pgid, pidStartTime);
-}
-
-/**
- * Whether /proc/<pid>/stat, from field 3 on, is that of a process that exited
- * but was never reaped, which a container's init may leave for good. With
- * threads left (field 20), only the main one has exited.
- */
-function hasExited(fields: string[]): boolean {
-  return (fields[0] === "Z" || fields[0] === "X") && Number(fields[17]) <= 1;
-}
-
-/**
- * Scan /proc for any live process whose pgrp matches pgid. null = /proc unavailable.
- * A zombie is not live: a container's init may never reap the orphans it inherits.
- */
-function scanProcessGroup(pgid: number): boolean | null {
-  let names: string[];
-  try {
-    names = readdirSync("/proc");
-  } catch {
-    return null;
-  }
-  for (const name of names) {
-    if (!/^\d+$/.test(name)) continue;
-    try {
-      const stat = readFileSync(`/proc/${name}/stat`, "utf8");
-      const close = stat.lastIndexOf(")");
-      const fields = stat.slice(close + 2).split(" ");
-      const pgrp = Number(fields[2]); // field 5 overall
-      if (pgrp === pgid && !hasExited(fields)) return true;
-    } catch {
-      /* process vanished mid-scan */
-    }
-  }
-  return false;
+function hasExited({ state, threads }: ProcStat): boolean {
+  return (state === "Z" || state === "X") && threads <= 1;
 }
 
 /**
  * Start time of a pid, recorded when a job attaches (pid-reuse-safe
- * association): /proc/<pid>/stat field 22 on Linux, `ps` lstart epoch
- * seconds on macOS (via the identity ProcReader). undefined elsewhere or
+ * association): clock ticks from /proc on Linux, `ps` lstart epoch seconds
+ * on macOS (via the identity ProcReader). undefined elsewhere or
  * when unreadable — the permit is then checked for existence only.
  */
 export function processStartTime(pid: number, platform: NodeJS.Platform = process.platform, ps?: PsRunner): string | undefined {
   if (platform === "darwin") return psReader(ps ?? runPs).stat(pid)?.startTime;
   if (isWindows(platform)) return undefined;
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const close = stat.lastIndexOf(")");
-    const fields = stat.slice(close + 2).split(" ");
-    return fields[19];
-  } catch {
-    return undefined;
-  }
+  return procStat(pid)?.startTime;
 }
 
 /** Code to respawn the daemon onto, with the version read from its package.json. */

@@ -245,6 +245,25 @@ class Jobs(FakeCli):
                 self.assertEqual(self.released(job_id)["state"], "finished")
                 self.assertFalse(tools.h_job_stop({"job_id": job_id})["stopping"])
 
+    def stop_at_exit(self, command):
+        """The job, and the answer of a stop called as soon as its run has exited, before the daemon is asked about it."""
+        ask = tools._permit_holder
+        with mock.patch.object(tools, "_permit_holder", lambda token: time.sleep(0.5) or ask(token)):
+            job_id = self.start(command)
+            job = tools.JOBS.get(job_id)
+            job.proc.wait()
+            self.assertTrue(job.running)
+            return job_id, tools.h_job_stop({"job_id": job_id})
+
+    def test_stop_at_the_exit_of_a_command_ends_what_it_left(self):
+        job_id, answer = self.stop_at_exit("sleep 60 >/dev/null 2>&1 & sleep 0.5")
+        self.assertTrue(answer["stopping"], answer)
+        self.assertEqual(self.released(job_id)["state"], "finished")
+
+    def test_stop_at_the_exit_of_a_command_that_left_nothing(self):
+        _, answer = self.stop_at_exit("sleep 0.5")
+        self.assertEqual((answer["stopping"], answer["permit_released"], answer["note"]), (False, True, "The job had already exited."))
+
     def test_stop_ends_the_command_of_a_killed_run(self):
         job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
         self.wait_for("ready")
@@ -252,6 +271,43 @@ class Jobs(FakeCli):
         self.assertEqual(self.end(job_id)["permit_released"], False)
         self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
         self.released(job_id)
+
+    def run_refused(self, code, stderr):
+        self.answers(run={"exit": code, "stderr": stderr})
+        return tools.h_run_with_permit({"permit_token": "prm_fake", "command": "true"}, session_id="s1")
+
+    def test_a_cli_without_a_status_file_is_understood_by_its_text(self):
+        for code, text in (
+            (127, "cannot start command: ENOENT"),
+            (65, "cannot start command: ENOENT"),
+            (69, "permit no longer startable (gone)"),
+            (69, "permit already in use (it runs)"),
+            (69, "permit not associated (gone)"),
+        ):
+            for before in ("", "some output\n", "no line break"):
+                with self.subTest(text, before=before):
+                    got = self.run_refused(code, f"{before}load-lock: {text}")
+                    self.assertEqual((got["state"], got["ok"], got["error"]), ("failed", False, f"load-lock: {text}"))
+        self.assertEqual(self.run_refused(69, "a failed test")["state"], "finished")
+        self.assertFalse([call for call in self.calls() if "--status-file" in call])
+
+    def test_a_job_runs_without_a_temporary_directory(self):
+        self.answers(help={"stdout": "LOAD_LOCK_PERMIT --status-file"})
+        with mock.patch.object(tools.tempfile, "mkdtemp", side_effect=OSError("read-only")):
+            got = tools.h_run_with_permit({"permit_token": "prm_fake", "command": "exit 3"}, session_id="s1")
+        self.assertEqual((self.end(got["job_id"])["state"], self.end(got["job_id"])["exit_code"]), ("finished", 3))
+
+    def test_a_status_file_the_run_cannot_write_is_a_refusal(self):
+        got = self.run_refused(64, "load-lock: run: cannot write --status-file: EACCES")
+        self.assertEqual((got["state"], got["ok"]), ("failed", False))
+
+    def test_a_run_stopped_before_its_command_starts_is_stopped(self):
+        status = {"started": False, "code": "interrupted", "message": "SIGTERM received; the command was not started"}
+        self.answers(help={"stdout": "LOAD_LOCK_PERMIT --status-file"}, run={"sleep": 1, "exit": 143, "status": status})
+        job_id = self.start("true")
+        with mock.patch.object(tools.JOBS.get(job_id).proc, "terminate"):
+            tools.h_job_stop({"job_id": job_id})
+        self.assertEqual(self.end(job_id)["state"], "stopped_by_request")
 
     def test_stop_asks_again_once_the_run_is_over(self):
         job_id = self.start(f"(trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done) & wait")
@@ -379,6 +435,75 @@ class Resolution(unittest.TestCase):
                 self.assertEqual(runtime.resolve_runtime(), (command.split(), "config"))
             settings["load_lock_command"] = ""
             self.assertEqual(runtime.resolve_runtime(), ([sys.executable], "path"))
+
+
+class HeartbeatWindows(unittest.TestCase):
+    def setUp(self):
+        self.now = 1000.0
+        patch = mock.patch.object(tools.time, "monotonic", lambda: self.now)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.heartbeat = tools.Heartbeat()
+        self.heartbeat.touch("s1")
+
+    def test_a_held_permit_is_renewed_for_4_hours_after_the_last_call(self):
+        self.heartbeat.hold("prm", "s1", "worker")
+        self.now += 4 * 3600 - 1
+        self.assertEqual(self.heartbeat.renewed(), ["worker"])
+        self.heartbeat.touch("s1")
+        self.now += 4 * 3600 - 1
+        self.assertEqual(self.heartbeat.renewed(), ["worker"])
+        self.now += 1
+        self.assertEqual(self.heartbeat.renewed(), [])
+
+    def test_a_session_that_holds_nothing_is_renewed_for_15_minutes(self):
+        self.now += 899
+        self.assertEqual(self.heartbeat.renewed(), ["s1"])
+        self.now += 1
+        self.assertEqual(self.heartbeat.renewed(), [])
+
+    def test_many_other_sessions_do_not_end_the_renewal(self):
+        self.heartbeat.hold("prm", "s1", "s1")
+        self.now += 3600
+        for n in range(600):
+            self.heartbeat.touch(f"other{n}")
+        self.assertIn("s1", self.heartbeat.renewed())
+
+    def test_a_finalized_session_is_renewed_again_once_it_calls(self):
+        self.heartbeat.hold("prm", "s1", "worker")
+        self.heartbeat.end_session("s1")
+        self.assertEqual(self.heartbeat.renewed(), [])
+        self.heartbeat.touch("s1")
+        self.assertEqual(self.heartbeat.renewed(), ["s1", "worker"])
+
+
+class Identity(FakeCli):
+    def setUp(self):
+        super().setUp()
+        for patch in (mock.patch.dict(tools._FIRST_ID, clear=True), mock.patch.object(tools, "HEARTBEAT", tools.Heartbeat())):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def compact(self, old, new):
+        tools.post_compaction(old_session_id=old, session_id=new)
+
+    def test_a_session_keeps_its_first_identity_through_its_compactions(self):
+        self.compact("A", "B")
+        self.compact("B", "C")
+        self.compact("", "D")
+        self.compact("C", "A")
+        ids = {s: tools.agent_id({"session_id": s}) for s in "ABCD"}
+        self.assertEqual(ids, {"A": "hermes:A", "B": "hermes:A", "C": "hermes:A", "D": "hermes:D"})
+
+    def test_a_permit_is_renewed_again_after_a_finalization_then_a_compaction(self):
+        tools.HEARTBEAT.touch("hermes:A")
+        tools.HEARTBEAT.hold("prm", "hermes:A", "worker")
+        self.answers(pending={"stdout": {}})
+        tools.on_session_finalize(session_id="A")
+        self.compact("A", "B")
+        self.assertEqual(tools.HEARTBEAT.renewed(), [])
+        tools.h_pending({}, session_id="B")
+        self.assertEqual(tools.HEARTBEAT.renewed(), ["hermes:A", "worker"])
 
 
 class DashboardApi(FakeCli):

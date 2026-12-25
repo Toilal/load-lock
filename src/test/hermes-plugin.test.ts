@@ -1,10 +1,9 @@
-import { type CleanupScope, cliMainPath, type DaemonHandle, delay, onCleanup, spawnSleep, startDaemon, startShortLeaseDaemon, trackChild, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, type DaemonHandle, delay, onCleanup, spawnSleep, startDaemon, startShortLeaseDaemon, tempDir, trackChild, until } from "./testutil.js";
 import type { EntrySnapshot } from "../shared/protocol.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -84,13 +83,13 @@ test("hermes plugin: hooks and skill are declared and present", () => {
   const declaredHooks = yamlStringList(manifest, "provides_hooks");
   assert.deepEqual(
     declaredHooks.sort(),
-    ["on_session_end", "post_compaction", "pre_llm_call", "pre_tool_call"],
+    ["on_session_finalize", "post_compaction", "pre_llm_call", "pre_tool_call"],
     "unexpected provides_hooks",
   );
   const tools = read("tools.py");
   assert.match(tools, /\bdef pre_llm_call\(/, "pre_llm_call handler missing");
   assert.match(tools, /\bdef post_compaction\(/, "post_compaction handler missing");
-  assert.match(tools, /\bdef on_session_end\(/, "on_session_end handler missing");
+  assert.match(tools, /\bdef on_session_finalize\(/, "on_session_finalize handler missing");
   assert.match(tools, /\bdef pre_tool_call\(/, "pre_tool_call handler missing");
   assert.match(read("__init__.py"), /register_skill\(/, "skill registration missing");
 });
@@ -119,7 +118,7 @@ test("hermes plugin: run_with_permit refuses a non-local terminal backend", () =
 test("hermes plugin: run_with_permit recognizes what `load-lock run` says", () => {
   const tools = read("tools.py");
   const cli = ["shared/run-job.ts", "cli/main.ts"].map((rel) => readFileSync(join(here, "..", "..", "src", rel), "utf8")).join("\n");
-  for (const text of ["cannot start command", "permit no longer startable", "permit already in use", "permit not associated"]) {
+  for (const text of ["cannot start command", "permit no longer startable", "permit already in use", "permit not associated", "run: cannot write --status-file"]) {
     assert.ok(tools.includes(`"${text}"`), `tools.py does not look for "${text}"`);
     assert.ok(cli.includes(text), `load-lock run does not say "${text}"`);
   }
@@ -127,7 +126,7 @@ test("hermes plugin: run_with_permit recognizes what `load-lock run` says", () =
 
 /** Runs h_* calls, one [name, args, context] per line on stdin, one JSON answer per line on stdout. */
 const DRIVER = `
-import json, sys, threading, time, types
+import importlib.util, json, sys, threading, time, types
 root, node, cli = sys.argv[1:4]
 package = types.ModuleType("hermes"); package.__path__ = [root]; sys.modules["hermes"] = package
 from hermes import runtime, tools
@@ -139,11 +138,13 @@ tools.fail_pending = fail_pending
 runtime.terminal_backend = lambda: "local"
 def start_heartbeat(args):
     tools.HEARTBEAT.interval_s = 0.2
-    tools.HEARTBEAT.window_s = args["window_s"]
+    tools.HEARTBEAT.window_s = 0
+    if "held_window_s" in args: tools.HEARTBEAT.held_window_s = args["held_window_s"]
     tools.HEARTBEAT.start()
 tools.start_heartbeat = start_heartbeat
 def stop_once_exited(args):
-    """h_job_stop between the exit of the process and the end of what follows it."""
+    """h_job_stop while the daemon is too slow to say what the process that has exited left."""
+    tools._SETTLE_S = 0.2
     ask, stopped = tools._permit_holder, threading.Event()
     tools._permit_holder = lambda token: stopped.wait(20) and ask(token)
     job = tools.JOBS.get(tools.h_run_with_permit(args)["job_id"])
@@ -156,7 +157,20 @@ def stop_once_exited(args):
     return {"stop": stop, "end": end}
 tools.stop_once_exited = stop_once_exited
 tools.slash = lambda args: json.loads(tools.slash_load_lock(**args))
-tools.end_session = lambda args: tools.on_session_end(**args)
+hooks = {}
+class Context:
+    def register_hook(self, event, callback): hooks[event] = callback
+    def __getattr__(self, name): return lambda *a, **k: None
+settings = runtime.get_settings
+runtime.get_settings = lambda: {**settings(), "heartbeat": False}
+plugin = importlib.util.module_from_spec(importlib.util.spec_from_file_location("hermes", root + "/__init__.py"))
+plugin.__spec__.loader.exec_module(plugin)
+plugin.register(Context())
+runtime.get_settings = settings
+def fire(event):
+    return lambda args: hooks[event](**args) if event in hooks else None
+tools.end_turn = fire("on_session_end")
+tools.end_session = fire("on_session_finalize")
 tools.compact = lambda args: tools.post_compaction(**args)
 for line in sys.stdin:
     name, args, *context = json.loads(line)
@@ -178,13 +192,14 @@ function hermesTools(d: DaemonHandle, t: CleanupScope): (name: string, args: unk
 
 test("hermes plugin: job results say what became of the command and its permit", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
+  const tmp = tempDir("ll-hermes-tmp-", t);
   const c = d.client();
   onCleanup(t, () => c.close());
   const acquire = async (opKey: string): Promise<string> =>
     (await c.request("acquire", { agentId: "hermes", opKey, reason: "test" })).entry.permitToken;
   const holders = async (): Promise<any[]> => (await c.request("status")).pools[0].holders;
 
-  const call = hermesTools(d, t);
+  const call = hermesTools({ ...d, env: { ...d.env, TMPDIR: tmp } }, t);
   const run = async (permit: string, command: string, more = {}) =>
     call("h_run_with_permit", { permit_token: permit, command, wait: true, wait_timeout_ms: 20_000, ...more });
   const outcome = (r: any) => [r.state, r.ok, r.exit_code, r.permit_released];
@@ -199,7 +214,7 @@ test("hermes plugin: job results say what became of the command and its permit",
   assert.deepEqual([stopped.state, stopped.cause, stopped.permit_released], ["stopped_by_request", "stopped", true]);
 
   const late = await call("stop_once_exited", { permit_token: await acquire("late"), command: "sleep 1" });
-  assert.equal(late.stop.stopping, false, "nothing was left to stop");
+  assert.equal(late.stop.stopping, false, "nothing known to stop");
   assert.deepEqual([late.end.state, late.end.cause, late.end.permit_released], ["finished", "job_ended", true]);
 
   const missing = join(d.dir, "missing");
@@ -236,8 +251,10 @@ test("hermes plugin: job results say what became of the command and its permit",
     assert.equal((await call(tool, input)).permit_released, true, `${tool} asks again`);
   }
 
-  const cut = await run(await acquire("cut"), "printf 'compilingload-lock: permit no longer startable (gone)' >&2; exit 69");
-  assert.deepEqual([cut.state, cut.error], ["failed", "load-lock: permit no longer startable (gone)"], "no line break before the refusal");
+  for (const code of [65, 69, 127]) {
+    const own = await run(await acquire(`own ${code}`), `echo 'load-lock: permit no longer startable (gone)' >&2; exit ${code}`);
+    assert.deepEqual([...outcome(own), own.error], ["finished", true, code, true, undefined], "the command ran, whatever it says and exits with");
+  }
 
   const inner = "echo 'load-lock: permit already in use (permit is running_tracked; cannot start)' >&2";
   assert.deepEqual(outcome(await run(await acquire("inner"), `${inner}; true`)), ["finished", true, 0, true], "the command's own notes");
@@ -256,6 +273,8 @@ test("hermes plugin: job results say what became of the command and its permit",
   const unreachable = await run(lost, "true");
   assert.equal(unreachable.permit_released, false);
   assert.match(unreachable.next_action, /could not be asked/);
+  assert.deepEqual([unreachable.state, unreachable.exit_code], ["failed", 70], "the command was not started");
+  assert.deepEqual(readdirSync(tmp), [], "no status file is left");
 });
 
 test("hermes plugin: acquire advises to rejoin a paused request only", { skip: noPython }, async (t) => {
@@ -387,8 +406,9 @@ test("hermes plugin: claim, cancel and rejoin act as the agent that acquired", {
 
   const own = await call("h_acquire", { reason: "test", op_key: "own" });
   assert.equal((await call("h_cancel", { request_id: own.request_id })).entry.state, "cancelled");
-  const left = await call("h_acquire", { reason: "test", op_key: "left" });
-  assert.deepEqual((await call("end_session", {})).cancelled, [left.request_id]);
+  const left = await call("h_acquire", { reason: "test", op_key: "left" }, { session_id: "A" });
+  assert.equal(await call("end_session", { session_id: null }), null, "Hermes had no session");
+  assert.deepEqual((await call("end_session", { session_id: "A" })).cancelled, [left.request_id]);
   assert.deepEqual((await c.request("status")).pools[0].queue, []);
 });
 
@@ -399,49 +419,81 @@ const leaseMoves = async (lease: () => Promise<number | undefined>, ms = 1_500):
   return (await lease()) !== before;
 };
 
-test("hermes plugin: after its turn, a permit taken as another agent is renewed as long as the session (#20)", { skip: noPython }, async (t) => {
-  const d = await startDaemon(t);
+test("hermes plugin: the end of a turn neither ends the renewal of a permit nor cancels a request, the end of the session does (#76)", { skip: noPython }, async (t) => {
+  const d = await startShortLeaseDaemon(t);
   const c = d.client();
   onCleanup(t, () => c.close());
   const call = hermesTools(d, t);
-  const lease = async () => (await c.request("status")).pools[0].holders[0]?.leaseDeadline;
+  const s1 = { session_id: "s1" };
+  const pool = async () => (await c.request("status")).pools[0];
+  const holder = async (): Promise<EntrySnapshot | undefined> => (await pool()).holders[0];
+  const queue = async () => (await pool()).queue.map((e: EntrySnapshot) => e.requestId);
 
-  await call("start_heartbeat", { window_s: 900 });
-  const { permit_token } = await call("h_acquire", { reason: "test", op_key: "k", agent_id: "worker" });
-  await call("h_mark_started", { permit_token });
-  await call("end_session", {});
+  const { permit_token, request_id } = await call("h_acquire", { reason: "test", op_key: "k", agent_id: "worker" }, s1);
+  await call("h_mark_started", { permit_token }, s1);
+  const next = await call("h_acquire", { reason: "test", op_key: "next" }, s1);
+  await call("start_heartbeat", {});
+  await call("end_turn", s1);
+  assert.deepEqual(await queue(), [next.request_id], "the request keeps its place");
   await delay(1_000); // a beat of the turn may be under way
-  const ended = await lease();
-  await until("the lease is renewed after the turn", async () => (await lease())! > ended!);
+  const lease = (await holder())!.leaseDeadline!;
+  await until("the lease of the turn is over", () => Date.now() > lease + 1_000, 30_000);
+  assert.equal((await holder())?.requestId, request_id);
+  assert.deepEqual(await queue(), [next.request_id]);
 
-  await call("start_heartbeat", { window_s: 0 });
-  await until("the lease is renewed no more once the session is", async () => !(await leaseMoves(lease)), 8_000, 0);
+  assert.deepEqual((await call("end_session", s1)).cancelled, [next.request_id]);
+  assert.equal((await holder())?.requestId, request_id, "a held permit is never released");
+  await until("the permit is reclaimed", async () => (await holder()) === undefined, 30_000);
 });
 
-test("hermes plugin: a permit follows its session through a compaction, to the end of the turn (#20)", { skip: noPython }, async (t) => {
+test("hermes plugin: the permit of a session that is never finalized is reclaimed after its last call (#76)", { skip: noPython }, async (t) => {
+  const d = await startShortLeaseDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = hermesTools(d, t);
+  const holders = async (): Promise<EntrySnapshot[]> => (await c.request("status")).pools[0].holders;
+
+  const { permit_token } = await call("h_acquire", { reason: "test", op_key: "k" }, { session_id: "cron" });
+  await call("h_mark_started", { permit_token }, { session_id: "cron" });
+  const lease = (await holders())[0].leaseDeadline!;
+  await call("start_heartbeat", {});
+  await until("the lease is renewed", async () => (await holders())[0].leaseDeadline! > lease);
+  await call("start_heartbeat", { held_window_s: 0 });
+  await until("the permit is reclaimed", async () => (await holders()).length === 0, 30_000);
+});
+
+test("hermes plugin: a permit follows its session through a compaction, to the end of the session (#20)", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
   onCleanup(t, () => c.close());
   const call = hermesTools(d, t);
   const lease = async () => (await c.request("status")).pools[0].holders[0]?.leaseDeadline;
 
-  await call("start_heartbeat", { window_s: 0 });
+  await call("start_heartbeat", {});
   const { permit_token } = await call("h_acquire", { reason: "test", op_key: "k" }, { session_id: "A" });
   await call("h_mark_started", { permit_token }, { session_id: "A" });
+  const { request_id } = await call("h_acquire", { reason: "test", op_key: "next" }, { session_id: "A" });
   await call("compact", { old_session_id: "A", session_id: "B" });
   await delay(1_000); // a beat from before the compaction may be under way
   const compacted = await lease();
   await until("the lease is renewed after the compaction", async () => (await lease())! > compacted!);
 
-  await call("end_session", { session_id: "B" });
-  await until("the lease is renewed no more after the turn", async () => !(await leaseMoves(lease)), 8_000, 0);
+  const B = { session_id: "B" };
+  assert.deepEqual((await call("h_pending", {}, B)).queue.map((e: any) => e.request_id), [request_id]);
+  assert.equal((await call("h_wait_for_turn", { timeout_ms: 0 }, B)).state, "still_queued");
+  assert.equal((await call("h_acquire", { reason: "test", op_key: "next" }, B)).request_id, request_id, "the same request");
+  assert.equal((await call("h_cancel", { request_id }, B)).entry.state, "cancelled");
+  const again = await call("h_acquire", { reason: "test", op_key: "next" }, B);
+  assert.deepEqual((await call("end_session", B)).cancelled, [again.request_id]);
+  await until("the lease is renewed no more after the session", async () => !(await leaseMoves(lease)), 8_000, 0);
 });
 
 test("hermes plugin: an untracked permit outlives its lease until its release or the end of the session (#20)", { skip: noPython }, async (t) => {
   const d = await startShortLeaseDaemon(t, 3);
   const c = d.client();
   onCleanup(t, () => c.close());
-  const call = hermesTools(d, t);
+  const tool = hermesTools(d, t);
+  const call = (name: string, args: unknown) => tool(name, args, { session_id: "s1" });
   const holders = async (): Promise<EntrySnapshot[]> => (await c.request("status")).pools[0].holders;
   const leaseOf = async (agentId: string) => (await holders()).find((h) => h.agentId === agentId)?.leaseDeadline;
   const markedBy = async (mark: (permit: string) => Promise<unknown>, agentId?: string) => {
@@ -451,7 +503,7 @@ test("hermes plugin: an untracked permit outlives its lease until its release or
   };
   const inPlugin = (permit_token: string) => call("h_mark_started", { permit_token });
 
-  await call("start_heartbeat", { window_s: 0 });
+  await tool("start_heartbeat", {});
   const own = await markedBy(inPlugin);
   const worker = await markedBy(inPlugin, "worker");
   await markedBy((permitToken) => c.request("mark_started", { permitToken }), "elsewhere");
@@ -463,7 +515,7 @@ test("hermes plugin: an untracked permit outlives its lease until its release or
   const stops = (agentId: string) =>
     until(`the lease of ${agentId} is renewed no more`, async () => !(await leaseMoves(() => leaseOf(agentId))), 8_000, 0);
   await stops("worker");
-  await call("end_session", {});
+  await tool("end_session", { session_id: "s1" });
   await stops(own.agentId);
 });
 
@@ -486,7 +538,7 @@ test("hermes plugin: release records its outcome and reason; wait_for_completion
   assert.deepEqual([unnamed.state, unnamed.offers], ["job_unknown", undefined], "nothing to wait for: the CLI is not run");
 });
 
-test("hermes plugin: the permit token stays out of the arguments of load-lock run", { skip: noPython }, async (t) => {
+test("hermes plugin: the permit token stays out of the arguments of the CLI", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
   onCleanup(t, () => c.close());
@@ -498,27 +550,51 @@ test("hermes plugin: the permit token stays out of the arguments of load-lock ru
     `import { appendFileSync } from "node:fs";
      const args = process.argv.slice(2);
      appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
-     if (process.env.LOAD_LOCK_TEST_OLD_CLI && args[0] === "help") console.log("load-lock run");
+     if (process.env.LOAD_LOCK_TEST_OLD_CLI && args[0] === "help") console.log("load-lock " + args[1]);
      else await import(${JSON.stringify(pathToFileURL(cliMainPath).href)});`,
   );
+  const phase = async () => (await c.request("status")).pools[0].holders[0]?.phase;
   const runWith = async (extra: Record<string, string>) => {
     writeFileSync(log, "");
-    const permit = (await c.request("acquire", { agentId: "hermes", opKey: "op", reason: "test" })).entry.permitToken;
+    const acquire = async () => (await c.request("acquire", { agentId: "hermes", opKey: "op", reason: "test" })).entry.permitToken;
+    const permit = await acquire();
     const env = { ...d.env, LOAD_LOCK_NO_SPAWN: "1", ...extra };
     const python = trackChild(spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cli], { env, stdio: ["pipe", "pipe", "inherit"] }), t);
-    python.stdin!.end(JSON.stringify(["h_run_with_permit", { permit_token: permit, command: "exit 3", wait: true, wait_timeout_ms: 20_000 }]) + "\n");
-    const [line] = await once(createInterface({ input: python.stdout! }), "line");
-    const { exit_code, permit_released } = JSON.parse(line);
+    const lines = createInterface({ input: python.stdout! })[Symbol.asyncIterator]();
+    const call = async (name: string, args: unknown) => {
+      python.stdin!.write(JSON.stringify([name, args]) + "\n");
+      return JSON.parse((await lines.next()).value as string);
+    };
+    const { exit_code, permit_released } = await call("h_run_with_permit", { permit_token: permit, command: "exit 3", wait: true, wait_timeout_ms: 20_000 });
     assert.deepEqual([exit_code, permit_released], [3, true]);
-    return { permit, args: readFileSync(log, "utf8") };
+
+    const tracked = await acquire();
+    assert.equal((await call("h_attach_pid", { permit_token: tracked, pid: process.pid })).ok, true);
+    assert.equal(await phase(), "running_tracked");
+    assert.equal((await call("h_release", { permit_token: tracked, outcome: "success" })).ok, true);
+    assert.equal(await phase(), undefined);
+    const untracked = await acquire();
+    assert.equal((await call("h_mark_started", { permit_token: untracked })).ok, true);
+    assert.equal(await phase(), "running_untracked");
+    assert.equal((await call("h_release", { permit_token: untracked })).ok, true);
+    assert.equal(await phase(), undefined);
+    return { permit, tracked, untracked, args: readFileSync(log, "utf8") };
   };
 
   const current = await runWith({});
-  assert.match(current.args, /^\["run","--","exit 3"\]$/m);
-  assert.ok(!current.args.includes(current.permit), current.args);
+  assert.match(current.args, /^\["run","--status-file","[^"]+","--","exit 3"\]$/m);
+  for (const name of ["attach-pid", "mark-started", "release"]) assert.ok(current.args.includes(`["${name}"`), name);
+  for (const token of [current.permit, current.tracked, current.untracked]) assert.ok(!current.args.includes(token), current.args);
 
   const old = await runWith({ LOAD_LOCK_TEST_OLD_CLI: "1" });
-  assert.ok(old.args.includes(JSON.stringify(["run", "--permit", old.permit, "--", "exit 3"])), old.args);
+  for (const args of [
+    ["run", "--permit", old.permit, "--", "exit 3"],
+    ["attach-pid", "--permit", old.tracked, "--pid", String(process.pid), "--json"],
+    ["release", "--permit", old.tracked, "--outcome=success", "--json"],
+    ["mark-started", "--permit", old.untracked, "--json"],
+  ]) {
+    assert.ok(old.args.includes(JSON.stringify(args)), old.args);
+  }
 });
 
 function processAlive(pid: number): boolean {

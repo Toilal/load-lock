@@ -285,8 +285,9 @@ load-lock wait --id <request-id> --timeout 120000
 load-lock help
 ```
 
-`run` also takes the permit from the `LOAD_LOCK_PERMIT` environment variable,
-which keeps it out of the process list; the command does not inherit it.
+`run`, `release`, `attach-pid` and `mark-started` also take the permit from the
+`LOAD_LOCK_PERMIT` environment variable, which keeps it out of the process list;
+`--permit` wins when both are given. What they start does not inherit it.
 
 Flags come before the command given to `run`: `--`, or the first word that is
 not a flag, starts that command, which gets the rest as typed. An unknown flag,

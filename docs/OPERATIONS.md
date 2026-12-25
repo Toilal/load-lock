@@ -448,6 +448,8 @@ counting it as an active plugin.
 - `LOAD_LOCK_SWEEP_MS`: interval of the liveness sweep in whole milliseconds,
   50 to 60000 (default 5000; any other value means the default). Meant for
   tests.
+- `LOAD_LOCK_DAEMON_BIN`: the daemon entry (`dist/core/daemon-main.js`) that a
+  client spawns in place of the one of its own copy. Meant for tests.
 - Also honored by the shared client: `LOAD_LOCK_LABEL_PREFIX` (prefix for
   holder labels; see Sandboxes).
 - Files: `config.json` (settings + history), `journal.json` (held permits +
@@ -544,7 +546,8 @@ Branches 1 and 2 run the copy's compiled entry (`dist/cli/main.js` /
 `dist/mcp/main.js`) with the launcher's own `node`, so no shell and no
 `.cmd` shim is involved. For npx it prefers the `npx-cli.js` shipped next to
 `node`, falling back to `npx` (POSIX) or `npx.cmd` through a shell
-(Windows). The pin is kept equal to `package.json` by `check-pins`.
+(Windows); `LOAD_LOCK_LAUNCHER_NPX_CLI` names another `npx-cli.js`, without
+fallback, for tests. The pin is kept equal to `package.json` by `check-pins`.
 
 Hook mode (`hook ...`) never breaks or stalls a session:
 
@@ -975,6 +978,17 @@ Recovery policy summary:
   behind, except a request named by `--op-key`, whose id it prints, and a permit
   the caller already held (`--permit`, or taken earlier under the same key):
   that one is released only when the command cannot start.
+- The command may exit with these codes too. A script that must tell them apart
+  passes `--status-file <file>`: `load-lock run` writes there, in JSON,
+  `{"started": true}` once the command runs, and when it refuses the command
+  `{"started": false, "code": "...", "message": "..."}`, the message being the
+  one on stderr, where a signal may print none. `started` is `true` beside a `code` when the command had started
+  and was killed. The codes are `usage`, `cannot_start`, `busy` (nothing is left
+  in the queue), `queued`, `paused`, `interrupted` (a signal came first), and
+  those of the daemon: `stale_token` and `wrong_state` for a permit that is gone
+  or already in use, `unavailable`, `invalid`, `not_found`, `internal`... An empty
+  file means that the run was killed before it could tell. A file that cannot be
+  written is refused, exit 64.
 - When the final release of `load-lock run` fails (daemon restarting), it warns
   on stderr and keeps the command's exit code; the sweep releases the permit.
 - A claimed-but-never-started permit is reclaimed after the start deadline.
@@ -990,7 +1004,8 @@ Recovery policy summary:
 - A request paused for 1 hour is cancelled, and its op key is free again. The
   requests that a session waits for are cancelled earlier when it ends, where
   the harness tells: Claude Code (`SessionEnd` hook), OpenCode (session
-  deleted). Hermes does it at the end of each turn (`on_session_end`). Held permits are left to the rules above.
+  deleted), Hermes (`on_session_finalize`, which cron runs and some subagents
+  never get). Held permits are left to the rules above.
 
 ## Troubleshooting
 
@@ -1271,9 +1286,11 @@ pid you do (host-run jobs, or containers started with `--pid=host`).
    ends; the OpenCode plugin heartbeats every 30s for each session that called
    load-lock, and for every other agent it acquired, claimed or marked a permit
    as, until that session is deleted; the Hermes plugin every 15s for each
-   session that called load-lock in the last 15 minutes, and for the owner of each permit marked as started in
-   it, until the permit's release: up to the end of the turn (Hermes's
-   `on_session_end`), then as long as its session. The CLI has **no** automatic heartbeat — for a CLI-held
+   session that called load-lock in the last 15 minutes, and for the owner of
+   each permit marked as started in it, until the permit's release or the end
+   of the session (Hermes's `on_session_finalize`), for 4 hours at most after
+   the last load-lock call of the session. The CLI has **no** automatic
+   heartbeat — for a CLI-held
    untracked permit the lease is a hard ceiling, so finish within
    `untrackedLeaseMs` or release promptly. A heartbeat never starts a daemon,
    `load-lock heartbeat` included. Tool calls, the other commands, session
@@ -1765,7 +1782,7 @@ in the WSL2 caveats above).
 development and testing happened on Linux). The transport adapter is
 implemented in `src/shared/transport.ts` and its logic is covered by
 `src/test/platform.test.ts` (endpoint resolution, pipe naming, probe,
-stale-cleanup, liveness, and job-tree kill paths, exercised via platform
+liveness, and job-tree kill paths, exercised via platform
 injection on Linux) — but nothing in this subsection has been executed on
 Windows. It is a ready-to-run procedure with *expected* outcomes, to be
 verified and recorded by someone with a Windows setup.

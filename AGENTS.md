@@ -73,11 +73,14 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
 - `src/adapters/opencode/` — native OpenCode plugin (`plugin.ts`) and TUI
   dashboard panel (`tui.tsx`). Note: `package.json`'s root export (`.`)
   points at the plugin, not a library index.
-- `src/cli/` — `main.ts` (CLI + installer + doctor/top/run/wait),
+- `src/cli/` — `main.ts` (entry: runs every command, `run` and `wait` included),
   `args.ts` (every command with its flags: parsing, refusals, help),
   `harnesses/` (one descriptor per harness: its files, what install writes,
-  how our entries are recognised; read by `install.ts`, `setup.ts`, `doctor`),
-  `hook.ts` (harness hook handlers), `top.ts`.
+  how our entries are recognised; read by `install.ts`, `setup.ts`,
+  `doctor.ts`), `claude-hooks.ts` and `md-section.ts` (what they write in),
+  `hook.ts` (harness hook handlers), `service.ts` (start, stop and restart of
+  the daemon), `update.ts` (`load-lock update`), `copies.ts` (the copies of
+  load-lock on the machine), `top.ts`.
 - `src/policy/text.ts` — the policy text injected into agent contexts and
   written by the installers; keep it in sync with actual tool semantics. The
   skills, `docs/AGENT_GUIDE.md` and the Hermes brief hold copies of its shared
@@ -89,6 +92,15 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   `scripts/load-lock.mjs`; no build, no `dist/`), listed by the root
   `.claude-plugin/marketplace.json`. Keep it to ACE's plugin layout (no
   `package.json`, no `SKILL.md`; see `src/test/plugin.test.ts`).
+- `plugins/hermes/` — native Hermes Agent plugin, in Python without
+  dependencies: its tools shell out to the CLI. `runtime.py` and the launcher
+  above hold copies of the version order, the state dir and the lookup of a
+  copy: `src/test/parity-cases.json` holds them to `src/shared/`.
+- `ace/` — the MCP and OpenCode artifacts that ACE lists, pointers to the
+  published package.
+- `docker/` — live verification of the harnesses in containers, run by hand
+  (`run-*.sh` on the host, `verify-*.sh` inside), and `scripts/`, the pin check
+  and the shrinkwrap.
 - `src/test/`, `demo/` (3-worktree repro script), `skills/load-lock/SKILL.md`
   (packaged skill), `docs/` (ARCHITECTURE / OPERATIONS / COMPATIBILITY /
   AGENT_GUIDE / ADAPTERS — authoritative for design decisions).
@@ -109,7 +121,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
 ## CI & release
 
 - CI (`.github/workflows/ci.yml`): Node 20 + 24 matrix; `npm ci` → build →
-  `node --test`; plus an install-from-tarball smoke job and a `pins` job. The
+  `node --test`; the same on macOS (`test-macos`), the Python tests of the
+  Hermes plugin, an install-from-tarball smoke job and a `pins` job. The
   `coverage` job ends its log with a coverage report, and never fails.
 - Version pins: `scripts/check-pins.mjs` (plain JS, declared `PINNED` list)
   checks every pinned `@aron98/load-lock@<version>` against `package.json`;

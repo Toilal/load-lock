@@ -9,12 +9,12 @@ runtime copy, or pinned npx — see runtime.py). Provides:
   jobs with auto-release, machine inspection, cooperative config tuning;
 - hooks: pre_llm_call injects the short policy on the first turn and after
   context compaction (post_compaction re-arms it on 0.23+, a
-  history-shrink heuristic covers older builds); on_session_end
+  history-shrink heuristic covers older builds); on_session_finalize
   best-effort-cancels queued requests; pre_tool_call sends a
   run_with_permit command Hermes flags as dangerous through the same
   human-approval gate the terminal tool uses;
 - a background heartbeat that keeps mark_started (untracked) permits of
-  running turns alive, so a dead agent never strands a permit;
+  open sessions alive, so a dead agent never strands a permit;
 - the ``/load-lock`` slash command and the ``load-lock:agent-guide`` skill.
 
 Every handler is total: it returns a JSON string on every path and never
@@ -79,7 +79,7 @@ def register(ctx) -> None:
     for event, callback in (
         ("pre_llm_call", tools.pre_llm_call),
         ("post_compaction", tools.post_compaction),
-        ("on_session_end", tools.on_session_end),
+        ("on_session_finalize", tools.on_session_finalize),
         ("pre_tool_call", tools.pre_tool_call),
     ):
         try:

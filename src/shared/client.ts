@@ -1,7 +1,6 @@
 /**
  * NDJSON transport client for the load-lock daemon, shared by the CLI, the
- * MCP server, and harness hook scripts. The OpenCode plugin ships a
- * self-contained copy of this logic (see adapters/opencode).
+ * MCP server, the OpenCode plugin and the harness hooks.
  *
  * Transport: Unix-domain socket on POSIX, named pipe (`\\.\pipe\load-lock-<user>`)
  * on Windows — Node's `net` handles both transparently, so only endpoint
@@ -27,15 +26,13 @@
  */
 import { connect, Socket } from "node:net";
 import { mkdirSync, rmSync, statSync, writeFileSync, readFileSync } from "node:fs";
-import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
 import { MAX_LINE_BYTES, MAX_WAIT_MS, ProtocolError, type AcquireResult, type ClaimResult, type EventsResult, type MachineEvent } from "./protocol.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { createStateDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./permissions.js";
-import { socketPath as defaultSocket, stateDir as defaultStateDir } from "../core/persist.js";
-import { isWindows, mainSocketPath, omacSandboxMarker, probeTransport, sandboxSocketPath } from "./transport.js";
+import { isWindows, mainSocketPath, omacSandboxMarker, probeTransport, sandboxSocketPath, socketPath as defaultSocket, stateDir as defaultStateDir } from "./transport.js";
 import { packageVersion, packageRoot } from "./version.js";
 import { resolveDaemonEntry } from "./installs.js";
 
@@ -568,8 +565,7 @@ function noSpawnError(sockPath: string): string {
 
 function daemonMainPath(): string {
   if (process.env.LOAD_LOCK_DAEMON_BIN) return process.env.LOAD_LOCK_DAEMON_BIN;
-  const here = dirname(fileURLToPath(import.meta.url)); // .../dist/shared
-  const own = join(here, "..", "core", "daemon-main.js");
+  const own = join(packageRoot(), "dist", "core", "daemon-main.js");
   // Issue #39: a harness (e.g. opencode's timestamped plugin cache) may
   // prune this copy's directory while a session still executes it from
   // memory — resolve to the PATH-installed CLI's daemon entry instead of

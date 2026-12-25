@@ -6,7 +6,6 @@ import assert from "node:assert/strict";
 import type { EndCause, EntrySnapshot } from "../shared/protocol.js";
 import { releaseNote } from "../shared/next-action.js";
 import { withOffers } from "../shared/offers.js";
-import { TOOLS } from "../tools/table.js";
 
 interface Surface {
   call: CallTool;

@@ -82,7 +82,7 @@ per session, duplicate hooks dropped by the daemon.
 | --- | --- | --- |
 | 0 — **skill** | the `load-lock` skill ([`skills/load-lock`](skills/load-lock/SKILL.md), or via ACE) | the full permit lifecycle through the CLI (on PATH, else pinned `npx`); no idle wakeup, no policy injection |
 | 1 — **MCP server** | a stdio server running `npx -y @aron98/load-lock@<version> mcp` (or the ACE `mcp` artifact) | tools, offers in every tool result, bounded `wait_for_turn` / `wait_for_completion` sleeps |
-| 2 — **plugin** | Claude Code `load-lock-plugin`, OpenCode npm plugin `@aron98/load-lock` | everything: tools, policy that survives compaction, offer wakeups |
+| 2 — **plugin** | Claude Code `load-lock-plugin`, OpenCode npm plugin `@aron98/load-lock`, Hermes Agent [`plugins/hermes`](plugins/hermes/README.md) | everything: tools, policy that survives compaction, offer wakeups (except on Hermes, which has no way to wake an idle session) |
 | — | `npm i -g` + `load-lock install --harness <h>` | the same as loose config; the route for harnesses without a plugin |
 
 Claude Code plugin (MCP server + hooks, no global install needed; the
@@ -111,7 +111,7 @@ Rung details and ACE: docs/OPERATIONS.md → "The install ladder"; which
 rung each harness reaches: docs/COMPATIBILITY.md → "Rung per harness".
 
 From then on, agents see the policy and tools automatically:
-OpenCode plugin (`load_lock_*` tools), Claude Code / Codex MCP tools
+OpenCode and Hermes plugins (`load_lock_*` tools), Claude Code / Codex MCP tools
 (named per the harness's MCP namespacing) plus session hooks. Any other MCP-capable harness can
 use the generic stdio server; plain shells use the CLI:
 
@@ -149,15 +149,22 @@ lifecycle — live in docs/OPERATIONS.md → "Sandboxes".
 
 ```
 src/core/       daemon + state machine + persistence + machine inspection
+src/shared/     wire protocol, client, and what the other parts have in common
+src/policy/     the policy text given to agents
 src/tools/      the agent tools, shared by the MCP server and the OpenCode plugin
 src/mcp/        MCP stdio server (universal adapter)
 src/adapters/   OpenCode native plugin
 src/cli/        CLI incl. installer, hook handlers, run/wait helpers
-src/test/       32 tests: state machine, real multi-process daemon tests,
-                MCP integration, hook contracts, run helper
+src/dashboard/  model and rendering of the live dashboard
+src/test/       state machine, real multi-process daemon tests, MCP
+                integration, hook contracts, run helper
+plugins/        Claude Code and Hermes Agent plugins
+ace/            what ACE lists: the MCP server and the OpenCode plugin
 demo/           reproducible 3-worktree demo (three agents, one pool)
-docs/           ARCHITECTURE / COMPATIBILITY / OPERATIONS / AGENT_GUIDE
+docs/           ARCHITECTURE / COMPATIBILITY / OPERATIONS / AGENT_GUIDE / ADAPTERS
 skills/         packaged skill
+docker/         live verification of the harnesses in containers
+scripts/        version pins and shrinkwrap
 ```
 
 ## Documentation
@@ -175,7 +182,7 @@ skills/         packaged skill
 
 ## Status
 
-- Core daemon/protocol/CLI: implemented, 253 automated tests passing
+- Core daemon/protocol/CLI: implemented and covered by automated tests
   (multi-process daemons, real processes, restarts, races, expiry,
   PID-reuse, subprocess survival, installer round-trips, multi-copy
   restarts; dashboard tests cover view-model shaping, event-cursor resume
@@ -195,6 +202,9 @@ skills/         packaged skill
   FIFO queueing behind a competing holder, Stop-hook decision-block
   wakeup; see COMPATIBILITY.md for the two upstream/provider constraints
   the verification harness works around).
+- Hermes Agent plugin: implemented and **live-verified** (tools, policy
+  injection, heartbeats, dashboard tab, desktop pane); offers reach the agent
+  at tool boundaries only, as Hermes has no idle wakeup.
 - Tier-3 fallback installers (Gemini CLI, Copilot CLI, Cline, Roo Code,
   Goose): implemented merge-only installers (MCP stdio server entry into
   the harness's real config + a global instructions-file section/policy

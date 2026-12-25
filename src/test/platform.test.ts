@@ -1,8 +1,8 @@
 /**
  * Unit tests for the cross-platform transport seam (src/shared/transport.ts)
- * and its integration into state-dir/socket-path resolution (persist.ts).
+ * and the liveness of processes.
  *
- * These tests run on Linux: the Windows branches are exercised by
+ * These tests run on Linux and macOS: the Windows branches are exercised by
  * explicitly injecting platform = "win32" into the pure functions. No
  * Windows machine was available for live verification — see
  * docs/COMPATIBILITY.md (platform matrix).
@@ -22,14 +22,17 @@ import {
   namedPipePath,
   resolveStateDir,
   resolveSocketPath,
+  stateDir,
+  socketPath,
   probeTransport,
-  removeStaleEndpoint,
   killProcessGroup,
   processGroupAlive,
 } from "../shared/transport.js";
-import { stateDir, socketPath } from "../core/persist.js";
-import { isProcessAlive, jobAlive, aliveBySignalZero, processStartTime, livenessChecker } from "../core/daemon.js";
+import { isProcessAlive, aliveBySignalZero, processStartTime, livenessChecker } from "../core/daemon.js";
 import type { PsRunner } from "../shared/identity.js";
+
+const jobAlive = (pid?: number, pgid?: number, startTime?: string, platform?: NodeJS.Platform, ps?: PsRunner) =>
+  livenessChecker({ platform, ps })(pid, pgid, startTime);
 
 const tmp = tempDir("ll-platform-");
 /** Ids of exited processes, for what must be seen as dead. */
@@ -117,9 +120,7 @@ test("resolveSocketPath: explicit override wins over everything", () => {
   assert.equal(resolveSocketPath("linux", env, "/explicit"), "/explicit");
 });
 
-test("persist stateDir()/socketPath() delegate with the real platform", () => {
-  // On Linux (the only platform these tests run on) the defaults must keep
-  // their current shape, and env overrides must flow through.
+test("stateDir()/socketPath() delegate with the real platform", () => {
   const savedState = process.env.LOAD_LOCK_STATE_DIR;
   const savedSock = process.env.LOAD_LOCK_SOCKET;
   try {
@@ -160,22 +161,6 @@ test("probeTransport: true for a live server, false after close", async () => {
 
 test("probeTransport: false for a nonexistent endpoint (never throws)", async () => {
   assert.equal(await probeTransport(join(tmp, "no-such.sock")), false);
-});
-
-test("removeStaleEndpoint: POSIX unlinks, win32 is a no-op", () => {
-  const stale = join(tmp, "stale.sock");
-  writeFileSync(stale, "");
-  removeStaleEndpoint(stale, "linux");
-  assert.equal(existsSync(stale), false);
-
-  const stale2 = join(tmp, "stale2.sock");
-  writeFileSync(stale2, "");
-  removeStaleEndpoint(stale2, "win32");
-  assert.equal(existsSync(stale2), true); // untouched on Windows
-  rmSync(stale2, { force: true });
-
-  // Missing file: must not throw.
-  removeStaleEndpoint(join(tmp, "never-there.sock"), "linux");
 });
 
 test("killProcessGroup: POSIX path kills the whole group, not its leader alone", async (t) => {

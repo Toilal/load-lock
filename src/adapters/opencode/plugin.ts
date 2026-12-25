@@ -1,7 +1,7 @@
 /**
  * load-lock native plugin for OpenCode V2.
  *
- * Installed to ~/.config/opencode/plugins/load-lock/ (see cli/install.ts).
+ * Registered in the `plugins` array of opencode.json (see cli/harnesses/opencode.ts).
  * Provides:
  *  - the tools of src/tools/table.ts in the `load_lock` namespace
  *  - automatic policy injection on every model call via the session

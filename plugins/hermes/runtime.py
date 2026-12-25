@@ -52,27 +52,26 @@ class RuntimeNotFound(Exception):
 
 
 def compare_versions(a: str, b: str) -> int:
-    """Same dotted comparison as src/shared/version.ts compareVersions."""
+    """Same order as src/shared/version.ts compareVersions."""
 
-    def parse(v: str) -> List[int]:
-        out = []
-        for part in str(v).split("."):
-            num = ""
-            for ch in part.strip():
-                if ch.isdigit():
-                    num += ch
-                else:
-                    break
-            out.append(int(num) if num else 0)
-        return out
+    def parse(v: str) -> Tuple[List[int], List[str]]:
+        core, _, prerelease = str(v).split("+", 1)[0].partition("-")
+        numbers = [re.match(r"\s*([0-9]*)", part).group(1) for part in core.split(".")]
+        return [int(n or 0) for n in numbers], prerelease.split(".") if prerelease else []
 
-    pa, pb = parse(a), parse(b)
-    for i in range(max(len(pa), len(pb))):
-        x = pa[i] if i < len(pa) else 0
-        y = pb[i] if i < len(pb) else 0
-        if x != y:
-            return -1 if x < y else 1
-    return 0
+    (na, pa), (nb, pb) = parse(a), parse(b)
+    length = max(len(na), len(nb))
+    na += [0] * (length - len(na))
+    nb += [0] * (length - len(nb))
+    if na != nb:
+        return -1 if na < nb else 1
+    if not pa or not pb:
+        return bool(pb) - bool(pa)
+    # Numeric identifiers sort below the others; a shorter prerelease below a longer one it starts.
+    ka, kb = (
+        [(0, int(i), "") if re.fullmatch(r"[0-9]+", i) else (1, 0, i) for i in ids] for ids in (pa, pb)
+    )
+    return (ka > kb) - (ka < kb)
 
 
 # ---------------------------------------------------------------------------
@@ -439,20 +438,25 @@ def run_cli(
         return EXIT_INTERNAL, "", f"load-lock: failed to run launcher: {exc}"
 
 
-def run_reads_permit_env() -> bool:
-    """Whether ``load-lock run`` takes its permit from LOAD_LOCK_PERMIT.
+def command_help(command: str) -> str:
+    """The help of a command of the CLI, which names what this runtime supports; "" when it gives none.
 
-    A runtime that does not would acquire a second permit, so its help is asked
-    each time: the copy may be replaced while Hermes runs.
+    Asked each time: the copy may be replaced while Hermes runs.
     """
-    code, stdout, _stderr = run_cli(["help", "run"], json_output=False, timeout_s=30.0)
-    return code == 0 and "LOAD_LOCK_PERMIT" in stdout
+    code, stdout, _stderr = run_cli(["help", command], json_output=False, timeout_s=30.0)
+    return stdout if code == 0 else ""
+
+
+def reads_permit_env(command: str) -> bool:
+    """Whether this command of the CLI takes its permit from LOAD_LOCK_PERMIT."""
+    return "LOAD_LOCK_PERMIT" in command_help(command)
 
 
 def call_cli(
     args: Sequence[str],
     timeout_s: float = 60.0,
     json_output: bool = True,
+    env: Optional[Dict[str, str]] = None,
 ) -> Dict[str, Any]:
     """Run the CLI and return a snake_cased envelope: ok/exit_code + merged fields.
 
@@ -464,7 +468,7 @@ def call_cli(
     (queued results DO print JSON); non-JSON text stays under "result".
     """
     try:
-        code, stdout, stderr = run_cli(args, json_output=json_output, timeout_s=timeout_s)
+        code, stdout, stderr = run_cli(args, json_output=json_output, timeout_s=timeout_s, env=env)
     except RuntimeNotFound as exc:
         return {"ok": False, "exit_code": EXIT_INTERNAL, "error": str(exc), "result": None}
     text = stdout.strip()
@@ -488,6 +492,17 @@ def call_cli(
     if code != 0 and stderr.strip():
         envelope["stderr"] = stderr.strip().splitlines()[-1]
     return envelope
+
+
+def call_with_permit(command: str, permit_token: str, args: Sequence[str] = (), timeout_s: float = 60.0) -> Dict[str, Any]:
+    """``call_cli`` for a command on a permit, whose token stays out of the arguments when the CLI allows it."""
+    try:
+        in_env = reads_permit_env(command)
+    except RuntimeNotFound as exc:
+        return {"ok": False, "exit_code": EXIT_INTERNAL, "error": str(exc), "result": None}
+    if in_env:
+        return call_cli([command, *args], timeout_s=timeout_s, env={"LOAD_LOCK_PERMIT": permit_token})
+    return call_cli([command, "--permit", permit_token, *args], timeout_s=timeout_s)
 
 
 def command_source() -> str:

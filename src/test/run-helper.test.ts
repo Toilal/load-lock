@@ -6,9 +6,9 @@
 import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, onCleanup, runCli, startDaemon, tempDir, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join, relative } from "node:path";
 import type { LLClient } from "../shared/client.js";
@@ -252,14 +252,47 @@ test("run: the permit comes from LOAD_LOCK_PERMIT when --permit is absent, and t
   assert.match(empty.stderr, /LOAD_LOCK_PERMIT is empty/);
 });
 
-test("run: a daemon it starts does not see LOAD_LOCK_PERMIT", { skip: process.platform !== "linux" && "reads /proc" }, async (t) => {
-  const dir = tempDir("ll-run-env-", t);
-  const env = daemonEnv(dir);
-  await runCli({ env: { ...env, LOAD_LOCK_PERMIT: "prm_unknown" } }, ["run", "--", "true"]);
-  const { pid } = JSON.parse(readFileSync(join(dir, "daemon.json"), "utf8"));
-  const environ = readFileSync(`/proc/${pid}/environ`, "utf8");
-  assert.ok(environ.includes(dir));
-  assert.ok(!environ.includes("LOAD_LOCK_PERMIT"));
+const PERMIT_COMMANDS = [["release"], ["mark-started"], ["attach-pid", "--pid", String(process.pid)]];
+
+test("a daemon started by a command on a permit does not see LOAD_LOCK_PERMIT", { skip: process.platform !== "linux" && "reads /proc" }, async (t) => {
+  for (const command of [["run", "--", "true"], ...PERMIT_COMMANDS]) {
+    const dir = tempDir("ll-run-env-", t);
+    const env = daemonEnv(dir);
+    await runCli({ env: { ...env, LOAD_LOCK_PERMIT: "prm_unknown" } }, command);
+    const { pid } = JSON.parse(readFileSync(join(dir, "daemon.json"), "utf8"));
+    const environ = readFileSync(`/proc/${pid}/environ`, "utf8");
+    assert.ok(environ.includes(dir));
+    assert.ok(!environ.includes("LOAD_LOCK_PERMIT"), command[0]);
+  }
+});
+
+test("release, mark-started, attach-pid: the permit comes from LOAD_LOCK_PERMIT when --permit is absent", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const phase = async () => (await c.request("status")).pools[0].holders[0]?.phase;
+  const after: Record<string, string | undefined> = { release: undefined, "mark-started": "running_untracked", "attach-pid": "running_tracked" };
+  for (const command of PERMIT_COMMANDS) {
+    const [name] = command;
+    const run = (permit: string | undefined, ...flags: string[]) =>
+      runCli({ env: { ...d.env, ...(permit === undefined ? {} : { LOAD_LOCK_PERMIT: permit }) } }, [...command, ...flags]);
+    for (const by of ["variable", "flag"]) {
+      const { permitToken } = (await c.request("acquire", { agentId: "a", opKey: `${name} ${by}`, reason: "r" })).entry;
+      for (const [wrong, message] of [
+        [await run(undefined), /--permit <token> or LOAD_LOCK_PERMIT required/],
+        [await run(""), /LOAD_LOCK_PERMIT is empty/],
+        [await run(permitToken, "--permit="), /--permit is empty/],
+      ] as const) {
+        assert.equal(wrong.code, 64, `${name}: ${wrong.stderr}`);
+        assert.match(wrong.stderr, message);
+      }
+      assert.equal(await phase(), "claimed", `${name}: nothing was done`);
+      const r = await (by === "variable" ? run(permitToken) : run("prm_other", "--permit", permitToken));
+      assert.equal(r.code, 0, `${name} by ${by}: ${r.stderr}`);
+      assert.equal(await phase(), after[name], `${name} by ${by}`);
+      await c.request("release", { permitToken });
+    }
+  }
 });
 
 test("run: a request paused by a missed offer is not run, and the output names rejoin", async (t) => {
@@ -440,6 +473,18 @@ async function interrupted(t: CleanupScope, d: DaemonHandle, flags: string[]): P
   return { code, stderr };
 }
 
+for (const [flags, message] of [[[], /^SIGTERM received; the command was not started$/], [["--op-key", "K"], /^queued at position 1/]] as const) {
+  test(`run: --status-file tells of a signal received before the command starts (${flags.length ? "--op-key" : "generated key"})`, posix, async (t) => {
+    const d = await startDaemon(t);
+    await fill(await connected(t, d));
+    const file = join(d.dir, "status.json");
+    assert.equal((await interrupted(t, d, ["--status-file", file, ...flags])).code, 143);
+    const { message: said, ...rest } = JSON.parse(readFileSync(file, "utf8"));
+    assert.deepEqual(rest, { started: false, code: "interrupted" });
+    assert.match(said, message);
+  });
+}
+
 test("run: a signal received while waiting cancels a request with a generated key", posix, async (t) => {
   const d = await startDaemon(t);
   const c = await connected(t, d);
@@ -490,6 +535,65 @@ test("run: a lost association gives back a permit granted to the run, not one ta
   await delay(5);
   assert.equal((await run()).code, 69);
   assert.deepEqual((await poolOf(c)).holders.map((h) => [h.requestId, h.phase]), [[entry.requestId, "claimed"]]);
+});
+
+test("run: --status-file says whether the command started, and why not", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const file = join(d.dir, "status.json");
+  const status = () => JSON.parse(readFileSync(file, "utf8"));
+  const run = (args: string[], via: Pick<DaemonHandle, "env"> = d) => {
+    writeFileSync(file, "left by another run");
+    return runCli(via, ["run", "--agent", "me", "--status-file", file, ...args]);
+  };
+  const refused = async (exit: number, code: string, message: RegExp, args: string[], via?: Pick<DaemonHandle, "env">, started = false) => {
+    const r = await run(args, via);
+    const { message: said, ...rest } = status();
+    assert.deepEqual([r.code, rest], [exit, { started, code }], r.stderr);
+    assert.match(said, message);
+    assert.ok(r.stderr.includes(said), r.stderr);
+  };
+  const permitOf = async (opKey: string): Promise<string> => (await c.request("acquire", { agentId: "me", opKey, reason: "test" })).entry.permitToken;
+
+  for (const exit of [0, 65, 69]) {
+    assert.equal((await run(["--", `echo 'load-lock: permit already in use' >&2; exit ${exit}`])).code, exit);
+    assert.deepEqual(status(), { started: true });
+  }
+
+  await refused(64, "usage", /missing command/, []);
+  await refused(64, "usage", /unknown flag --nope/, ["--nope", "--", "true"]);
+  await refused(65, "invalid", /unknown pool/, ["--pool", "missing", "--", "true"]);
+  await refused(127, "cannot_start", /cannot start command/, ["--", join(d.dir, "missing"), "arg"]);
+  await refused(69, "stale_token", /permit no longer startable/, ["--permit", "prm_unknown", "--", "true"]);
+
+  const permit = await permitOf("K");
+  await c.request("mark_started", { permitToken: permit });
+  await refused(69, "wrong_state", /permit already in use/, ["--permit", permit, "--", "true"]);
+  await refused(69, "wrong_state", /same --op-key/, ["--op-key", "K", "--", "true"]);
+  await refused(68, "busy", /--no-queue was given/, ["--no-queue", "--", "true"]);
+  await refused(68, "busy", /its request was cancelled/, ["--wait-ms", "0", "--", "true"]);
+  await refused(68, "queued", /queued at position 1/, ["--op-key", "Q", "--wait-ms", "0", "--", "true"]);
+  await c.request("release", { permitToken: permit });
+  await c.request("decline", { offerToken: (await c.request("pending", { agentId: "me" })).offers[0].offerToken });
+  await refused(68, "paused", /is paused/, ["--op-key", "Q", "--wait-ms", "0", "--", "true"]);
+
+  const lost = await proxied(t, d, (method) => (method === "start_job" ? { error: { code: "stale_token", message: "gone" } } : undefined));
+  await refused(69, "stale_token", /had started and was killed/, ["--", "sleep 30"], lost, true);
+  await d.stop();
+  await refused(70, "unavailable", /./, ["--", "true"], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: "1" } });
+});
+
+test("run: a --status-file that cannot be written is refused before anything starts", async (t) => {
+  const d = await startDaemon(t);
+  const ran = join(d.dir, "ran");
+  const pipe = join(d.dir, "pipe");
+  spawnSync("mkfifo", [pipe]);
+  for (const [flag, message] of [[`--status-file=${join(d.dir, "missing", "status")}`, /cannot write --status-file/], [`--status-file=${existsSync(pipe) ? pipe : d.dir}`, /is not a regular file/], ["--status-file=", /--status-file is empty/]] as const) {
+    const r = await runCli(d, ["run", flag, "--", `echo x > '${ran}'`]);
+    assert.equal(r.code, 64, r.stderr);
+    assert.match(r.stderr, message);
+  }
+  assert.equal(existsSync(ran), false);
 });
 
 test("run: the request records the directory of --cwd, made absolute", async (t) => {

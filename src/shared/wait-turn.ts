@@ -21,10 +21,8 @@
 import {
   EntrySnapshot,
   EventsResult,
-  GetConfigResult,
   OwnerEntrySnapshot,
   PendingResult,
-  ProtocolError,
   StatusResult,
   WaitForTurnResult,
   WaitForTurnState,
@@ -33,15 +31,7 @@ import { LLClient } from "./client.js";
 import { heldNextAction, START_WORK } from "./next-action.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { printableJson } from "./text.js";
-import { requestAtWaitStart } from "./wait-start.js";
-
-/** Thrown when the caller aborts the wait (AbortSignal). Benign — never an error surface. */
-export class WaitAbortedError extends Error {
-  constructor() {
-    super("wait aborted by caller");
-    this.name = "AbortError";
-  }
-}
+import { DEFAULT_WAIT_MS, POLL_MS, requestAtWaitStart, sleep, waitBudget, WaitAbortedError } from "./wait-start.js";
 
 export interface WaitForTurnOpts {
   client: LLClient;
@@ -61,26 +51,6 @@ export interface WaitForTurnOpts {
   signal?: AbortSignal;
   /** How the caller's surface names an agent id. Defaults to the parameter of the tools. */
   agentOption?: (agentId: string) => string;
-}
-
-const DEFAULT_TIMEOUT_MS = 600_000;
-const DEFAULT_POLL_MS = 200;
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => {
-      signal?.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      clearTimeout(t);
-      reject(new WaitAbortedError());
-    };
-    if (signal) {
-      if (signal.aborted) return onAbort();
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
-  });
 }
 
 /** What `load-lock wait --id` and the wait_for_turn tools answer. */
@@ -114,7 +84,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   // Events are filtered by the agent id of the request, which may not be the caller's.
   let owner = opts.agentId;
   const signal = opts.signal;
-  const pollMs = opts.pollMs ?? DEFAULT_POLL_MS;
+  const pollMs = opts.pollMs ?? POLL_MS;
   const start = Date.now();
 
   if (signal?.aborted) throw new WaitAbortedError();
@@ -141,19 +111,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   }
 
   // ---- clamp the wait budget to the machine config ----
-  let budget = opts.timeoutMs ?? opts.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
-  let clamped = false;
-  try {
-    const cfg = await requestAtWaitStart<GetConfigResult>(client, "get_config", {}, signal);
-    const cap = cfg.config?.maxTurnWaitMs;
-    if (typeof cap === "number" && budget > cap) {
-      budget = cap;
-      clamped = true;
-    }
-  } catch (err) {
-    if (err instanceof ProtocolError && err.code === "unavailable") throw err;
-    /* config unreadable right now — proceed with the caller's budget */
-  }
+  const { budget, clamped } = await waitBudget(client, opts.timeoutMs ?? opts.defaultTimeoutMs ?? DEFAULT_WAIT_MS, signal);
   const deadline = budget > 0 ? start + budget : 0; // budget 0 = check-only
   const checkOnly = budget === 0;
 
@@ -178,7 +136,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
     state,
     requestId,
     waitedMs: Date.now() - start,
-    ...(clamped ? { effectiveWaitMs: budget } : {}),
+    ...clamped,
     ...extra,
     nextAction,
   });

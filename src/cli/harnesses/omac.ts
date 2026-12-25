@@ -8,11 +8,12 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { gitRoot, realpathOr } from "../../shared/paths.js";
 import { PKG_NAME } from "../../shared/pkginfo.js";
 import { resolveStateDir, sandboxDir } from "../../shared/transport.js";
 import { ConfigFileError, readJsonConfig } from "../md-section.js";
 import { isObject, isPackageDir, readJson, sameFile } from "./entries.js";
-import { packageOf, type Package } from "./package.js";
+import { runningPackage, type Package } from "./package.js";
 import { arrayAt, objectAt, prepareJson, writeJsonWithout } from "./parts.js";
 import { configHome, type Ctx, type HarnessDescriptor, type Part } from "./types.js";
 
@@ -40,19 +41,8 @@ const ENV_ENTRY = "LOAD_LOCK_*"; // allow_vars trailing-* prefix (verified: acce
  * it, and a read grant would be noise.
  */
 function omacReadGrant(pkg: Package): string | null {
-  let root = pkg.root;
-  try {
-    root = fs.realpathSync(root);
-  } catch {
-    /* keep the unresolved path — omac grants are not existence-filtered */
-  }
-  for (let dir = root; ; ) {
-    if (fs.existsSync(path.join(dir, ".git"))) return null; // repo checkout / git worktree
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-  return root;
+  const root = realpathOr(pkg.root);
+  return gitRoot(root) ? null : root;
 }
 
 const omacDir = (c: Ctx) => path.join(configHome(c), "omac");
@@ -70,7 +60,7 @@ const GRANTS: [section: string, key: string, isOurs: (entry: string, stateDir: s
 /** Our grants in a profile; a list of anything but strings holds none. */
 function grantsIn(profile: Record<string, any>, c: Ctx) {
   const stateDir = resolveStateDir(c.platform, c.env);
-  const readTree = omacReadGrant(packageOf());
+  const readTree = omacReadGrant(runningPackage());
   return GRANTS.flatMap(([section, key, isOurs]) => {
     const list = isObject(profile[section]) ? profile[section][key] : undefined;
     if (!Array.isArray(list) || !list.every((e) => typeof e === "string")) return [];

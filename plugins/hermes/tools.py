@@ -34,14 +34,16 @@ import os
 import random
 import re
 import signal
+import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import policy, runtime
-from .runtime import EXIT_CANNOT_START, EXIT_INTERNAL, EXIT_PROTOCOL, EXIT_WAIT_FAIL, RuntimeNotFound
+from .runtime import EXIT_CANNOT_START, EXIT_INTERNAL, EXIT_PROTOCOL, EXIT_USAGE, EXIT_WAIT_FAIL, RuntimeNotFound
 
 TOOLSET = "load-lock"
 
@@ -50,17 +52,23 @@ TOOLSET = "load-lock"
 # ---------------------------------------------------------------------------
 
 
+_FIRST_ID: Dict[str, str] = {}  # agent id of a session that a compaction made -> the one its conversation began with
+
+
 def agent_id(kwargs: Dict[str, Any]) -> str:
     """Session-derived agent identity: one load-lock agent per Hermes session.
 
     ``session_id`` is preferred; ``task_id`` (subagent dispatches) keeps
     parent and child distinguishable, which is exactly what a machine-wide
-    budget wants when a session spawns parallel workers.
+    budget wants when a session spawns parallel workers. A session that a
+    compaction made keeps the identity of the one it continues, whose
+    requests and permits it goes on with.
     """
     for key in ("agent_id", "session_id", "task_id"):
         value = kwargs.get(key)
         if isinstance(value, str) and value.strip():
-            return "hermes:" + value.strip()
+            agent = "hermes:" + value.strip()
+            return _FIRST_ID.get(agent, agent)
     return "hermes:pid-" + str(os.getpid())
 
 
@@ -76,20 +84,22 @@ class Heartbeat:
     CLI calls — it can keep ``mark_started`` permits alive while the session
     lives. Every ``interval_s``, ``load-lock heartbeat`` renews the sessions
     seen in the last ``window_s``, and the owner of each permit marked as
-    started here, until its release: up to the ``on_session_end`` of the
-    session that marked it (Hermes sends it at the end of each turn), then as
-    long as that session is renewed. When a session (or this plugin/agent
+    started here, until its release or the ``on_session_finalize`` of the
+    session that marked it. Hermes never finalizes some sessions (cron runs,
+    some subagents), so that renewal also stops ``held_window_s`` after the
+    last load-lock call of the session. When a session (or this plugin/agent
     process) dies, renewal stops and the daemon reclaims the
     lease: a dead agent never strands a permit. Heartbeats are idempotent
     and harmless for agents that hold nothing.
     """
 
-    def __init__(self, interval_s: float = 15.0, window_s: float = 900.0):
+    def __init__(self, interval_s: float = 15.0, window_s: float = 900.0, held_window_s: float = 4 * 3600.0):
         self.interval_s = interval_s
         self.window_s = window_s
+        self.held_window_s = held_window_s
         self._lock = threading.Lock()
         self._seen: Dict[str, float] = {}
-        self._held: Dict[str, Tuple[str, str, bool]] = {}  # permit token -> (session, owner, in its turn)
+        self._held: Dict[str, Tuple[str, str]] = {}  # permit token -> (session, owner)
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -99,39 +109,31 @@ class Heartbeat:
             if len(self._seen) > 512:  # prune dead sessions occasionally
                 now = time.monotonic()
                 self._seen = {
-                    a: t for a, t in self._seen.items() if now - t < self.window_s
+                    a: t for a, t in self._seen.items() if now - t < self.held_window_s
                 }
 
     def hold(self, permit_token: str, session: str, owner: str) -> None:
         with self._lock:
-            self._held[permit_token] = (session, owner, True)
+            self._held[permit_token] = (session, owner)
 
     def release(self, permit_token: str) -> None:
         with self._lock:
             self._held.pop(permit_token, None)
 
     def end_session(self, session: str) -> None:
+        """Stop the renewal of a session, unless it calls again."""
         with self._lock:
-            for permit, (holder, owner, _) in self._held.items():
-                if holder == session:
-                    self._held[permit] = (session, owner, False)
-
-    def move_session(self, old: str, new: str) -> None:
-        with self._lock:
-            if old in self._seen:
-                self._seen[new] = max(self._seen[old], self._seen.get(new, 0.0))
-            for permit, (holder, owner, in_turn) in self._held.items():
-                if holder == old:
-                    self._held[permit] = (new, owner, in_turn)
+            self._seen.pop(session, None)
 
     def renewed(self) -> List[str]:
         now = time.monotonic()
         with self._lock:
-            agents = {a for a, t in self._seen.items() if now - t < self.window_s}
-            agents.update([
-                owner for session, owner, in_turn in self._held.values()
-                if in_turn or session in agents
-            ])
+            age = {a: now - t for a, t in self._seen.items()}
+            agents = {a for a, quiet_s in age.items() if quiet_s < self.window_s}
+            agents.update(
+                owner for session, owner in self._held.values()
+                if session in age and age[session] < self.held_window_s
+            )
         return sorted(agents)
 
     def start(self) -> None:
@@ -166,26 +168,30 @@ class Heartbeat:
 _OUTPUT_CHUNKS = 200
 _OUTPUT_TAIL_CHARS = 4000
 
-# How the last line of `load-lock run` starts when the command does not run.
+# How the last line of a `load-lock run` that wrote no status file starts when the command does not run.
 _NOT_STARTED = tuple(
     "load-lock: " + text
-    for text in ("cannot start command", "permit no longer startable", "permit already in use", "permit not associated")
+    for text in ("cannot start command", "permit no longer startable", "permit already in use", "permit not associated", "run: cannot write --status-file")
 )
+
+_STATUS_FILE = "status.json"
 
 # How long the processes of a job may take to end after SIGTERM.
 _KILL_AFTER_S = 5.0
 # How many times the daemon is asked which processes those are, when it does not answer.
 _KILL_ATTEMPTS = 60
+# How long a stop waits for the daemon to say whether a run that has exited left processes.
+_SETTLE_S = 5.0
 
 
 class Job:
     __slots__ = (
         "id", "proc", "command", "permit_token", "agent", "spawned_ms", "ended_ms", "started_at",
         "exited_at", "exit_code", "output", "lock", "done", "stop_requested",
-        "permit_held",
+        "permit_held", "status_dir", "status",
     )
 
-    def __init__(self, proc, command: str, permit_token: str, agent: str, spawned_ms: float):
+    def __init__(self, proc, command: str, permit_token: str, agent: str, spawned_ms: float, status_dir: str = ""):
         self.id = "job_%d_%s" % (proc.pid, "".join(random.choices("abcdefghijklmnopqrstuvwxyz0123456789", k=6)))
         self.proc = proc
         self.command = command
@@ -202,6 +208,9 @@ class Job:
         self.stop_requested = False
         # Who still holds the permit once the CLI has exited, in words; "" when nobody does.
         self.permit_held = ""
+        self.status_dir = status_dir
+        # What the CLI wrote to its --status-file; None when it has none or wrote nothing.
+        self.status: Optional[Dict[str, Any]] = None
 
     @property
     def running(self) -> bool:
@@ -214,12 +223,30 @@ class Job:
     @property
     def refusal(self) -> str:
         """Why the command does not run, or "" when it did."""
-        if self.exit_code not in (EXIT_CANNOT_START, EXIT_PROTOCOL, EXIT_WAIT_FAIL):
+        if self.status is not None:
+            return f"load-lock: {self.status.get('message')}" if "code" in self.status else ""
+        if self.exit_code not in (EXIT_CANNOT_START, EXIT_USAGE, EXIT_PROTOCOL, EXIT_WAIT_FAIL):
             return ""
         # The command's own output may leave no line break before it.
         last = (self.tail().splitlines() or [""])[-1]
         starts = [last.find(text) for text in _NOT_STARTED if text in last]
         return last[min(starts):] if starts else ""
+
+    @property
+    def stopped(self) -> bool:
+        """Whether job_stop ended it, before its command started included."""
+        return self.stop_requested and (not self.refusal or (self.status or {}).get("code") == "interrupted")
+
+    def read_status(self) -> None:
+        """Take what the CLI, now over, wrote to its --status-file, and remove the file."""
+        if not self.status_dir:
+            return
+        try:
+            status = json.loads((Path(self.status_dir) / _STATUS_FILE).read_text(encoding="utf-8"))
+            self.status = status if isinstance(status, dict) else None
+        except (OSError, ValueError):
+            pass
+        shutil.rmtree(self.status_dir, ignore_errors=True)
 
     def refresh_permit(self) -> None:
         """Ask again about a permit that was still held at the last answer."""
@@ -311,23 +338,37 @@ class JobManager:
         prefix, _source = runtime.resolve_runtime()
         argv = ["run"]
         env = runtime.child_env(job=True)
-        if runtime.run_reads_permit_env():
+        run_help = runtime.command_help("run")
+        # A run that ignored LOAD_LOCK_PERMIT would acquire a second permit.
+        if "LOAD_LOCK_PERMIT" in run_help:
             env["LOAD_LOCK_PERMIT"] = permit_token
         else:
             argv += ["--permit", permit_token]
         if cwd:
             argv += ["--cwd", cwd]
+        status_dir = ""
+        if "--status-file" in run_help:
+            try:
+                status_dir = tempfile.mkdtemp(prefix="load-lock-run-")
+                argv += ["--status-file", os.path.join(status_dir, _STATUS_FILE)]
+            except OSError:
+                pass  # no usable temporary directory: the refusal is read in the output
         argv += ["--", command]
         argv = prefix + argv
         spawned_ms = time.time() * 1000
-        proc = subprocess.Popen(
-            argv,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL,
-            env=env,
-        )
-        job = Job(proc, command, permit_token, agent, spawned_ms)
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                stdin=subprocess.DEVNULL,
+                env=env,
+            )
+        except BaseException:
+            if status_dir:
+                shutil.rmtree(status_dir, ignore_errors=True)
+            raise
+        job = Job(proc, command, permit_token, agent, spawned_ms, status_dir)
         with self._lock:
             self._jobs[job.id] = job
             if len(self._jobs) > 256:  # bound memory: forget long-dead jobs
@@ -371,6 +412,7 @@ class JobManager:
         job.ended_ms = time.time() * 1000
         # Background processes keep the pipe open, so its end may never come.
         err_pump.join(0.2)
+        job.read_status()
         job.permit_held = _permit_holder(job.permit_token)
         job.exit_code = code
         job.done.set()
@@ -415,6 +457,7 @@ class JobManager:
                 pass
         else:
             # The command has exited: only its background processes may be left.
+            job.done.wait(_SETTLE_S)
             job.refresh_permit()
             if not job.permit_held:
                 return False
@@ -464,6 +507,12 @@ def _envelope(args: List[str], kwargs: Dict[str, Any], timeout_s: float) -> Dict
     """Run the CLI, merge the JSON result, touch the heartbeat for the agent."""
     HEARTBEAT.touch(agent_id(kwargs))
     return runtime.call_cli(args, timeout_s=timeout_s)
+
+
+def _permit_envelope(command: str, token: str, kwargs: Dict[str, Any], args: Sequence[str] = ()) -> Dict[str, Any]:
+    """The same for a command on a permit."""
+    HEARTBEAT.touch(agent_id(kwargs))
+    return runtime.call_with_permit(command, token, args)
 
 
 def _as_int(value: Any) -> Optional[int]:
@@ -592,12 +641,12 @@ def h_release(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     token = _as_str(args.get("permit_token"))
     if not token:
         return {"ok": False, "error": "release requires 'permit_token'"}
-    cli = ["release", "--permit", token]
+    cli = []
     for name in ("outcome", "reason"):
         value = _as_str(args.get(name))
         if value:
             cli.append(f"--{name}={value}")
-    envelope = _envelope(cli, kwargs, 60.0)
+    envelope = _permit_envelope("release", token, kwargs, cli)
     if envelope.get("ok"):
         HEARTBEAT.release(token)
     if isinstance(envelope.get("note"), str):
@@ -758,21 +807,21 @@ def h_attach_pid(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     pid = _as_int(args.get("pid"))
     if not token or pid is None or pid <= 0:
         return {"ok": False, "error": "attach_pid requires 'permit_token' and a positive integer 'pid'"}
-    return _envelope(["attach-pid", "--permit", token, "--pid", str(pid)], kwargs, 60.0)
+    return _permit_envelope("attach-pid", token, kwargs, ["--pid", str(pid)])
 
 
 def h_mark_started(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     token = _as_str(args.get("permit_token"))
     if not token:
         return {"ok": False, "error": "mark_started requires 'permit_token'"}
-    envelope = _envelope(["mark-started", "--permit", token], kwargs, 60.0)
+    envelope = _permit_envelope("mark-started", token, kwargs)
     if envelope.get("ok"):
         session = agent_id(kwargs)
         owner = (envelope.get("entry") or {}).get("agent_id") or session
         HEARTBEAT.hold(token, session, owner)
         envelope["note"] = (
             "The Hermes plugin renews this permit's lease automatically until "
-            "your turn ends, then for 15 minutes after your last load-lock "
+            "your session ends, for 4 hours at most after your last load-lock "
             "call; after that, or if the session dies, the daemon reclaims it. "
             "Prefer run_with_permit for full lifecycle ownership."
         )
@@ -833,7 +882,7 @@ def wait_local_job(job: Job, timeout_ms: int) -> Dict[str, Any]:
     """Bounded sleep over a local job; mirrors waitForLocalJob semantics."""
     if job.done.wait(max(timeout_ms, 0) / 1000.0):
         job.refresh_permit()
-        if job.refusal:
+        if job.refusal and not job.stopped:
             envelope = job.snapshot()
             envelope.update({
                 "state": "failed",
@@ -1046,15 +1095,16 @@ def post_compaction(**kwargs):
     Hermes 0.23+ calls this hook after compaction; clearing the session's
     inject state makes the next pre_llm_call re-inject the brief (the
     length-shrink heuristic in pre_llm_call covers older Hermes builds).
-    A compaction may move the conversation to a new session, whose
-    on_session_end then ends the turn: its permits go with it.
+    A compaction may move the conversation to a new session, which keeps
+    the load-lock identity of the old one (see agent_id).
     """
     try:
-        old_session = kwargs.get("old_session_id")
-        if old_session:
-            HEARTBEAT.move_session(
-                agent_id({"session_id": old_session}), agent_id(kwargs)
-            )
+        old_session, new_session = kwargs.get("old_session_id"), kwargs.get("session_id")
+        if old_session and new_session:
+            first = agent_id({"session_id": old_session})
+            new = "hermes:" + str(new_session).strip()
+            if new != first:
+                _FIRST_ID[new] = first
         session_id = str(
             kwargs.get("session_id") or kwargs.get("old_session_id") or ""
         )
@@ -1100,30 +1150,27 @@ def pre_tool_call(tool_name: str = "", args: Optional[Dict[str, Any]] = None, ta
     }
 
 
-def on_session_end(**kwargs):
+def on_session_finalize(**kwargs):
     """Best-effort cleanup: cancel this session's queued/offered/paused
     requests so a finished conversation does not hold queue slots. Held
     permits are left to their normal lifecycle (tracked jobs release on
-    exit; untracked permits lapse once the heartbeat window and then their
-    lease have passed)."""
+    exit; the lease of untracked permits is no longer renewed)."""
     try:
+        if not kwargs.get("session_id"):  # Hermes had no active session
+            return None
         agent = agent_id(kwargs)
         HEARTBEAT.end_session(agent)
         probe = runtime.call_cli(["pending", "--agent", agent], timeout_s=20.0)
-        pending = {}
-        for key in ("offers", "queue", "paused"):
-            value = probe.get(key)
-            if isinstance(value, list):
-                pending[key] = value
         cancelled = []
-        for entries in pending.values():
-            for entry in entries:
+        for key in ("offers", "queue", "paused"):
+            entries = probe.get(key)
+            for entry in entries if isinstance(entries, list) else []:
                 request_id = entry.get("request_id") if isinstance(entry, dict) else None
                 if request_id:
                     runtime.call_cli(["cancel", "--id", request_id, "--agent", agent], timeout_s=20.0)
                     cancelled.append(request_id)
         with _INJECT_LOCK:
-            _INJECT_STATE.pop(str(kwargs.get("session_id") or ""), None)
+            _INJECT_STATE.pop(str(kwargs["session_id"]), None)
         return {"cancelled": cancelled} if cancelled else None
     except Exception:
         return None

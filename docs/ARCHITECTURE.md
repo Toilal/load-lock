@@ -450,7 +450,7 @@ any error means the hook acts exactly as before.
 | Harness gone without stopping its MCP server | The server exits when its stdin ends. With a `run_with_permit` job still running, it stops its heartbeats and its waits at once, goes on reading the output of the job, and exits once nothing writes to it any more. Untracked permits end with their lease, queued requests keep their place until they expire, and the server gives back a permit obtained by a call still under way when its stdin ended |
 | Background job outlives the tool call | pgid tracking retains the permit until the whole group exits |
 | Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens; paused ones stay paused |
-| Session over with requests waiting | Cancelled at once where the harness tells (Claude Code, OpenCode; Hermes tells at the end of each turn); elsewhere the offer expires and the paused request is cancelled after 1 hour |
+| Session over with requests waiting | Cancelled at once where the harness tells (Claude Code, OpenCode, Hermes for the sessions it finalizes); elsewhere the offer expires and the paused request is cancelled after 1 hour |
 | Damaged `config.json` / `journal.json` | Kept as `<file>.corrupt`; the daemon starts on defaults / without the lost entries, and says so in `status`, `doctor` and `daemon.log` |
 | Several daemons started at once, or over what a crash left | `daemon.lock` lets one serve; the others exit without touching the sockets or the state files |
 | State dir not writable, disk full | No daemon can start, and the client says why at once. A running one keeps serving from memory; `status` reports the failed write until one succeeds; `configure` fails and changes nothing |
@@ -526,6 +526,29 @@ A sandbox socket that cannot be opened (a path over the Unix-socket length
 limit, for instance) is recorded in `daemon.json`, shown by `doctor`, and
 leaves the main socket serving. Windows has no sandbox socket: no sandbox
 recipe uses its named pipe.
+
+## Package entry points
+
+What the package exports is frozen: an entry listed here stays under the same
+name, since configs, adapters and installed copies resolve them. Any other
+path is internal, and importing it is refused. `src/test/package.test.ts`
+compares this list with `package.json` and with what is packed.
+
+| Specifier | What it is |
+|---|---|
+| `@aron98/load-lock` | the OpenCode plugin |
+| `@aron98/load-lock/tui` | the OpenCode TUI panel |
+| `@aron98/load-lock/shared/client`, `@aron98/load-lock/shared/client.js` | the client of the daemon |
+| `@aron98/load-lock/shared/protocol`, `@aron98/load-lock/shared/protocol.js` | the wire types |
+| `@aron98/load-lock/policy/text`, `@aron98/load-lock/policy/text.js` | the policy texts |
+| `@aron98/load-lock/mcp/server`, `@aron98/load-lock/mcp/server.js` | the MCP server |
+| `@aron98/load-lock/core/daemon`, `@aron98/load-lock/core/daemon.js` | the daemon, to run in-process |
+| `@aron98/load-lock/dist/core/daemon-main.js` | the daemon's executable |
+| `@aron98/load-lock/dist/cli/main.js` | the `load-lock` executable |
+| `@aron98/load-lock/dist/mcp/main.js` | the `load-lock-mcp` executable |
+| `@aron98/load-lock/dist/adapters/opencode/plugin.js` | the OpenCode plugin, by its file |
+| `@aron98/load-lock/dist/adapters/opencode/tui.js` | the OpenCode TUI panel, by its file |
+| `@aron98/load-lock/dist/shared/client.js` | the client, by its file |
 
 ## Extension points
 
