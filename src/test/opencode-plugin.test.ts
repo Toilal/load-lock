@@ -100,14 +100,6 @@ test("opencode: the session that acquired under another agent_id is woken for it
   assert.equal((await call("claim", { offer_token, agent_id: "worker-name" })).state, "granted");
 });
 
-test("opencode: the permit of another session of the plugin is renewed, and mark_started says nothing (#19)", async (t) => {
-  const call = await openCodeTools(t, await startDaemon(t));
-  const { permit_token } = await call.from("ses_a", "acquire", { reason: "test", op_key: "k" });
-  const marked = await call.from("ses_b", "mark_started", { permit_token });
-  assert.equal(marked.entry.agentId, "ses_a");
-  assert.equal(marked.note, undefined);
-});
-
 test("opencode: of two sessions acting under one agent_id, the one whose request it is gets woken (#19)", async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
@@ -192,6 +184,39 @@ test("opencode: claim, cancel and rejoin act as the session", async (t) => {
   assert.equal((await call("claim", { offer_token: rejoined.entry.offerToken })).state, "granted");
   const queued = await call("acquire", { reason: "test", op_key: "k2" });
   assert.equal((await call("cancel", { request_id: queued.request_id })).entry.state, "cancelled");
+});
+
+test("opencode: a heartbeat renews the untracked permits taken as other agents (#20)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const call = await openCodeTools(t, d);
+  const renews = async (agentId: string) => {
+    const lease = async () => (await c.request("pending", { agentId })).held[0].leaseDeadline!;
+    const before = await lease();
+    call.beat();
+    await until(`the lease of ${agentId} is renewed`, async () => (await lease()) > before, 5_000, 20);
+  };
+
+  const { permit_token } = await call("acquire", { op_key: "o", reason: "test" });
+  await call("mark_started", { permit_token });
+  await renews("ses_1");
+  const queued = await c.request("acquire", { agentId: "claimed", opKey: "k", reason: "test" });
+  await call("release", { permit_token });
+  const [offer] = (await c.request("pending", { agentId: queued.entry.agentId })).offers;
+  const claimed = await call("claim", { offer_token: offer.offerToken, agent_id: "claimed" });
+  await c.request("mark_started", { permitToken: claimed.permit_token });
+  await renews("claimed");
+  await call("release", { permit_token: claimed.permit_token });
+
+  const { entry } = await c.request("acquire", { agentId: "marked", opKey: "k", reason: "test" });
+  await call("mark_started", { permit_token: entry.permitToken });
+  await renews("marked");
+  await call("release", { permit_token: entry.permitToken });
+
+  const acquired = await call("acquire", { op_key: "k", reason: "test", agent_id: "acquired" });
+  await c.request("mark_started", { permitToken: acquired.permit_token });
+  await renews("acquired");
 });
 
 test("opencode: a deleted session leaves no waiting request, and keeps its permit", async (t) => {

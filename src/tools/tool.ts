@@ -15,8 +15,8 @@ export interface ToolHost {
   jobs: Map<string, PermitJob>;
   /** The process groups that outlive a job, for `attach_pid`; undefined for one that could not be read. */
   outlivingGroups: () => (number | undefined)[];
-  /** The agent ids the adapter sends heartbeats for, when there are others than `agentId`. */
-  renewed?: ReadonlySet<string>;
+  /** The agent ids the adapter sends heartbeats for beside `agentId`: the tools add those they took a permit as. */
+  renewed: Set<string>;
   /** Aborted when the harness cancels the call. */
   signal?: AbortSignal;
 }

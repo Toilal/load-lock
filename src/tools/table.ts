@@ -50,16 +50,9 @@ const requestAs = (input: MaybeAs, host: ToolHost, method: string, params: Recor
 const relay = (input: MaybeAs, host: ToolHost, method: string, params: Record<string, unknown>) =>
   requestWithOffers(host.client, callerOf(input, host).agentId, method, params);
 
-const NOT_RENEWED =
-  "This permit was acquired under another agent_id than your session's: its lease is not renewed, and it is taken back at entry.leaseDeadline even if the work still runs. Release it before then; run longer work through run_with_permit or attach_pid, which need no lease.";
-
-/** Whether the heartbeats of the adapter reach the permit; undefined when the daemon does not answer. */
-async function isRenewed({ client, agentId, harness, renewed }: ToolHost, entry: EntrySnapshot): Promise<boolean | undefined> {
-  if (entry.agentId === agentId || renewed?.has(entry.agentId)) return true;
-  return client.request("pending", { agentId, harness }).then(
-    ({ held }: PendingResult) => held.some((permit) => permit.requestId === entry.requestId),
-    () => undefined,
-  );
+/** Has the adapter renew the lease of the permits of this agent. */
+function keepAlive(host: ToolHost, entry?: EntrySnapshot | null): void {
+  if (entry) host.renewed.add(entry.agentId);
 }
 
 /** The full guide, or the brief in a copy that ships without docs/. */
@@ -100,6 +93,7 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
         waitMs: input.wait_ms,
         subscribeIfBusy: input.subscribe_if_busy,
       });
+      keepAlive(host, res.entry);
       const e = res.entry ?? {};
       return answer(input, host, {
         state: res.state,
@@ -125,6 +119,7 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
     required: ["offer_token"],
     async run(input, host) {
       const res = await requestAs(input, host, "claim", { offerToken: input.offer_token });
+      keepAlive(host, res.entry);
       const e = res.entry ?? {};
       return answer(
         input,
@@ -242,6 +237,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
           timeoutMs: input.timeout_ms,
           signal: host.signal,
         });
+        if (r.state === "granted") keepAlive(host, r.entry);
         return await answer(input, host, waitForTurnAnswer(r));
       } catch (err) {
         if (!(err instanceof WaitAbortedError)) throw err;
@@ -332,12 +328,13 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     name: "mark_started",
     title: "Mark execution started (untracked)",
     description:
-      "Tell load-lock that the heavy work starts when you cannot associate a process (no run_with_permit, no attach_pid). Call it right before a command that blocks you: called after it, the start deadline may have passed. The permit then runs on a heartbeat lease: your load-lock adapter heartbeats automatically while your session lives; if your agent dies, the lease reclaims the permit. A permit acquired under another agent_id than your session's is not renewed: the note of the result then says so, and the permit is taken back at the lease deadline. WEAKER GUARANTEE: if your process survives your dead session, another heavy job may overlap it. Prefer run_with_permit whenever possible.",
+      "Tell load-lock that the heavy work starts when you cannot associate a process (no run_with_permit, no attach_pid). Call it right before a command that blocks you: called after it, the start deadline may have passed. The permit then runs on a heartbeat lease: your load-lock adapter heartbeats automatically while your session lives; if your agent dies, the lease reclaims the permit. WEAKER GUARANTEE: if your process survives your dead session, another heavy job may overlap it. Prefer run_with_permit whenever possible.",
     params: { permit_token: PERMIT_TOKEN, agent_id: SHOW_OFFERS_OF },
     required: ["permit_token"],
     async run(input, host) {
       const res = await request(input, host, "mark_started", { permitToken: input.permit_token });
-      return answer(input, host, (await isRenewed(host, res.entry)) === false ? { ...res, note: NOT_RENEWED } : res);
+      keepAlive(host, res.entry);
+      return answer(input, host, res);
     },
   }),
 

@@ -39,6 +39,10 @@ export interface McpServerOptions {
    * pass null to suppress / a value to inject in tests.
    */
   drift?: CliDrift | null;
+  /** Interval of the heartbeats that keep untracked permits (default 30 s). */
+  heartbeatMs?: number;
+  /** Aborted once the harness is gone: its untracked permits are renewed no more. */
+  harnessGone?: AbortSignal;
 }
 
 export function buildServer(opts: McpServerOptions): McpServer {
@@ -67,6 +71,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
     harness: session.harness,
     cwd: process.cwd(),
     jobs: new Map(),
+    renewed: new Set(),
     outlivingGroups: () => [processGroup(process.pid), harnessGroup()],
   };
   const content = (result: ToolResult) => [{ type: "text" as const, text: typeof result === "string" ? result : JSON.stringify(result, null, 2) }];
@@ -83,16 +88,21 @@ export function buildServer(opts: McpServerOptions): McpServer {
     });
   }
 
-  // Automatic adapter heartbeat: while this server process lives, untracked
-  // permits of this session keep their lease; if the harness session dies, the
-  // lease lapses and the daemon reclaims. The model never has to remember.
-  // Servers sharing a session identity each renew the same lease; heartbeats
-  // are idempotent, so that is harmless.
+  // Automatic adapter heartbeat: while this server process lives, the untracked
+  // permits of this session, and those it took as another agent, keep their
+  // lease; if the harness session dies, the lease lapses and the daemon
+  // reclaims. The model never has to remember. Servers sharing a session
+  // identity each renew the same lease; heartbeats are idempotent, so that is
+  // harmless.
   const heartbeat = setInterval(() => {
-    void client.request("heartbeat", { agentId: host.agentId, harness: host.harness }).catch(() => {
-      /* daemon unreachable; next tool call reconnects */
-    });
-  }, 30_000);
+    if (opts.harnessGone?.aborted) return clearInterval(heartbeat);
+    const others = [...host.renewed].filter((id) => id !== host.agentId);
+    for (const caller of [{ agentId: host.agentId, harness: host.harness }, ...others.map((agentId) => ({ agentId }))]) {
+      void client.request("heartbeat", caller).catch(() => {
+        /* daemon unreachable; next tool call reconnects */
+      });
+    }
+  }, opts.heartbeatMs ?? 30_000);
   heartbeat.unref?.();
 
   return server;
@@ -128,13 +138,15 @@ function zodType(schema: InputSchema): z.ZodTypeAny {
   }
 }
 
-export async function runStdioMcp(opts: { agentId?: string } = {}): Promise<void> {
+export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "heartbeatMs"> = {}): Promise<void> {
   const client = new LLClient();
   // Starts the daemon early; a failure surfaces in the tool calls, which connect by themselves.
   void client.connect().catch(() => {});
   // Keep a watch subscription so the connection persists and the daemon sees
   // liveness; offers are surfaced via tool results (tool-boundary delivery).
-  const server = buildServer({ client, agentId: opts.agentId });
+  const harnessGone = new AbortController();
+  process.stdin.once("end", () => harnessGone.abort());
+  const server = buildServer({ ...opts, client, harnessGone: harnessGone.signal });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   // Keep the process alive on the open stdio transport.

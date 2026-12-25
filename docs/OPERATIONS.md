@@ -737,7 +737,8 @@ Defaults: one pool `heavy` capacity 1 · offer window 30s · blocking wait 5s ·
 turn-wait cap (`maxTurnWaitMs`, bounds `wait_for_turn`, `wait_for_completion`
 and `load-lock wait --id/--job`) 10min ·
 start deadline 120s · untracked lease 15min. Valid ranges:
-offer window 1s–10min, wait 0–10min, turn-wait cap 1s–1h, start deadline 1s–1h, lease 10s–24h.
+offer window 1s–10min, wait 0–10min, turn-wait cap 1s–1h, start deadline 1s–1h, lease 60s–24h
+(at least two heartbeats; a shorter lease already saved, down to 10s, is kept).
 Durations are integers in milliseconds. A change with a wrong type, an unknown
 key or nothing in it gets an `invalid` error naming the field or the valid
 keys, and changes nothing.
@@ -1211,9 +1212,14 @@ pid you do (host-run jobs, or containers started with `--pid=host`).
    deadline of `now + untrackedLeaseMs` (default 15 minutes,
    configurable — see Configuration). No host-side pid is recorded.
 3. **Heartbeats renew the lease.** Heartbeat sources: an MCP server
-   process heartbeats every 30s for its own agent (`agent_id` /
-   `defaultAgentId`); the OpenCode plugin heartbeats every 30s per known
-   session. The CLI has **no** automatic heartbeat — for a CLI-held
+   process heartbeats every 30s for its own agent and for every other
+   `agent_id` it acquired, claimed or marked a permit as, until it exits or
+   its stdin ends; the OpenCode plugin heartbeats every 30s per known
+   session, and for every other agent it acquired, claimed or marked a permit
+   as; the Hermes plugin every 15s for each session that called load-lock in
+   the last 15 minutes, and for the owner of each permit marked as started in
+   it, until the permit's release: up to the end of the turn (Hermes's
+   `on_session_end`), then as long as its session. The CLI has **no** automatic heartbeat — for a CLI-held
    untracked permit the lease is a hard ceiling, so finish within
    `untrackedLeaseMs` or release promptly.
 4. `release` → capacity freed immediately, whatever remains on the lease.
