@@ -823,9 +823,13 @@ suggestion. Agents are expected to consult it before proposing capacity.
   reads the figures of the daemon. The other way round, a daemon started from a
   limited unit reports the limits of that unit to every agent, until it restarts
   from elsewhere.
-- **Load.** The load average is that of the whole machine, whatever the cgroup, and
-  is divided by the effective cores: under a tight quota, work outside the cgroup
-  can make the load pressure "high" while the other cores are idle.
+- **CPU pressure.** The load average is that of the whole machine. When the daemon
+  has fewer cores than the machine, the pressure is the higher of the load per
+  logical core and of the share of the last minute in which work under the limit
+  waited for a CPU (`cpu.pressure` of cgroup v2: above 2% is moderate, above 10%
+  high). Work that just fills the quota does not wait, and reads as low. Where
+  that file cannot be read, as with cgroup v1, the load per effective core is
+  used, and work outside the cgroup counts.
 - **Memory in use.** Under a memory limit, the usage of the cgroup that has it,
   less its inactive file cache (`inactive_file` of `memory.stat`), which the
   kernel takes back when it needs memory. The memory pressure is that of the
@@ -1121,8 +1125,8 @@ events.
 Limitations observed (all inherent to containers, not load-lock bugs):
 
 - `/proc/loadavg` and CPU inventory are not namespaced: `loadPerEffectiveCore`
-  reflects host load, so a quiet container on a busy host can still show
-  "high" load pressure, and `nproc` shows the host CPU set. The cgroup quota
+  reflects host load (the CPU pressure does not, where `cpu.pressure` can be
+  read), and `nproc` shows the host CPU set. The cgroup quota
   (`effectiveCores`) is the honest number to reason with.
 - State dir is per-container: with `docker run --rm` the daemon, config
   history and journal vanish with the container; the next use just

@@ -90,14 +90,22 @@ function cpuLimitV1(dir: string): CpuLimit {
   };
 }
 
-function cgroupCpuLimit(root: string, procCgroup: string | undefined): CpuLimit {
+/** The share of the last minute, in %, in which work of a cgroup v2 waited for a CPU, for its quota included. */
+function cpuWaiting(dir: string): number | null {
+  return parseUint(/^some .*\bavg60=([\d.]+)/m.exec(readIfExists(join(dir, "cpu.pressure")) ?? "")?.[1]);
+}
+
+/** The tightest quota, and how much the work under it waits; that of the process's own cgroup without a quota. */
+function cgroupCpuLimit(root: string, procCgroup: string | undefined): CpuLimit & { waiting: number | null } {
+  const cpus = ({ quota, period }: CpuLimit) => (quota !== null && period ? quota / period : null);
   const v = cgroupVersion(root);
-  if (v === "none") return { quota: null, period: null };
-  const limits =
-    v === "v2"
-      ? cgroupLevels(root, ownCgroup(procCgroup, "")).map(cpuLimitV2)
-      : cgroupLevels(join(root, "cpu"), ownCgroup(procCgroup, "cpu")).map(cpuLimitV1);
-  return tightest(limits, ({ quota, period }) => (quota !== null && period ? quota / period : null));
+  if (v === "none") return { quota: null, period: null, waiting: null };
+  if (v === "v1") {
+    return { ...tightest(cgroupLevels(join(root, "cpu"), ownCgroup(procCgroup, "cpu")).map(cpuLimitV1), cpus), waiting: null };
+  }
+  const levels = cgroupLevels(root, ownCgroup(procCgroup, "")).map((dir) => ({ dir, ...cpuLimitV2(dir) }));
+  const { dir, quota, period } = tightest(levels, cpus);
+  return { quota, period, waiting: cpuWaiting(quota === null ? levels[levels.length - 1].dir : dir) };
 }
 
 /** The usage of a cgroup without the file cache that the kernel takes back first. */
@@ -152,7 +160,7 @@ export function inspectMachine(
 ): InspectResult {
   const cpus = system.cpus();
   const ownCgroups = readIfExists(procCgroup);
-  const { quota, period } = cgroupCpuLimit(root, ownCgroups);
+  const { quota, period, waiting } = cgroupCpuLimit(root, ownCgroups);
   const logical = cpus.length || 1;
   // The CPU affinity, that of a cpuset included.
   let effectiveCores = Math.min(logical, system.availableParallelism());
@@ -171,7 +179,10 @@ export function inspectMachine(
   const machineUsedFrac = 1 - memAvailable / memTotal;
   const memUsedFrac = Math.max(cgroupUsedFrac, machineUsedFrac);
   const memUsedOf = effectiveLimitBytes < memTotal && machineUsedFrac > cgroupUsedFrac ? "the machine's memory" : "effective limit";
-  const loadPressure = loadPerCore > 1.25 ? "high" : loadPerCore > 0.6 ? "moderate" : "low";
+  // The load is that of the whole machine: on fewer cores, it does not tell whether these are taken.
+  const cpuWait = effectiveCores < logical ? waiting : null;
+  const load = cpuWait === null ? loadPerCore : loadavg[0] / logical;
+  const loadPressure = load > 1.25 || (cpuWait ?? 0) > 10 ? "high" : load > 0.6 || (cpuWait ?? 0) > 2 ? "moderate" : "low";
   const memPressure = memUsedFrac > 0.85 ? "high" : memUsedFrac > 0.6 ? "moderate" : "low";
 
   const pools: Record<string, PoolConfig> = config?.pools ?? { heavy: { capacity: 1 } };
@@ -206,7 +217,7 @@ export function inspectMachine(
     memory,
     pressure: {
       note:
-        `1-min load per effective core: ${cpu.loadPerEffectiveCore} (${loadPressure}); ` +
+        `1-min load per effective core: ${cpu.loadPerEffectiveCore}${cpuWait === null ? "" : `, work waiting for a CPU ${cpuWait.toFixed(0)}% of the last minute`} (${loadPressure}); ` +
         `memory used ≈ ${(memUsedFrac * 100).toFixed(0)}% of ${memUsedOf} (${memPressure}).`,
       loadPressure,
       memPressure,

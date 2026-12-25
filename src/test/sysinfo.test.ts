@@ -76,6 +76,28 @@ test("inspect: the load counts per effective core", (t) => {
   assert.equal(pressure(4.8, v2("200000 100000")), "high", "of the two cores of the quota");
 });
 
+test("inspect: on fewer cores than the machine has, the CPU pressure is that of the machine or of the work under the limit", (t) => {
+  const waits = (avg60: number) => `some avg10=90.00 avg60=${avg60.toFixed(2)} avg300=0.00 total=1\nfull avg10=0.00 avg60=99.00 avg300=0.00 total=1`;
+  const pressure = (load: number, avg60: number, allowed = 8, cpuMax = "200000 100000") =>
+    inspect(t, { ...v2(cpuMax), "cpu.pressure": waits(avg60) }, { load, allowed }).pressure;
+  assert.equal(pressure(3, 0).loadPressure, "low", "a load from elsewhere, on idle cores");
+  assert.deepEqual([2, 2.1, 10, 10.1].map((avg60) => pressure(1, avg60).loadPressure), ["low", "moderate", "moderate", "high"]);
+  assert.deepEqual([4.8, 4.9, 10.1].map((load) => pressure(load, 0).loadPressure), ["low", "moderate", "high"], "the machine itself is taken");
+  assert.deepEqual([0, 50].map((avg60) => pressure(3, avg60, 2, "max 100000").loadPressure), ["low", "high"], "the affinity as the quota");
+  assert.equal(pressure(3, 50, 8, "max 100000").loadPressure, "low", "all the cores: the load tells");
+  assert.match(pressure(3, 18).note, /1-min load per effective core: 1\.5, work waiting for a CPU 18% of the last minute \(high\)/);
+  assert.doesNotMatch(pressure(3, 18, 8, "max 100000").note, /waiting/);
+
+  const nested = (slice: number, unit: number, cpuMax: string) => ({
+    "cgroup.controllers": "cpu memory",
+    ...at("app.slice", { ...v2(cpuMax), "cpu.pressure": waits(slice) }),
+    ...at("app.slice/job.service", { ...v2("max 100000"), "cpu.pressure": waits(unit) }),
+  });
+  const own = "0::/app.slice/job.service";
+  assert.equal(inspect(t, nested(50, 0, "200000 100000"), { own }).pressure.loadPressure, "high", "of the cgroup that has the quota");
+  assert.equal(inspect(t, nested(50, 0, "max 100000"), { own, allowed: 2 }).pressure.loadPressure, "low", "of the own cgroup without a quota");
+});
+
 test("inspect: the memory counts against the limit of the cgroup, else against the machine's", (t) => {
   const machine = (used: number) => inspect(t, {}, { free: 32 * GIB * (1 - used) }).pressure.memPressure;
   assert.deepEqual([0.5, 0.7, 0.9].map(machine), ["low", "moderate", "high"]);
