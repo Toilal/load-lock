@@ -444,7 +444,8 @@ counting it as an active plugin.
   space is freed when it ends: give it a log of its own.
 - Permissions (not on Windows): the state dir, `jobs/` and `sandbox/` are `0700`, the
   sockets and every file `0600`, whatever the umask. Each daemon start applies
-  them to what is already there. A state dir named by `LOAD_LOCK_STATE_DIR`
+  them to what is already there, but for `jobs/`, restricted when a job starts;
+  its files are created `0600`. A state dir named by `LOAD_LOCK_STATE_DIR`
   that already exists keeps its own mode; its files and sockets are still
   `0600`. What cannot be set is listed in the warnings of `status`.
 - `LOAD_LOCK_SOCKET_MODE`: `0600` (default) or `0660`, to
