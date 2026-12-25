@@ -1090,6 +1090,8 @@ setting is off. What they do not tell:
 - A peak of memory between two samples is missed, and pages that several processes
   share are counted for each of them: four Node processes read as 390 MiB when they use
   240 together. The page cache is not counted.
+- Permits attached to processes of one group, as those a shell started in the
+  background, each get the figures of the whole group.
 - After a restart of the daemon, or when the setting is turned on, a job already
   running is measured from then on. Turned off before a job ends, it gives no figure for it.
 
