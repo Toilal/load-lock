@@ -177,6 +177,8 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   };
 
   let lastQueued: OwnerEntrySnapshot | undefined;
+  /** The permit last seen, which another call may give back: the answer at the end of the wait, even from a daemon gone since. */
+  let unsettled: WaitForTurnResult | undefined;
 
   /** What the daemon's own state says of the request; undefined while it is still waiting its turn. */
   const resolvedByState = async (): Promise<WaitForTurnResult | undefined> => {
@@ -191,6 +193,11 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
         if (ended) return ended;
         const elsewhere = await ownedByAnother();
         if (elsewhere) return elsewhere;
+        if (unsettled) {
+          return outcome("not_found", "Another of your calls had the permit, and the request has ended since. See what that call did before you acquire again.", {
+            detail: "the permit was claimed by another call, and the daemon no longer lists the request",
+          });
+        }
         return outcome("not_found", "Request not found — it ended. acquire again, then wait_for_turn.", {
           detail: "the daemon does not list this request for this agent",
         });
@@ -228,8 +235,6 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
 
   let failure: unknown;
   const giveBack = new GiveBackWindow();
-  /** The permit last seen, which another call may give back: the answer at the end of the wait, even from a daemon gone since. */
-  let unsettled: WaitForTurnResult | undefined;
   while (true) {
     if (signal?.aborted) throw new WaitAbortedError();
 
