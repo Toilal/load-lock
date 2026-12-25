@@ -239,12 +239,13 @@ export async function serviceStart(timeoutMs: number): Promise<string> {
   let sock = await answeringSocket();
   const already = await probeTransport(sock);
   const installed = packageVersion();
+  const running = already ? "daemon was already running" : "daemon started, running";
   try {
     const r = (await withClient((c) => c.request("hello", {}, timeoutMs))) as any;
     sock = await answeringSocket();
     const dv = typeof r.daemonVersion === "string" ? r.daemonVersion : undefined;
     if (dv && compareVersions(dv, installed) < 0) {
-      if (r.sandbox) return `daemon running on pid ${r.pid} (${sock}), daemon v${dv} — older than this CLI v${installed}; ${skewHint(true)}`;
+      if (r.sandbox) return `${running} on pid ${r.pid} (${sock}), daemon v${dv} — older than this CLI v${installed}; ${skewHint(true)}`;
       // The handshake lets this old daemon self-restart if it finds newer
       // code; see whether it does.
       const up = await awaitDaemonUpgraded(sock, 8000, installed);
@@ -252,11 +253,11 @@ export async function serviceStart(timeoutMs: number): Promise<string> {
         return `daemon self-restarted ${r.pid} -> ${up.pid} (v${dv} -> v${up.daemonVersion}), running on ${sock}`;
       }
       return (
-        `daemon running on pid ${r.pid} (${sock}), daemon v${dv} — older than this CLI v${installed}, and neither its own ` +
+        `${running} on pid ${r.pid} (${sock}), daemon v${dv} — older than this CLI v${installed}, and neither its own ` +
         `copy nor the PATH install is newer; run \`load-lock service restart\` from this copy to move it (see docs/OPERATIONS.md)`
       );
     }
-    return `daemon ${already ? "was already" : "started,"} running on pid ${r.pid} (${sock})${dv ? `, daemon v${dv}` : ""}`;
+    return `${running} on pid ${r.pid} (${sock})${dv ? `, daemon v${dv}` : ""}`;
   } catch (e) {
     if (await probeTransport(sock)) {
       // Something owns the endpoint. Name it.

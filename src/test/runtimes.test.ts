@@ -354,6 +354,7 @@ test("sandbox socket: with an older daemon, the CLI sends the user to the host a
     assert.match(text, /service restart` on the host/);
     assert.doesNotMatch(text, /PATH install/);
   }
+  assert.match((await cli(["service", "start"])).stdout, new RegExp(`daemon was already running on pid ${pid} `));
   for (const sub of ["stop", "restart"]) {
     const r = await cli(["service", sub]);
     assert.equal(r.code, 70, r.stdout);
