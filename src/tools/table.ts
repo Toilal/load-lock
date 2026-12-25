@@ -355,7 +355,9 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     async run(input, host) {
       let job: PermitJob;
       try {
-        job = await startJobUnderPermit(host.client, input.permit_token, input.command, { cwd: input.cwd || host.cwd });
+        const start = startJobUnderPermit(host.client, input.permit_token, input.command, { cwd: input.cwd || host.cwd });
+        host.onJobStart?.(start);
+        job = await start;
       } catch (err) {
         if (!(err instanceof JobStartError)) throw err;
         throw new ToolRefusedError({ ...(await answer(input, host, {})), error: err.message });

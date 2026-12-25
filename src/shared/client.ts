@@ -142,6 +142,11 @@ export class LLClient {
     return this.opts.spawnDaemon && !noSpawnRequested();
   }
 
+  /** From now on, no call starts a daemon. */
+  forbidSpawn(): void {
+    this.opts.spawnDaemon = false;
+  }
+
   /** Connect. `spawn` false never starts a daemon, but joins an attempt that may. */
   private async reach(spawn: boolean): Promise<void> {
     const closes = this.closes;

@@ -437,6 +437,7 @@ any error means the hook acts exactly as before.
 | Agent disconnects mid-heavy-work | Permit retained; tracked job keeps capacity until the real process finishes; untracked job's lease survives until heartbeats stop |
 | Client gone when its `acquire` is answered | The permit of a request that the call made is released at once; a queued request keeps its place, and a request made earlier is left as it is |
 | Agent process crashes | Tracked permit auto-releases on confirmed process death; untracked reclaims after lease expiry |
+| Harness gone without stopping its MCP server | The server exits when its stdin ends. With a `run_with_permit` job still running, it stops its heartbeats and its waits at once, goes on reading the output of the job, and exits once nothing writes to it any more. It releases and cancels nothing itself beyond the permit of a finished job: untracked permits end with their lease, queued requests keep their place until they expire |
 | Background job outlives the tool call | pgid tracking retains the permit until the whole group exits |
 | Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens; paused ones stay paused |
 | Session over with requests waiting | Cancelled at once where the harness tells (Claude Code, OpenCode; Hermes tells at the end of each turn); elsewhere the offer expires and the paused request is cancelled after 1 hour |

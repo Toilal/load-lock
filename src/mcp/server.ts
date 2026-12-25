@@ -25,6 +25,7 @@ import { detectCliDrift, type CliDrift } from "../shared/drift.js";
 import { packageVersion } from "../shared/version.js";
 import { harnessGroup, processGroup, sessionIdentity } from "../shared/identity.js";
 import type { InputSchema } from "../shared/input-schema.js";
+import type { PermitJob } from "../shared/run-job.js";
 import { TOOLS } from "../tools/table.js";
 import { type ToolHost, ToolRefusedError, type ToolResult } from "../tools/tool.js";
 
@@ -43,6 +44,7 @@ export interface McpServerOptions {
   heartbeatMs?: number;
   /** Aborted once the harness is gone: its untracked permits are renewed no more. */
   harnessGone?: AbortSignal;
+  onJobStart?: ToolHost["onJobStart"];
 }
 
 export function buildServer(opts: McpServerOptions): McpServer {
@@ -71,6 +73,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
     harness: session.harness,
     cwd: process.cwd(),
     jobs: new Map(),
+    onJobStart: opts.onJobStart,
     renewed: new Set(),
     outlivingGroups: () => [processGroup(process.pid), harnessGroup()],
   };
@@ -138,17 +141,35 @@ function zodType(schema: InputSchema): z.ZodTypeAny {
   }
 }
 
-export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "heartbeatMs"> = {}): Promise<void> {
+/**
+ * Serves the harness on stdio, and exits once it is gone: when stdin ends, or
+ * after the jobs of `run_with_permit` that still run, whose output this process
+ * reads. It releases and cancels nothing then: the leases end by themselves,
+ * and the queued requests keep their place until the daemon expires them.
+ */
+export async function runStdioMcp(opts: Pick<McpServerOptions, "agentId" | "heartbeatMs"> = {}): Promise<never> {
   const client = new LLClient();
   // Starts the daemon early; a failure surfaces in the tool calls, which connect by themselves.
-  void client.connect().catch(() => {});
-  // Keep a watch subscription so the connection persists and the daemon sees
-  // liveness; offers are surfaced via tool results (tool-boundary delivery).
+  const connected = client.connect().catch(() => {});
   const harnessGone = new AbortController();
-  process.stdin.once("end", () => harnessGone.abort());
-  const server = buildServer({ ...opts, client, harnessGone: harnessGone.signal });
-  const transport = new StdioServerTransport();
-  await server.connect(transport);
-  // Keep the process alive on the open stdio transport.
-  await new Promise<void>(() => {});
+  const gone = new Promise((resolve) => harnessGone.signal.addEventListener("abort", resolve, { once: true }));
+  for (const event of ["end", "close"]) process.stdin.once(event, () => harnessGone.abort());
+  // An answer to a harness that is gone must not end the process, which may have jobs to wait for.
+  process.stdout.on("error", () => {});
+  const starts: Promise<PermitJob>[] = [];
+  const server = buildServer({ ...opts, client, harnessGone: harnessGone.signal, onJobStart: (start) => starts.push(start) });
+  // The transport also closes by itself, on a message that is too long.
+  server.server.onclose = () => harnessGone.abort();
+  await server.connect(new StdioServerTransport());
+
+  await gone;
+  // A job whose permit is not associated yet would be killed with the connection.
+  const started = await Promise.allSettled(starts);
+  client.forbidSpawn();
+  // Before the calls are aborted: the daemon then takes a blocked `acquire` for a lost connection, not for a cancelled call.
+  client.close();
+  await server.close();
+  await connected;
+  await Promise.all(started.map((start) => start.status === "fulfilled" && start.value.ended));
+  process.exit(0);
 }

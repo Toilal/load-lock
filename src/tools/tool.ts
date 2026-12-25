@@ -13,6 +13,8 @@ export interface ToolHost {
   cwd: string;
   /** The jobs of `run_with_permit`, kept from one call to the next. */
   jobs: Map<string, PermitJob>;
+  /** Given each start of a job by `run_with_permit`, which settles once the permit is associated or the start has failed. */
+  onJobStart?: (start: Promise<PermitJob>) => void;
   /** The process groups that outlive a job, for `attach_pid`; undefined for one that could not be read. */
   outlivingGroups: () => (number | undefined)[];
   /** The agent ids the adapter sends heartbeats for beside `agentId`: the tools add those they took a permit as. */
