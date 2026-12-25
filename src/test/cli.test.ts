@@ -262,11 +262,12 @@ test("a word that a command does not expect exits 64 naming it, and nothing is d
       const args = [name, ...expected, "foo"];
       assert.ok(parseArgs(args).error, `${name} would run`);
       const r = await runCli(d, args);
-      assert.deepEqual([r.code, r.stdout, r.stderr], [64, "", `load-lock: ${command.names[0]}: unexpected word "foo"\n`], name);
+      assert.deepEqual([r.code, r.stdout, r.stderr], [64, "", `load-lock: ${command.names[0]}: unexpected word "foo"${expected.map((word) => ` after "${word}"`).join("")}\n`], name);
     }
   }
   assert.match(parseArgs(["setup", "--yes", "true"]).error ?? "", /setup: unexpected word "true"/);
   assert.match(parseArgs(["service", "stop", "--", "foo"]).error ?? "", /service: unexpected word "foo"/);
+  assert.equal(parseArgs(["service", "daemon", "stop"]).error, 'service: unexpected word "stop" after "daemon"');
   assert.match(parseArgs(["acquire", "--opkey", "k"]).error ?? "", /acquire: unknown flag --opkey/);
   for (const name of ["service", "recover"]) {
     const r = await runCli(d, [name, "foo"]);

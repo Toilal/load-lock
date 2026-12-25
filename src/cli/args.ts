@@ -258,7 +258,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
   }
   const extra = command && !command.runs ? parsed.rest[command.word ? 1 : 0] : undefined;
   if (extra !== undefined) {
-    error ??= `unexpected word "${extra}"` + (extra === command?.flagAsWord ? ` — did you mean --${extra}?` : "");
+    error ??= `unexpected word "${extra}"` + (command?.word ? ` after "${parsed.rest[0]}"` : "") + (extra === command?.flagAsWord ? ` — did you mean --${extra}?` : "");
   }
   if (error) parsed.error = command ? `${command.names[0]}: ${error}` : error;
   return parsed;
