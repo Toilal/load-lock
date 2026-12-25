@@ -162,7 +162,7 @@ to a node that path no longer exists for, re-run `load-lock install`.
   plugin; ranges and tags you wrote (`@aron98/load-lock@^1`) are left alone,
   and `setup` reports the duplicate. `uninstall` removes every shape
   `install` writes, including a path to a copy that no longer exists.
-  `doctor` lists the entries (`opencodePlugins`) and warns when one points
+  `doctor` lists the entries (`opencodePlugins` with `--json`) and warns when one points
   at a missing copy or loads a version other than the CLI's; `setup`
   counts them as the installer's and converges a stale path entry.
   Verified live on OpenCode 2.3.2 (throwaway HOME): a path entry shows up
@@ -358,7 +358,7 @@ Combining the plugin with a loose `install --harness claude-code` is safe
 registers two MCP servers; keep one. Once the plugin is enabled, re-running
 `load-lock install --harness claude-code` (or `load-lock setup --yes`) moves
 the loose MCP server, hooks and `CLAUDE.md` section out (`--legacy` keeps
-them), and `load-lock doctor` reports the mode (`claudeCodeMode`: `plugin`,
+them), and `load-lock doctor --json` reports the mode (`claudeCodeMode`: `plugin`,
 `loose`, `both` or `none`) and warns on `both`.
 
 ### Installing via ACE
@@ -455,7 +455,7 @@ counting it as an active plugin.
   from the client) and records `{path, version, lastSeen}` in
   `runtimes.json`, deduped by real path, pruning copies whose path is gone.
   Small entry points (skill, plugin launchers) can read `daemon.json` /
-  `runtimes.json` to find an existing runtime without npx; `doctor` lists
+  `runtimes.json` to find an existing runtime without npx; `doctor --json` lists
   them as `daemonRuntime` and `knownRuntimes`.
 
 ```sh
