@@ -106,8 +106,8 @@ export function buildServer(opts: McpServerOptions): McpServer {
     if (opts.harnessGone?.aborted) return clearInterval(heartbeat);
     const others = [...host.renewed].filter((id) => id !== host.agentId);
     for (const caller of [{ agentId: host.agentId, harness: host.harness }, ...others.map((agentId) => ({ agentId }))]) {
-      void client.request("heartbeat", caller).catch(() => {
-        /* daemon unreachable; next tool call reconnects */
+      void client.request("heartbeat", caller, { spawnDaemon: false }).catch(() => {
+        /* no daemon: the next tool call starts one, which gives the leases afresh */
       });
     }
   }, opts.heartbeatMs ?? 30_000);
