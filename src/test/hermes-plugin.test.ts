@@ -144,7 +144,8 @@ def start_heartbeat(args):
     tools.HEARTBEAT.start()
 tools.start_heartbeat = start_heartbeat
 def stop_once_exited(args):
-    """h_job_stop between the exit of the process and the end of what follows it."""
+    """h_job_stop while the daemon is too slow to say what the process that has exited left."""
+    tools._SETTLE_S = 0.2
     ask, stopped = tools._permit_holder, threading.Event()
     tools._permit_holder = lambda token: stopped.wait(20) and ask(token)
     job = tools.JOBS.get(tools.h_run_with_permit(args)["job_id"])
@@ -213,7 +214,7 @@ test("hermes plugin: job results say what became of the command and its permit",
   assert.deepEqual([stopped.state, stopped.cause, stopped.permit_released], ["stopped_by_request", "stopped", true]);
 
   const late = await call("stop_once_exited", { permit_token: await acquire("late"), command: "sleep 1" });
-  assert.equal(late.stop.stopping, false, "nothing was left to stop");
+  assert.equal(late.stop.stopping, false, "nothing known to stop");
   assert.deepEqual([late.end.state, late.end.cause, late.end.permit_released], ["finished", "job_ended", true]);
 
   const missing = join(d.dir, "missing");
