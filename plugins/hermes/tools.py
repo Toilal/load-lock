@@ -43,7 +43,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import policy, runtime
-from .runtime import EXIT_CANNOT_START, EXIT_INTERNAL, EXIT_PROTOCOL, EXIT_WAIT_FAIL, RuntimeNotFound
+from .runtime import EXIT_CANNOT_START, EXIT_INTERNAL, EXIT_PROTOCOL, EXIT_USAGE, EXIT_WAIT_FAIL, RuntimeNotFound
 
 TOOLSET = "load-lock"
 
@@ -167,10 +167,10 @@ class Heartbeat:
 _OUTPUT_CHUNKS = 200
 _OUTPUT_TAIL_CHARS = 4000
 
-# How the last line of a `load-lock run` that has no --status-file starts when the command does not run.
+# How the last line of a `load-lock run` that wrote no status file starts when the command does not run.
 _NOT_STARTED = tuple(
     "load-lock: " + text
-    for text in ("cannot start command", "permit no longer startable", "permit already in use", "permit not associated")
+    for text in ("cannot start command", "permit no longer startable", "permit already in use", "permit not associated", "run: cannot write --status-file")
 )
 
 _STATUS_FILE = "status.json"
@@ -224,7 +224,7 @@ class Job:
         """Why the command does not run, or "" when it did."""
         if self.status is not None:
             return f"load-lock: {self.status.get('message')}" if "code" in self.status else ""
-        if self.exit_code not in (EXIT_CANNOT_START, EXIT_PROTOCOL, EXIT_WAIT_FAIL):
+        if self.exit_code not in (EXIT_CANNOT_START, EXIT_USAGE, EXIT_PROTOCOL, EXIT_WAIT_FAIL):
             return ""
         # The command's own output may leave no line break before it.
         last = (self.tail().splitlines() or [""])[-1]
@@ -346,8 +346,11 @@ class JobManager:
             argv += ["--cwd", cwd]
         status_dir = ""
         if "--status-file" in run_help:
-            status_dir = tempfile.mkdtemp(prefix="load-lock-run-")
-            argv += ["--status-file", os.path.join(status_dir, _STATUS_FILE)]
+            try:
+                status_dir = tempfile.mkdtemp(prefix="load-lock-run-")
+                argv += ["--status-file", os.path.join(status_dir, _STATUS_FILE)]
+            except OSError:
+                pass  # no usable temporary directory: the refusal is read in the output
         argv += ["--", command]
         argv = prefix + argv
         spawned_ms = time.time() * 1000

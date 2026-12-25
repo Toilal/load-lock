@@ -291,6 +291,16 @@ class Jobs(FakeCli):
         self.assertEqual(self.run_refused(69, "a failed test")["state"], "finished")
         self.assertFalse([call for call in self.calls() if "--status-file" in call])
 
+    def test_a_job_runs_without_a_temporary_directory(self):
+        self.answers(help={"stdout": "LOAD_LOCK_PERMIT --status-file"})
+        with mock.patch.object(tools.tempfile, "mkdtemp", side_effect=OSError("read-only")):
+            got = tools.h_run_with_permit({"permit_token": "prm_fake", "command": "exit 3"}, session_id="s1")
+        self.assertEqual((self.end(got["job_id"])["state"], self.end(got["job_id"])["exit_code"]), ("finished", 3))
+
+    def test_a_status_file_the_run_cannot_write_is_a_refusal(self):
+        got = self.run_refused(64, "load-lock: run: cannot write --status-file: EACCES")
+        self.assertEqual((got["state"], got["ok"]), ("failed", False))
+
     def test_a_run_stopped_before_its_command_starts_is_stopped(self):
         status = {"started": False, "code": "interrupted", "message": "SIGTERM received; the command was not started"}
         self.answers(help={"stdout": "LOAD_LOCK_PERMIT --status-file"}, run={"sleep": 1, "exit": 143, "status": status})

@@ -119,7 +119,7 @@ test("hermes plugin: run_with_permit refuses a non-local terminal backend", () =
 test("hermes plugin: run_with_permit recognizes what `load-lock run` says", () => {
   const tools = read("tools.py");
   const cli = ["shared/run-job.ts", "cli/main.ts"].map((rel) => readFileSync(join(here, "..", "..", "src", rel), "utf8")).join("\n");
-  for (const text of ["cannot start command", "permit no longer startable", "permit already in use", "permit not associated"]) {
+  for (const text of ["cannot start command", "permit no longer startable", "permit already in use", "permit not associated", "run: cannot write --status-file"]) {
     assert.ok(tools.includes(`"${text}"`), `tools.py does not look for "${text}"`);
     assert.ok(cli.includes(text), `load-lock run does not say "${text}"`);
   }
