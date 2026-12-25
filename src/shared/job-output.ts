@@ -5,7 +5,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { ChildProcess, StdioOptions } from "node:child_process";
-import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, renameSync, rmSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readlinkSync, readSync, renameSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -38,8 +38,9 @@ const LEFT_AFTER_MS = 24 * 3600_000;
 /** `job_<pid of the command>_<where that pid means something>_<random>.log` */
 const STARTED_FILE = /^job_([1-9]\d{0,9})_([0-9a-f]{8})_[0-9a-f]{12}\.log$/;
 
-/** Never creates the state dir: a process that does not see the daemon's has none to use. */
+/** Only beside the files of a daemon: a sandbox may hide them behind an empty directory kept in memory. */
 function jobsDir(stateDir: string): string {
+  if (!existsSync(join(stateDir, "daemon.json"))) throw new Error(`${stateDir} is not the state dir of a daemon`);
   const dir = join(stateDir, "jobs");
   try {
     mkdirSync(dir, { mode: PRIVATE_DIR_MODE });

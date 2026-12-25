@@ -176,13 +176,16 @@ test("only the old output of a job that is over is removed (#115)", posix, async
 
 const unusable: [string, (t: CleanupScope) => string][] = [
   ["there is no state dir", (t) => join(tempDir("ll-out-", t), "missing")],
+  ["the state dir is empty, as a sandbox may see it", (t) => tempDir("ll-out-", t)],
   ["its directory is a file", (t) => {
     const dir = tempDir("ll-out-", t);
+    writeFileSync(join(dir, "daemon.json"), "{}");
     writeFileSync(join(dir, "jobs"), "mine");
     return dir;
   }],
   ["its directory is a link", (t) => {
     const dir = tempDir("ll-out-", t);
+    writeFileSync(join(dir, "daemon.json"), "{}");
     symlinkSync(tempDir("ll-elsewhere-", t), join(dir, "jobs"));
     return dir;
   }],
