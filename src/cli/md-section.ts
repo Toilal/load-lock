@@ -278,15 +278,16 @@ export function unterminatedSection(file: string, line: number): string {
   );
 }
 
-/** Run the removal, delete a file that held nothing else, and word the outcome; nothing to say when there was no section. */
-export function describeMdRemoval(file: string, removed: string): string[] {
+/** Run the removal, delete a file that held nothing else, and word the outcome; a section left for the user to remove goes to `manual`. */
+export function describeMdRemoval(file: string, removed: string, manual: string[]): string[] {
   const removal = removeMdSection(file);
   switch (removal.outcome) {
     case "removed":
       if (readBytes(file).toString("latin1").trim() !== "" || !dropEmptiedConfig(file, "")) return [removed];
       return [removed, `removed ${file} (nothing else was in it)`];
     case "left":
-      return [unterminatedSection(file, removal.line)];
+      manual.push(unterminatedSection(file, removal.line));
+      return [];
     case "absent":
       return [];
   }

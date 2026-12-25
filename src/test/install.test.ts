@@ -922,6 +922,21 @@ test("claude-code: with the plugin enabled, a broken .claude.json without an ent
   }
 });
 
+test("--json says on stderr of a policy section that uninstall, or the plugin cleanup, leaves to the user (#23)", async (t) => {
+  for (const [harness, file, action] of [["gemini-cli", ".gemini/GEMINI.md", "uninstall"], ["claude-code", ".claude/CLAUDE.md", "install"]]) {
+    const home = tempHome(t);
+    await runCli(home, ["install", "--harness", harness]);
+    const md = join(home, file);
+    writeFileSync(md, readFileSync(md, "utf8").replace(MARKER_END + "\n", ""));
+    if (harness === "claude-code") enablePlugin(home, true);
+    const r = await runCli(home, [action, "--harness", harness, "--json"]);
+    assert.equal(r.code, 0, r.stderr);
+    const left = JSON.parse(r.stdout).steps.at(-1);
+    assert.match(left, /left the load-lock section in .* has no end marker/);
+    assert.equal(r.stderr, `load-lock: ${left}\n`);
+  }
+});
+
 test("claude-code: a disabled plugin doesn't stop the loose install", async (t) => {
   const home = tempHome(t);
   enablePlugin(home, false);

@@ -398,7 +398,8 @@ export async function applyPlan(inv: Inventory, plan: Plan, opts: ApplyOptions):
     const h = inv.harnesses.find((x) => x.harness === step.harness)!;
     try {
       if (step.action === "remove-loose") {
-        done.push(...removeClaudeLoose(c).map((d) => `${h.harness}: ${d}`));
+        const manual: string[] = [];
+        done.push(...[...removeClaudeLoose(c, manual), ...manual].map((d) => `${h.harness}: ${d}`));
       } else if (step.action === "install") {
         const install = { harness: h.harness, project: opts.project, binDir: opts.binDir };
         // A refusal must come before the hooks of the project are removed.

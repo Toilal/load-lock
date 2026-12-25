@@ -43,6 +43,8 @@ export interface Outcome {
   text: string;
   /** The steps left to the user, because a file of the harness could not be edited. */
   manual: string[];
+  /** False when a config file could not be used and was left as it is. */
+  complete: boolean;
 }
 
 const GENERIC = "generic";
@@ -78,7 +80,7 @@ function genericOutcome(pkg: Package): Outcome {
     `  name: load-lock\n  command: ${pkg.node}\n  args: ${args}\n\n` +
     `Tools: ${tools}.\n` +
     `Then make sure your harness instructions tell agents to use it (see docs/AGENT_GUIDE.md).\n`;
-  return { report: { harness: GENERIC, action: "install", steps }, text, manual: [] };
+  return { report: { harness: GENERIC, action: "install", steps }, text, manual: [], complete: true };
 }
 
 export async function installCommand(opts: InstallOptions): Promise<Outcome> {
@@ -96,7 +98,7 @@ export async function installCommand(opts: InstallOptions): Promise<Outcome> {
   const steps = opts.check ? [] : writes.flatMap((write) => write(manual));
   if (!opts.check && !instead) steps.push(...(d.installNotes?.(c, pkg) ?? []));
   steps.push(...manual);
-  return { report: { harness: d.id, action: "install", steps }, text: listed(`load-lock installed for ${opts.harness}`, steps), manual };
+  return { report: { harness: d.id, action: "install", steps }, text: listed(`load-lock installed for ${opts.harness}`, steps), manual, complete: true };
 }
 
 export async function uninstallCommand(opts: UninstallOptions): Promise<Outcome> {
@@ -104,11 +106,13 @@ export async function uninstallCommand(opts: UninstallOptions): Promise<Outcome>
   const c = ctxOf(opts);
   const steps: string[] = [];
   const manual: string[] = [];
+  let complete = true;
   for (const part of d.parts(c)) {
     try {
-      steps.push(...part.remove());
+      steps.push(...part.remove(manual));
     } catch (e) {
       if (!(e instanceof ConfigFileError)) throw e;
+      complete = false;
       manual.push(`${e.message}. Fix it and run this again, or remove any load-lock entry from it by hand`);
     }
   }
@@ -118,6 +122,6 @@ export async function uninstallCommand(opts: UninstallOptions): Promise<Outcome>
     if (i.owner === "other" && configs.includes(i.file)) steps.push(`kept ${i.detail} in ${i.file}: not written by load-lock install, remove it by hand if you want to`);
   }
   steps.push(...(d.uninstallNotes?.(c) ?? []), ...manual);
-  const title = manual.length ? `load-lock uninstall for ${opts.harness} is incomplete` : `load-lock uninstalled for ${opts.harness}`;
-  return { report: { harness: d.id, action: "uninstall", steps }, text: listed(title, steps), manual };
+  const title = complete ? `load-lock uninstalled for ${opts.harness}` : `load-lock uninstall for ${opts.harness} is incomplete`;
+  return { report: { harness: d.id, action: "uninstall", steps }, text: listed(title, steps), manual, complete };
 }

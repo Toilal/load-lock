@@ -624,7 +624,7 @@ async function main(): Promise<void> {
     case "uninstall": {
       const outcome = await uninstallCommand({ harness: S("harness"), project: S("project", process.cwd()) });
       printOutcome(outcome);
-      if (outcome.manual.length) process.exitCode = 65;
+      if (!outcome.complete) process.exitCode = 65;
       return;
     }
 

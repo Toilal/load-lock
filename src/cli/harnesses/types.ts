@@ -107,8 +107,8 @@ export interface Part {
    * harness half installed.
    */
   prepare(pkg: Package, opts: HarnessOptions): Write;
-  /** Removes what an install of any copy wrote, and says so; throws a ConfigFileError when it cannot. */
-  remove(): string[];
+  /** Removes what an install of any copy wrote, and says so; what the user has to do goes to `manual`. Throws a ConfigFileError when it cannot. */
+  remove(manual: string[]): string[];
 }
 
 export interface HarnessDescriptor {
