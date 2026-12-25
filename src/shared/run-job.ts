@@ -7,11 +7,12 @@
  * processes of the group outlive the command, it is left to the daemon, whose
  * liveness sweep releases it once the group is gone.
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 
 import type { LLClient } from "./client.js";
+import { captureOutput, type JobOutput } from "./job-output.js";
 import { type ErrorCode, isUnknownMethod, type PermitInfoResult, ProtocolError, type StatusResult } from "./protocol.js";
 import { killProcessGroup, processGroupAlive } from "./transport.js";
 import type { WaitableAdapterJob } from "./wait-completion.js";
@@ -24,7 +25,8 @@ export interface PermitJob extends WaitableAdapterJob {
   exitCode: number | null;
   exitPromise: Promise<number | null>;
   refreshHold: () => Promise<void>;
-  /** Resolves once the command has exited and nothing writes to its captured output any more. */
+  output?: JobOutput;
+  /** Resolves once the command has exited and, when its output goes through pipes, nothing writes to them any more. */
   closed: Promise<void>;
   /** A SIGTERM was sent, a SIGKILL follows. */
   stopping?: boolean;
@@ -32,7 +34,7 @@ export interface PermitJob extends WaitableAdapterJob {
 
 export interface StartJobOpts {
   cwd?: string;
-  /** "capture" keeps the end of the output in `job.output`; "inherit" passes the caller's stdio on. */
+  /** "capture" gives the end of the output in `job.output`; "inherit" passes the caller's stdio on. */
   stdio?: "capture" | "inherit";
   /** Called as soon as the command runs, before its permit is associated. */
   onSpawn?: (pid: number) => void;
@@ -49,10 +51,11 @@ export class JobStartError extends Error {
   }
 }
 
-const OUTPUT_CHUNKS = 200;
 const KILL_AFTER_MS = 5_000;
 /** How long the processes of a group may take to end after their shell. */
 const GROUP_EXIT_GRACE_MS = 500;
+/** How often the background processes left by a command are looked at. */
+const GROUP_WATCH_MS = 5_000;
 
 /**
  * Starts `command`, a shell command line or an argv, under `permitToken`.
@@ -68,11 +71,12 @@ export async function startJobUnderPermit(
   const info = await permitInfo(client, permitToken);
   if (info && !info.startable) throw notStartable(refusal(info), "the command was not started");
 
-  const capture = opts.stdio !== "inherit";
+  const output = opts.stdio === "inherit" ? undefined : captureOutput(client.stateDirPath());
   let child: ChildProcess;
   try {
-    child = await spawnGroup(command, opts.cwd, capture);
+    child = await spawnGroup(command, opts.cwd, output?.stdio ?? "inherit");
   } catch (err) {
+    output?.finish();
     const cause = `cannot start command: ${spawnFailure(err as NodeJS.ErrnoException, opts.cwd)}`;
     if (!info) throw new JobStartError("cannot_start", `${cause}; fix it and run again with the same permit, or release it`);
     // Another call may have started a job under the same token meanwhile: its permit stays.
@@ -84,6 +88,7 @@ export async function startJobUnderPermit(
     );
   }
 
+  output?.started(child);
   const pid = child.pid!;
   opts.onSpawn?.(pid);
   const job: PermitJob = {
@@ -94,19 +99,11 @@ export async function startJobUnderPermit(
     startedAt: Date.now(),
     exited: false,
     exitCode: null,
-    output: [],
+    output,
     exitPromise: undefined!,
     closed: undefined!,
     refreshHold: () => refreshHold(client, job),
   };
-  if (capture) {
-    const push = (chunk: string) => {
-      job.output.push(chunk);
-      if (job.output.length > OUTPUT_CHUNKS) job.output.shift();
-    };
-    child.stdout?.setEncoding("utf8").on("data", push);
-    child.stderr?.setEncoding("utf8").on("data", push);
-  }
 
   let associated!: (ok: boolean) => void;
   const association = new Promise<boolean>((resolve) => (associated = resolve));
@@ -117,6 +114,7 @@ export async function startJobUnderPermit(
       job.exitedAt = Date.now();
       job.exitCode = exitCodeOf(code, signal);
       if (signal) job.signal = signal;
+      output?.exited();
       job.releasePromise = association.then((ok) => (ok ? settlePermit(client, job) : undefined));
       resolve(job.exitCode);
     });
@@ -130,6 +128,7 @@ export async function startJobUnderPermit(
   } catch (err) {
     associated(false);
     killProcessGroup(pid, "SIGKILL");
+    output?.finish();
     throw notStartable(err as Error, "the command had started and was killed, check what it did before running it again");
   }
   return job;
@@ -154,7 +153,7 @@ export async function stopJob(job: PermitJob): Promise<boolean> {
   return true;
 }
 
-/** Resolves once the job needs this process no more: its output is closed, its permit released or left to the daemon, and what job_stop ends has ended. */
+/** Resolves once the job needs this process no more: nothing reads from it any more, its permit released or left to the daemon, and what job_stop ends has ended. */
 export async function jobSettled(job: PermitJob): Promise<void> {
   await job.closed;
   await job.releasePromise;
@@ -191,7 +190,7 @@ export async function jobStatusResult(job: PermitJob): Promise<Record<string, un
     signal: job.signal,
     permit_released: job.permitReleased === true,
     note: job.heldByBackground ? "background processes of the command still run and hold the permit" : undefined,
-    output_tail: job.output.slice(-20).join(""),
+    output_tail: job.output?.tail() ?? "",
   };
 }
 
@@ -235,14 +234,10 @@ function notStartable(cause: Error, outcome: string): JobStartError {
 }
 
 /** Spawns `command` as the leader of its own process group; rejects when it did not start. */
-function spawnGroup(command: string | string[], cwd: string | undefined, capture: boolean): Promise<ChildProcess> {
+function spawnGroup(command: string | string[], cwd: string | undefined, stdio: StdioOptions): Promise<ChildProcess> {
   return new Promise((resolve, reject) => {
-    const opts = { cwd, env: process.env, detached: true, stdio: capture ? (["ignore", "pipe", "pipe"] as const) : ("inherit" as const) };
-    const child = (
-      typeof command === "string"
-        ? spawn(command, { ...opts, stdio: opts.stdio as "inherit", shell: true })
-        : spawn(command[0], command.slice(1), { ...opts, stdio: opts.stdio as "inherit" })
-    ) as ChildProcess;
+    const opts = { cwd, env: process.env, detached: true, stdio };
+    const child = typeof command === "string" ? spawn(command, { ...opts, shell: true }) : spawn(command[0], command.slice(1), opts);
     child.on("error", reject);
     if (child.pid !== undefined) resolve(child);
   });
@@ -272,10 +267,23 @@ function exitCodeOf(code: number | null, signal: NodeJS.Signals | null): number 
 async function settlePermit(client: LLClient, job: PermitJob): Promise<void> {
   if (await outlivesShell(job.pid)) {
     job.heldByBackground = true;
+    finishWithGroup(job);
     return;
   }
+  job.output?.finish();
   job.releaseError = await release(client, job.permitToken, job.exitCode === 0 ? "success" : "failure");
   job.permitReleased = job.releaseError === undefined;
+}
+
+/** Finishes the output once the background processes of the job have ended, whoever then holds its permit. */
+function finishWithGroup({ pid, output }: PermitJob): void {
+  if (!output) return;
+  const watch = setInterval(() => {
+    if (processGroupAlive(pid)) return;
+    clearInterval(watch);
+    output.finish();
+  }, GROUP_WATCH_MS);
+  watch.unref?.();
 }
 
 /** Notes that the daemon has released the permit left to it, when it has. */
