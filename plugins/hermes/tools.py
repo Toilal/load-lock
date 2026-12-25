@@ -243,6 +243,8 @@ _STATUS_FILE = "status.json"
 _KILL_AFTER_S = 5.0
 # How many times the daemon is asked which processes those are, when it does not answer.
 _KILL_ATTEMPTS = 60
+# How the answer about a permit starts when the daemon gave none.
+_NOT_ASKED = "the daemon could not be asked"
 # How long a stop waits for the daemon to say whether a run that has exited left processes.
 _SETTLE_S = 5.0
 # How often the background processes that still write to the output of a job are looked at.
@@ -290,6 +292,11 @@ class Job:
     @property
     def permit_released(self) -> bool:
         return self.done.is_set() and not self.permit_held
+
+    @property
+    def settled(self) -> bool:
+        """Whether the daemon has said if processes of the job are left."""
+        return self.done.is_set() and not self.permit_held.startswith(_NOT_ASKED)
 
     @property
     def refusal(self) -> str:
@@ -466,7 +473,7 @@ def _permit_holder(token: str) -> Tuple[str, str]:
             ), ""
         return f"{request} has it in phase {entry.get('phase')}; release it if nothing runs under it", ""
     except Exception as exc:
-        return f"the daemon could not be asked ({exc}); check load_lock_status", ""
+        return f"{_NOT_ASKED} ({exc}); check load_lock_status", ""
 
 
 def _ask(args: List[str]) -> Dict[str, Any]:
@@ -637,7 +644,8 @@ class JobManager:
 
     def stop(self, job: Job) -> bool:
         """SIGTERM what the job runs, then SIGKILL after _KILL_AFTER_S what is
-        left of it. False when there is nothing new to stop."""
+        left of it. False when there is nothing new to stop, or when the daemon
+        has not said yet whether there is (see Job.settled)."""
         if job.proc.poll() is None:
             if job.stop_sent:
                 return False
@@ -649,7 +657,8 @@ class JobManager:
                 pass
         else:
             # The command has exited: only its background processes may be left.
-            job.done.wait(_SETTLE_S)
+            if not job.done.wait(_SETTLE_S):
+                return False
             job.refresh_permit()
             if not job.permit_held:
                 return False
@@ -1183,11 +1192,19 @@ def h_job_stop(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     still_stopping = stopping or (job.stop_sent and job.running)
     if not still_stopping:
         job.refresh_permit()
-    envelope = _refusal_answer(job) or {**job.snapshot(), "ok": True}
+    settled, permit_held = job.settled, job.permit_held
+    refused = _refusal_answer(job)
+    envelope = refused or {**job.snapshot(), "ok": True}
     envelope["stopping"] = still_stopping
     if not still_stopping:
-        envelope["permit_released"] = job.permit_released
-        envelope["note"] = "The job had already exited." + (f" Its permit is not released: {job.permit_held}." if job.permit_held else "")
+        envelope["permit_released"] = settled and not permit_held
+        if settled or refused:
+            envelope["note"] = "The job had already exited." + (f" Its permit is not released: {permit_held}." if permit_held else "")
+        else:
+            envelope["note"] = (
+                "load-lock run has exited, but it is not known yet whether processes of the job are left: "
+                f"{permit_held or 'the daemon has not answered yet'}. Call load_lock_job_stop again to end them."
+            )
     return envelope
 
 

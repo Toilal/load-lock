@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -326,6 +327,36 @@ class Jobs(FakeCli):
     def test_stop_at_the_exit_of_a_command_that_left_nothing(self):
         _, answer = self.stop_at_exit("sleep 0.5")
         self.assertEqual((answer["stopping"], answer["permit_released"], answer["note"]), (False, True, "The job had already exited."))
+
+    def test_stop_says_that_it_cannot_tell_while_the_daemon_is_slow_then_ends_what_is_left(self):
+        ask, answers = tools._permit_holder, threading.Event()
+        self.addCleanup(answers.set)
+        with mock.patch.object(tools, "_SETTLE_S", 0.2), mock.patch.object(tools, "_permit_holder", lambda token: answers.wait(20) and ask(token)):
+            job_id = self.start("sleep 60 >/dev/null 2>&1 & sleep 0.5")
+            tools.JOBS.get(job_id).proc.wait()
+            for _ in range(2):
+                self.assert_unknown(tools.h_job_stop({"job_id": job_id}))
+            answers.set()
+            self.end(job_id)
+            self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
+        self.assertEqual(self.released(job_id)["state"], "finished")
+
+    def test_stop_says_that_it_cannot_tell_when_the_daemon_gave_no_answer(self):
+        self.answers(status={"exit": 70, "stderr": "load-lock: daemon unreachable"})
+        job_id = self.start("sleep 60 >/dev/null 2>&1 & sleep 0.5")
+        self.end(job_id)
+        got = tools.h_job_stop({"job_id": job_id})
+        self.assert_unknown(got)
+        self.assertIn("daemon unreachable", got["note"])
+        self.answers()
+        self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
+        self.released(job_id)
+
+    def assert_unknown(self, answer):
+        self.assertEqual((answer["stopping"], answer["permit_released"]), (False, False), answer)
+        self.assertNotIn("had already exited", answer["note"])
+        self.assertIn("not known yet", answer["note"])
+        self.assertIn("load_lock_job_stop again", answer["note"])
 
     def test_stop_ends_the_command_of_a_killed_run(self):
         job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
