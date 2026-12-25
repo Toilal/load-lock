@@ -17,7 +17,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { type ChildProcess } from "node:child_process";
 import { connect } from "node:net";
-import { LLClient } from "../shared/client.js";
+import { LLClient, type RequestOptions } from "../shared/client.js";
 import { completionOutcome } from "../shared/completion.js";
 import { ProtocolError } from "../shared/protocol.js";
 import {
@@ -283,9 +283,9 @@ test("wait_for_completion: a check-only wait returns when the daemon goes away u
   const real = d.client();
   t.after(() => real.close());
   const client = Object.create(real) as LLClient;
-  client.request = async (method, params, timeoutMs) => {
+  client.request = async (method, params, opts) => {
     if (method === "wait_for_completion") await d.stop();
-    return real.request(method, params, timeoutMs);
+    return real.request(method, params, opts);
   };
   const abort = new AbortController();
   const wait = waitForTrackedJob({ client, requestId: "r_any", timeoutMs: 0, signal: abort.signal });
@@ -368,11 +368,11 @@ test("wait_for_completion: old daemons without the method degrade to a light eve
 
     // A client facing an OLD daemon: wait_for_completion is "unknown method".
     const fake = Object.create(real) as LLClient;
-    (fake as any).request = (method: string, params: unknown, timeoutMs?: number) => {
+    (fake as any).request = (method: string, params: unknown, opts?: RequestOptions) => {
       if (method === "wait_for_completion") {
         return Promise.reject(new ProtocolError("invalid", `unknown method "${method}"`));
       }
-      return real.request(method, params as never, timeoutMs);
+      return real.request(method, params as never, opts);
     };
 
     assert.equal((await waitForTrackedJob({ client: fake, requestId: job.requestId, timeoutMs: 0 })).detail, "check-only");
@@ -406,7 +406,7 @@ test("wait_for_completion: the poll fallback finds how the job ended after a res
   const job = await startTrackedJob(t, real, "holderA", "opA");
   let statusPulls = 0;
   const client = Object.create(real) as LLClient;
-  client.request = async (method, params, timeoutMs) => {
+  client.request = async (method, params, opts) => {
     if (method === "wait_for_completion") throw new ProtocolError("invalid", `unknown method "${method}"`);
     if (method === "status" && ++statusPulls === 2) {
       const { latestEventId } = await real.request("events", {});
@@ -418,7 +418,7 @@ test("wait_for_completion: the poll fallback finds how the job ended after a res
         await real.request("release", { permitToken: entry.permitToken });
       }
     }
-    return real.request(method, params, timeoutMs);
+    return real.request(method, params, opts);
   };
   const r = await waitForTrackedJob({ client, requestId: job.requestId, timeoutMs: 20_000 });
   assert.equal(r.state, "finished");

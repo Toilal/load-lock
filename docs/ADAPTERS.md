@@ -163,10 +163,10 @@ normally touches:
 
 | Method | Purpose |
 | --- | --- |
-| `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity or others wait for it (idempotent per agent+opKey, and `invalid` when the live request is in another pool; `created: true` when this call made the request). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client). Free text is stored bounded and cleaned: compare requests by `requestId`, not by the `opKey` sent |
+| `acquire {pool?, agentId, harness?, agentLabel?, labelPrefix?, cwd?, opKey, reason, weight?, waitMs?, subscribeIfBusy?}` | grant / queue, or `denied` with a null entry when `subscribeIfBusy` is false and there is no capacity or others wait for it (idempotent per agent+opKey, and `invalid` when the live request is in another pool; `counted: true` when the daemon takes `givenUp`, see below). A blocked call ends when its client disconnects, and the request stays queued; one cancelled meanwhile answers `wrong_state`; labelPrefix composes `prefix:label` holder labels for sandboxed clients (env `LOAD_LOCK_LABEL_PREFIX` is injected by the shared client). Free text is stored bounded and cleaned: compare requests by `requestId`, not by the `opKey` sent |
 | `claim {offerToken, agentId?, harness?}` | offer → permit (before starting heavy work). For an offer that ended: `offer_expired` when it expired or was declined, `wrong_state` when the request was cancelled, and `details.cause` says which (`expired`, `declined`, `cancelled`); send the `agentId` given to `acquire`: another one is refused with `denied`. `harness`: only when the harness process runs one session, see "Ownership" in ARCHITECTURE |
-| `release {permitToken, outcome?, reason?}` | `outcome` (`success` or `failure`, any text is accepted) and `reason` are the `outcome` and the `detail` of the `released` event, cleaned and bounded; daemons up to 1.7.4 ignore them. Idempotent: `releasedNow` is false for a permit that had already ended, and `entry.endCause` says how (`released`, `job_ended`, `start_deadline`, `lease_expired`, `admin`) |
-| `cancel {requestId, agentId?, harness?, admin?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
+| `release {permitToken, outcome?, reason?, givenUp?}` | `outcome` (`success` or `failure`, any text is accepted) and `reason` are the `outcome` and the `detail` of the `released` event, cleaned and bounded; daemons up to 1.7.4 ignore them. Idempotent: `releasedNow` is false for a permit that had already ended, and `entry.endCause` says how (`released`, `job_ended`, `start_deadline`, `lease_expired`, `admin`) |
+| `cancel {requestId, agentId?, harness?, admin?, givenUp?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
 | `pending {agentId, harness?}` | the caller's offers/queue/holds (attach to every tool result) |
 | `status {pool?}` / `inspect` / `get_config` / `configure {expectedVersion, changes, reason, author}` | state + versioned CAS config. In `changes.pools`, `{capacity, create: true}` makes a pool, `{remove: true}` removes one, and an unknown name without `create` is `invalid` |
 | `permit_info {permitToken}` | read-only `{held, startable, requestId?, phase?}`: whether `start_job` would accept the permit |
@@ -179,9 +179,20 @@ normally touches:
 | `offers_for_cwd {cwd}` | the offers of any agent whose request has this cwd, for hook scripts without session identity |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
 
+A call that its caller gave up (timeout, or the `signal` option of
+`LLClient.request`) may still be answered. The client then sends back what the
+late answer brought, with `givenUp: true`: `release` for the permit of an
+`acquire` or a `claim`, `cancel` for a request that `acquire` left waiting. The
+daemon counts the calls told of each request and decides: a permit another call
+was told of stays held, one that nobody has any more is released, or offered
+again when the request is still wanted; a request is cancelled only when no
+other call relies on it. Send it once per call given up, and for an `acquire`
+only when its answer has `counted`: older daemons would release or cancel
+whoever else uses it.
+
 To get the `pending` of the agent asking in any result, name that agent beside
-`params`: `{id, method, params, agentId}`, the last argument of
-`LLClient.request`. Without it, only a result that concerns an agent has a
+`params`: `{id, method, params, agentId}`, the `agentId` option
+of `LLClient.request`. Without it, only a result that concerns an agent has a
 `pending`, that agent's; daemons that do not know the field do the same. `withOffers` and
 `requestWithOffers` (`src/shared/offers.ts`) turn it into the `offers` list of
 a tool result.

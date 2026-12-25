@@ -31,6 +31,7 @@ import {
   type AcquireResult,
   DAEMON_PROTOCOL_VERSION,
   type DoneResult,
+  type EntrySnapshot,
   HOOK_ONCE_DEFAULT_TTL_MS,
   HOOK_ONCE_MAX_TTL_MS,
   MAX_LINE_BYTES,
@@ -91,6 +92,14 @@ interface Waiter {
   timer: NodeJS.Timeout;
 }
 
+/** The `acquire` and `claim` calls that rely on a request. */
+interface Calls {
+  /** Those not given up, and one for the agent when it already had the request. */
+  relying: number;
+  /** Those of them told of its permit. */
+  granted: number;
+}
+
 /**
  * A blocked wait_for_completion call for a daemon-tracked job (issue #36).
  * Mirrors Waiter (the queue-phase bounded sleep) for the execution phase:
@@ -122,8 +131,8 @@ export class Daemon {
    *  restart via the event cursor) and the process can exit promptly. */
   private conns = new Set<Socket>();
   private waiters = new Set<Waiter>();
-  /** Requests made by an `acquire` and not known to have reached any client: how many answers are still to be sent. */
-  private unanswered = new Map<string, number>();
+  /** By request, until it ends. */
+  private calls = new Map<string, Calls>();
   /** wait_for_completion calls blocked on tracked jobs; multiple waiters per job are fine. */
   private completionWaiters = new Map<string, CompletionWaiter[]>();
   /** hook_once keys (issue #54): in-memory only, never persisted. A key is
@@ -612,9 +621,8 @@ export class Daemon {
     // Tool-boundary delivery: surface this agent's outstanding offers/queue
     // on every response so the next tool result always carries them.
     if (agentId) result = { ...(result as object), pending: this.machine.pending(agentId) };
-    const acquired = msg.method === "acquire" ? (result as AcquireResult).entry?.requestId : undefined;
     this.send(sock, { id: msg.id, ok: true, result }, (delivered) => {
-      if (acquired) this.acquireAnswered(acquired, delivered);
+      if (msg.method === "acquire" && !delivered) this.acquireUnread(result as AcquireResult);
     });
     this.maybeScheduleSelfRestart(clientVersion);
   }
@@ -729,33 +737,34 @@ export class Daemon {
       const found = m.acquire(params);
       if (found.state === "denied") return [found, params.agentId];
       const { requestId } = found.entry;
-      const created = "created" in found;
-      if (created || this.unanswered.has(requestId)) {
-        this.unanswered.set(requestId, (this.unanswered.get(requestId) ?? 0) + 1);
-      }
-      let res = this.claimOffered(found);
-      if (res.state === "queued") {
+      const calls = this.callsOf(requestId, found.created ? "none" : found.state === "granted" ? "permit" : "request");
+      calls.relying++;
+      try {
+        let { state, entry } = this.claimOffered(found);
         const waitMs = Math.min(Math.max(0, params.waitMs ?? 0), m.config.maxWaitMs);
-        if (waitMs > 0) {
+        if (state === "queued" && waitMs > 0) {
           await this.waitForAdmission(requestId, waitMs, sock);
-          try {
-            res = this.claimOffered(m.acquireResult(requestId));
-          } catch (err) {
-            this.unanswered.delete(requestId);
-            throw err;
-          }
-          if (created) res = { ...res, created } as AcquireResult;
+          ({ state, entry } = this.claimOffered(m.acquireResult(requestId)));
         }
+        if (state === "granted") calls.granted++;
+        return [{ state, entry, counted: true } as AcquireResult, params.agentId];
+      } catch (err) {
+        calls.relying--;
+        throw err;
       }
-      return [res, params.agentId];
     },
 
     claim: ({ offerToken, ...caller }) => {
       const res = this.machine.claim(offerToken, caller);
+      const calls = this.callsOf(res.entry.requestId, "request");
+      calls.relying++;
+      calls.granted++;
       return [res, res.entry.agentId];
     },
 
-    release: ({ permitToken, ...how }) => {
+    release: ({ permitToken, givenUp, ...how }) => {
+      const kept = givenUp && this.keepGivenUpPermit(permitToken);
+      if (kept) return [{ entry: kept, releasedNow: false }, kept.agentId];
       const res = this.machine.release(permitToken, how);
       return [res, res.entry.agentId];
     },
@@ -765,7 +774,9 @@ export class Daemon {
       return [DONE];
     },
 
-    cancel: (params) => {
+    cancel: ({ givenUp, ...params }) => {
+      const kept = givenUp && this.keepGivenUpRequest(params);
+      if (kept) return [{ entry: kept }, kept.agentId];
       const res = this.machine.cancel(params);
       return [res, res.entry.agentId];
     },
@@ -914,19 +925,58 @@ export class Daemon {
     waiter.resolve();
   }
 
-  /** Release the permit of a request made by `acquire` calls whose clients were all gone when answered. */
-  private acquireAnswered(requestId: string, delivered: boolean): void {
-    const left = this.unanswered.get(requestId);
-    if (left === undefined || this.stopped) return;
-    if (!delivered && left > 1) {
-      this.unanswered.set(requestId, left - 1);
-      return;
+  /** The calls of a request. `known`: what the agent already had when the daemon starts to count them. */
+  private callsOf(requestId: string, known: "none" | "request" | "permit"): Calls {
+    let calls = this.calls.get(requestId);
+    if (!calls) {
+      calls = { relying: known === "none" ? 0 : 1, granted: known === "permit" ? 1 : 0 };
+      this.calls.set(requestId, calls);
     }
-    this.unanswered.delete(requestId);
-    if (delivered) return;
-    const entry = this.machine.ownerSnapshotById(requestId);
-    if (entry?.state !== "held" || entry.phase !== "claimed") return;
-    this.machine.release(entry.permitToken!);
+    return calls;
+  }
+
+  /**
+   * One of the calls told of this permit was given up. The entry as it stays,
+   * or undefined when the permit is to be released, for no call relies on the
+   * request any more. A permit only that call was told of is offered again
+   * when the request is still wanted.
+   */
+  private keepGivenUpPermit(permitToken: string): EntrySnapshot | undefined {
+    const m = this.machine;
+    const entry = m.entryByPermit(permitToken);
+    if (entry?.state !== "held") return undefined;
+    const calls = this.calls.get(entry.id);
+    if (calls) {
+      calls.relying--;
+      calls.granted--;
+      if (entry.phase === "claimed" && calls.granted <= 0) {
+        if (calls.relying <= 0) return undefined;
+        m.offerAgain(permitToken);
+      }
+    }
+    return m.snapshot(entry);
+  }
+
+  /** One of the calls told of this request was given up. The entry as it stays, or undefined when it is to be cancelled. */
+  private keepGivenUpRequest(params: RpcParams<"cancel">): EntrySnapshot | undefined {
+    const entry = this.machine.requestToCancel(params);
+    const calls = this.calls.get(entry.id);
+    if (calls) calls.relying--;
+    const wanted = !calls || calls.relying > 0 || entry.state === "held";
+    return wanted ? this.machine.snapshot(entry) : undefined;
+  }
+
+  /** The client was gone when its `acquire` was answered: its permit is released unless the agent has the request by another call. */
+  private acquireUnread({ state, entry }: AcquireResult): void {
+    const calls = entry && this.calls.get(entry.requestId);
+    if (!calls || this.stopped) return;
+    calls.relying--;
+    if (state === "granted") calls.granted--;
+    if (calls.relying > 0) return;
+    this.calls.delete(entry.requestId);
+    const current = this.machine.ownerSnapshotById(entry.requestId);
+    if (current?.state !== "held" || current.phase !== "claimed") return;
+    this.machine.release(current.permitToken!);
     this.afterOp();
   }
 
@@ -1024,7 +1074,10 @@ export class Daemon {
     const fresh = m.eventsSince(this.sentEventId);
     if (fresh.length > 0) {
       this.sentEventId = m.latestEventId();
-      for (const ev of fresh) this.broadcast(ev);
+      for (const ev of fresh) {
+        if (ev.entry?.state === "released" || ev.entry?.state === "cancelled") this.calls.delete(ev.entry.requestId);
+        this.broadcast(ev);
+      }
     }
     // Wake completion waiters whose job ended in this op — after the events
     // flushed, i.e. after finish() already freed the capacity (ordering

@@ -202,7 +202,7 @@ export async function serviceStart(timeoutMs: number): Promise<string> {
   let sock = await answeringSocket();
   const installed = packageVersion();
   try {
-    const r = (await withClient((c) => c.request("hello", {}, timeoutMs))) as any;
+    const r = (await withClient((c) => c.request("hello", {}, { timeoutMs }))) as any;
     sock = await answeringSocket();
     const dv = typeof r.daemonVersion === "string" ? r.daemonVersion : undefined;
     if (dv && compareVersions(dv, installed) < 0) {

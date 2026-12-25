@@ -431,11 +431,11 @@ export interface AcquireParams {
 /** The highest `maxWaitMs` a daemon accepts. */
 export const MAX_WAIT_MS = 600_000;
 
-/** `created`: the request is this call's, not a live one it found. Older daemons never say. */
+/** `counted`: the daemon counts the calls told of the request, and takes `givenUp`. Daemons up to 1.7.4 do not. */
 export type AcquireResult =
-  | { state: "granted"; entry: OwnerEntrySnapshot; created?: true }
-  | { state: "queued"; entry: OwnerEntrySnapshot; created?: true }
-  | { state: "paused"; entry: OwnerEntrySnapshot }
+  | { state: "granted"; entry: OwnerEntrySnapshot; counted?: true }
+  | { state: "queued"; entry: OwnerEntrySnapshot; counted?: true }
+  | { state: "paused"; entry: OwnerEntrySnapshot; counted?: true }
   | { state: "denied"; entry: null }; // subscribeIfBusy: false and no capacity, or others wait for it; nothing was queued
 
 export interface ClaimParams {
@@ -459,6 +459,12 @@ export interface ReleaseParams {
   outcome?: string;
   /** More about how it ended, e.g. "tests passed". Daemons up to 1.7.4 ignore both. */
   reason?: string;
+  /**
+   * The call that got the permit was given up, so nobody uses it. Ignored when
+   * another call was told of the permit; it is offered again when the request
+   * is still wanted. Daemons up to 1.7.4 release it.
+   */
+  givenUp?: boolean;
 }
 export interface ReleaseResult {
   entry: EntrySnapshot;
@@ -473,6 +479,8 @@ export interface CancelParams {
   harness?: string;
   /** Skips the owner check and force-releases a held permit. Declared by the caller, not a protection. */
   admin?: boolean;
+  /** The `acquire` that asked was given up. Ignored when another call relies on the request. */
+  givenUp?: boolean;
 }
 export interface CancelResult {
   entry: EntrySnapshot;

@@ -198,7 +198,7 @@ export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<Wa
     const remaining = deadline ? Math.max(0, deadline - Date.now()) : 0;
     let rpc: Promise<unknown>;
     try {
-      rpc = client.request("wait_for_completion", { requestId, timeoutMs: remaining }, remaining + RPC_SLACK_MS);
+      rpc = client.request("wait_for_completion", { requestId, timeoutMs: remaining }, { timeoutMs: remaining + RPC_SLACK_MS });
     } catch (err) {
       // Synchronous connect failures surface here too — same retry path.
       if (isUnavailable(err)) {
