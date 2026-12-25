@@ -503,6 +503,237 @@ test("goose: setup refreshes our marked entry when its copy is gone, whatever wa
   }
 });
 
+const HEADER = "extensions: # load-lock-created (managed by `load-lock install`)";
+/** The lines of a config, less those of our marked block. */
+const withoutBlock = (text: string) => text.replace(/^ *# load-lock:begin[^]*?# load-lock:end\r?\n/m, "");
+const entriesIn = (text: string) => text.match(/^ +(["']?)load-lock\1[ \t]*:/gm)?.length ?? 0;
+
+test("goose: a comment in the first column does not hide the extensions below it (#100)", async (t) => {
+  const { ok, write, read } = sandbox(t);
+  await ok(["install", "--harness", "goose"]);
+  const installed = read(GOOSE) + "# my tools\n\n" + DEVELOPER;
+  write(GOOSE, installed);
+  await ok(["install", "--harness", "goose"]);
+  assert.equal(read(GOOSE), installed);
+  await ok(["uninstall", "--harness", "goose"]);
+  assert.equal(read(GOOSE), `${HEADER}\n# my tools\n\n${DEVELOPER}`);
+
+  const theirs = (entry: string) => `extensions:\n# my tools\n${DEVELOPER}# more\n${entry}${MEMORY}`;
+  write(GOOSE, theirs("  load-lock:\n    cmd: npx\n"));
+  await ok(["install", "--harness", "goose"]);
+  assert.equal(entriesIn(read(GOOSE)), 1);
+  assert.equal(withoutBlock(read(GOOSE)), theirs(""));
+});
+
+test("goose: a config saved with CRLF keeps one extensions key and its line ends (#100)", async (t) => {
+  const { home, ok, write, read } = sandbox(t);
+  for (const before of [undefined, "GOOSE_MODE: auto\r\n"]) {
+    if (before === undefined) rmSync(join(home, GOOSE), { force: true });
+    else write(GOOSE, before);
+    await ok(["install", "--harness", "goose"]);
+    const crlf = read(GOOSE).replace(/\r?\n/g, "\r\n");
+    assert.equal(before === undefined || read(GOOSE) === crlf, true, "install writes the line ends of the file");
+    write(GOOSE, crlf);
+    await ok(["install", "--harness", "goose"]);
+    assert.equal(read(GOOSE), crlf);
+    await ok(["uninstall", "--harness", "goose"]);
+    assert.equal(existsSync(join(home, GOOSE)) ? read(GOOSE) : undefined, before);
+  }
+});
+
+test("goose: the extensions key is found in each of its spellings, and nowhere else (#100)", async (t) => {
+  const { ok, write, read } = sandbox(t);
+  for (const header of ['"extensions":', "'extensions':", "extensions :", "extensions:   # mine", '"exten\\x73ions" :', "\uFEFFextensions:"]) {
+    for (const below of [DEVELOPER, ""]) {
+      const before = `${header}\n${below}GOOSE_MODE: auto\n`;
+      write(GOOSE, before);
+      await ok(["install", "--harness", "goose"]);
+      assert.equal(withoutBlock(read(GOOSE)), before);
+      assert.equal(entriesIn(read(GOOSE)), 1);
+      await ok(["uninstall", "--harness", "goose"]);
+      assert.equal(read(GOOSE), before);
+    }
+  }
+  for (const before of [
+    'NOTE: "\nextensions:\n  load-lock: {}\n"\n',
+    "---\nNOTE: |+\n  extensions:\n  it's\n\n",
+    "LIST:\n- a: it's\n  b: [x,\nextensions]\n",
+    "NOTE: it\n  'extensions: {\n",
+  ]) {
+    write(GOOSE, before);
+    await ok(["install", "--harness", "goose"]);
+    assert.ok(read(GOOSE).startsWith(before) && read(GOOSE).includes(`\n${HEADER}\n`), read(GOOSE));
+    await ok(["uninstall", "--harness", "goose"]);
+    assert.equal(read(GOOSE), before);
+  }
+});
+
+const refusal = async ({ run, write, read }: ReturnType<typeof sandbox>, text: string, says: RegExp) => {
+  const file = write(GOOSE, text);
+  const { inventory } = JSON.parse((await run(["setup", "--json"])).stdout);
+  const { findings } = inventory.harnesses.find((h: any) => h.harness === "goose");
+  assert.ok(findings.some((x: string) => x.includes(file) && says.test(x)), `${text}: ${findings.join("\n")}`);
+  const r = await run(["install", "--harness", "goose"]);
+  assert.equal(r.code, 65, text + r.stdout + r.stderr);
+  assert.ok(r.stderr.includes(file) && r.stderr.includes("the file was left unchanged"), r.stderr);
+  assert.match(r.stderr, says);
+  assert.match(r.stderr, /by hand:\n[^]*load-lock:\n/, "with the entry to add");
+  assert.equal(read(GOOSE), text);
+};
+
+test("goose: a load-lock extension of the user's that install cannot replace is refused, a finding of setup, and kept by setup --yes (#100)", async (t) => {
+  const box = sandbox(t);
+  for (const entry of [
+    "  load-lock: {type: stdio, cmd: npx}\n",
+    '  "load-lock":\n    cmd: npx\n',
+    "  'load-lock' :\n    cmd: npx\n",
+    "  load-lock: &a\n    cmd: npx\n",
+  ]) {
+    const text = `extensions:\n${DEVELOPER}# more\n${entry}${MEMORY}`;
+    await refusal(box, text, /`load-lock` extension on line 7 that load-lock cannot replace/);
+    assert.match(await box.ok(["setup", "--yes"]), /extensions\.load-lock in .* was not written by `load-lock install`; keep it/);
+    assert.match(await box.ok(["uninstall", "--harness", "goose"]), /kept extensions\.load-lock/);
+    assert.equal(box.read(GOOSE), text);
+  }
+});
+
+test("goose: a load-lock extension of the user's with an anchor used elsewhere is not replaced, however the alias is written (#100)", async (t) => {
+  const box = sandbox(t);
+  const entry = "extensions:\n  load-lock:\n    envs: &env {A: b}\n    cmd: npx\n";
+  for (const developer of [
+    "  developer:\n    envs: *env\n",
+    "  developer: {name: it's, envs: *env, note: that's}\n",
+    '  developer: {"name":"x","envs":*env}\n',
+    "  developer:\n    all: [*env]\n",
+  ]) {
+    await refusal(box, entry + developer, /an alias, \*env on line \d, of an anchor on line 3/);
+    await box.ok(["setup", "--yes"]);
+    assert.equal(box.read(GOOSE), entry + developer);
+  }
+  for (const developer of ["  developer:\n    envs: {}\n", "  developer:\n    name: it's *other, that's\n"]) {
+    box.write(GOOSE, entry + developer);
+    await box.ok(["install", "--harness", "goose"]);
+    assert.equal(withoutBlock(box.read(GOOSE)), `extensions:\n${developer}`);
+  }
+});
+
+test("goose: an entry of ours whose anchor is used elsewhere is left by uninstall, with the reason (#100)", async (t) => {
+  const { run, ok, write, read } = sandbox(t);
+  await ok(["install", "--harness", "goose"]);
+  const text = read(GOOSE).replace("    type: stdio\n", (l) => l + "    envs: &env {A: b}\n") + "  developer:\n    envs: *env\n";
+  write(GOOSE, text);
+  const r = await run(["uninstall", "--harness", "goose"]);
+  assert.equal(r.code, 65, r.stdout + r.stderr);
+  assert.match(r.stdout + r.stderr, /an alias, \*env on line \d+/);
+  assert.equal(read(GOOSE), text);
+});
+
+test("goose: a config.yaml that cannot be edited by lines is refused, and a finding of setup (#100)", async (t) => {
+  const box = sandbox(t);
+  const value = /an `extensions` value that is not a block mapping on line 1/;
+  const name = /something else than the name of an extension on line 2/;
+  const key = (line: number) => new RegExp("something else than a `key:` of a block mapping on line " + line);
+  for (const [text, says] of [
+    ["extensions: {}\n", value],
+    ["extensions: &all\n  developer: {}\n", value],
+    ["extensions:\n  {}\n", name],
+    ["extensions:\n- developer\n", name],
+    ["extensions:\n  ? load-lock\n  : {cmd: npx}\n", name],
+    ["extensions:\n  &a load-lock:\n    cmd: npx\n", name],
+    ["extensions:\n  a: 1\n'extensions':\n  b: 1\n", /a second `extensions` key on line 3/],
+    ["extensions:\n  load-lock:\n    cmd: npx\n  'load-lock': {}\n", /a second `load-lock` extension on line 4/],
+    ["{GOOSE_MODE: auto}\n", key(1)],
+    ["  GOOSE_MODE: auto\n", key(1)],
+    ["GOOSE_MODE: auto\n---\nextensions:\n", key(2)],
+    ["GOOSE_MODE: auto\n...\n", key(2)],
+    ["? extensions\n: a: 1\n", key(1)],
+    ["<<: *base\n", /a merge key, which may bring `extensions`, on line 1/],
+    ['GOOSE_MODE: "auto\nextensions:\n', /a quote or bracket that is never closed, or closed too early, on line 1/],
+    ['GOOSE_MODE: "a" b\n', /closed too early, on line 1/],
+    ["a: 1\rextensions:\r  developer: {}\r", /a carriage return that does not end the line on line 1/],
+  ] as [string, RegExp][]) {
+    await refusal(box, text, says);
+  }
+});
+
+test("goose: a config that Goose can use is not broken for setup --yes and doctor, though install does not edit it (#100)", async (t) => {
+  const { home, env, run, ok, write, read } = sandbox(t, { LOAD_LOCK_NO_SPAWN: "1" });
+  const warnings = async () => JSON.parse((await runNode([cliMainPath, "doctor", "--json"], { env, cwd: home })).stdout).warnings.filter((w: string) => w.startsWith("goose"));
+  const plan = async () => JSON.parse(await ok(["setup", "--json"])).plan.steps.filter((s: any) => s.harness === "goose");
+  await ok(["install", "--harness", "goose"]);
+  const complete = read(GOOSE) + "...\n";
+  write(GOOSE, complete);
+  assert.deepEqual(await plan(), []);
+  await ok(["setup", "--yes"]);
+  assert.deepEqual(await warnings(), []);
+  assert.equal(read(GOOSE), complete);
+  await ok(["uninstall", "--harness", "goose"]);
+
+  for (const text of [
+    "extensions: {load-lock: {type: stdio, cmd: npx, args: [load-lock-mcp]}}\n",
+    "extensions: {}\nPROJECT: /home/me/load-lock\n",
+    "---\nextensions:\n  load-lock:\n    cmd: npx\n---\n",
+    "extensions: {load-lock: {cmd: npx}}\r",
+  ]) {
+    write(GOOSE, text);
+    assert.ok(!(await plan()).some((s: any) => s.action === "install"), text);
+    await ok(["setup", "--yes"]);
+    assert.deepEqual(await warnings(), [], text);
+    assert.equal(read(GOOSE), text);
+  }
+
+  for (const text of ['extensions:\n  load-lock:\n    cmd: "npx\n', "extensions:\n  load-lock:\n    cmd: npx\nextensions:\n  a: {}\n", "extensions:\n  load-lock:\n    cmd: npx\n  load-lock: {cmd: npx}\n"]) {
+    write(GOOSE, text);
+    assert.equal((await warnings()).length, 1, text);
+    assert.equal((await run(["setup", "--yes"])).code, 65, text);
+    assert.equal(read(GOOSE), text);
+  }
+});
+
+test("goose: under a quote that is never closed, uninstall removes our marked entry and says why another one stays (#100)", async (t) => {
+  const { run, ok, write, read } = sandbox(t);
+  await ok(["install", "--harness", "goose"]);
+  const marked = read(GOOSE).replace(/ # load-lock-created.*/, "");
+  const quote = 'GOOSE_MODE: "auto\n';
+  write(GOOSE, quote + marked);
+  await ok(["uninstall", "--harness", "goose"]);
+  assert.equal(read(GOOSE), `${quote}extensions:\n`);
+
+  const unmarked = marked.replace(/^ *# load-lock:.*\n/gm, "");
+  for (const entry of [unmarked, unmarked.replaceAll('"', "")]) {
+    write(GOOSE, quote + entry);
+    const r = await run(["uninstall", "--harness", "goose"]);
+    assert.equal(r.code, 65, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, /a quote or bracket that is never closed, or closed too early, on line 1/);
+    assert.equal(read(GOOSE), quote + entry);
+  }
+});
+
+test("goose: an entry goes whole, up to its last line, and the blank lines after it stay, the end of the file included (#100)", async (t) => {
+  const { ok, write, read } = sandbox(t);
+  for (const last of [
+    "    description: |\n\n      one\n\n      two\n",
+    "    description: |+\n      one\n\n      # two\n",
+    "    description: >-\n      # one\n\n\n      # two\n    # mine\n",
+    '    description: "one\n\n      # two"\n',
+    "    description: one\n\n      two\n",
+    "    enabled: true\n    # mine\n    # more\n",
+    "    # mine\n\n  # more\n    enabled: true\n",
+    "    enabled: true\n\n      # mine\n",
+  ]) {
+    const entry = (cmd: string) => `  load-lock:\n    cmd: ${cmd}\n    args: ["${MCP}"]\n${last}`;
+    for (const after of ["", "\n" + DEVELOPER, "\n\nGOOSE_MODE: auto\n", "  # theirs\n    # theirs\n" + DEVELOPER]) {
+      const file = (ours: string) => `extensions:\n  memory:\n    note: |\n      kept\n${ours}${after}`;
+      write(GOOSE, file(entry("npx")));
+      await ok(["install", "--harness", "goose"]);
+      assert.equal(withoutBlock(read(GOOSE)), file(""));
+      write(GOOSE, file(entry(NODE)));
+      await ok(["uninstall", "--harness", "goose"]);
+      assert.equal(read(GOOSE), file(""));
+    }
+  }
+});
+
 const PROFILE = ".config/omac/sandbox-profiles/default.json";
 
 test("omac: the read grant of an earlier copy goes with install and uninstall, those of the user stay (#89)", async (t) => {
