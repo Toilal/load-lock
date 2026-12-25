@@ -105,7 +105,7 @@ export async function doctorReport(): Promise<DoctorReport> {
   const hooks = harnesses.map(hookWiring).filter((w): w is HookWiring => w !== undefined);
   for (const h of harnesses) {
     for (const u of h.unreadable) {
-      if (h.rung !== "none" || u.mentionsLoadLock) warnings.push(`${h.harness}: ${u.file} ${u.reason}: load-lock can neither read nor edit it`);
+      if (!u.foreignEntry && (h.rung !== "none" || u.mentionsLoadLock)) warnings.push(`${h.harness}: ${u.file} ${u.reason}: load-lock can neither read nor edit it`);
     }
   }
   for (const w of hooks) {

@@ -4,19 +4,21 @@
  * ~/.config/goose/.goosehints. MCP-fallback tier: no hooks.
  */
 import path from "node:path";
-import { ConfigFileError, checkReplaceable, readConfigText, writeFileAtomic } from "../md-section.js";
+import { ConfigFileError, ForeignEntryError, checkReplaceable, readConfigText, writeFileAtomic } from "../md-section.js";
 import { mcpEntry, readText, type EntryOwner } from "./entries.js";
 import type { Package } from "./package.js";
 import { FALLBACK_TIER, NO_WAKEUP_NOTE, readForInstall, sectionPart, writeWithout } from "./parts.js";
 import { configHome, type Ctx, type HarnessDescriptor, type Integration, type Part } from "./types.js";
+import { flowListOf, marksIn, outlineOf, scalarOf, type YamlNode, type YamlOutline } from "./yaml-lines.js";
 
 // goose config.yaml is YAML. Rather than a full parser (a new dependency, and
 // a formatting-destroying one), we do a careful line-oriented block-mapping
-// merge for the one key we touch (`extensions`), and refuse anything we do
-// not understand (flow style) instead of guessing.
+// merge for the one key we touch (`extensions`), and refuse a file with a line
+// we do not understand around it (flow style, quotes never closed) instead of
+// guessing.
 const GOOSE_BEGIN = "# load-lock:begin (managed by `load-lock install`)";
 const GOOSE_END = "# load-lock:end";
-const GOOSE_HEADER_TAG = "# load-lock-created (managed by `load-lock install`)";
+const GOOSE_HEADER = "extensions: # load-lock-created (managed by `load-lock install`)";
 
 function gooseBlockLines(pkg: Package, indent = "  "): string[] {
   return [
@@ -31,12 +33,6 @@ function gooseBlockLines(pkg: Package, indent = "  "): string[] {
   ].map((line) => indent + line);
 }
 
-/** The indent of the extensions already there: YAML wants the same for all. */
-function gooseChildIndent(lines: string[], extIdx: number): string | undefined {
-  const next = lines.slice(extIdx + 1).find((l) => /^\s*[^\s#]/.test(l));
-  return next === undefined ? undefined : /^ +/.exec(next)?.[0];
-}
-
 /** Index, among the lines between two markers, of the first one outside the `load-lock` child; -1 when there is none. */
 function gooseForeignLine(block: string[]): number {
   const isKey = (l: string) => /^\s*[^\s#]/.test(l);
@@ -49,40 +45,15 @@ function gooseForeignLine(block: string[]): number {
 const indentOf = (line: string) => line.search(/\S/);
 const isContent = (line: string) => /^\s*[^\s#]/.test(line);
 
-const STRING = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'`;
-const PLAIN_START = "[^\\s\\[\\]{},&*!|>%@`\"'#?:-]";
-const COMMENT = String.raw`[ \t]*(?:[ \t]#.*)?`;
-const SCALAR = new RegExp(String.raw`^(${STRING}|${PLAIN_START}(?:[^:#]|:(?=\S)|(?<=\S)#)*?)${COMMENT}$`);
-const FLOW_ITEM = String.raw`(?:${STRING}|${PLAIN_START}(?:[^:#,\[\]{}]|:(?=[^\s,\[\]{}])|(?<=\S)#)*)`;
-const FLOW_LIST = new RegExp(String.raw`^\[[ \t]*(${FLOW_ITEM}(?:,[ \t]*${FLOW_ITEM})*)[ \t]*,?[ \t]*\]${COMMENT}$`);
 const FIELD = /^(["']?)([\w-]+)\1[ \t]*:(?:[ \t]+(.*))?$/;
-const QUOTED = new RegExp(STRING, "g");
-const ANCHOR = /(?:^|[\s,[{])&\S/;
-
-/** A YAML string on one line; undefined when it is anything else. */
-function scalarOf(text: string): string | undefined {
-  const word = SCALAR.exec(text)?.[1];
-  if (word === undefined) return undefined;
-  if (word.startsWith("'")) return word.slice(1, -1).replaceAll("''", "'");
-  if (!word.startsWith('"')) return word;
-  try {
-    return JSON.parse(word.replace(/\\(?:x([0-9a-fA-F]{2})|[^])/g, (escape, hex?: string) => (hex ? `\\u00${hex}` : escape))) as string;
-  } catch {
-    return undefined;
-  }
-}
-
-function flowListOf(text: string): (string | undefined)[] | undefined {
-  const items = FLOW_LIST.exec(text)?.[1].match(new RegExp(FLOW_ITEM, "g"));
-  return items?.map((item) => scalarOf(item.trim()));
-}
 
 /** End of the entry whose name is on line `start`: past its last line, comments indented as a part of it included. */
 function gooseEntryEnd(lines: string[], start: number): number {
+  const { inside } = outlineOf(lines);
   const indent = indentOf(lines[start]);
   let end = start + 1;
   for (let i = start + 1; i < lines.length; i++) {
-    const deeper = indentOf(lines[i]) > indent;
+    const deeper = inside.has(i) || indentOf(lines[i]) > indent;
     if (isContent(lines[i]) && !deeper) break;
     if (deeper && (isContent(lines[i]) || end === i)) end = i + 1;
   }
@@ -101,7 +72,7 @@ function gooseCommand(lines: string[], start: number): GooseCommand {
   const name = FIELD.exec(lines[start].trim());
   const body = lines.slice(start + 1, gooseEntryEnd(lines, start)).filter(isContent);
   if (!name || (name[3] ?? "").replace(/^#.*/, "") !== "" || !body.length) return { certain: false };
-  let certain = !body.some((l) => /^ *\t/.test(l) || ANCHOR.test(l.replace(QUOTED, '""')));
+  let certain = !body.some((l) => /^ *\t/.test(l) || marksIn(l, "&").length);
   const indent = indentOf(body[0]);
   const values = new Map<string, { value: string; below: string[] }>();
   let last: { value: string; below: string[] } | undefined;
@@ -140,36 +111,54 @@ const entryOwner = (lines: string[], start: number): EntryOwner => mcpEntry("loa
 
 const isMarked = (lines: string[], start: number) => lines[start - 1]?.trim() === GOOSE_BEGIN;
 
-/** The lines that name `load-lock` right under `extensions:`, and that header, when the file has only one. */
-function gooseNamed(lines: string[]): { header: number; named: number[] } | undefined {
-  const headers = lines.flatMap((l, i) => (/^(["']?)extensions\1\s*:/.test(l) ? [i] : []));
-  if (headers.length !== 1 || !/^extensions:\s*(#.*)?$/.test(lines[headers[0]])) return undefined;
-  const [header] = headers;
-  const named: number[] = [];
-  let indent: number | undefined;
-  for (let i = header + 1; i < lines.length && !/^[^\s#]/.test(lines[i]); i++) {
-    if (!isContent(lines[i])) continue;
-    indent ??= indentOf(lines[i]);
-    if (indentOf(lines[i]) === indent && /^ +(["']?)load-lock\1[ \t]*:(?:\s|$)/.test(lines[i])) named.push(i);
+type Span = [start: number, end: number];
+
+interface GooseExtensions {
+  outline: YamlOutline;
+  headers: YamlNode[];
+  /** What is right under the `extensions` keys. */
+  children: YamlNode[];
+  /** The children named `load-lock`. */
+  named: YamlNode[];
+}
+
+function gooseExtensions(lines: string[]): GooseExtensions {
+  const outline = outlineOf(lines);
+  const headers: YamlNode[] = [];
+  const children: YamlNode[] = [];
+  let first: YamlNode | undefined;
+  let within = false;
+  for (const node of outline.nodes) {
+    if (node.indent === 0 && !/^-(\s|$)/.test(node.text)) {
+      within = node.key?.name === "extensions";
+      first = undefined;
+      if (within) headers.push(node);
+    } else if (within) {
+      first ??= node;
+      if (node.indent <= first.indent) children.push(node);
+    }
   }
-  return { header, named };
+  return { outline, headers, children, named: children.filter((n) => n.key?.name === "load-lock") };
 }
 
 /** Our entry without its markers, as a tool that writes the YAML again leaves it. */
-function gooseUnmarked(lines: string[]): { header: number; start: number; end: number } | undefined {
-  const found = gooseNamed(lines);
-  const [start, ...others] = found?.named.filter((i) => !isMarked(lines, i)) ?? [];
-  if (!found || start === undefined || others.length || !gooseCommand(lines, start).certain || entryOwner(lines, start).owner !== "installer") return undefined;
-  return { header: found.header, start, end: gooseEntryEnd(lines, start) };
+function gooseUnmarked(lines: string[]): { header: number; span: Span } | undefined {
+  const { outline, headers, named } = gooseExtensions(lines);
+  const [entry, ...others] = named.filter((n) => !isMarked(lines, n.line));
+  if (outline.unclosed !== undefined || headers.length !== 1 || headers[0].key?.value !== "" || !entry || others.length) return undefined;
+  if (!gooseCommand(lines, entry.line).certain || entryOwner(lines, entry.line).owner !== "installer") return undefined;
+  return { header: headers[0].line, span: [entry.line, gooseEntryEnd(lines, entry.line)] };
 }
 
-/** Remove our marked child block(s) from a goose config.yaml text; throws a ConfigFileError when a marker is unpaired, or a pair holds more than our child: what is ours is unknown. */
-function gooseRemoveMarked(file: string, lines: string[]): string[] {
+/** Our marked child block(s); throws a ConfigFileError when a marker is unpaired, or a pair holds more than our child: what is ours is unknown. */
+function gooseMarked(file: string, lines: string[]): Span[] {
   const damaged = (what: string) => new ConfigFileError(file, `has a damaged load-lock block, to restore or remove by hand (${what})`);
   const unterminated = (begin: number) => damaged(`the begin marker on line ${begin + 1} has no end marker, "${GOOSE_END}", after it`);
-  const out: string[] = [];
+  const { inside, unclosed } = outlineOf(lines);
+  const spans: Span[] = [];
   let begin = -1;
   for (const [i, line] of lines.entries()) {
+    if (unclosed === undefined && inside.has(i)) continue;
     const content = line.trim();
     if (content === GOOSE_BEGIN) {
       if (begin !== -1) throw unterminated(begin);
@@ -178,35 +167,29 @@ function gooseRemoveMarked(file: string, lines: string[]): string[] {
       if (begin === -1) throw damaged(`the end marker on line ${i + 1} has no begin marker, "${GOOSE_BEGIN}", before it`);
       const foreign = gooseForeignLine(lines.slice(begin + 1, i));
       if (foreign !== -1) throw damaged(`line ${begin + 2 + foreign}, between its markers, is not part of it`);
+      spans.push([begin, i + 1]);
       begin = -1;
-    } else if (begin === -1) {
-      out.push(line);
     }
   }
   if (begin !== -1) throw unterminated(begin);
-  return out;
+  return spans;
 }
 
-/**
- * Remove an unmarked `load-lock:` child block under `extensions:` (pre-existing
- * name collision) so we never write a duplicate YAML key. Only touches the
- * `load-lock` child; sibling extensions are preserved.
- */
-function gooseRemoveCollidingChild(lines: string[], extIdx: number): string[] {
-  const childRe = /^(\s+)load-lock:\s*(#.*)?$/;
-  for (let i = extIdx + 1; i < lines.length; i++) {
-    if (/^\S/.test(lines[i])) break; // left the extensions block
-    const m = childRe.exec(lines[i]);
-    if (m) {
-      const indent = m[1].length;
-      let j = i + 1;
-      while (j < lines.length && (lines[j].trim() === "" || new RegExp(`^\\s{${indent + 1},}\\S`).test(lines[j]))) j++;
-      while (j > i + 1 && lines[j - 1].trim() === "") j--; // keep trailing blank separators
-      lines.splice(i, j - i);
-      break;
+const isIn = (spans: Span[], line: number) => spans.some(([start, end]) => line >= start && line < end);
+
+/** The lines with `spans` emptied: the others keep their numbers. */
+const blanked = (lines: string[], spans: Span[]) => lines.map((l, i) => (isIn(spans, i) ? "" : l));
+
+/** The lines without `spans`; throws a ConfigFileError when one of them defines an anchor that the rest uses. */
+function gooseCut(file: string, lines: string[], spans: Span[], Refusal = ConfigFileError): string[] {
+  const anchors = new Map(lines.flatMap((l, i) => (isIn(spans, i) ? marksIn(l, "&").map((name): [string, number] => [name, i]) : [])));
+  for (const [i, line] of lines.entries()) {
+    const used = isIn(spans, i) ? undefined : marksIn(line, "*").find((name) => anchors.has(name));
+    if (used !== undefined) {
+      throw new Refusal(file, `has an alias, *${used} on line ${i + 1}, of an anchor on line ${anchors.get(used)! + 1} that is in the load-lock extension`);
     }
   }
-  return lines;
+  return lines.filter((_, i) => !isIn(spans, i));
 }
 
 /**
@@ -218,57 +201,120 @@ function gooseDropChildlessHeader(lines: string[], idx: number): string[] {
   for (let i = idx + 1; i < lines.length && !/^[^\s#]/.test(lines[i]); i++) {
     if (isContent(lines[i])) return lines;
   }
+  const { nodes, kept } = outlineOf(lines);
+  // The end of a document (`...`) is invalid with no document before it.
+  if (/^\.\.\.(\s|$)/.test(nodes.find((n) => n.line !== idx)?.text ?? "")) return lines;
   lines.splice(idx, 1);
-  if (idx > 0 && lines[idx - 1].trim() === "" && lines.slice(idx).every((l) => l.trim() === "")) lines.splice(idx - 1, 1);
+  if (idx > 0 && lines[idx - 1].trim() === "" && !kept.has(idx - 1) && lines.slice(idx).every((l) => l.trim() === "")) lines.splice(idx - 1, 1);
   return lines;
 }
 
-/** Remove our entry, marked or not, and the header it leaves empty: one tagged as ours, or one that lost its comments with the entry. */
-function gooseRemoveOurs(file: string, text: string): string[] {
-  const lines = gooseRemoveMarked(file, text.split("\n"));
-  const unmarked = gooseUnmarked(lines);
+/** Remove our entry, marked or not, and the header that lost its comments with it, when that leaves it empty. */
+function gooseRemoveEntry(file: string, text: string): string[] {
+  const lines = text.split("\n");
+  const spans = gooseMarked(file, lines);
+  const unmarked = gooseUnmarked(blanked(lines, spans));
+  if (unmarked) spans.push(unmarked.span);
+  const rest = gooseCut(file, lines, spans);
   if (unmarked) {
-    lines.splice(unmarked.start, unmarked.end - unmarked.start);
-    const below = lines.slice(unmarked.header + 1);
-    const next = below.findIndex((l) => l.trim() !== "");
-    const bare = lines[unmarked.header].trim() === "extensions:" && (next === -1 || isContent(below[next]));
-    return bare || lines[unmarked.header].trim() === `extensions: ${GOOSE_HEADER_TAG}` ? gooseDropChildlessHeader(lines, unmarked.header) : lines;
+    const header = unmarked.header - lines.filter((_, i) => i < unmarked.header && isIn(spans, i)).length;
+    const next = rest.slice(header + 1).find((l) => l.trim() !== "");
+    if (rest[header].trim() === "extensions:" && (next === undefined || isContent(next))) return gooseDropChildlessHeader(rest, header);
   }
-  const tagged = lines.indexOf(`extensions: ${GOOSE_HEADER_TAG}`);
-  return tagged === -1 ? lines : gooseDropChildlessHeader(lines, tagged);
+  return rest;
+}
+
+/** Remove our entry, and the header tagged as ours when that leaves it empty. */
+function gooseRemoveOurs(file: string, text: string): string[] {
+  const rest = gooseRemoveEntry(file, text);
+  const { inside } = outlineOf(rest);
+  const tagged = rest.flatMap((l, i) => (l.trim() === GOOSE_HEADER && !inside.has(i) ? [i] : []));
+  return tagged.reverse().reduce(gooseDropChildlessHeader, rest);
+}
+
+/** Throws a ConfigFileError when a line at the top level, or right under `extensions`, is not one an edit can be made around. */
+function checkGooseLayout(file: string, lines: string[]): void {
+  const refused = (line: number, what: string) => new ConfigFileError(file, `has ${what} on line ${line + 1}`);
+  const { outline, headers, children } = gooseExtensions(lines);
+  if (outline.unclosed !== undefined) throw refused(outline.unclosed, "a quote or bracket that is never closed");
+  const loneReturn = lines.findIndex((l) => /\r(?!$)/.test(l));
+  if (loneReturn !== -1) throw refused(loneReturn, "a carriage return that does not end the line");
+
+  let started = false;
+  let keyed = false;
+  for (const { line, indent, text, key } of outline.nodes) {
+    if (indent > 0 && keyed) continue;
+    const known = indent === 0 && (key ? key.name !== undefined : keyed ? /^-(\s|$)/.test(text) : /^%/.test(text) || (!started && /^---\s*(#.*)?$/.test(text)));
+    if (!known) throw refused(line, "something else than a `key:` of a block mapping");
+    keyed ||= key !== undefined;
+    started ||= !text.startsWith("%");
+  }
+
+  if (headers.length > 1) throw refused(headers[1].line, "a second `extensions` key");
+  const [header] = headers;
+  if (!header) {
+    const merge = outline.nodes.find((n) => n.indent === 0 && n.key?.name === "<<");
+    if (merge) throw refused(merge.line, "a merge key, which may bring `extensions`,");
+    return;
+  }
+  if (header.key?.value !== "") throw refused(header.line, "an `extensions` value that is not a block mapping");
+  for (const { line, indent, text, key } of children) {
+    if (key?.name === undefined || indent !== children[0].indent || /^ *\t/.test(text)) {
+      throw refused(line, "something else than the name of an extension");
+    }
+  }
+}
+
+/** The entry of the user's that install replaces; throws a ForeignEntryError when it is not a plain `load-lock:` with its keys below. */
+function gooseColliding(file: string, lines: string[]): Span | undefined {
+  const { named } = gooseExtensions(lines);
+  const refused = named.find((n) => n.key?.raw !== "load-lock" || n.key.value !== "") ?? named[1];
+  if (refused) {
+    throw new ForeignEntryError(file, `has a \`load-lock\` extension on line ${refused.line + 1} that load-lock cannot replace (in flow style, quoted, under an anchor, or a second one)`);
+  }
+  return named[0] && [named[0].line, gooseEntryEnd(lines, named[0].line)];
+}
+
+/** Throws a ConfigFileError when install would not edit this text. */
+function checkGooseText(file: string, text: string): void {
+  const lines = text.split("\n");
+  const spans = gooseMarked(file, lines);
+  checkGooseLayout(file, blanked(lines, spans));
+  const unmarked = gooseUnmarked(blanked(lines, spans));
+  if (unmarked) spans.push(unmarked.span);
+  const colliding = gooseColliding(file, blanked(lines, spans));
+  gooseCut(file, lines, spans);
+  if (colliding) gooseCut(file, lines, [...spans, colliding], ForeignEntryError);
 }
 
 /** Merge/replace the `extensions.load-lock` stdio entry in goose config.yaml text. */
 function gooseUpsertExtension(file: string, text: string, pkg: Package): string {
-  // NOTE: [ \t]* (not \s*) — \s would span the newline and misread the first
-  // block-mapping child as a flow-style value on the header line.
-  const flow = /^extensions:[ \t]*[^\s#]/m.exec(text);
-  if (flow) {
-    throw new ConfigFileError(file, "has an `extensions:` value that is not a block mapping, which load-lock does not edit");
-  }
-  let lines = gooseRemoveOurs(file, text);
+  checkGooseText(file, text);
+  const eol = /^[^\n]*\r\n/.test(text) ? "\r" : "";
+  const block = (indent?: string) => gooseBlockLines(pkg, indent).map((l) => l + eol);
+  let lines = gooseRemoveEntry(file, text);
+  const colliding = gooseColliding(file, lines);
+  if (colliding) lines = gooseCut(file, lines, [colliding]);
 
-  const extIdx = lines.findIndex((l) => /^extensions:\s*(#.*)?$/.test(l));
-  if (extIdx === -1) {
-    // no extensions key yet → append one, tagged as ours
-    if (lines.length && lines[lines.length - 1] === "") lines.pop(); // normalize trailing newline
-    if (lines.length) lines.push(""); // separator blank (ours; removed on uninstall)
-    lines.push(`extensions: ${GOOSE_HEADER_TAG}`, ...gooseBlockLines(pkg), "");
-  } else {
-    lines = gooseRemoveCollidingChild(lines, extIdx);
-    lines.splice(extIdx + 1, 0, ...gooseBlockLines(pkg, gooseChildIndent(lines, extIdx)));
+  const { headers, children } = gooseExtensions(lines);
+  if (headers.length) {
+    lines.splice(headers[0].line + 1, 0, ...block(children[0] && " ".repeat(children[0].indent)));
+    return lines.join("\n");
   }
+  // no extensions key yet → append one, tagged as ours
+  const last = lines.pop() ?? "";
+  if (last !== "") lines.push(last.endsWith(eol) ? last : last + eol); // normalize trailing newline
+  if (lines.length && !outlineOf(lines).kept.has(lines.length - 1)) lines.push(eol); // separator blank (ours; removed on uninstall)
+  lines.push(GOOSE_HEADER + eol, ...block(), "");
   return lines.join("\n");
 }
 
 function extensionIn(file: string): Integration[] {
   const lines = (readText(file) ?? "").split("\n");
-  const named = gooseNamed(lines)?.named ?? [];
-  const unmarked = gooseUnmarked(lines)?.start;
-  return lines.flatMap((line, i): Integration[] => {
-    if (!named.includes(i) && !/^\s+load-lock:\s*(#.*)?$/.test(line)) return [];
-    const owner = isMarked(lines, i) || i === unmarked ? "installer" : "other";
-    return [{ kind: "mcp", scope: "user", file, detail: "extensions.load-lock", ...entryOwner(lines, i), owner }];
+  const unmarked = gooseUnmarked(lines)?.span[0];
+  return gooseExtensions(lines).named.map(({ line }): Integration => {
+    const owner = isMarked(lines, line) || line === unmarked ? "installer" : "other";
+    return { kind: "mcp", scope: "user", file, detail: "extensions.load-lock", ...entryOwner(lines, line), owner };
   });
 }
 
@@ -280,7 +326,7 @@ function extensionPart(c: Ctx): Part {
   const file = path.join(gooseDir(c), "config.yaml");
   return {
     configs: [file],
-    checkConfigs: () => void gooseRemoveMarked(file, readConfigText(file).split("\n")),
+    checkConfigs: () => checkGooseText(file, readConfigText(file)),
     scan: () => extensionIn(file),
     prepare(pkg) {
       const [text, next] = readForInstall(

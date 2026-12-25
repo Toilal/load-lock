@@ -321,7 +321,7 @@ export function planConverge(inv: Inventory, opts: PlanOptions): Plan {
   const hints: string[] = [];
   for (const h of inv.harnesses) {
     const L = h.integrations;
-    const broken = h.unreadable.filter((u) => u.mentionsLoadLock);
+    const broken = h.unreadable.filter((u) => u.mentionsLoadLock && !u.foreignEntry);
     const refused = h.unreadable.length ? ` (refused until fixed: ${h.unreadable.map((u) => `${u.file} ${u.reason}`).join("; ")})` : "";
     if (broken.length && !(h.harness === "claude-code" && h.rung === "plugin")) {
       steps.push({
