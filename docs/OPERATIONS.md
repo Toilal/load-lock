@@ -816,6 +816,8 @@ suggestion. Agents are expected to consult it before proposing capacity.
   the tightest one wins, for the CPU and for the memory each. The CPUs that the
   daemon may run on (`AllowedCPUs=`, `--cpuset-cpus`, `taskset`) bound the cores too. When that path is
   not under `/sys/fs/cgroup`, as in some containers, the figures of the root are used.
+  `memory.high` (`MemoryHigh=`) is not looked at: it slows a cgroup down and does
+  not cap its memory.
 - **Whose limits.** Those of the daemon, which runs in the cgroup of the client
   that started it. An agent under a tighter limit of its own is not covered: it
   reads the figures of the daemon. The other way round, a daemon started from a
