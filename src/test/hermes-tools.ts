@@ -62,6 +62,11 @@ tools.end_turn = fire("on_session_end")
 tools.end_session = fire("on_session_finalize")
 tools.first_turn = lambda args: tools.pre_llm_call(is_first_turn=True, **args)
 tools.next_turn = lambda args: tools.pre_llm_call(is_first_turn=False, **args)
+def work_in(args):
+    """The working directory Hermes gives for the session."""
+    cwd = types.ModuleType("agent.runtime_cwd"); cwd.resolve_agent_cwd = lambda: args["cwd"]
+    sys.modules.update({"agent": types.ModuleType("agent"), "agent.runtime_cwd": cwd})
+tools.work_in = work_in
 tools.compact = lambda args: tools.post_compaction(**args)
 for line in sys.stdin:
     name, args, *context = json.loads(line)

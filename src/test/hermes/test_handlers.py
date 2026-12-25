@@ -288,6 +288,28 @@ class Brief(FakeCli):
             self.assertNotIn(text, context)
         self.assertTrue(self.injected({**pool, "holders": holders[:1]}).endswith(", 1 holder."))
 
+    def test_the_heavy_commands_come_from_the_cli_for_the_directory_of_the_session(self):
+        module = types.ModuleType("agent.runtime_cwd")
+        module.resolve_agent_cwd = lambda: Path("/repo/\u00e9t\u00e9")
+        where = mock.patch.dict(sys.modules, {"agent": types.ModuleType("agent"), "agent.runtime_cwd": module})
+
+        def injected(backend="local", **answer):
+            with mock.patch.object(runtime, "terminal_backend", lambda: backend), \
+                    mock.patch.object(runtime, "run_cli", return_value=(answer.get("code", 0), answer.get("stdout", ""), "")) as cli:
+                context = tools.pre_llm_call(session_id="heavy", is_first_turn=True)["context"]
+                return context, [call for call in cli.call_args_list if call.args[0][0] == "hook"]
+
+        plain, asked = injected()
+        self.assertEqual(asked, [])  # this Hermes does not say where the session works
+        with where:
+            context, [asked] = injected(stdout="the list\n")
+            self.assertEqual(context, plain + "\n\nthe list")
+            self.assertEqual(asked.args[0], ["hook", "hermes", "heavy-commands"])
+            self.assertEqual(json.loads(asked.kwargs["stdin"]), {"cwd": "/repo/\u00e9t\u00e9"})
+            self.assertEqual(injected()[0], plain)  # as a CLI up to 1.7.4 answers
+            self.assertEqual(injected(code=70, stdout="the list")[0], plain)
+            self.assertEqual(injected(backend="docker", stdout="the list"), (plain, []))
+
     def test_a_missing_daemon_is_told_and_not_started(self):
         refusal = "load-lock: not reachable and auto-spawn is disabled (LOAD_LOCK_NO_SPAWN is set)"
         for value, line in (("0", tools._NO_DAEMON), ("1", f"{refusal}\nEach load-lock tool call tries again.")):

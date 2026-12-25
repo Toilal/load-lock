@@ -453,6 +453,7 @@ def run_cli(
     json_output: bool = True,
     timeout_s: float = 60.0,
     env: Optional[Dict[str, str]] = None,
+    stdin: Optional[str] = None,
 ) -> Tuple[int, str, str]:
     """Run the resolved load-lock CLI with args; return (exit, stdout, stderr).
 
@@ -470,7 +471,7 @@ def run_cli(
     try:
         proc = subprocess.run(
             argv, capture_output=True, encoding="utf-8", errors="replace",
-            timeout=max(timeout_s, 1.0), env=merged_env,
+            timeout=max(timeout_s, 1.0), env=merged_env, input=stdin,
         )
         return proc.returncode, proc.stdout, proc.stderr
     except subprocess.TimeoutExpired as exc:

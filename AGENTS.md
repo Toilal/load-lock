@@ -63,7 +63,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   checks of RPC params, dependency-free) and `client.ts` (client + daemon
   spawn logic). All adapters and the CLI talk through this; protocol changes
   ripple everywhere. `run-job.ts` is the one lifecycle of a command under a
-  permit, behind `run_with_permit` and `load-lock run`.
+  permit, behind `run_with_permit` and `load-lock run`. `heavy-commands.ts` is
+  the one reader of the `.load-lock.json` of a repository, which is not trusted.
 - `src/tools/` — `table.ts`, the one definition of the agent tools (names,
   parameters, handlers), registered by the MCP server and the OpenCode plugin;
   `plugins/hermes/schemas.py` is its Python copy, compared by
