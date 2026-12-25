@@ -221,6 +221,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                         "max_turn_wait_ms": _int_param("Cap for wait sleeps (wait_for_turn / wait_for_completion)"),
                         "start_timeout_ms": _int_param("Start deadline after claim"),
                         "untracked_lease_ms": _int_param("Heartbeat lease for mark_started permits"),
+                        "sample_footprint": {"type": "boolean", "description": "Prototype, off by default: sample the CPU and memory of tracked jobs for `load-lock stats` (Linux)"},
                         "guidance": {
                             "type": "object",
                             "description": "Heavy-work guidance shown to agents",

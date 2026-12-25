@@ -26,6 +26,7 @@ import { Machine, type FoundRequest } from "./state.js";
 import { DaemonLock } from "./daemon-lock.js";
 import { openLog } from "./log.js";
 import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal } from "./persist.js";
+import { FootprintSampler, footprintSupported } from "./footprint.js";
 import { CpuUse, inspectMachine } from "./sysinfo.js";
 import {
   type AcquireParams,
@@ -178,6 +179,7 @@ export class Daemon {
   private sweepTimer: NodeJS.Timeout | null = null;
   private sweepMs: number;
   private readonly cpuUse = new CpuUse();
+  private readonly footprints = new FootprintSampler();
   private expiryTimer: NodeJS.Timeout | null = null;
   private restartTimer: NodeJS.Timeout | null = null;
   private stopped = false;
@@ -838,6 +840,7 @@ export class Daemon {
     // The start time is read here (/proc on Linux, ps on macOS), to tell a reused pid apart.
     start_job: ({ permitToken, pid, pgid }) => {
       const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid));
+      this.sampleFootprints();
       return [{ entry }, entry.agentId];
     },
 
@@ -849,6 +852,7 @@ export class Daemon {
     attach_pid: ({ permitToken, pid, ignorePgids }) => {
       const { pgid, note } = groupToTrack(pid, ignorePgids);
       const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid));
+      this.sampleFootprints();
       return [{ entry, tracks: pgid === undefined ? "pid" : "process_group", note }, entry.agentId];
     },
 
@@ -867,7 +871,7 @@ export class Daemon {
       return [res];
     },
 
-    stats: () => [this.machine.stats()],
+    stats: () => [{ ...this.machine.stats(), footprints: { on: this.machine.config.sampleFootprint === true, supported: footprintSupported() } }],
 
     get_config: () => [this.machine.getConfig()],
 
@@ -1217,8 +1221,17 @@ export class Daemon {
         }
       }
     }
+    this.sampleFootprints();
     this.afterOp();
     if (this.writeFailures.has("daemon.json")) this.persistInfo();
+  }
+
+  /** At the start of a job and in each sweep. A job tracked by its pid alone is left out: its children cannot be told from the others of their group. */
+  private sampleFootprints(): void {
+    const m = this.machine;
+    const sampled = m.config.sampleFootprint && footprintSupported() ? m.heldEntries() : [];
+    const jobs = sampled.flatMap(({ requestId, phase, pgid }) => (phase === "running_tracked" && pgid !== undefined ? [{ requestId, pgid }] : []));
+    for (const [requestId, footprint] of this.footprints.sample(jobs)) m.recordFootprint(requestId, footprint);
   }
 }
 

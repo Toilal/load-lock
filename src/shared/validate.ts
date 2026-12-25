@@ -124,13 +124,14 @@ const CONFIGURE_RANGES = { ...DURATION_RANGES, untrackedLeaseMs: [60_000, 24 * 3
 
 const DURATIONS = Object.keys(DURATION_RANGES) as (keyof typeof DURATION_RANGES)[];
 
-const CHANGE_KEYS = ["pools", ...DURATIONS, "guidance"];
+const CHANGE_KEYS = ["pools", ...DURATIONS, "sampleFootprint", "guidance"];
 
 /** Throws unless `changes` is made of known keys with valid values and changes something. */
 export function checkConfigChanges(changes: unknown): asserts changes is ConfigChange {
   const c = strictObject("changes", changes, CHANGE_KEYS);
   if (c.pools !== undefined) checkPools(c.pools);
   for (const name of DURATIONS) if (c[name] !== undefined) checkDuration(name, c[name], CONFIGURE_RANGES);
+  if (c.sampleFootprint !== undefined) expectKind("sampleFootprint", c.sampleFootprint, flag);
   if (c.guidance !== undefined) checkGuidance(c.guidance);
 }
 
@@ -206,11 +207,12 @@ export function checkStoredConfig(stored: JsonObject, defaults: MachineConfig): 
   };
 
   const config: JsonObject = { ...defaults, ...stored };
-  const useDefaultUnless = (name: "version" | keyof typeof DURATION_RANGES, check: () => void) => {
+  const useDefaultUnless = (name: "version" | "sampleFootprint" | keyof typeof DURATION_RANGES, check: () => void) => {
     if (!accepts(check, `using the default, ${defaults[name]}`)) config[name] = defaults[name];
   };
   useDefaultUnless("version", () => expectKind("version", config.version, positiveInteger));
   for (const name of DURATIONS) useDefaultUnless(name, () => checkDuration(name, config[name], DURATION_RANGES));
+  useDefaultUnless("sampleFootprint", () => expectKind("sampleFootprint", config.sampleFootprint, flag));
 
   const pools = accepts(() => expectKind("pools", config.pools, object), "it is ignored")
     ? Object.entries(config.pools as JsonObject)

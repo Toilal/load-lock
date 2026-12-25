@@ -2,7 +2,7 @@
  * Waits and hold durations of the permits that ended since the daemon started,
  * by operation and by agent. Bounded, in memory only.
  */
-import type { DurationStats, PermitStats, StatsResult } from "../shared/protocol.js";
+import type { DurationStats, Footprint, FootprintStats, PermitStats, StatsResult } from "../shared/protocol.js";
 
 export const PERMITS_KEPT = 100;
 export const OPERATIONS_KEPT = 200;
@@ -16,6 +16,7 @@ export interface EndedPermit {
   heldMs: number;
   /** Taken back rather than ended by its owner or its job. */
   reclaimed: boolean;
+  footprint?: Footprint;
 }
 
 export class EndedPermits {
@@ -49,7 +50,11 @@ export class EndedPermits {
       else byAgent.set(permit.agentId, [permit]);
     }
     return {
-      operations: operations.map(([operation, kept]) => ({ operation, ...summary(kept.map(({ permit }) => permit)) })),
+      operations: operations.map(([operation, kept]) => {
+        const permits = kept.map(({ permit }) => permit);
+        const footprint = footprintStats(permits);
+        return { operation, ...summary(permits), ...(footprint && { footprint }) };
+      }),
       agents: [...byAgent].map(([agentId, permits]) => ({ agentId, ...summary(permits) })),
       kept: { permitsPerOperation: PERMITS_KEPT, operations: OPERATIONS_KEPT },
     };
@@ -71,10 +76,23 @@ function permitStats(permits: EndedPermit[]): PermitStats {
   };
 }
 
+function footprintStats(permits: EndedPermit[]): FootprintStats | undefined {
+  const footprints = permits.flatMap((p) => (p.reclaimed ? [] : (p.footprint ?? [])));
+  if (footprints.length === 0) return undefined;
+  return {
+    count: footprints.length,
+    medianCores: median(footprints.map((f) => f.cores).sort((a, b) => a - b)),
+    highestMemoryBytes: Math.max(...footprints.map((f) => f.memoryBytes)),
+  };
+}
+
+function median(sorted: number[]): number {
+  const middle = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
 function durations(values: number[]): DurationStats | undefined {
   if (values.length === 0) return undefined;
   const sorted = values.sort((a, b) => a - b);
-  const middle = sorted.length >> 1;
-  const medianMs = sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
-  return { medianMs, longestMs: sorted[sorted.length - 1] };
+  return { medianMs: Math.round(median(sorted)), longestMs: sorted[sorted.length - 1] };
 }

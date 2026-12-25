@@ -187,6 +187,13 @@ daemon was down is left out, as its end is not known. `load-lock stats` shows
 them, and a `queued` answer gives the median hold of the holder expected to end
 first, never the text of its request.
 
+**Footprints (issue #43, a prototype, off by default).** With `sampleFootprint` on,
+the daemon reads `/proc` at the start of each tracked job and in its sweep
+(`src/core/footprint.ts`): the CPU time and the resident memory of the processes of
+its group. `cutime` and `cstime` carry the CPU time of a process that ended to the one
+that reaped it, so that of short processes is counted while their parent is in the
+group. Only the stats read these figures: admission does not. Linux only.
+
 **Ownership.** A request belongs to the agent id that acquired it, and to the
 session of the harness process it was acquired from. `claim`, `cancel` and
 `rejoin` take the caller's `agentId`, and its `harness` process

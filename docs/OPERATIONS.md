@@ -840,6 +840,9 @@ Semantics of changes:
   "another pool".
 - **Guidance per agent** (`guidance.agent`, tools only) — `remove: true` removes
   the entry of an agent; the 50 most recently updated are kept.
+- **Footprints** (`--sample-footprint on|off`, `sample_footprint` in the tools; a
+  prototype, off by default) — samples the CPU and the memory of tracked jobs for
+  `load-lock stats` (see "Diagnostics & recovery"). An older daemon refuses it.
 
 ```sh
 load-lock configure --pool gpu --capacity 1 --create --reason "one GPU" --author ops
@@ -1104,6 +1107,30 @@ the op key, or the reason for a `load-lock run` without `--op-key`. The daemon
 keeps in memory the last 100 permits of each of the 200 operations used last, and
 writes none of it: a restart empties the figures. `stats` starts no daemon, and
 exits 69 when none runs.
+
+With `load-lock configure --sample-footprint on --reason "..."`, a prototype for Linux,
+`stats` also gives two figures per operation, in a table of their own: `cores`, the median over its permits of
+the average number of cores in use, and `memory`, the highest total of resident memory
+met in a sample. The daemon samples the process group of each tracked job at its start,
+then every 5 s. Nothing else uses these figures, and nothing is sampled while the
+setting is off. What they do not tell:
+
+- A job that ends before the first sweep that comes a second after its start has no
+  figure, and the last seconds of any job, 5 at most, are not covered.
+- A process that left the group (`setsid`, a daemon, the containers of `docker run` and
+  `docker build`) is missed, unless a sample saw it in the group before. So is most of the CPU time of short processes left behind by
+  their parent: one that ends between two samples counts only through a parent in the
+  group that waited for it, as `make`, `xargs` and shells do. A permit without a
+  process, or tracked by its pid alone, has no figure.
+- A peak of memory between two samples is missed, and pages that several processes
+  share are counted for each of them: four Node processes read as 390 MiB when they use
+  240 together. The page cache is not counted.
+- Permits attached to processes of one group, as those a shell started in the
+  background, each get the figures of the whole group.
+- After a restart of the daemon, or when the setting is turned on, a job already
+  running is measured from then on. Turned off before a job ends, it gives no figure for it.
+
+On another platform, `stats` says that it is not sampled.
 
 `doctor` starts the daemon when none runs. It exits 69 when it cannot reach one,
 and 0 with warnings only. A `capacity` line gives the capacity of the pool `heavy`
