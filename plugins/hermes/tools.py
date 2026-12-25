@@ -525,6 +525,8 @@ class JobManager:
                 stderr=subprocess.PIPE,
                 stdin=subprocess.DEVNULL,
                 env=env,
+                # A Ctrl-C in the terminal of Hermes, or its end, is not for the job.
+                start_new_session=True,
             )
         except BaseException:
             if status_dir:

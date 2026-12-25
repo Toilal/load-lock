@@ -183,7 +183,7 @@ for line in sys.stdin:
 /** Calls the plugin's handlers, in one Python process, against the daemon. */
 function hermesTools(d: DaemonHandle, t: CleanupScope, noSpawn = "1"): ((name: string, args: unknown, context?: Record<string, string>) => Promise<any>) & { hermes: ChildProcess } {
   const python = trackChild(
-    spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cliMainPath], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: noSpawn }, stdio: ["pipe", "pipe", "inherit"] }),
+    spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cliMainPath], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: noSpawn }, stdio: ["pipe", "pipe", "inherit"], detached: true }),
     t,
   );
   const lines = createInterface({ input: python.stdout! })[Symbol.asyncIterator]();
@@ -291,6 +291,7 @@ test("hermes plugin: job results say what became of the command and its permit",
 const deaths: [string, (hermes: ChildProcess) => unknown][] = [
   ["ends", (hermes) => hermes.stdin!.end()],
   ["is killed", (hermes) => hermes.kill("SIGKILL")],
+  ["is interrupted from its terminal", (hermes) => process.kill(-hermes.pid!, "SIGINT")],
 ];
 for (const [death, end] of deaths) {
   test(`hermes plugin: a job that keeps writing goes to its end when Hermes ${death}, and a later job removes its output (#142)`, { skip: noPython }, async (t) => {
