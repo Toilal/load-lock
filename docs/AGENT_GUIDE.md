@@ -302,7 +302,8 @@ takes.
 - `inspect_machine()` — cores/memory incl. cgroup limits, pressure.
 - `get_config()` / `configure(expected_version, changes, reason, author)` —
   versioned CAS budget changes; every change is recorded with author and
-  rationale. A new pool needs `create: true` beside its capacity; `remove: true`
+  rationale. A new pool needs `create: true` beside its capacity, and a name of
+  letters, digits, `.`, `_` and `-`, 64 characters at most; `remove: true`
   removes one without live requests. On `version_conflict`, re-read and retry with the fresh
   version.
 - `load-lock events` (CLI only, no tool): the event log. Event ids increase

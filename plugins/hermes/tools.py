@@ -974,6 +974,10 @@ _HERMES_NOTE = (
 )
 
 
+# The rule of src/shared/pool-names.ts.
+_POOL_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
 def _machine_line() -> str:
     """Best-effort one-line status for the injected brief."""
     try:
@@ -983,15 +987,14 @@ def _machine_line() -> str:
         data = runtime.snake_keys(json.loads(stdout))
         parts = []
         for pool in data.get("pools") or []:
-            who = ", ".join(
-                (h.get("agent_label") or h.get("reason") or "?")
-                for h in (pool.get("holders") or [])
-            )
+            name = str(pool.get("pool") or "")
+            shown = f'pool "{name}"' if _POOL_NAME.fullmatch(name) else "another pool"
+            holders = len(pool.get("holders") or [])
             queue = pool.get("queue") or []
             line = (
-                f'pool "{pool.get("pool")}": {pool.get("used")}/{pool.get("capacity")} in use'
+                f'{shown}: {pool.get("used")}/{pool.get("capacity")} in use'
                 f'{f", {len(queue)} queued" if queue else ""}'
-                f'{f", held by: {who}" if who else ""}'
+                f'{f", {holders} holder" if holders else ""}{"s" if holders > 1 else ""}'
             )
             parts.append(line)
         return ("load-lock now: " + "; ".join(parts) + ".") if parts else ""

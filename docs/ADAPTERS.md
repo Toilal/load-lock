@@ -31,7 +31,8 @@ import { buildServer } from "@aron98/load-lock/mcp/server";
 4. **Heartbeats** — every ~30s while the session is alive, so
    `mark_started` (untracked) permits aren't reclaimed while the agent is
    merely quiet. Renew every agent id the adapter took a permit as, not only
-   its default one, and stop when the harness is gone.
+   its default one, and stop when the harness is gone, or the session where
+   the harness tells.
 
 Pick the tier your harness allows:
 
@@ -170,7 +171,7 @@ normally touches:
 | `release {permitToken, outcome?, reason?, givenUp?}` | `outcome` (`success` or `failure`, any text is accepted) and `reason` are the `outcome` and the `detail` of the `released` event, cleaned and bounded; daemons up to 1.7.4 ignore them. Idempotent: `releasedNow` is false for a permit that had already ended, and `entry.endCause` says how (`released`, `job_ended`, `start_deadline`, `lease_expired`, `admin`) |
 | `cancel {requestId, agentId?, harness?, admin?, givenUp?}` / `rejoin {requestId, agentId?, harness?}` / `decline {offerToken}` | queue hygiene; `agentId` and `harness` as for `claim`, `admin` skips that check and force-releases a held permit |
 | `pending {agentId, harness?}` | the caller's offers/queue/holds (attach to every tool result) |
-| `status {pool?}` / `inspect` / `get_config` / `configure {expectedVersion, changes, reason, author}` | state + versioned CAS config. In `changes.pools`, `{capacity, create: true}` makes a pool, `{remove: true}` removes one, and an unknown name without `create` is `invalid` |
+| `status {pool?}` / `inspect` / `get_config` / `configure {expectedVersion, changes, reason, author}` | state + versioned CAS config. In `changes.pools`, `{capacity, create: true}` makes a pool, named with letters, digits, `.`, `_` and `-`, 64 characters at most, `{remove: true}` removes one, and an unknown name without `create` is `invalid` |
 | `permit_info {permitToken}` | read-only `{held, startable, requestId?, phase?}`: whether `start_job` would accept the permit |
 | `start_job {permitToken, pid, pgid?}` | atomic permit↔process association (tracked) |
 | `attach_pid {permitToken, pid, ignorePgids?}` | same for a process that already runs; the daemon resolves its process group. Send the groups that outlive the job (the harness's, your server's) in `ignorePgids`: a pid in one of them, in the group of a shell still open that started it, or sent without the field, is tracked alone. Returns `{entry, tracks: "process_group"\|"pid", note?}`; daemons that return no `tracks` track the pid alone |

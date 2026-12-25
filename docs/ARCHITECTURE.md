@@ -411,6 +411,11 @@ rules in `src/policy/text.ts`. The files that ship as they are (both skills, the
 agent guide, the Hermes brief) hold their own copy, which
 `src/test/policy.test.ts` compares with those rules.
 
+The status line beside the brief holds fixed text, numbers and pool names of the
+form `configure` accepts for a new pool; a pool stored under another name is
+"another pool". Hermes adds the number of holders. Who holds what is read with
+`status` or `pending`.
+
 Policy is short (one brief, no repeated reminders), reinforced by tool
 names/descriptions, and never interrupts ordinary work with approval
 prompts.

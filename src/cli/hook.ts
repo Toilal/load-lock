@@ -32,6 +32,7 @@ import { HARNESS_SESSION_ENV, harnessArgv, harnessProcess, sessionIdentity } fro
 import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { MAX_CWD, boundedText } from "../shared/text.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
+import { poolsBrief } from "../shared/pool-names.js";
 import { AWAIT_OFFER_MS } from "./claude-hooks.js";
 
 interface HookInput {
@@ -65,18 +66,11 @@ async function machineBrief(): Promise<string> {
     const c = new LLClient();
     await c.connect();
     try {
-      const st = (await c.request("status", {})) as any;
-      const parts: string[] = [];
-      for (const p of st.pools) {
-        parts.push(
-          `pool "${p.pool}": ${p.used}/${p.capacity} in use` +
-            (p.queue.length ? `, ${p.queue.length} queued` : ""),
-        );
-      }
+      const st = await c.request("status", {});
       const insp = (await c.request("inspect", {})) as any;
       return `Current machine: ~${insp.cpu.effectiveCores} effective core(s), ${(
         insp.memory.effectiveLimitBytes / 1024 ** 3
-      ).toFixed(1)} GiB effective memory; ${insp.pressure.note}\nload-lock now: ${parts.join("; ")}.`;
+      ).toFixed(1)} GiB effective memory; ${insp.pressure.note}\n${poolsBrief(st.pools)}`;
     } finally {
       c.close();
     }

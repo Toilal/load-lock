@@ -76,7 +76,7 @@ import {
 } from "../shared/protocol.js";
 import { withoutAdapterCopies } from "../shared/configure.js";
 import { boundedRequestText, boundedText, MAX_LABEL, MAX_OUTCOME, MAX_REASON } from "../shared/text.js";
-import { checkConfigChanges, readJournalEntry } from "../shared/validate.js";
+import { checkConfigChanges, checkNewPoolName, readJournalEntry } from "../shared/validate.js";
 
 import { randomBytes } from "node:crypto";
 
@@ -1032,6 +1032,7 @@ export class Machine {
   private changePools(pools: Record<string, PoolConfig>, changes: Record<string, PoolChange>): void {
     for (const [name, { capacity, create, remove }] of Object.entries(changes)) {
       const exists = Object.hasOwn(pools, name);
+      if (!exists && !remove) checkNewPoolName(name);
       if (!exists && !create) {
         throw this.unknownPool(name, remove ? "" : ". To make a new one, add create: true (CLI: --create)");
       }

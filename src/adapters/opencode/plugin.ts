@@ -8,8 +8,8 @@
  *    "context" hook (compaction-proof by construction)
  *  - idle wakeup: daemon watch -> ctx.session.synthetic when an offer
  *    targets an OpenCode session
- *  - automatic per-session heartbeats (untracked leases never lapse while
- *    the OpenCode service lives; the model never has to remember)
+ *  - automatic per-session heartbeats (untracked leases never lapse until the
+ *    session is deleted or OpenCode exits; the model never has to remember)
  *  - a registered skill with the detailed agent guide
  */
 import type { Plugin } from "@opencode/plugin";
@@ -23,26 +23,22 @@ import { cancelWaiting } from "../../shared/cancel-waiting.js";
 import { processGroup } from "../../shared/identity.js";
 import { checkInput } from "../../shared/input-schema.js";
 import { agentGuidePath } from "../../shared/agent-guide.js";
+import { poolsBrief } from "../../shared/pool-names.js";
 import { detectCliDrift } from "../../shared/drift.js";
 import { packageVersion } from "../../shared/version.js";
 import { guideOrBrief, TOOLS } from "../../tools/table.js";
 import { type Tool, ToolRefusedError, type ToolResult } from "../../tools/tool.js";
 
 const client = new LLClient();
-const knownSessions = new Set<string>();
-/** The agents whose untracked permits are kept alive: the sessions, and those they act as. */
-const renewed = new Set<string>();
+/** By session that called a tool, the agents whose untracked permits it keeps alive: itself, and those it acts as. */
+const renewedBy = new Map<string, Set<string>>();
 /** The session that queued a request under another agent id, by request id: it gets the wakeup. */
 const sessionOfRequest = new Map<string, string>();
 const jobs = new Map<string, PermitJob>();
 
 async function statusBrief(): Promise<string> {
   try {
-    const st = (await client.request("status", {})) as any;
-    const parts = st.pools.map(
-      (p: any) => `pool "${p.pool}": ${p.used}/${p.capacity} in use${p.queue.length ? `, ${p.queue.length} queued` : ""}`,
-    );
-    return `load-lock now: ${parts.join("; ")}.`;
+    return poolsBrief((await client.request("status", {})).pools);
   } catch (err) {
     return unreachableBrief(err);
   }
@@ -54,8 +50,8 @@ const toolContent = (result: ToolResult) => ({
 
 async function runTool(tool: Tool, input: any, context: any, cwd: string): Promise<ToolResult> {
   const sessionID: string = context.sessionID;
-  knownSessions.add(sessionID);
-  renewed.add(sessionID);
+  const renewed = renewedBy.get(sessionID) ?? new Set([sessionID]);
+  renewedBy.set(sessionID, renewed);
   checkInput(tool.input, input, tool.name);
   try {
     const result: any = await tool.run(input, {
@@ -124,7 +120,7 @@ const plugin: Plugin.Plugin = {
         const ev = raw as unknown as MachineEvent;
         if (ev.type !== "offered" || !ev.targetAgent) return;
         try {
-          const own = knownSessions.has(ev.targetAgent);
+          const own = renewedBy.has(ev.targetAgent);
           // The event of an offer made by a rejoin precedes the answer to it: once the
           // daemon has answered a later call, sessionOfRequest knows who rejoined.
           const offer = await standingOffer(client, own ? ev : { ...ev, offerToken: undefined });
@@ -149,13 +145,15 @@ const plugin: Plugin.Plugin = {
     const unloaded = new AbortController();
     void (async () => {
       for await (const ev of ctx.event.subscribe({ signal: unloaded.signal })) {
-        if (ev.type === "session.deleted") void cancelWaiting(client, { agentId: ev.data.sessionID }).catch(() => {});
+        if (ev.type !== "session.deleted") continue;
+        renewedBy.delete(ev.data.sessionID);
+        void cancelWaiting(client, { agentId: ev.data.sessionID }).catch(() => {});
       }
     })().catch(() => {});
 
     // -------------------------------------------- automatic heartbeats
     const hb = setInterval(() => {
-      for (const agentId of renewed) {
+      for (const agentId of new Set([...renewedBy.values()].flatMap((agents) => [...agents]))) {
         void client.request("heartbeat", { agentId }).catch(() => {});
       }
     }, 30_000);
