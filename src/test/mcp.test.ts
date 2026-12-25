@@ -3,14 +3,16 @@
  * server (the way harnesses launch it) and exercise the tool round trips,
  * including the run_with_permit lifecycle.
  */
-import { cliMainPath, daemonEnv, type DaemonHandle, delay, inOtherHarness, mcpMainPath, onCleanup, spawnSleep, startDaemon, startShortLeaseDaemon, tempDir, trackChild, until } from "./testutil.js";
+import { cliMainPath, daemonEnv, daemonsIn, type DaemonHandle, delay, inOtherHarness, mcpMainPath, onCleanup, spawnSleep, startDaemon, startShortLeaseDaemon, tempDir, trackChild, until } from "./testutil.js";
 import { connectMcp, openCodeTools } from "./surfaces.js";
 import type { EntrySnapshot } from "../shared/protocol.js";
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { once } from "node:events";
+import { connect, createServer } from "node:net";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildServer } from "../mcp/server.js";
@@ -600,6 +602,209 @@ test("mcp: a server built once its harness is gone renews nothing (#20)", async 
   buildServer({ client: c, agentId: "gone", drift: null, heartbeatMs: 20, harnessGone: AbortSignal.abort() });
   await delay(500);
   assert.equal((await c.request("status")).pools[0].holders[0].leaseDeadline, leaseDeadline);
+});
+
+/** An MCP server with its stdin on a pipe, as a harness starts it. */
+function bareMcp(t: TestContext, d: DaemonHandle, agentId: string) {
+  const child = trackChild(spawn(process.execPath, [mcpMainPath], { env: { ...d.env, LOAD_LOCK_AGENT: agentId }, stdio: ["pipe", "pipe", "inherit"] }), t);
+  child.stdout!.resume();
+  let id = 0;
+  return {
+    child,
+    send: (name: string, args: Record<string, unknown>) =>
+      void child.stdin!.write(JSON.stringify({ jsonrpc: "2.0", id: ++id, method: "tools/call", params: { name, arguments: args } }) + "\n"),
+    /** Closes the pipes without a signal, as the death of the harness does. */
+    abandon: () => {
+      child.stdin!.end();
+      child.stdout!.destroy();
+    },
+    exited: () => until("the server exits", () => child.exitCode !== null || child.signalCode !== null, 10_000, 20),
+  };
+}
+
+const WRITES = "for i in 1 2 3 4 5 6 7 8 9 10; do echo $i || exit 1; sleep 0.1; done; touch";
+
+/** `d` behind a socket that gives each answer of the daemon to `onAnswer`, with what forwards it. */
+async function relayTo(t: TestContext, d: DaemonHandle, onAnswer: (answer: Buffer, forward: () => void) => void): Promise<DaemonHandle> {
+  const relay = createServer((server) => {
+    const daemon = connect(d.sock);
+    onCleanup(t, () => [server, daemon].forEach((socket) => socket.destroy()));
+    server.on("data", (chunk) => daemon.write(chunk)).on("close", () => daemon.destroy()).on("error", () => {});
+    daemon.on("data", (chunk: Buffer) => onAnswer(chunk, () => void server.write(chunk))).on("error", () => {});
+  });
+  const sock = join(tempDir("ll-relay-", t), "relay.sock");
+  await new Promise<void>((resolve) => relay.listen(sock, resolve));
+  onCleanup(t, () => relay.close());
+  return { ...d, env: { ...d.env, LOAD_LOCK_SOCKET: sock } };
+}
+
+test("mcp: the server exits when its stdin ends, and leaves its requests to the daemon (#53)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const held = await c.request("acquire", { agentId: "gone", opKey: "held", reason: "build" });
+  const marked = (await c.request("mark_started", { permitToken: held.entry.permitToken })).entry;
+  const { child, send, abandon, exited } = bareMcp(t, d, "gone");
+  send("acquire", { reason: "tests", op_key: "queued", wait_ms: 60_000 });
+  const heavy = async () => (await c.request("status")).pools[0];
+  await until("the acquire waits", async () => (await heavy()).queue.length === 1, 10_000, 20);
+  send("wait_for_turn", { timeout_ms: 60_000 });
+  await delay(300);
+  assert.equal(child.exitCode, null);
+  abandon();
+  await exited();
+  assert.equal(child.exitCode, 0);
+  const { holders, queue } = await heavy();
+  assert.deepEqual(holders.map((h: EntrySnapshot) => [h.requestId, h.leaseDeadline]), [[marked.requestId, marked.leaseDeadline]]);
+  assert.deepEqual(queue.map((e: EntrySnapshot) => e.opKey), ["queued"]);
+});
+
+test("mcp: a permit claimed as the stdin of the server ends is offered again (#53)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const pending = () => c.request("pending", { agentId: "gone" });
+  const offeredAgain = async (token: string) => {
+    await until("offered again", async () => (await pending()).offers.some((o: any) => o.offerToken !== token), 5_000, 20);
+    assert.deepEqual((await pending()).held, []);
+    return (await pending()).offers[0].offerToken;
+  };
+  const holder = await c.request("acquire", { agentId: "holder", opKey: "op", reason: "build" });
+  await c.request("acquire", { agentId: "gone", opKey: "op", reason: "build" });
+  await c.request("release", { permitToken: holder.entry.permitToken });
+  const [{ offerToken }] = (await pending()).offers;
+
+  const claiming: ReturnType<typeof bareMcp> = bareMcp(t, await relayTo(t, d, (answer, forward) => {
+    if (!answer.includes('"claimed"')) return forward();
+    claiming.abandon();
+    setTimeout(forward, 300);
+  }), "gone");
+  claiming.send("claim", { offer_token: offerToken });
+  await claiming.exited();
+  const next = await offeredAgain(offerToken);
+
+  // Between the claim and the end of the wait, the server asks for the offers: that answer never comes.
+  let claimed = false;
+  let withheld = false;
+  const waiting: ReturnType<typeof bareMcp> = bareMcp(t, await relayTo(t, d, (answer, forward) => {
+    if (claimed && !withheld) return void (withheld = true);
+    forward();
+    if (claimed || !answer.includes('"claimed"')) return;
+    claimed = true;
+    waiting.abandon();
+  }), "gone");
+  waiting.send("wait_for_turn", { timeout_ms: 60_000 });
+  await waiting.exited();
+  assert.equal(waiting.child.exitCode, 0);
+  await offeredAgain(next);
+});
+
+test("mcp: an acquire blocked as a job starts and the stdin of the server ends takes no permit (#53)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const { config } = await c.request("get_config");
+  await c.request("configure", { expectedVersion: config.version, changes: { pools: { heavy: { capacity: 2 } } }, reason: "test", author: "test" });
+  const holder = await c.request("acquire", { agentId: "holder", opKey: "op", reason: "build" });
+  const { entry } = await c.request("acquire", { agentId: "gone", opKey: "job", reason: "build" });
+  const pending = () => c.request("pending", { agentId: "gone" });
+  let associate: (() => void) | undefined;
+  const { child, send, abandon, exited } = bareMcp(t, await relayTo(t, d, (answer, forward) => (!associate && answer.includes('"running_tracked"') ? (associate = forward) : forward())), "gone");
+  send("acquire", { reason: "tests", op_key: "next", wait_ms: 60_000 });
+  await until("the acquire waits", async () => (await pending()).queue.length === 1, 10_000, 20);
+  const done = join(d.dir, "done");
+  send("run_with_permit", { permit_token: entry.permitToken, command: `${WRITES} "${done}"` });
+  await until("the job is associated", () => associate !== undefined, 10_000, 20);
+  abandon();
+  await delay(200);
+  await c.request("release", { permitToken: holder.entry.permitToken });
+  await delay(200);
+  associate!();
+  await exited();
+  assert.equal(child.exitCode, 0);
+  assert.ok(existsSync(done));
+  const { offers, held } = await pending();
+  assert.deepEqual([offers.map((o: EntrySnapshot) => o.opKey), held], [["next"], []]);
+});
+
+test("mcp: the server exits when an answer finds its stdout broken, its stdin still open (#53)", async (t) => {
+  const { child, send, exited } = bareMcp(t, await startDaemon(t), "gone");
+  child.stdout!.destroy();
+  send("status", {});
+  await exited();
+  assert.equal(child.exitCode, 0);
+});
+
+test("mcp: what job_stop ends is killed even when the stdin of the server ends meanwhile (#53)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const { entry } = await c.request("acquire", { agentId: "gone", opKey: "job", reason: "build" });
+  const { child, send, abandon, exited } = bareMcp(t, d, "gone");
+  const answer = async (name: string, args: Record<string, unknown>) => {
+    const answered = once(child.stdout!, "data");
+    send(name, args);
+    return JSON.parse(JSON.parse(String((await answered)[0])).result.content[0].text);
+  };
+  const { job_id } = await answer("run_with_permit", { permit_token: entry.permitToken, command: "(trap '' TERM; sleep 60) >/dev/null 2>&1 &", wait: true });
+  assert.equal((await answer("job_stop", { job_id })).stopping, true);
+  abandon();
+  await exited();
+  assert.equal(child.exitCode, 0);
+  await until("the permit is released", async () => (await c.request("status")).pools[0].used === 0, 2_000, 20);
+});
+
+const lateWriters: [string, (done: string) => string, boolean][] = [
+  ["running", (done) => `${WRITES} "${done}"`, true],
+  ["still starting", (done) => `${WRITES} "${done}"`, false],
+  ["left in the background by its command", (done) => `(${WRITES} "${done}") &`, true],
+];
+for (const [state, command, awaitStart] of lateWriters) {
+  test(`mcp: a job ${state} when the stdin of the server ends goes to its end, then the server exits (#53)`, async (t) => {
+    const d = await startDaemon(t);
+    const c = d.client();
+    const done = join(d.dir, "done");
+    const { entry } = await c.request("acquire", { agentId: "gone", opKey: "job", reason: "build" });
+    const holder = async (): Promise<EntrySnapshot | undefined> => (await c.request("status")).pools[0].holders[0];
+    const { child, send, abandon, exited } = bareMcp(t, d, "gone");
+    send("run_with_permit", { permit_token: entry.permitToken, command: command(done), wait: true });
+    if (awaitStart) await until("the job runs", async () => (await holder())?.phase === "running_tracked", 10_000, 20);
+    abandon();
+    await until("the job ends", () => existsSync(done), 10_000, 20);
+    await exited();
+    assert.equal(child.exitCode, 0);
+    await until("the permit is released", async () => !(await holder()), 5_000, 20);
+  });
+}
+
+test("mcp: a server that waits for its last job takes no permit for a harness that is gone (#53)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const { entry } = await c.request("acquire", { agentId: "gone", opKey: "job", reason: "build" });
+  const { send, abandon, exited } = bareMcp(t, d, "gone");
+  const heavy = async () => (await c.request("status")).pools[0];
+  send("run_with_permit", { permit_token: entry.permitToken, command: `${WRITES} "${join(d.dir, "done")}"` });
+  send("acquire", { reason: "tests", op_key: "next", wait_ms: 60_000 });
+  await until("the job runs and the acquire waits", async () => {
+    const { holders, queue } = await heavy();
+    return holders[0]?.phase === "running_tracked" && queue.length === 1;
+  }, 10_000, 20);
+  abandon();
+  await exited();
+  assert.deepEqual((await heavy()).holders, []);
+  assert.deepEqual((await c.request("pending", { agentId: "gone" })).offers.map((o: { opKey: string }) => o.opKey), ["next"]);
+});
+
+test("mcp: a server that waits for its last job starts no daemon (#53)", async (t) => {
+  const d = await startDaemon(t);
+  const c = d.client();
+  const done = join(d.dir, "done");
+  const { entry } = await c.request("acquire", { agentId: "gone", opKey: "job", reason: "build" });
+  const { child, send, abandon, exited } = bareMcp(t, d, "gone");
+  send("run_with_permit", { permit_token: entry.permitToken, command: `${WRITES} "${done}"` });
+  await until("the job runs", async () => (await c.request("status")).pools[0].holders[0].phase === "running_tracked", 10_000, 20);
+  abandon();
+  await d.stop();
+  await exited();
+  assert.equal(child.exitCode, 0);
+  assert.ok(existsSync(done));
+  assert.deepEqual(daemonsIn([d.dir]), []);
 });
 
 /** Calls a tool as a harness that may cancel it. */
