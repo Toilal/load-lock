@@ -394,14 +394,9 @@ test("status says which queued request the capacity no longer lets in", async (t
   assert.match(stdout, /queued #1: .*big.*\(weight 2: not admitted before the capacity is raised\) \[req_\w+\]\n  queued #2: .*small[^(\n]*(\n|$)/);
 });
 
-test("doctor and service status show a daemon of another protocol version", async (t) => {
-  const env = daemonEnv(tempDir("ll-protocol-", t));
-  let protocolVersion = DAEMON_PROTOCOL_VERSION;
-  const answers: Record<string, () => unknown> = {
-    hello: () => ({ protocolVersion, pid: 1, configVersion: 1, daemonVersion: packageVersion() }),
-    inspect: () => ({ cpu: {}, pressure: {} }),
-    status: () => ({}),
-  };
+/** A daemon that gives these answers and nothing else. */
+async function fakeDaemon(t: CleanupScope, answers: Record<string, () => unknown>) {
+  const env = daemonEnv(tempDir("ll-fake-", t));
   const server = createServer((s) => {
     s.on("error", () => s.destroy());
     createInterface({ input: s }).on("line", (line) => {
@@ -411,13 +406,61 @@ test("doctor and service status show a daemon of another protocol version", asyn
   });
   await new Promise<void>((resolve) => server.listen(env.LOAD_LOCK_SOCKET, resolve));
   onCleanup(t, () => server.close());
+  return { env };
+}
+
+test("doctor and service status show a daemon of another protocol version", async (t) => {
+  let protocolVersion = DAEMON_PROTOCOL_VERSION;
+  const fake = await fakeDaemon(t, {
+    hello: () => ({ protocolVersion, pid: 1, configVersion: 1, daemonVersion: packageVersion() }),
+    inspect: () => ({ cpu: {}, pressure: {}, loadLock: { pools: {} } }),
+    status: () => ({}),
+  });
   const shown = async () => [
-    JSON.parse((await runCli({ env }, ["doctor", "--json"])).stdout).warnings.filter((w: string) => w.includes("protocol")).length,
-    /speaks protocol/.test((await runCli({ env }, ["service", "status"])).stdout),
+    JSON.parse((await runCli(fake, ["doctor", "--json"])).stdout).warnings.filter((w: string) => w.includes("protocol")).length,
+    /speaks protocol/.test((await runCli(fake, ["service", "status"])).stdout),
   ];
   assert.deepEqual(await shown(), [0, false]);
   protocolVersion++;
   assert.deepEqual(await shown(), [1, true]);
+});
+
+test("doctor tells the capacity suggested when the configured one differs, and is not failed by it (#41)", async (t) => {
+  let loadLock: { pools: Record<string, { capacity: number }>; suggestedCapacity?: number };
+  const fake = await fakeDaemon(t, {
+    hello: () => ({ protocolVersion: DAEMON_PROTOCOL_VERSION, pid: 1, configVersion: 1, daemonVersion: packageVersion() }),
+    inspect: () => ({ cpu: {}, pressure: {}, loadLock }),
+    status: () => ({}),
+  });
+  const line = async (heavy: number | undefined, suggestedCapacity?: number) => {
+    loadLock = { pools: { ...(heavy === undefined ? {} : { heavy: { capacity: heavy } }), gpu: { capacity: 7 } }, suggestedCapacity };
+    const { code, stdout } = await runCli(fake, ["doctor"]);
+    assert.equal(code, 0);
+    return /^capacity +(.*)$/m.exec(stdout)?.[1];
+  };
+  assert.match((await line(1, 2)) ?? "", /^heavy 1, 2 suggested for the cores and memory that the daemon may use, .*`load-lock configure --capacity 2 --reason /);
+  assert.match((await line(4, 2)) ?? "", /^heavy 4, 2 suggested /);
+  const report = JSON.parse((await runCli(fake, ["doctor", "--json"])).stdout);
+  assert.deepEqual([report.capacity, report.suggestedCapacity], [4, 2]);
+  assert.ok(!report.warnings.some((w: string) => w.includes("capacity")), "it is not a problem");
+  assert.equal(await line(2, 2), undefined);
+  assert.equal(await line(0, 2), undefined, "paused on purpose");
+  assert.equal(await line(1), undefined, "a daemon that suggests none");
+  assert.equal(await line(undefined, 2), undefined, "no default pool");
+});
+
+test("the suggested capacity is never applied: only configure changes the capacity (#41)", async (t) => {
+  const d = await startDaemon(t);
+  const json = async (...args: string[]) => JSON.parse((await runCli(d, args)).stdout);
+  const { suggestedCapacity } = (await json("inspect")).loadLock;
+  assert.ok(Number.isInteger(suggestedCapacity) && suggestedCapacity >= 1, String(suggestedCapacity));
+  const capacity = suggestedCapacity + 1;
+  await json("configure", "--capacity", String(capacity), "--reason", "r");
+  const before = (await json("config")).config;
+  assert.equal((await json("inspect")).loadLock.pools.heavy.capacity, capacity);
+  const { stdout } = await runCli(d, ["doctor"]);
+  assert.match(stdout, new RegExp(`^capacity +heavy ${capacity}, ${suggestedCapacity} suggested `, "m"));
+  assert.deepEqual((await json("config")).config, before);
 });
 
 test("claim, acquire and wait name a permit just obtained the same", async (t) => {

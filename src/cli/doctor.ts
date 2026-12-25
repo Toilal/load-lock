@@ -30,6 +30,9 @@ export interface DoctorReport {
   hello?: HelloResult;
   effectiveCores?: number;
   pressure?: string;
+  /** The capacity of the default pool; absent, as `suggestedCapacity`, when the daemon suggests none. */
+  capacity?: number;
+  suggestedCapacity?: number;
   cgroupVersion?: string | null;
   daemonUpgradedTo?: string;
   copies: InstalledCopy[];
@@ -68,6 +71,8 @@ export async function doctorReport(): Promise<DoctorReport> {
     asked.effectiveCores = insp.cpu.effectiveCores;
     asked.pressure = insp.pressure.note;
     asked.cgroupVersion = insp.cpu.cgroupVersion;
+    const { pools, suggestedCapacity } = insp.loadLock;
+    if (suggestedCapacity !== undefined && pools.heavy) Object.assign(asked, { capacity: pools.heavy.capacity, suggestedCapacity });
     warnings.push(...(await versionWarnings(hello, installed, asked)));
   } catch (e) {
     const { message } = e as Error;
@@ -195,6 +200,14 @@ export function formatDoctor(r: DoctorReport): string {
     ["this CLI", `v${r.installedVersion}, node ${r.node}, ${r.platform}`],
   ];
   if (hello) rows.push(["machine", `~${r.effectiveCores} effective core(s); ${r.pressure}`]);
+  // A pool of capacity 0 is paused on purpose.
+  if (r.capacity && r.capacity !== r.suggestedCapacity) {
+    rows.push([
+      "capacity",
+      `heavy ${r.capacity}, ${r.suggestedCapacity} suggested for the cores and memory that the daemon may use, as a rule of thumb: ` +
+        `\`load-lock configure --capacity ${r.suggestedCapacity} --reason "..."\` sets it`,
+    ]);
+  }
   for (const c of r.copies) rows.push(["copy", `${c.source} v${c.version ?? "?"} ${c.path}`]);
   for (const w of r.hooks) rows.push(["hooks", `${w.harness}: ${HOOK_STATE[w.state]}`]);
   for (const p of r.opencodePlugins) rows.push(["opencode", `${p.entry}${p.stale ? " (missing)" : ""}`]);
