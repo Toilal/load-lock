@@ -21,11 +21,11 @@
  */
 import { spawn } from "node:child_process";
 import { join } from "node:path";
-import { homedir } from "node:os";
 
 import { compareVersions, packageVersion } from "../shared/version.js";
 import { gitRoot, realpathOr, within } from "../shared/paths.js";
 import { npxCacheRoot, opencodeCacheRoot, PKG_NAME } from "../shared/pkginfo.js";
+import { userHome } from "../shared/transport.js";
 import { thisCopy } from "./copies.js";
 import { serviceRestart, ServiceError } from "./service.js";
 
@@ -196,6 +196,15 @@ function fail(msg: string): never {
   process.exit(70);
 }
 
+/** Where the copies of each kind live on this machine, but for the root that npm gives. */
+export function copyRoots(platform = process.platform, env = process.env): Omit<ClassifyCtx, "npmGlobalRoot"> {
+  return {
+    home: userHome(),
+    cacheRoot: opencodeCacheRoot(platform, env),
+    npxRoot: npxCacheRoot(platform, env),
+  };
+}
+
 /**
  * The `load-lock update` command. Prints a structured report (JSON with
  * --json, prose otherwise) and returns the exit code:
@@ -219,10 +228,8 @@ export async function updateCommand(opts: UpdateOptions): Promise<number> {
   }
   const root = await npmGlobalRoot(timeoutMs);
   const loc = classifySelf(self.path, {
-    home: process.env.HOME ?? homedir(),
+    ...copyRoots(),
     npmGlobalRoot: root,
-    cacheRoot: opencodeCacheRoot(process.platform, process.env),
-    npxRoot: npxCacheRoot(process.platform, process.env),
   });
 
   // 2. Check the registry (npm is the only distribution channel).

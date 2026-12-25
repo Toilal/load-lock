@@ -9,7 +9,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { homedir } from "node:os";
+import { userHome } from "./transport.js";
 
 /** Package name of this package (used to find enclosing package roots). */
 export const PKG_NAME = "@aron98/load-lock";
@@ -59,8 +59,8 @@ export function enclosingPackage(startDir: string, maxDepth = 12): PkgRootInfo |
  */
 export function opencodeCacheRoot(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string | null {
   if (env.XDG_CACHE_HOME) return env.XDG_CACHE_HOME;
-  // opencode takes os.homedir(): HOME on POSIX, USERPROFILE on Windows.
-  const home = (platform === "win32" ? env.USERPROFILE : env.HOME) ?? homedir();
+  // opencode takes the os.homedir() of Bun: HOME on POSIX, USERPROFILE on Windows, else the user database.
+  const home = (platform === "win32" ? env.USERPROFILE : env.HOME) || userHome();
   return home ? join(home, ".cache") : null;
 }
 
@@ -90,5 +90,5 @@ export function npxCacheRoot(platform: NodeJS.Platform, env: NodeJS.ProcessEnv):
   const configured = env.npm_config_cache || env.NPM_CONFIG_CACHE;
   if (configured) return join(configured, "_npx");
   if (platform === "win32") return env.LOCALAPPDATA ? join(env.LOCALAPPDATA, "npm-cache", "_npx") : null;
-  return join(env.HOME ?? homedir(), ".npm", "_npx");
+  return join(env.HOME || userHome(), ".npm", "_npx");
 }

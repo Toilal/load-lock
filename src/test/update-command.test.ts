@@ -25,6 +25,7 @@ import {
   mcpMainPath,
   probe,
   runNode,
+  setEnv,
   startDaemon,
   tempDir,
   testEnv,
@@ -36,9 +37,10 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { findInstalledCopies } from "../cli/copies.js";
-import { classifySelf, planUpdate } from "../cli/update.js";
+import { classifySelf, copyRoots, planUpdate } from "../cli/update.js";
 import { POLICY_BRIEF } from "../policy/text.js";
 import { detectCliDrift } from "../shared/drift.js";
 import { packageVersion } from "../shared/version.js";
@@ -223,6 +225,17 @@ test("classifySelf + planUpdate: npx-cache copy refuses, naming the pin (issue #
   assert.ok(plan.action === "refuse" && plan.reason.includes("pinned version"), "refusal says to bump the pin");
   // A sibling of the npx root is not misclassified.
   assert.notEqual(classifySelf(join(base, "home", ".npm", "_npx-other", "x"), ctx).kind, "npx-cache");
+});
+
+test("update: with an empty HOME, a copy is looked for in the home of the user database (#160)", (t) => {
+  setEnv({ HOME: "" }, t);
+  const { homedir } = userInfo();
+  const ctx = { ...copyRoots("linux", { HOME: "" }), npmGlobalRoot: null };
+  assert.deepEqual([ctx.home, ctx.cacheRoot, ctx.npxRoot], [homedir, join(homedir, ".cache"), join(homedir, ".npm", "_npx")]);
+  const kinds = [[".bun", "install", "global"], [".npm", "_npx", "0123abcd"], [".cache", "opencode"]].map(
+    (dir) => classifySelf(join(homedir, ...dir, "node_modules", "@aron98", "load-lock"), ctx).kind,
+  );
+  assert.deepEqual(kinds, ["bun-global", "npx-cache", "opencode-cache"]);
 });
 
 // --------------------------------------------------------- detectCliDrift (pure)
