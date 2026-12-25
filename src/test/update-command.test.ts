@@ -384,10 +384,11 @@ test("update: npm-global apply installs via the stub and restarts the service", 
     const r = await runCliEnv(env, ["update", "--json"], plantedCli);
     assert.equal(r.code, 0, `update should succeed; stderr: ${r.stderr}`);
     assert.ok(existsSync(mark), "the detected package manager ran (stubbed)");
-    assert.match(r.stdout, /"state": "updated"/);
-    assert.match(r.stdout, /"restarted": true/);
-    assert.match(r.stdout, /stopped/, "stop phase reported");
-    assert.match(r.stdout, /running on pid/, "start phase reported");
+    const report = JSON.parse(r.stdout); // one document, nothing of the package manager beside it
+    assert.deepEqual([report.state, report.restarted], ["updated", true]);
+    assert.match(report.restart.stop, /stopped/, "stop phase reported");
+    assert.match(report.restart.start, /started, running on pid/, "start phase reported");
+    assert.match(r.stderr, /updating v[^]*stub npm: installed @aron98/, "the progress is on stderr");
     // the restarted daemon answers on the same socket with a fresh pid
     let newPid = 0;
     const deadline = Date.now() + 15_000;
@@ -430,6 +431,8 @@ test("update: run from a planted npx-cache copy refuses with a clear message (is
   const apply = await runCliEnv(env, ["update"], plantedCli);
   assert.equal(apply.code, 70, "refusal in apply mode is a failure exit");
   assert.ok(apply.stderr.includes("update refused") && apply.stderr.includes("npx cache"), apply.stderr);
+  assert.equal(apply.stdout, "", "the reason is said once");
+  assert.match(report.next_action, /^bump the pinned version/);
   assert.ok(!existsSync(mark), "no package manager ran");
 });
 

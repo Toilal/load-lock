@@ -168,7 +168,7 @@ agent's: give the same id to `load_lock_claim`, `load_lock_cancel`,
 - `load_lock_pending` — your own offers/queue/holds (check before giving up).
 - `load-lock status` / `load-lock recover list` (human CLI) shows orphaned
   permits with process liveness; `load-lock recover force-release --id` is the
-  explicit escape hatch (it prints holder/job info first).
+  explicit escape hatch (it prints the holder and its job, then releases without asking).
 - Daemon restart: running tracked permits and queued/offered/paused requests
   survive (journaled, same request ids); offer tokens do not — wait for a fresh
   offer.

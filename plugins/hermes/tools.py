@@ -9,7 +9,8 @@ JSON envelope that the model can rely on:
 The CLI's exit-code convention carries queue semantics through the envelope:
 0 ok; 64 usage; 65 protocol; 68 not granted / still running (JSON still printed,
 and ok stays true — a queue position is not a failure);
-69 offer or wait resolution (e.g. paused, cancelled); 70 internal. Handlers
+69 offer, permit or wait resolution (e.g. expired, paused, cancelled); 70 internal;
+of run, 127 the command cannot start. Handlers
 never raise — every failure path is a JSON result.
 
 Identity is session-derived (see agent_id): one load-lock agent per Hermes
@@ -38,7 +39,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import policy, runtime
-from .runtime import EXIT_INTERNAL, EXIT_PROTOCOL, EXIT_WAIT_FAIL, RuntimeNotFound
+from .runtime import EXIT_CANNOT_START, EXIT_INTERNAL, EXIT_PROTOCOL, EXIT_WAIT_FAIL, RuntimeNotFound
 
 TOOLSET = "load-lock"
 
@@ -210,7 +211,7 @@ class Job:
     @property
     def refusal(self) -> str:
         """Why the command does not run, or "" when it did."""
-        if self.exit_code not in (EXIT_PROTOCOL, EXIT_WAIT_FAIL):
+        if self.exit_code not in (EXIT_CANNOT_START, EXIT_PROTOCOL, EXIT_WAIT_FAIL):
             return ""
         # The command's own output may leave no line break before it.
         last = (self.tail().splitlines() or [""])[-1]
