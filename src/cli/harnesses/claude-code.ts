@@ -163,9 +163,9 @@ function refuseUneditableLoose(c: Ctx): void {
  */
 export function removeClaudeLoose(c: Ctx, manual: string[]): string[] {
   refuseUneditableLoose(c);
-  const unreadable = unreadableConfigs(claudeCode, c).map((u) => u.file);
-  const readable = looseParts(c).filter((p) => !p.configs.some((file) => unreadable.includes(file)));
-  return [...readable.flatMap((p) => p.remove(manual)), ...removeProjectHooks(claudeCode, c)];
+  const unreadable = unreadableConfigs(claudeCode, c);
+  const readable = looseParts(c).filter((p) => !p.configs.some((file) => unreadable.some((u) => u.file === file)));
+  return [...unreadable.map((u) => `left ${u.file} as it is: it ${u.reason}, and names no load-lock entry`), ...readable.flatMap((p) => p.remove(manual)), ...removeProjectHooks(claudeCode, c)];
 }
 
 /** Remove the installer's hooks from the project files `install` does not write to. */

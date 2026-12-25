@@ -917,6 +917,7 @@ test("claude-code: with the plugin enabled, a broken .claude.json without an ent
     const r = await runCli(home, [...command, "--project", home]);
     assert.equal(r.code, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /removed load-lock hooks/);
+    assert.match(r.stdout, /left .*\.claude\.json as it is: it is not valid JSON/);
     assert.equal(readFileSync(claudeJson, "utf8"), "{ // mine\n}\n");
     assert.equal((await doctorMode(home)).mode, "plugin");
   }
