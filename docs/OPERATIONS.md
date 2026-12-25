@@ -848,7 +848,8 @@ suggestion. Agents are expected to consult it before proposing capacity.
 - **CPU pressure on some of the CPUs.** When the daemon may run on some of the
   CPUs of the machine only, the load average is replaced by how busy these CPUs
   were over the last minute, whoever used them (`/proc/stat`, sampled every 5 s):
-  above 60% is moderate, above 90% high. A quota counts beside it, as above; one
+  above 60% is moderate, above 90% high. In the first minute of a daemon, that is
+  since its start; the note tells the seconds. A quota counts beside it, as above; one
   whose `cpu.pressure` cannot be read is compared with the use of these CPUs. Not
   seen: how much work waits for these CPUs, so just full reads as overloaded. In
   the first second of a daemon, or where `/proc` cannot be read, the pressure is

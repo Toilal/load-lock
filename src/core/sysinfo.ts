@@ -167,7 +167,7 @@ export class CpuUse {
   }
 
   /** How many of the `allowed` CPUs were busy on average; `null` when they are all those of the machine, or before enough samples. */
-  lastMinute(): { busy: number; allowed: number } | null {
+  lastMinute(): { busy: number; allowed: number; seconds: number } | null {
     const current = this.read();
     const since = this.samples[0];
     if (!current || !since || current.at - since.at < MIN_SPAN_MS) return null;
@@ -175,7 +175,7 @@ export class CpuUse {
       const [from, to] = [since.times.get(cpu), current.times.get(cpu)];
       return from && to && to.total > from.total ? [Math.min(1, Math.max(0, (to.busy - from.busy) / (to.total - from.total)))] : [];
     });
-    return shares.length ? { busy: shares.reduce((sum, share) => sum + share, 0), allowed: shares.length } : null;
+    return shares.length ? { busy: shares.reduce((sum, share) => sum + share, 0), allowed: shares.length, seconds: Math.round((current.at - since.at) / 1000) } : null;
   }
 }
 
@@ -292,7 +292,7 @@ export function inspectMachine(
     memory,
     pressure: {
       note:
-        `1-min load per effective core: ${cpu.loadPerEffectiveCore}${cpuWait === null ? "" : `, work waiting for a CPU ${cpuWait.toFixed(0)}% of the last minute`}${cpuBusy === null ? "" : `, usable CPUs ${(cpuBusy * 100).toFixed(0)}% busy over the last minute`} (${loadPressure}); ` +
+        `1-min load per effective core: ${cpu.loadPerEffectiveCore}${cpuWait === null ? "" : `, work waiting for a CPU ${cpuWait.toFixed(0)}% of the last minute`}${cpuBusy === null ? "" : `, usable CPUs ${(cpuBusy * 100).toFixed(0)}% busy over the last ${use!.seconds} s`} (${loadPressure}); ` +
         `memory used ≈ ${(memUsedFrac * 100).toFixed(0)}% of ${memUsedOf} (${memPressure}).`,
       loadPressure,
       memPressure,

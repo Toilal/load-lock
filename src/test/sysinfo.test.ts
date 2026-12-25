@@ -138,7 +138,7 @@ test("inspect: with some of the CPUs only, the CPU pressure is that of these CPU
   assert.equal(pressure(0.5, [100, 0, 100, 0]).loadPressure, "high", "work from elsewhere saturates them");
   assert.equal(pressure(40, [0, 100, 0, 100]).loadPressure, "low", "the rest of the machine is busy");
   assert.deepEqual([60, 62, 90, 92].map((busy) => pressure(0, [busy, 0, busy, 0]).loadPressure), ["low", "moderate", "moderate", "high"]);
-  assert.match(pressure(3, [100, 0, 50, 0]).note, /1-min load per effective core: 1\.5, usable CPUs 75% busy over the last minute \(moderate\)/);
+  assert.match(pressure(3, [100, 0, 50, 0]).note, /1-min load per effective core: 1\.5, usable CPUs 75% busy over the last 10 s \(moderate\)/);
 
   const waits = { ...v2("100000 100000"), "cpu.pressure": "some avg10=0.00 avg60=50.00 avg300=0.00 total=1" };
   assert.equal(pressure(0, [50, 0, 50, 0], waits).loadPressure, "high", "work waits for the quota");
@@ -161,8 +161,8 @@ test("cpu use: the CPUs that are offline are neither usable nor of the machine",
     at(10_000, [[1100, 100], [100, 1100]]);
     return use;
   };
-  assert.deepEqual(measured("0,2").lastMinute(), { busy: 1, allowed: 1 }, "as many CPUs as those online");
-  assert.deepEqual(measured("0,2-7").lastMinute(), { busy: 1, allowed: 1 });
+  assert.deepEqual(measured("0,2").lastMinute(), { busy: 1, allowed: 1, seconds: 10 }, "as many CPUs as those online");
+  assert.deepEqual(measured("0,2-7").lastMinute(), { busy: 1, allowed: 1, seconds: 10 });
   assert.equal(measured("0-7").lastMinute(), null, "all those online");
   assert.equal(measured("4-5").lastMinute(), null, "none that is online");
   const renumbered = inspect(t, {}, { cores: 2, load: 3, cpuUse: measured("1-2") });
@@ -179,17 +179,17 @@ test("cpu use: it is that of the last minute, on the CPUs allowed now", (t) => {
   at(999, [[200, 100], [200, 100], [200, 100]]);
   assert.equal(use.lastMinute(), null, "too short");
   at(30_000, [[3100, 100], [100, 3100], [100, 3100]]);
-  assert.deepEqual(use.lastMinute(), { busy: 1, allowed: 2 });
+  assert.deepEqual(use.lastMinute(), { busy: 1, allowed: 2, seconds: 30 });
   use.sample();
   at(90_000, [[3100, 6100], [100, 9100], [6100, 3100]]);
   use.sample();
-  assert.deepEqual(use.lastMinute(), { busy: 0, allowed: 2 }, "what is older than a minute is left out");
+  assert.deepEqual(use.lastMinute(), { busy: 0, allowed: 2, seconds: 60 }, "what is older than a minute is left out");
   at(7_200_000, [[3100, 700_000], [100, 700_000], [6100, 700_000]]);
   use.sample();
   at(7_210_000, [[4100, 700_000], [1100, 700_000], [6100, 701_000]]);
-  assert.deepEqual(use.lastMinute(), { busy: 2, allowed: 2 }, "nor what a frozen daemon has not seen");
+  assert.deepEqual(use.lastMinute(), { busy: 2, allowed: 2, seconds: 10 }, "nor what a frozen daemon has not seen");
   set("1-2");
-  assert.deepEqual(use.lastMinute(), { busy: 1, allowed: 2 });
+  assert.deepEqual(use.lastMinute(), { busy: 1, allowed: 2, seconds: 10 });
   set("0-2");
   assert.equal(use.lastMinute(), null, "all the CPUs");
   use.sample();
