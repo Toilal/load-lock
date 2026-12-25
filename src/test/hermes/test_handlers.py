@@ -380,6 +380,15 @@ class Jobs(FakeCli):
         self.assertEqual(self.run_refused(69, "a failed test")["state"], "finished")
         self.assertFalse([call for call in self.calls() if "--status-file" in call])
 
+    def test_a_cli_that_captures_no_output_gives_it_through_pipes(self):
+        for help_text in ("LOAD_LOCK_PERMIT --status-file", "LOAD_LOCK_PERMIT", "LOAD_LOCK_PERMIT --capture"):
+            with self.subTest(help_text):
+                self.answers(help={"stdout": help_text})
+                job_id = self.start("sleep 0.5; echo out; echo err >&2; exit 3")
+                got = self.end(job_id)
+                self.assertEqual((got["exit_code"], sorted(got["output_tail"].split())), (3, ["err", "out"]))
+        self.assertFalse([call for call in self.calls() if "--capture" in call])
+
     def test_a_job_runs_without_a_temporary_directory(self):
         self.answers(help={"stdout": "LOAD_LOCK_PERMIT --status-file"})
         with mock.patch.object(tools.tempfile, "mkdtemp", side_effect=OSError("read-only")):

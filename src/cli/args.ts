@@ -14,6 +14,7 @@ const FLAGS = {
   admin: { type: "boolean" },
   agent: { type: "string", value: "<id>" },
   author: { type: "string", value: "<name>" },
+  capture: { type: "boolean" },
   capacity: { type: "number", value: "<n>" },
   check: { type: "boolean" },
   create: { type: "boolean" },
@@ -97,7 +98,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
     title: "waiting & running",
     items: [
       { names: ["wait"], desc: "sleep until a queued request's turn (--id), auto-claiming the offer — or until a heavy job finishes (--job), which exits 0 whatever the job's own exit code, unknown to the daemon", optional: ["id", "job", "agent", "timeout"] },
-      { names: ["run"], desc: "acquire (or reuse, with --permit or LOAD_LOCK_PERMIT) a permit and run a command under it, exiting with its code; --status-file gets in JSON whether the command started, its exit code once it has ended and, when the run refused it, why", optional: ["permit", "op-key", "reason", "pool", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue", "status-file"], runs: true },
+      { names: ["run"], desc: "acquire (or reuse, with --permit or LOAD_LOCK_PERMIT) a permit and run a command under it, exiting with its code; --status-file gets in JSON whether the command started, its exit code once it has ended and, when the run refused it, why; --capture, with it, sends the output of the command to a file that it names, to read then remove", optional: ["permit", "op-key", "reason", "pool", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue", "status-file", "capture"], runs: true },
     ],
   },
   {

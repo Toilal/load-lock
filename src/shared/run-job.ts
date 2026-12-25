@@ -12,7 +12,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 
 import type { LLClient } from "./client.js";
-import { captureOutput, type JobOutput } from "./job-output.js";
+import { captureOutput, type JobOutput, outputForCaller } from "./job-output.js";
 import { type ErrorCode, isUnknownMethod, type PermitInfoResult, ProtocolError, type StatusResult } from "./protocol.js";
 import { killProcessGroup, processGroupAlive } from "./transport.js";
 import type { WaitableAdapterJob } from "./wait-completion.js";
@@ -34,10 +34,13 @@ export interface PermitJob extends WaitableAdapterJob {
 
 export interface StartJobOpts {
   cwd?: string;
-  /** "capture" gives the end of the output in `job.output`; "inherit" passes the caller's stdio on. */
-  stdio?: "capture" | "inherit";
+  /**
+   * "capture" gives the end of the output in `job.output`; "inherit" passes the caller's stdio on; "file" leaves
+   * the output in a file, whose path `onSpawn` is given, and is "inherit" when no file can be made.
+   */
+  stdio?: "capture" | "inherit" | "file";
   /** Called as soon as the command runs, before its permit is associated. */
-  onSpawn?: (pid: number) => void;
+  onSpawn?: (pid: number, outputFile?: string) => void;
   /** Called as soon as the command has ended, whatever its background processes and its permit become. */
   onExit?: (exitCode: number) => void;
 }
@@ -73,7 +76,7 @@ export async function startJobUnderPermit(
   const info = await permitInfo(client, permitToken);
   if (info && !info.startable) throw notStartable(refusal(info), "the command was not started");
 
-  const output = opts.stdio === "inherit" ? undefined : captureOutput(client.stateDirPath());
+  const output = outputOf(opts.stdio, client.stateDirPath());
   let child: ChildProcess;
   try {
     child = await spawnGroup(command, opts.cwd, output?.stdio ?? "inherit");
@@ -92,7 +95,7 @@ export async function startJobUnderPermit(
 
   output?.started(child);
   const pid = child.pid!;
-  opts.onSpawn?.(pid);
+  opts.onSpawn?.(pid, output?.path);
   const job: PermitJob = {
     id: `job_${pid}_${Math.random().toString(36).slice(2, 8)}`,
     pid,
@@ -234,6 +237,11 @@ function notStartable(cause: Error, outcome: string): JobStartError {
     );
   }
   return new JobStartError(code, `permit not associated (${cause.message}); ${outcome}`);
+}
+
+function outputOf(stdio: StartJobOpts["stdio"], stateDir: string): JobOutput | undefined {
+  if (stdio === "inherit") return undefined;
+  return stdio === "file" ? outputForCaller(stateDir) : captureOutput(stateDir);
 }
 
 /** Spawns `command` as the leader of its own process group; rejects when it did not start. */

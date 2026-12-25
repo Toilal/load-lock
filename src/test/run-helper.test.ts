@@ -8,9 +8,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
-import { join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import type { LLClient } from "../shared/client.js";
 import type { PoolStatus } from "../shared/protocol.js";
 
@@ -706,6 +706,43 @@ test("run: --status-file gives the exit code of the command before its backgroun
   assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { started: true, exitCode: 3 });
   writeFileSync(go, "");
   assert.equal((await run).code, 3);
+});
+
+test("run: --capture leaves the output in a file that the status file names, but its own messages on stderr (#142)", posix, async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const file = join(d.dir, "status.json");
+  const jobs = join(d.dir, "jobs");
+  const status = () => JSON.parse(readFileSync(file, "utf8"));
+  const run = (args: string[], via: Pick<DaemonHandle, "env"> = d) => runCli(via, ["run", "--agent", "me", "--status-file", file, "--capture", ...args]);
+
+  const r = await run(["--", `while [ ! -s '${file}' ]; do sleep 0.02; done; cp '${file}' '${file}.first'; echo out; echo err >&2; kill -TERM $$`]);
+  const { outputFile, pid, ...rest } = status();
+  assert.deepEqual([r.code, r.stdout, rest], [143, "", { started: true, exitCode: 143 }]);
+  assert.match(r.stderr, /command killed by SIGTERM/);
+  assert.deepEqual(JSON.parse(readFileSync(`${file}.first`, "utf8")), { started: true, outputFile, pid });
+  assert.equal(dirname(outputFile), jobs);
+  assert.equal(statSync(outputFile).mode & 0o777, 0o600);
+  assert.equal(readFileSync(outputFile, "utf8"), "out\nerr\n");
+  rmSync(outputFile);
+
+  assert.equal((await run(["--", join(d.dir, "missing"), "arg"])).code, 127);
+  assert.equal(status().outputFile, undefined);
+  assert.deepEqual(readdirSync(jobs), [], "nothing is left of a command that does not start");
+
+  const lost = await proxied(t, d, (method) => (method === "start_job" ? { error: { code: "stale_token", message: "gone" } } : undefined));
+  assert.equal((await run(["--", "sleep 30"], lost)).code, 69);
+  assert.deepEqual([status().code, readdirSync(jobs)], ["stale_token", [basename(status().outputFile)]], "the file is named");
+  await until("the permit is free", async () => (await poolOf(c)).holders.length === 0);
+
+  const alone = await runCli(d, ["run", "--capture", "--", "true"]);
+  assert.equal(alone.code, 64);
+  assert.match(alone.stderr, /--capture needs --status-file/);
+
+  rmSync(jobs, { recursive: true });
+  writeFileSync(jobs, "mine");
+  const passed = await run(["--", "echo out; exit 3"]);
+  assert.deepEqual([passed.code, passed.stdout, status()], [3, "out\n", { started: true, exitCode: 3 }], "no file can be made");
 });
 
 test("run: a --status-file that cannot be written is refused before anything starts", async (t) => {
