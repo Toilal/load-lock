@@ -46,8 +46,8 @@ function userPipeName(env: NodeJS.ProcessEnv): string {
   return `${DEFAULT_PIPE_NAME}-${user.replace(/[^a-z0-9._-]/gu, (c) => `=${c.codePointAt(0)!.toString(16)}=`)}`;
 }
 
-/** homedir() repeats an empty HOME, which would make the state dir relative to the current directory. */
-function userHome(): string {
+/** homedir() repeats an empty HOME, which would make every path below it relative to the current directory. */
+export function userHome(): string {
   return homedir() || userInfo().homedir;
 }
 

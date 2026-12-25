@@ -1,6 +1,6 @@
 /** What a harness is to `install`, `uninstall`, `setup` and `doctor`: one descriptor per harness. */
-import os from "node:os";
 import path from "node:path";
+import { userHome } from "../../shared/transport.js";
 import type { Package } from "./package.js";
 
 export const HARNESSES = [
@@ -74,7 +74,7 @@ export interface CtxOptions {
 
 export function ctxOf(opts: CtxOptions): Ctx {
   return {
-    home: opts.home ?? os.homedir(),
+    home: opts.home ?? userHome(),
     project: path.resolve(opts.project),
     env: opts.env ?? process.env,
     platform: opts.platform ?? process.platform,

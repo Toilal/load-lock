@@ -25,6 +25,7 @@ import {
   mcpMainPath,
   probe,
   runNode,
+  setEnv,
   startDaemon,
   tempDir,
   testEnv,
@@ -34,11 +35,13 @@ import {
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { findInstalledCopies } from "../cli/copies.js";
-import { classifySelf, planUpdate } from "../cli/update.js";
+import { classifySelf, copyRoots, planUpdate } from "../cli/update.js";
 import { POLICY_BRIEF } from "../policy/text.js";
 import { detectCliDrift } from "../shared/drift.js";
 import { packageVersion } from "../shared/version.js";
@@ -169,6 +172,11 @@ test("classifySelf: bun global / npm global / opencode cache / repo / unknown", 
   assert.equal(repo.kind, "repo-checkout");
   assert.ok(repo.detail.includes("git"), "detail names git");
 
+  // a node_modules below the .git: installed there, as under ~/.nvm (#163)
+  const installed = classifySelf(join(base, "repo", "lib", "node_modules", "@aron98", "load-lock"), { ...ctx, npmGlobalRoot: null });
+  assert.equal(installed.kind, "unknown");
+  assert.match((planUpdate(installed) as { remedy: string }).remedy, /npm i -g @aron98\/load-lock@latest/);
+
   // unknown: nothing matches and no .git above (temp dirs under TMP_BASE)
   let hasGitAbove = false;
   for (let dir = base; ; ) {
@@ -225,6 +233,17 @@ test("classifySelf + planUpdate: npx-cache copy refuses, naming the pin (issue #
   assert.notEqual(classifySelf(join(base, "home", ".npm", "_npx-other", "x"), ctx).kind, "npx-cache");
 });
 
+test("update: with an empty HOME, a copy is looked for in the home of the user database (#160)", (t) => {
+  setEnv({ HOME: "" }, t);
+  const { homedir } = userInfo();
+  const ctx = { ...copyRoots("linux", { HOME: "" }), npmGlobalRoot: null };
+  assert.deepEqual([ctx.home, ctx.cacheRoot, ctx.npxRoot], [homedir, join(homedir, ".cache"), join(homedir, ".npm", "_npx")]);
+  const kinds = [[".bun", "install", "global"], [".npm", "_npx", "0123abcd"], [".cache", "opencode"]].map(
+    (dir) => classifySelf(join(homedir, ...dir, "node_modules", "@aron98", "load-lock"), ctx).kind,
+  );
+  assert.deepEqual(kinds, ["bun-global", "npx-cache", "opencode-cache"]);
+});
+
 // --------------------------------------------------------- detectCliDrift (pure)
 
 test("detectCliDrift: older PATH copy -> one notice with the exact command", (t) => {
@@ -271,6 +290,26 @@ test("detectCliDrift: newer npx-cache copy vs older PATH CLI -> notice names the
   const other = detectCliDrift("9.9.9", { PATH: binDir, npm_config_cache: cache }, "linux", join(base, "elsewhere"));
   assert.equal(other!.ownSource, "adapter");
   assert.ok(!other!.message.includes("npx"));
+});
+
+test("detectCliDrift: a server that npx started, its own node_modules/.bin first on PATH, names the global CLI (#162)", (t) => {
+  const base = realpathSync(tempDir("drift-npx-path-", t));
+  const cache = join(base, "npm-cache");
+  const modules = join(cache, "_npx", "0123abcd", "node_modules");
+  const ownPath = join(modules, "@aron98", "load-lock");
+  const ownBin = plantBinCopy(ownPath, "9.9.9");
+  mkdirSync(join(modules, ".bin"));
+  symlinkSync(join(ownBin, "load-lock"), join(modules, ".bin", "load-lock"));
+  symlinkSync(join(modules, ".bin"), join(base, "linked-bin"));
+  const globalBin = plantBinCopy(join(base, "global"), "0.9.0");
+  const drift = (...path: string[]) => detectCliDrift("9.9.9", { PATH: path.join(":"), npm_config_cache: cache }, "linux", ownPath);
+
+  for (const local of [join(modules, ".bin"), join(base, "linked-bin")]) {
+    const d = drift(local, globalBin);
+    assert.deepEqual([d?.cliPath, d?.cliVersion, d?.ownSource], [join(base, "global"), "0.9.0", "npx-cache"], local);
+    assert.match(d!.message, /installed CLI \(v0\.9\.0\)/);
+    assert.equal(drift(local), null, "no installed CLI");
+  }
 });
 
 test("detectCliDrift: same/newer PATH copy, no PATH entry, foreign bin -> no drift", (t) => {
@@ -455,6 +494,70 @@ test("update: npm-global apply installs via the stub and restarts the service", 
     assert.ok(newPid > 0);
   } finally {
     await d?.stop();
+  }
+});
+
+/** A `node` of its own, and beside it the npm of the Windows installer: a script that Node runs, in place of `npm.cmd`. */
+function plantWindowsNode(dir: string): string {
+  const bin = join(dir, "node_modules", "npm", "bin");
+  mkdirSync(bin, { recursive: true });
+  const execPath = join(dir, "node.exe");
+  writeFileSync(execPath, `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
+  writeFileSync(
+    join(bin, "npm-cli.js"),
+    `const args = process.argv.slice(2);
+require("node:fs").appendFileSync(process.env.STUB_MARK, args.join(" ") + "\\n");
+if (args[0] === "view") console.log(process.env.STUB_VERSION);
+if (args[0] === "root") console.log(process.env.STUB_ROOT);
+`,
+  );
+  return execPath;
+}
+
+/** `load-lock update` of a planted copy, as on Windows with that node, and no `npm` that a spawn finds. */
+function updateOnWindows(base: string, copy: string, execPath: string, env: Record<string, string>, check = false): Promise<CliResult> {
+  const script = `
+    const [url, execPath, check] = process.argv.slice(1);
+    const { updateCommand } = await import(url);
+    process.exitCode = await updateCommand({ check: check === "true", json: true }, { platform: "win32", execPath });
+  `;
+  const url = pathToFileURL(join(copy, "dist", "cli", "update.js")).href;
+  mkdirSync(join(base, "no-npm"), { recursive: true });
+  return runNode(["--input-type=module", "-e", script, url, execPath, String(check)], { env: { ...env, PATH: join(base, "no-npm") } });
+}
+
+test("update: on Windows, npm is started through its npm-cli.js, to ask and to install (#163)", async (t) => {
+  const base = realpathSync(tempDir("upd-win-", t));
+  const root = join(base, "nglobal", "node_modules");
+  const copy = join(root, "@aron98", "load-lock");
+  plantCopy(copy, packageVersion());
+  const execPath = plantWindowsNode(join(base, "node js"));
+  const mark = join(base, "marker");
+  const d = await startDaemon(t);
+  const env = { ...d.env, STUB_VERSION: "9.9.9", STUB_ROOT: root, STUB_MARK: mark };
+  const r = await updateOnWindows(base, copy, execPath, env);
+  assert.equal(r.code, 0, r.stderr);
+  const report = JSON.parse(r.stdout);
+  assert.deepEqual([report.state, report.to, report.location.kind, report.restarted], ["updated", "9.9.9", "npm-global", true]);
+  assert.deepEqual(readFileSync(mark, "utf8").trim().split("\n"), ["root -g", "view @aron98/load-lock version", "i -g @aron98/load-lock@latest"]);
+});
+
+test("update: when npm is not found, says so with the command to run by hand, and blames no registry (#163)", async (t) => {
+  const base = realpathSync(tempDir("upd-nonpm-", t));
+  const copy = join(base, "nglobal", "node_modules", "@aron98", "load-lock");
+  const cli = plantCopy(copy, packageVersion());
+  const env = testEnv({ PATH: join(base, "no-npm") });
+  const execPath = join(base, "node.exe");
+  const runs = {
+    windows: await updateOnWindows(base, copy, execPath, env),
+    "windows --check": await updateOnWindows(base, copy, execPath, env, true),
+    posix: await runCliEnv(env, ["update"], cli),
+  };
+  for (const [name, r] of Object.entries(runs)) {
+    assert.deepEqual([r.code, r.stdout], [70, ""], name);
+    assert.match(r.stderr, /npm was not found/, name);
+    assert.match(r.stderr, /npm i -g @aron98\/load-lock@latest/, name);
+    assert.doesNotMatch(r.stderr, /registry/, name);
   }
 });
 

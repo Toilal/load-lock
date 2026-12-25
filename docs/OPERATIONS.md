@@ -670,8 +670,14 @@ detected package manager — or refuses honestly rather than guessing:
 | npm global (under `npm root -g`)        | `npm i -g @aron98/load-lock@latest`                                |
 | opencode's cache copy (`$XDG_CACHE_HOME` or `~/.cache`, then `/opencode/…`, on every platform) | refuses — opencode manages this copy and refreshes it on its own schedule |
 | npx cache copy (`~/.npm/_npx/<hash>/…`, since #57) | refuses — it is whatever version the launching `npx -y @aron98/load-lock@<pin>` pins; bump that pin (MCP/skill config or ACE artifact) |
-| a git checkout (nearest `.git`)         | refuses — update it via your git workflow (`git pull` etc.)        |
+| a git checkout (nearest `.git`, with no `node_modules` in between) | refuses — update it via your git workflow (`git pull` etc.)        |
 | anything else                           | refuses — "cannot tell how this copy was installed"                 |
+
+npm is started without a shell: from `PATH`, or on Windows, where it is a
+`.cmd` script, as the `npm-cli.js` shipped next to `node`, found as the
+Claude Code plugin's launcher finds `npx-cli.js`. When npm is not found, the
+command says so and what to run by hand. The Windows part is tested with
+planted files on Linux, not on a real Windows.
 
 After a successful apply it runs `service restart` explicitly, so the
 daemon moves onto the new code immediately (the version handshake remains
@@ -683,8 +689,8 @@ script-friendly exit codes:
 - exit `0` — up to date (or this copy is ahead of the registry)
 - exit `1` — an update is available (including the honest refusals above:
   the update *exists*, this copy just cannot self-apply it)
-- exit `70` — failure (registry unreachable, package manager failed, or a
-  refusal in apply mode)
+- exit `70` — failure (npm not found, registry unreachable, package manager
+  failed, or a refusal in apply mode)
 
 Reports are prose for humans and `--json` structured objects for agents
 (`state`: `up-to-date` | `update-available` | `refused` | `updated`).
@@ -704,7 +710,8 @@ harness itself restarts, so the notice fires from the new copy at its init
 The same check covers **npx-vs-PATH skew** (#57): an MCP server launched
 via a pinned `npx -y @aron98/load-lock@<pin>` runs from the npx cache, and
 when that copy is newer than the PATH CLI the notice names it as the npx
-copy. (The reverse — a pin older than the PATH CLI — is not flagged here.)
+copy. The `node_modules/.bin` directories of `PATH`, which npx and npm put
+first, do not count as the installed CLI. (The reverse — a pin older than the PATH CLI — is not flagged here.)
 
 Limits, stated honestly: the daemon moves by itself only when its launching
 copy was updated *in place* (the normal `npm i -g` case) or the PATH install
@@ -718,8 +725,8 @@ on Linux by the test suite (`src/test/update.test.ts`,
 `src/test/runtimes.test.ts`) with planted copies. The `update`
 command's stop→start compositing, its refusals, `--check` exit codes, and
 the adapter-init drift notice are live-verified on Linux by
-`src/test/update-command.test.ts` — with a **stubbed npm on PATH and a
-planted copy**; no test ever contacts the real npm registry or installs
+`src/test/update-command.test.ts` — with a **stubbed npm and a planted
+copy**; no test ever contacts the real npm registry or installs
 anything, so the genuine `npm i -g` round trip is contract-tested, not
 live-tested.
 
@@ -829,13 +836,15 @@ suggestion. Agents are expected to consult it before proposing capacity.
   the tightest one wins, for the CPU and for the memory each. When that path is
   not under `/sys/fs/cgroup`, as in some containers, the figures of the root are used.
   Not looked at: `memory.high` (`MemoryHigh=`), which slows a cgroup down and does
-  not cap its memory, and the CPUs that the daemon may run on (`AllowedCPUs=`,
-  `--cpuset-cpus`, `taskset`).
+  not cap its memory.
+- **CPUs that may be used.** The effective cores are no more than the CPUs that
+  the daemon may run on: `AllowedCPUs=`, `--cpuset-cpus` and `taskset` count, on Linux.
 - **Whose limits.** Those of the daemon, which runs in the cgroup of the client
   that started it. An agent under a tighter limit of its own is not covered: it
   reads the figures of the daemon. The other way round, a daemon started from a
   limited unit reports the limits of that unit to every agent, until it restarts
-  from elsewhere.
+  from elsewhere (`load-lock service restart`). So does one started by a command
+  under `taskset`, whose CPUs it inherits.
 - **CPU pressure.** The load average is that of the whole machine. Under a CPU
   quota, the pressure is the higher of the load per logical core and of the share
   of the last minute in which work under the quota waited for a CPU (`cpu.pressure` of cgroup v2: above 2% is moderate, above 10%
@@ -844,6 +853,17 @@ suggestion. Agents are expected to consult it before proposing capacity.
   its own counts, and a wider quota above it that is used up does not. Where
   that file cannot be read, as with cgroup v1, the load per effective core is
   used, and work outside the cgroup counts.
+- **CPU pressure on some of the CPUs.** When the daemon may run on some of the
+  CPUs of the machine only, the load average is replaced by how busy these CPUs
+  were over the last minute, whoever used them (`/proc/stat`, sampled every 5 s):
+  above 60% is moderate, above 90% high. In the first minute of a daemon, that is
+  since its start; the note tells the seconds. A quota counts beside it, as above; one
+  whose `cpu.pressure` cannot be read is compared with the use of these CPUs. Not
+  seen: how much work waits for these CPUs, so just full reads as overloaded. In
+  the first second of a daemon, or where `/proc` cannot be read, the pressure is
+  that of the load average, as if the CPUs were not restricted, over the effective
+  cores when there is no quota: it may be off either way. The same goes for a
+  container whose `/proc/stat` lists its own CPUs only, as lxcfs makes it.
 - **Memory in use.** Under a memory limit, the usage of the cgroup that has it,
   less its inactive file cache (`inactive_file` of `memory.stat`), which the
   kernel takes back when it needs memory. The memory pressure is that of the
@@ -1153,8 +1173,9 @@ Limitations observed (all inherent to containers, not load-lock bugs):
 
 - `/proc/loadavg` and CPU inventory are not namespaced: `loadPerEffectiveCore`
   reflects host load (the CPU pressure does not, where `cpu.pressure` can be
-  read), and `nproc` shows the host CPU set. The cgroup quota
-  (`effectiveCores`) is the honest number to reason with.
+  read or with `--cpuset-cpus`), and `nproc` ignores the quota of `--cpus`, while it follows
+  `--cpuset-cpus`. `effectiveCores`, the lower of the two, is the honest number to
+  reason with.
 - State dir is per-container: with `docker run --rm` the daemon, config
   history and journal vanish with the container; the next use just
   respawns with defaults (fine for ephemeral CI containers; volume-mount
@@ -1525,10 +1546,13 @@ the entries an install of any copy added):
   stays, as a harness may run it. `uninstall` removes the grants of every copy
   (those paths, and the directories whose `package.json` has that name), and only
   reports any other granted path that no longer exists. A grant on a git
-  checkout of load-lock (a directory that holds a `.git`) is the user's: both
-  keep it. `setup` plans an install when the running copy needs this grant and
-  the profile does not have it. Run from the npx or opencode cache, it only asks
-  for a global install, and only when every copy granted is gone.
+  checkout of load-lock is the user's: both keep it. A checkout is a directory
+  that holds a `.git`, or sits below one with no `node_modules` in between: a
+  global install under `~/.nvm` or Homebrew's prefix, often git clones
+  themselves, is not one and gets the grant. `setup` plans an install when the
+  running copy needs this grant and the profile does not have it. Run from the
+  npx or opencode cache, it only asks for a global install, and only when every
+  copy granted is gone.
 
 **What was verified, and what was not.** The omac runs recorded below (0.11.0
 and 0.14.0) used a grant on the whole state dir and the main socket. The grant
@@ -1764,8 +1788,8 @@ Notes and caveats:
   `attach_pid`/`start_job` from inside, unless the container runs with
   `--pid=host`.
 - The verified caveats from the Docker subsection above still apply from
-  the client's point of view (`/proc/loadavg` and `nproc` reflect the
-  host; the container's own cgroup quota is what `inspect` reports).
+  the client's point of view (`/proc/loadavg` reflects the host and
+  `nproc` ignores the quota; the container's own limits are what `inspect` reports).
 
 ### macOS seatbelt — contract-inspected
 
