@@ -33,8 +33,10 @@ import {
   DAEMON_PROTOCOL_VERSION,
   type DoneResult,
   type EntrySnapshot,
+  type EntryState,
   HOOK_ONCE_DEFAULT_TTL_MS,
   HOOK_ONCE_MAX_TTL_MS,
+  type HolderAhead,
   MAX_LINE_BYTES,
   type MachineEvent,
   ProtocolError,
@@ -786,7 +788,7 @@ export class Daemon {
           ({ state, entry } = givenUp && now.state === "offered" ? { state: "queued", entry: now.entry } : this.claimOffered(now));
         }
         if (state === "granted") calls.granted.add(params.session);
-        return [{ state, entry, counted: true } as AcquireResult, params.agentId];
+        return [{ state, entry, counted: true, ...this.aheadOf(state, entry) } as AcquireResult, params.agentId];
       } catch (err) {
         calls.relying.drop(params.session);
         throw err;
@@ -806,10 +808,10 @@ export class Daemon {
       return [res, res.entry.agentId];
     },
 
-    release: ({ permitToken, givenUp, session, ...how }) => {
+    release: ({ permitToken, givenUp, session, unused = givenUp, ...how }) => {
       const kept = givenUp && this.keepGivenUpPermit(permitToken, session);
       if (kept) return [{ entry: kept, releasedNow: false }, kept.agentId];
-      const res = this.machine.release(permitToken, how);
+      const res = this.machine.release(permitToken, { ...how, unused });
       return [res, res.entry.agentId];
     },
 
@@ -828,7 +830,7 @@ export class Daemon {
     rejoin: ({ session, ...params }) => {
       const entry = this.machine.rejoin(params);
       this.callsOf(entry.requestId, "request").relying.add(session);
-      return [{ state: entry.state, entry, counted: true }, entry.agentId];
+      return [{ state: entry.state, entry, counted: true, ...this.aheadOf(entry.state, entry) }, entry.agentId];
     },
 
     permit_info: ({ permitToken }) => [this.machine.permitInfo(permitToken)],
@@ -864,6 +866,8 @@ export class Daemon {
       if (!trusted) res.daemon.sandbox = true;
       return [res];
     },
+
+    stats: () => [this.machine.stats()],
 
     get_config: () => [this.machine.getConfig()],
 
@@ -944,6 +948,10 @@ export class Daemon {
       return [res];
     },
   };
+
+  private aheadOf(state: AcquireResult["state"] | EntryState, entry: EntrySnapshot | null): { ahead?: HolderAhead } {
+    return entry && state === "queued" ? { ahead: this.machine.holderAhead(entry.pool) } : {};
+  }
 
   /** An `acquire` that finds an offer claims it, which saves the caller a round trip. */
   private claimOffered(found: FoundRequest): AcquireResult {
@@ -1042,7 +1050,7 @@ export class Daemon {
       return;
     }
     this.calls.delete(entry.requestId);
-    if (claimed) this.machine.release(claimed);
+    if (claimed) this.machine.release(claimed, { unused: true });
     else if (unnamed && current && current.state !== "held") this.machine.cancel({ requestId: current.requestId });
     else return;
     this.afterOp();

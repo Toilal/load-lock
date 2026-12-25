@@ -43,7 +43,7 @@ test("load-lock help prints a grouped one-screen usage", async () => {
   assert.deepEqual(described, [
     "acquire", "claim", "release", "cancel", "decline", "rejoin", "mark-started", "attach-pid", "heartbeat",
     "wait", "run",
-    "status", "pending", "events", "inspect (machine)", "config (get-config)", "dashboard (top)", "version",
+    "status", "pending", "stats", "events", "inspect (machine)", "config (get-config)", "dashboard (top)", "version",
     "configure",
     "service", "update", "doctor", "recover",
     "install", "uninstall", "setup", "hook", "mcp", "agent-guide", "help",

@@ -107,6 +107,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
     items: [
       { names: ["status"], desc: "pools, holders, offers, queue — the machine-wide view", optional: ["pool", "json"] },
       { names: ["pending"], desc: "your outstanding offers, queue entries and paused requests", optional: ["agent"] },
+      { names: ["stats"], desc: "how long permits were waited for and held since the daemon started, per operation and per agent; starts no daemon", optional: ["json"] },
       { names: ["events"], desc: "event log of the running daemon", optional: ["since", "epoch", "agent", "follow"] },
       { names: ["inspect", "machine"], desc: "machine resources (incl. cgroup limits) and current pressure" },
       { names: ["config", "get-config"], desc: "current configuration" },
@@ -155,7 +156,7 @@ export const EXIT_CODES: [code: number, meaning: string][] = [
   [64, "usage: the command line is wrong, nothing was done"],
   [65, "refused by the daemon (invalid value, unknown id, configuration changed meanwhile), or a config file left as it is"],
   [68, "not granted yet (queued, paused, denied), or the job still runs: nothing to start"],
-  [69, "an offer, a request or a permit that cannot be used as asked: expired, lost, already in use, another agent's, for acquire and wait --id, of a work that already runs (the JSON says granted), or for wait, gone or unknown (live under another agent id when the JSON has owner_agent_id); or no daemon reached (doctor, service status)"],
+  [69, "an offer, a request or a permit that cannot be used as asked: expired, lost, already in use, another agent's, for acquire and wait --id, of a work that already runs (the JSON says granted), or for wait, gone or unknown (live under another agent id when the JSON has owner_agent_id); or no daemon reached (doctor, service status, stats)"],
   [70, "internal error, daemon unreachable, failed service or update"],
 ];
 

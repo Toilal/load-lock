@@ -161,20 +161,6 @@ export interface DashboardView {
 
 // ---------------------------------------------------------------- formatters
 
-/** Compact human duration: "412ms", "3s", "4m 12s", "2h 05m", "3d 4h". */
-export function fmtDuration(ms: number): string {
-  if (!Number.isFinite(ms)) return "–";
-  const neg = ms < 0;
-  let s = Math.floor(Math.abs(ms) / 1000);
-  let out: string;
-  if (s < 1) out = `${Math.max(0, Math.round(Math.abs(ms)))}ms`;
-  else if (s < 60) out = `${s}s`;
-  else if (s < 3600) out = `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
-  else if (s < 86400) out = `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
-  else out = `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
-  return neg ? `-${out}` : out;
-}
-
 /** Byte counts: "12.4Gi", "512Mi", "3.4Ki". */
 export function fmtBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "–";

@@ -671,6 +671,8 @@ test("run: a lost association gives back a permit granted to the run, not one ta
   assert.deepEqual((await poolOf(c)).holders, []);
   const released = (await c.request("events")).events.find((e: any) => e.type === "released");
   assert.deepEqual([released.outcome, released.detail], [undefined, "given back: no command started under it"], "no failure of the command");
+  assert.equal((await runCli(flaky, ["run", "--agent", "me", "--", "sleep 30"])).code, 69);
+  assert.deepEqual((await c.request("stats")).operations, [], "nor a permit that work was done under");
 
   const { entry } = await c.request("acquire", { agentId: "me", opKey: "K", reason: "taken earlier" });
   await delay(5);
