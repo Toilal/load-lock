@@ -694,7 +694,11 @@ class HeartbeatWindows(unittest.TestCase):
 class Identity(FakeCli):
     def setUp(self):
         super().setUp()
-        for patch in (mock.patch.dict(tools._FIRST_ID, clear=True), mock.patch.object(tools, "HEARTBEAT", tools.Heartbeat())):
+        for patch in (
+            mock.patch.dict(tools._FIRST_ID, clear=True),
+            mock.patch.object(tools, "HEARTBEAT", tools.Heartbeat()),
+            mock.patch.object(tools, "HERMES", None),
+        ):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -718,6 +722,46 @@ class Identity(FakeCli):
         self.assertEqual(tools.HEARTBEAT.renewed(), [])
         tools.h_pending({}, session_id="B")
         self.assertEqual(tools.HEARTBEAT.renewed(), ["hermes:A", "worker"])
+
+    def register(self, **context):
+        self.settings["heartbeat"] = False
+        handlers = {}
+        plugin.register(types.SimpleNamespace(
+            register_tool=lambda name, handler, **_: handlers.update({name: handler}),
+            register_hook=lambda *_: None, register_command=lambda *_, **__: None, register_skill=lambda *_, **__: None,
+            **context,
+        ))
+        return handlers
+
+    def test_a_compacted_session_resumed_in_a_new_process_goes_on_with_what_it_had(self):
+        chains = {"A": ["A", "B", "C"], "B": ["A", "B", "C"], "C": ["A", "B", "C"], "branch": ["branch"]}
+        handlers = self.register(sessions=types.SimpleNamespace(lineage=lambda session: chains.get(session, [])))
+        self.answers(**{"mark-started": {"stdout": {"entry": {"agentId": "hermes:A"}}}})
+        handlers["load_lock_pending"]({}, session_id="C")
+        handlers["load_lock_claim"]({"offer_token": "ofr"}, session_id="C")
+        handlers["load_lock_cancel"]({"request_id": "req"}, session_id="C")
+        self.assertEqual(["--agent=hermes:A" in call for call in self.calls()], [True] * 3)
+        handlers["load_lock_mark_started"]({"permit_token": "prm"}, session_id="C")
+        self.assertEqual(tools.HEARTBEAT.renewed(), ["hermes:A"])
+        self.compact("C", "D")
+        ids = [tools.agent_id({"session_id": s}) for s in ("D", "branch", "unknown")]
+        self.assertEqual(ids, ["hermes:A", "hermes:branch", "hermes:unknown"])
+
+    def test_an_identity_does_not_change_with_the_answers_of_hermes(self):
+        broken = RuntimeError("store")
+        for answers, identity in (([["A", "B"], broken], "hermes:A"), ([broken, ["A", "B"]], "hermes:B"), ([[], ["A", "B"]], "hermes:B")):
+            with self.subTest(answers), mock.patch.dict(tools._FIRST_ID, clear=True):
+                self.register(sessions=types.SimpleNamespace(lineage=mock.Mock(side_effect=answers)))
+                self.assertEqual([tools.agent_id({"session_id": "B"}) for _ in range(2)], [identity] * 2)
+                self.compact("B", "C")
+                self.assertEqual(tools.agent_id({"session_id": "C"}), identity)
+
+    def test_without_a_lineage_only_the_compactions_of_this_process_are_known(self):
+        for context in ({}, {"sessions": types.SimpleNamespace()}):
+            with self.subTest(context), mock.patch.dict(tools._FIRST_ID, clear=True):
+                self.register(**context)
+                self.compact("A", "B")
+                self.assertEqual([tools.agent_id({"session_id": s}) for s in "ABC"], ["hermes:A", "hermes:A", "hermes:C"])
 
 
 class DashboardApi(FakeCli):
