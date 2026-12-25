@@ -471,7 +471,7 @@ class JobManager:
         if not job.stopped or job.exit_code == -getattr(signal, "SIGKILL", 9):
             return
         with self._lock:
-            if any(j is not job and j.running and j.permit_token == job.permit_token for j in self._jobs.values()):
+            if any(j is not job and j.exited_at is None and j.permit_token == job.permit_token for j in self._jobs.values()):
                 return
         try:
             entry = _held_entry(job.permit_token)

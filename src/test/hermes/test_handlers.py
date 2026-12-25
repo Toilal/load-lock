@@ -412,6 +412,21 @@ class Jobs(FakeCli):
             self.end(job_id)
             self.assertEqual(len([call for call in self.calls() if call[0] == "release"]), releases)
 
+    def test_two_runs_stopped_together_give_their_permit_back(self):
+        self.answers(
+            run={"sleep": 20, "exit": 0},
+            status={"stdout": {"pools": [{"pool": "heavy", "holders": [{"agentId": "hermes:s1"}]}]}},
+            pending={"stdout": {"held": [{"requestId": "r", "phase": "claimed", "permitToken": "prm_fake"}]}},
+        )
+        both = [self.start("true"), self.start("true")]
+        ask = tools._permit_holder
+        with mock.patch.object(tools, "_permit_holder", lambda token: time.sleep(2) or ask(token)):
+            for job_id in both:
+                tools.h_job_stop({"job_id": job_id})
+            for job_id in both:
+                self.end(job_id)
+        self.assertTrue([call for call in self.calls() if call[0] == "release"])
+
     def test_the_run_survives_a_daemon_that_cannot_be_asked(self):
         job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
         self.wait_for("ready")
