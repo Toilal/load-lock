@@ -925,15 +925,19 @@ export class Machine {
     return { since: this.startedAt, ...this.endedPermits.report() };
   }
 
-  /** Undefined when no permit of the operations that hold the pool has ended. */
+  /** Undefined when no permit of the operations that hold the pool has ended. A holder past its usual time may never end: it comes last. */
   holderAhead(pool: string): HolderAhead | undefined {
     let first: HolderAhead | undefined;
+    const sooner = (a: HolderAhead, b: HolderAhead) => {
+      const [left, other] = [a, b].map((h) => h.usualHoldMs - h.heldForMs);
+      return left < 0 === other < 0 ? Math.abs(left) < Math.abs(other) : left >= 0;
+    };
     for (const e of this.entries.values()) {
       if (e.pool !== pool || e.state !== "held") continue;
       const usualHoldMs = this.endedPermits.usualHoldMs(operationOf(e));
       if (usualHoldMs === undefined) continue;
-      const heldForMs = Math.max(0, this.now() - e.since);
-      if (!first || usualHoldMs - heldForMs < first.usualHoldMs - first.heldForMs) first = { usualHoldMs, heldForMs };
+      const holder = { usualHoldMs, heldForMs: Math.max(0, this.now() - e.since) };
+      if (!first || sooner(holder, first)) first = holder;
     }
     return first;
   }

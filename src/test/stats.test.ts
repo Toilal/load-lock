@@ -178,6 +178,11 @@ test("a queued request is told of the holder expected to end first, when that is
   pass(10);
   assert.deepEqual(m.holderAhead("heavy"), { usualHoldMs: 60 * SECOND, heldForMs: 10 * SECOND });
   assert.equal(m.holderAhead("other"), undefined);
+
+  pass(51);
+  assert.deepEqual(m.holderAhead("heavy"), { usualHoldMs: 600 * SECOND, heldForMs: 81 * SECOND }, "the short one is late, and may never end");
+  pass(600);
+  assert.deepEqual(m.holderAhead("heavy"), { usualHoldMs: 600 * SECOND, heldForMs: 681 * SECOND }, "all are late: the one that is the least so");
 });
 
 // ---------------------------------------------------------------- text output
