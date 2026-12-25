@@ -58,7 +58,7 @@ export async function doctorReport(): Promise<DoctorReport> {
     // older daemon self-restart, they must finish before it
     // drains and exits.
     const { hello, insp, status } = await withClient(async (c) => ({
-      hello: await c.request<HelloResult>("hello", {}, HELLO_MS),
+      hello: await c.request<HelloResult>("hello", {}, { timeoutMs: HELLO_MS }),
       insp: await c.request<InspectResult>("inspect", {}),
       status: await c.request<StatusResult>("status", {}),
     }));

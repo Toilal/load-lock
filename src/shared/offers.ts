@@ -1,9 +1,10 @@
 /** The offers an agent can claim: in the results of its tools, and behind the events a watcher gets. */
 import { setTimeout as delay } from "node:timers/promises";
+import type { RequestOptions } from "./client.js";
 import type { MachineEvent, OwnerEntrySnapshot, PendingResult } from "./protocol.js";
 
 interface OfferSource {
-  request(method: string, params: Record<string, unknown>, timeoutMs?: number, agentId?: string): Promise<any>;
+  request(method: string, params: Record<string, unknown>, opts?: RequestOptions): Promise<any>;
 }
 
 /** Longest a tool result waits for the offers: starting or reaching a daemon can take much longer. */
@@ -27,7 +28,7 @@ export async function requestWithOffers(
   method: string,
   params: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
-  const { pending, ...result } = await client.request(method, params, undefined, agentId);
+  const { pending, ...result } = await client.request(method, params, { agentId });
   return withOffers(client, agentId, result, pending);
 }
 

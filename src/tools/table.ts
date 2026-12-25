@@ -41,7 +41,7 @@ const answer = (input: MaybeAs, host: ToolHost, result: Record<string, unknown>,
 
 /** The daemon's answer, with the `pending` of the caller, whoever the permit or the request is of. */
 const request = (input: MaybeAs, host: ToolHost, method: string, params: Record<string, unknown>) =>
-  host.client.request(method, params, undefined, callerOf(input, host).agentId);
+  host.client.request(method, params, { agentId: callerOf(input, host).agentId });
 
 /** The same, for what only the owner of the request may do. */
 const requestAs = (input: MaybeAs, host: ToolHost, method: string, params: Record<string, unknown>) =>
@@ -82,7 +82,7 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
     },
     required: ["reason", "op_key"],
     async run(input, host) {
-      const res = await host.client.request("acquire", {
+      const asked = {
         pool: input.pool,
         ...callerOf(input, host),
         agentLabel: host.agentLabel,
@@ -92,7 +92,8 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
         reason: input.reason,
         waitMs: input.wait_ms,
         subscribeIfBusy: input.subscribe_if_busy,
-      });
+      };
+      const res = await host.client.request("acquire", asked, { signal: host.signal });
       keepAlive(host, res.entry);
       const e = res.entry ?? {};
       return answer(input, host, {
@@ -118,7 +119,8 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
     params: { offer_token: requiredText("Token from your offer"), agent_id: ACT_AS },
     required: ["offer_token"],
     async run(input, host) {
-      const res = await requestAs(input, host, "claim", { offerToken: input.offer_token });
+      const caller = callerOf(input, host);
+      const res = await host.client.request("claim", { offerToken: input.offer_token, ...caller }, { agentId: caller.agentId, signal: host.signal });
       keepAlive(host, res.entry);
       const e = res.entry ?? {};
       return answer(
@@ -238,7 +240,12 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
           signal: host.signal,
         });
         if (r.state === "granted") keepAlive(host, r.entry);
-        return await answer(input, host, waitForTurnAnswer(r));
+        const result = await answer(input, host, waitForTurnAnswer(r));
+        if (r.autoClaimed && host.signal?.aborted) {
+          await host.client.request("release", { permitToken: r.entry?.permitToken, givenUp: true });
+          throw new WaitAbortedError();
+        }
+        return result;
       } catch (err) {
         if (!(err instanceof WaitAbortedError)) throw err;
         return answer(input, host, { state: "aborted", detail: "wait cancelled by the harness/caller; the request keeps its queue position" });

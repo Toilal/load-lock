@@ -233,12 +233,13 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       }
       if (signal?.aborted) throw new WaitAbortedError();
       try {
-        const claimed = (await client.request("claim", { offerToken: entry.offerToken, ...caller })) as { entry: OwnerEntrySnapshot };
+        const claimed = (await client.request("claim", { offerToken: entry.offerToken, ...caller }, { signal })) as { entry: OwnerEntrySnapshot };
         return outcome("granted", `Permit claimed for you. ${START_WORK}`, {
           autoClaimed: true,
           entry: claimed.entry,
         });
       } catch (err) {
+        if (signal?.aborted) throw new WaitAbortedError();
         if (attempt > 0) throw err;
       }
     }

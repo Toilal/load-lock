@@ -187,11 +187,56 @@ test("a permit granted to two blocked acquires is kept when only the client of t
   assert.deepEqual((await pendingB()).held.map((e: any) => e.permitToken), [entry.permitToken]);
 });
 
+test("a call given up gives its request or permit back for its owner only, and no token is shown", async (t) => {
+  const { a, free, pendingB } = await blockedAcquires(t, 0);
+  const { entry } = await a.request("acquire", ACQ("B", "op"));
+  await a.request("acquire", ACQ("B", "op"));
+  const cancel = (agentId: string) => a.request("cancel", { requestId: entry.requestId, agentId, givenUp: true });
+  await assert.rejects(cancel("C"), { code: "denied" });
+  await free();
+  assert.equal((await cancel("B")).entry.offerToken, undefined);
+  const { offers } = await pendingB();
+  const claimed = await a.request("claim", { offerToken: offers[0].offerToken });
+  const kept = await a.request("release", { permitToken: claimed.entry.permitToken, givenUp: true });
+  assert.deepEqual([kept.releasedNow, kept.entry.state, kept.entry.offerToken], [false, "offered", undefined]);
+  await assert.rejects(a.request("start_job", { permitToken: claimed.entry.permitToken, pid: process.pid }), { code: "stale_token" });
+});
+
+test("a permit granted to two calls is released once both are given up, and stays held until then", async (t) => {
+  const { a, blocked, free, pendingB } = await blockedAcquires(t, 2);
+  await free();
+  const answers = await Promise.all(blocked.map(({ answer }) => answer));
+  const giveUp = (i: number) => blocked[i].c.request("release", { permitToken: answers[i].entry.permitToken, givenUp: true });
+  assert.equal((await giveUp(0)).releasedNow, false);
+  assert.equal((await pendingB()).held.length, 1);
+  assert.equal((await giveUp(1)).releasedNow, true);
+  assert.equal((await a.request("status")).pools[0].used, 0);
+});
+
+test("end_wait answers the acquire it names, on its own connection only", async (t) => {
+  const { a, blocked, pendingB } = await blockedAcquires(t, 1);
+  let answered = false;
+  void blocked[0].answer.then(() => (answered = true));
+  for (let callId = 0; callId < 10; callId++) await a.request("end_wait", { callId });
+  await blocked[0].c.request("end_wait", { callId: 99 });
+  assert.equal(answered, false);
+  await blocked[0].c.request("end_wait", { callId: 1 });
+  assert.equal((await blocked[0].answer).state, "queued");
+  assert.equal((await pendingB()).queue.length, 1, "the request stays in the queue");
+});
+
+test("a permit is not given back once work has started under it", async (t) => {
+  const { a, holder } = await blockedAcquires(t, 0);
+  await a.request("mark_started", { permitToken: holder.permitToken });
+  const { releasedNow, entry } = await a.request("release", { permitToken: holder.permitToken, givenUp: true });
+  assert.deepEqual([releasedNow, entry.state], [false, "held"]);
+});
+
 test("an acquire whose wait ends without capacity is still queued", async (t) => {
   const { a, holder } = await blockedAcquires(t, 0);
   const askedAt = Date.now();
-  const { state, entry, created } = await a.request("acquire", ACQ("B", "op", { waitMs: 300 }));
-  assert.deepEqual([state, entry.position, created], ["queued", 1, true]);
+  const { state, entry, counted } = await a.request("acquire", ACQ("B", "op", { waitMs: 300 }));
+  assert.deepEqual([state, entry.position, counted], ["queued", 1, true]);
   assert.ok(Date.now() - askedAt >= 290, "after the wait asked for");
   await a.request("release", { permitToken: holder.permitToken });
   assert.equal((await a.request("pending", { agentId: "B" })).offers[0].requestId, entry.requestId);
@@ -479,11 +524,11 @@ test("an envelope's agentId gives any result that agent's pending (#18)", async 
 
   for (const method of ["hello", "status", "get_config", "inspect"]) {
     assert.equal((await c.request(method, {})).pending, undefined, `${method} without an agent`);
-    const { pending } = await c.request(method, {}, undefined, "B");
+    const { pending } = await c.request(method, {}, { agentId: "B" });
     assert.deepEqual(pending.queue.map((e: any) => [e.agentId, e.opKey]), [["B", "op1"]], method);
   }
 
-  const release = async (agentId?: string) => (await c.request("release", { permitToken: entry.permitToken }, undefined, agentId)).pending;
+  const release = async (agentId?: string) => (await c.request("release", { permitToken: entry.permitToken }, { agentId })).pending;
   assert.deepEqual((await release("B")).offers.map((e: any) => e.agentId), ["B"], "the agent asking, not the owner of the permit");
   assert.deepEqual((await release()).offers, [], "the owner, for a client that names no agent");
 });

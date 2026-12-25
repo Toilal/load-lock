@@ -601,3 +601,82 @@ test("mcp: a server built once its harness is gone renews nothing (#20)", async 
   await delay(500);
   assert.equal((await c.request("status")).pools[0].holders[0].leaseDeadline, leaseDeadline);
 });
+
+/** Calls a tool as a harness that may cancel it. */
+type CancelledCall = (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
+
+for (const surface of ["mcp", "opencode"]) {
+  const cancelled = async (t: TestContext): Promise<{ d: DaemonHandle; call: CancelledCall; agentId: string }> => {
+    const d = await startDaemon(t);
+    if (surface === "mcp") {
+      const c = await connectMcp(t, d);
+      return { d, agentId: "me", call: (name, args, signal) => c.callTool({ name, arguments: { ...args, agent_id: "me" } }, undefined, { signal }) };
+    }
+    const { registered } = await openCodeTools(t, d);
+    const call: CancelledCall = (name, args, signal) => registered.find((tool) => tool.name === name)!.execute(args, { sessionID: "me", signal });
+    return { d, agentId: "me", call };
+  };
+
+  test(`${surface}: a blocked acquire that the harness cancels leaves no permit held (#69)`, async (t) => {
+    const { d, call, agentId } = await cancelled(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    const { entry } = await c.request("acquire", { agentId: "holder", opKey: "op", reason: "r" });
+    const abort = new AbortController();
+    const gone = assert.rejects(call("acquire", { reason: "r", op_key: "op", wait_ms: 5_000 }, abort.signal));
+    const pending = () => c.request("pending", { agentId });
+    await until("the request is queued", async () => (await pending()).queue.length === 1, 5_000, 20);
+    abort.abort();
+    await gone;
+    await until("the request is given up well before its wait ends", async () => (await pending()).queue.length === 0, 2_000, 20);
+    await c.request("release", { permitToken: entry.permitToken });
+    assert.equal((await c.request("status")).pools[0].used, 0);
+    const { offers, queue, paused } = await pending();
+    assert.deepEqual([offers, queue, paused], [[], [], []]);
+  });
+
+  test(`${surface}: a claim that the harness cancels leaves the permit offered (#69)`, async (t) => {
+    const { d, call, agentId } = await cancelled(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    const { entry } = await c.request("acquire", { agentId: "holder", opKey: "op", reason: "r" });
+    await c.request("acquire", { agentId, opKey: "op", reason: "r" });
+    await c.request("release", { permitToken: entry.permitToken });
+    const pending = () => c.request("pending", { agentId });
+    const [offer] = (await pending()).offers;
+    await call("status", {}, new AbortController().signal);
+    const abort = new AbortController();
+    d.child.kill("SIGSTOP");
+    try {
+      const gone = assert.rejects(call("claim", { offer_token: offer.offerToken }, abort.signal));
+      await delay(200);
+      abort.abort();
+      await gone;
+      await delay(200);
+    } finally {
+      d.child.kill("SIGCONT");
+    }
+    await until("offered again", async () => (await pending()).offers.some((o: any) => o.offerToken !== offer.offerToken), 3_000, 20);
+    assert.equal((await pending()).held.length, 0);
+  });
+
+  test(`${surface}: a wait_for_turn that the harness cancels leaves the request in its place (#69)`, async (t) => {
+    const { d, call, agentId } = await cancelled(t);
+    const c = d.client();
+    onCleanup(t, () => c.close());
+    const { entry } = await c.request("acquire", { agentId: "holder", opKey: "op", reason: "r" });
+    const mine = await c.request("acquire", { agentId, opKey: "op", reason: "r" });
+    await c.request("acquire", { agentId: "next", opKey: "op", reason: "r" });
+    const abort = new AbortController();
+    const asleep = call("wait_for_turn", { timeout_ms: 10_000 }, abort.signal).catch(() => {});
+    await delay(400);
+    abort.abort();
+    await asleep;
+    await delay(200);
+    assert.deepEqual((await c.request("pending", { agentId })).queue.map((e: EntrySnapshot) => [e.requestId, e.position]), [[mine.entry.requestId, 1]]);
+    await c.request("release", { permitToken: entry.permitToken });
+    await delay(500);
+    const { offers, held } = await c.request("pending", { agentId });
+    assert.deepEqual([offers.length, held.length], [1, 0], "offered to the agent, claimed by nobody");
+  });
+}
