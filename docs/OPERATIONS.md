@@ -989,7 +989,8 @@ Recovery policy summary:
 - A request paused for 1 hour is cancelled, and its op key is free again. The
   requests that a session waits for are cancelled earlier when it ends, where
   the harness tells: Claude Code (`SessionEnd` hook), OpenCode (session
-  deleted). Hermes does it at the end of each turn (`on_session_end`). Held permits are left to the rules above.
+  deleted), Hermes (`on_session_finalize`, which cron runs and some subagents
+  never get). Held permits are left to the rules above.
 
 ## Troubleshooting
 
@@ -1270,9 +1271,11 @@ pid you do (host-run jobs, or containers started with `--pid=host`).
    ends; the OpenCode plugin heartbeats every 30s for each session that called
    load-lock, and for every other agent it acquired, claimed or marked a permit
    as, until that session is deleted; the Hermes plugin every 15s for each
-   session that called load-lock in the last 15 minutes, and for the owner of each permit marked as started in
-   it, until the permit's release: up to the end of the turn (Hermes's
-   `on_session_end`), then as long as its session. The CLI has **no** automatic heartbeat — for a CLI-held
+   session that called load-lock in the last 15 minutes, and for the owner of
+   each permit marked as started in it, until the permit's release or the end
+   of the session (Hermes's `on_session_finalize`), for 4 hours at most after
+   the last load-lock call of the session. The CLI has **no** automatic
+   heartbeat — for a CLI-held
    untracked permit the lease is a hard ceiling, so finish within
    `untrackedLeaseMs` or release promptly.
 4. `release` → capacity freed immediately, whatever remains on the lease.
