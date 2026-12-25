@@ -216,6 +216,7 @@ test("the end of a session takes back all its calls and no other (#122)", async 
   assert.equal(await cancel({ givenUp: true, session: "a" }), "queued");
   assert.equal(await cancel({ endedSession: "a" }), "queued", "b relies on it");
   assert.equal(await cancel({ endedSession: "a" }), "queued");
+  assert.equal(await cancel({ givenUp: true, session: "a" }), "queued", "a call given up after its session is not taken back twice");
   await assert.rejects(c.request("cancel", { requestId, agentId: "other", endedSession: "b" }), { code: "denied" });
   assert.equal(await cancel({ endedSession: "b" }), "cancelled");
 

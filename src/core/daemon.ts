@@ -953,9 +953,14 @@ export class Daemon {
     if (session) calls.bySession.set(session, (calls.bySession.get(session) ?? 0) + 1);
   }
 
+  /** A call of a session that has ended was taken back with it. */
   private dropCall(calls: Calls, session?: string): void {
+    if (session) {
+      const made = calls.bySession.get(session);
+      if (!made) return;
+      calls.bySession.set(session, made - 1);
+    }
     calls.relying--;
-    if (session) calls.bySession.set(session, (calls.bySession.get(session) ?? 1) - 1);
   }
 
   /**
