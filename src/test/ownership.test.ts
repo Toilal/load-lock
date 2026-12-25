@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 
 const DIST = resolve(dirname(cliMainPath), "..");
 
@@ -846,6 +846,29 @@ test("omac: install and setup keep the grant of another copy while a harness run
   assert.deepEqual(reads(), [first, second], "run by an entry of the user");
   await ok(["uninstall", "--harness", "omac"], cli(second));
   assert.ok(!existsSync(join(home, PROFILE)), "uninstall removes both");
+});
+
+test("omac: install and setup keep the grant of the copy on PATH, which the Claude Code plugin runs, and of a cached one (#117)", async (t) => {
+  const bin = tempDir("ll-bin-", t);
+  const { home, ok, write, read } = sandbox(t, { PATH: `${bin}${delimiter}${process.env.PATH}`, npm_config_cache: "", XDG_CACHE_HOME: "" });
+  const pkg = join("node_modules", "@aron98", "load-lock");
+  const [onPath, cached, unused, running] = ["bun", ".cache/opencode", "unused", "npm"].map((dir) => realpathSync(otherCopy(home, join(dir, pkg))));
+  const cli = (root: string) => join(root, "dist", "cli", "main.js");
+  const reads = () => JSON.parse(read(PROFILE)).filesystem.read;
+  chmodSync(cli(onPath), 0o755);
+  symlinkSync(cli(onPath), join(bin, "load-lock"));
+  write(".claude/settings.json", { enabledPlugins: { "load-lock-plugin@load-lock": true } });
+
+  await ok(["install", "--harness", "omac"], cli(onPath));
+  const profile = JSON.parse(read(PROFILE));
+  profile.filesystem.read = [onPath, cached, unused];
+  for (const cmd of [["setup", "--yes"], ["install", "--harness", "omac"]]) {
+    write(PROFILE, profile);
+    await ok(cmd, cli(running));
+    assert.deepEqual(reads(), [onPath, cached, running], cmd.join(" "));
+  }
+  await ok(["uninstall", "--harness", "omac"], cli(running));
+  assert.ok(!existsSync(join(home, PROFILE)), "uninstall removes them all");
 });
 
 test("omac: a copy that is gone, or that setup moves its harness away from, loses its grant (#117)", async (t) => {

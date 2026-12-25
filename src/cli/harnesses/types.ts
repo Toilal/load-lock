@@ -99,8 +99,8 @@ export interface HarnessOptions {
 
 /** What a part is given besides the options of the user. */
 export interface PrepareOptions extends HarnessOptions {
-  /** The package roots that entries of any harness run, those that are gone left out. */
-  copiesRun(): string[];
+  /** The package roots a harness may run: those its entries name, and those installed where it finds them itself. */
+  copiesInUse(): string[];
 }
 
 /** Writes what was prepared and says what it did; what the user has to do goes to `notices`. */

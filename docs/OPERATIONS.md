@@ -1475,7 +1475,9 @@ the entries an install of any copy added):
   load-lock lives outside an already-granted workdir** (see gotcha 1). It
   replaces the grant of another copy: a path that ends in
   `node_modules/@aron98/load-lock`, or a directory whose `package.json` has that
-  name; one that the entries of a harness still run keeps its grant.
+  name; one that a harness may still run keeps
+  its grant (its entries name it, `load-lock` on `PATH` leads to it, as the
+  Claude Code plugin runs it, or it is in the npx or opencode cache).
   `uninstall` removes them all, and only reports a granted path that
   no longer exists. A grant on a git checkout of load-lock (a directory that
   holds a `.git`) is the user's: both keep it. `setup` plans an install when the

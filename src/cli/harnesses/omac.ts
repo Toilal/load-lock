@@ -125,7 +125,7 @@ function grantsPart(c: Ctx): Part {
         },
       ];
     },
-    prepare(pkg, { copiesRun }) {
+    prepare(pkg, { copiesInUse }) {
       const existed = fs.existsSync(file);
       const stateDir = resolveStateDir(c.platform, c.env);
       const socketDir = sandboxDir(stateDir);
@@ -133,7 +133,7 @@ function grantsPart(c: Ctx): Part {
       let grants: string[] = [];
       let narrowed = false;
       let otherTrees: string[] = [];
-      let stillRun: string[] = [];
+      let stillUsed: string[] = [];
       const write = prepareJson(file, (profile) => {
         const filesystem = objectAt(file, profile, "filesystem");
         grants = addGrant(file, filesystem, "allow_unix_dir", socketDir);
@@ -142,9 +142,9 @@ function grantsPart(c: Ctx): Part {
         if (readTree) {
           grants.push(...addGrant(file, filesystem, "read", readTree));
           const others: string[] = filesystem.read.filter((e: string) => isPackageTree(e, readTree) && !sameFile(e, readTree));
-          const run = others.length ? copiesRun() : [];
-          stillRun = others.filter((e) => run.some((copy) => sameFile(copy, e)));
-          otherTrees = others.filter((e) => !stillRun.includes(e));
+          const inUse = others.length ? copiesInUse() : [];
+          stillUsed = others.filter((e) => inUse.some((copy) => sameFile(copy, e)));
+          otherTrees = others.filter((e) => !stillUsed.includes(e));
           if (otherTrees.length) filesystem.read = filesystem.read.filter((e: string) => !otherTrees.includes(e));
         }
         grants.push(...addGrant(file, objectAt(file, profile, "environment"), "allow_vars", ENV_ENTRY));
@@ -166,7 +166,7 @@ function grantsPart(c: Ctx): Part {
         }
         if (narrowed) actions.push(`filesystem.allow_unix_dir -= ${stateDir} (replaced by ${socketDir})`);
         for (const tree of otherTrees) actions.push(`filesystem.read -= ${tree} (another copy of load-lock, replaced by ${readTree})`);
-        for (const tree of stillRun) actions.push(`kept filesystem.read ${tree}: entries of a harness still run that copy of load-lock`);
+        for (const tree of stillUsed) actions.push(`kept filesystem.read ${tree}: a harness may still run that copy of load-lock, which its entries name, PATH finds or a cache holds`);
         if (!readTree) actions.push(`skipped filesystem.read: load-lock lives in a repo checkout (${pkg.root}) — the omac workdir grant already covers it`);
         return actions;
       };
