@@ -11,8 +11,10 @@ export interface ProcStat {
   threads: number;
   /** Clock ticks since boot, as written. */
   startTime: string;
-  /** CPU time used, in clock ticks: its own and that of the children it reaped, theirs included. */
-  cpuTicks: number;
+  /** CPU time, in clock ticks. */
+  ownTicks: number;
+  /** That of the children it reaped, and of those they reaped. */
+  reapedTicks: number;
 }
 
 /** Null when the process is gone, or without a /proc. */
@@ -36,7 +38,8 @@ export function procStat(pid: number | string, procRoot = "/proc"): ProcStat | n
     pgid: Number(fields[2]),
     threads: Number(fields[17]),
     startTime: fields[19],
-    cpuTicks: fields.slice(11, 15).reduce((sum, ticks) => sum + Number(ticks), 0),
+    ownTicks: Number(fields[11]) + Number(fields[12]),
+    reapedTicks: Number(fields[13]) + Number(fields[14]),
   };
 }
 

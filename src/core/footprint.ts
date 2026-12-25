@@ -21,8 +21,7 @@ type Group = Map<number, ProcStat>;
 
 interface Track {
   since: number;
-  group: Group;
-  usedTicks: number;
+  cpu: GroupCpu;
   memoryBytes: number;
 }
 
@@ -54,13 +53,12 @@ export class FootprintSampler {
       const group = groups?.get(pgid);
       let track = this.tracks.get(requestId);
       if (group) {
-        track ??= { since: at, group, usedTicks: 0, memoryBytes: 0 };
-        track.usedTicks += ticksBetween(track.group, group);
-        track.group = group;
+        track ??= { since: at, cpu: new GroupCpu(group), memoryBytes: 0 };
+        track.cpu.update(group);
         track.memoryBytes = Math.max(track.memoryBytes, this.residentBytes(group));
         const span = at - track.since;
         if (span >= MIN_SPAN_MS) {
-          const cores = Math.max(0, track.usedTicks) / TICKS_PER_SECOND / (span / 1000);
+          const cores = track.cpu.used() / TICKS_PER_SECOND / (span / 1000);
           footprints.set(requestId, { cores, memoryBytes: track.memoryBytes });
         }
       }
@@ -95,28 +93,60 @@ export class FootprintSampler {
   }
 }
 
-/**
- * The CPU time that a group used from one sample to the next. The time of a process that was reaped goes to its
- * parent, so the total of the group stays right, except for a process that nobody in the group can reap: what it
- * had used stays counted. A sample taken while one is reaped may count it twice or not at all, and give a negative
- * time: the next sample makes up for it.
- */
-function ticksBetween(before: Group, after: Group): number {
-  const total = (group: Group) => [...group.values()].reduce((sum, { cpuTicks }) => sum + cpuTicks, 0);
-  const lost = [...before].filter(([pid, stat]) => !isIn(after, pid, stat) && !hasAncestorIn(after, before, stat));
-  return total(after) - total(before) + total(new Map(lost));
+interface ProcessCpu {
+  first: ProcStat;
+  last: ProcStat;
+  /** Counted already, for descendants that ended: their time comes again with that of the children it reaps. */
+  inheritedTicks: number;
 }
 
-const isIn = (group: Group, pid: number, { startTime }: ProcStat) => group.get(pid)?.startTime === startTime;
+/**
+ * The CPU time that a group used since its first sample. Each process counts for its own time, and for the time of
+ * the children it reaped beyond what was counted while they ran. That holds for a child that nobody in the group
+ * reaped, and for one that is reaped while a sample is taken.
+ */
+class GroupCpu {
+  private processes: Map<number, ProcessCpu>;
+  private endedTicks = 0;
 
-function hasAncestorIn(after: Group, before: Group, { ppid }: ProcStat): boolean {
-  const seen = new Set<number>();
-  for (let pid = ppid; !seen.has(pid); ) {
-    const parent = before.get(pid);
-    if (!parent) return false;
-    if (isIn(after, pid, parent)) return true;
-    seen.add(pid);
-    pid = parent.ppid;
+  constructor(group: Group) {
+    this.processes = new Map([...group].map(([pid, stat]) => [pid, { first: stat, last: stat, inheritedTicks: 0 }]));
   }
-  return false;
+
+  update(group: Group): void {
+    const isThere = (pid: number, { last }: ProcessCpu) => group.get(pid)?.startTime === last.startTime;
+    for (const [pid, ended] of this.processes) {
+      if (isThere(pid, ended)) continue;
+      this.endedTicks += ticksOf(ended);
+      const heir = this.ancestor(ended, isThere);
+      if (heir) heir.inheritedTicks += ended.last.ownTicks + ended.last.reapedTicks;
+    }
+    const known = this.processes;
+    this.processes = new Map();
+    for (const [pid, stat] of group) {
+      const before = known.get(pid);
+      const same = before?.last.startTime === stat.startTime ? before : undefined;
+      this.processes.set(pid, same ? { ...same, last: stat } : { first: { ...stat, ownTicks: 0, reapedTicks: 0 }, last: stat, inheritedTicks: 0 });
+    }
+  }
+
+  used(): number {
+    return [...this.processes.values()].reduce((sum, process) => sum + ticksOf(process), this.endedTicks);
+  }
+
+  /** The closest one that is still there. */
+  private ancestor(process: ProcessCpu, isThere: (pid: number, process: ProcessCpu) => boolean): ProcessCpu | undefined {
+    const seen = new Set<number>();
+    for (let pid = process.last.ppid; !seen.has(pid); ) {
+      const parent = this.processes.get(pid);
+      if (!parent || isThere(pid, parent)) return parent;
+      seen.add(pid);
+      pid = parent.last.ppid;
+    }
+    return undefined;
+  }
+}
+
+function ticksOf({ first, last, inheritedTicks }: ProcessCpu): number {
+  return last.ownTicks - first.ownTicks + Math.max(0, last.reapedTicks - first.reapedTicks - inheritedTicks);
 }
