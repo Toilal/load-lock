@@ -31,7 +31,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { MAX_LINE_BYTES, MAX_WAIT_MS, ProtocolError, type AcquireResult, type EventsResult, type MachineEvent } from "./protocol.js";
+import { MAX_LINE_BYTES, MAX_WAIT_MS, ProtocolError, type AcquireResult, type ClaimResult, type EventsResult, type MachineEvent } from "./protocol.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { createStateDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./permissions.js";
 import { socketPath as defaultSocket, stateDir as defaultStateDir } from "../core/persist.js";
@@ -54,15 +54,13 @@ function answerTimeoutMs(method: string, params: Record<string, unknown>): numbe
   return Math.max(20_000, Math.min(waitMs, MAX_WAIT_MS) + 10_000);
 }
 
-/** The `acquire` calls of one agent and op-key, from the first sent until none awaits its answer. */
-interface AcquireAttempts {
-  unanswered: number;
-  /** Whether one was answered in time: the caller knows of the request. */
-  known: boolean;
-  /** The request one of them made. */
-  made?: string;
-  /** The last answer that came after its caller had given up. */
-  late?: AcquireResult;
+export interface RequestOptions {
+  /** Default: long enough for the wait that the call asks for. */
+  timeoutMs?: number;
+  /** The agent asking: the answer has its `pending`. */
+  agentId?: string;
+  /** Gives the call up. */
+  signal?: AbortSignal;
 }
 
 type EventCallback = (ev: Record<string, unknown>) => void;
@@ -110,7 +108,6 @@ export class LLClient {
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   private subscription: Subscription | null = null;
-  private acquires = new Map<string, AcquireAttempts>();
   /** Optional disconnect notifications (dashboard feeds and other watchers). */
   private disconnectCbs: Array<() => void> = [];
   private connecting: { promise: Promise<void>; spawn: boolean } | null = null;
@@ -180,10 +177,10 @@ export class LLClient {
     }
     if (refused) throw new ProtocolError("unavailable", accessDenied(refused));
     if (noSpawnRequested()) {
-      throw new ProtocolError("unavailable", noSpawnError(this.socketPath()));
+      throw new ProtocolError("unavailable", noSpawnError(this.socketPath()), NOTHING_ANSWERS);
     }
     if (!spawn || !this.opts.spawnDaemon) {
-      throw new ProtocolError("unavailable", `load-lock daemon is not running on ${this.socketPath()}`);
+      throw new ProtocolError("unavailable", `load-lock daemon is not running on ${this.socketPath()}`, NOTHING_ANSWERS);
     }
     try {
       await ensureDaemon(this.stateDirPath(), this.socketPath(), this.closing.signal);
@@ -293,15 +290,13 @@ export class LLClient {
   }
 
   /**
-   * Issue one RPC. Reconnects once if the connection was lost. With `agentId`,
-   * the agent asking, the answer has that agent's `pending`.
+   * Issue one RPC. Reconnects once if the connection was lost. What an
+   * `acquire` given up obtains is given back once answered, as is the permit of
+   * a `claim` that was aborted. One that timed out keeps it: its caller, still
+   * there, finds the permit by asking again.
    */
-  async request<T = any>(
-    method: string,
-    params: Record<string, unknown> = {},
-    timeoutMs = answerTimeoutMs(method, params),
-    agentId?: string,
-  ): Promise<T> {
+  async request<T = any>(method: string, params: Record<string, unknown> = {}, opts: RequestOptions = {}): Promise<T> {
+    const { timeoutMs = answerTimeoutMs(method, params), agentId, signal } = opts;
     if (method === "acquire" && params.labelPrefix === undefined) {
       // Sandbox wrapper tagging (LOAD_LOCK_LABEL_PREFIX): applied by the
       // shared client so every adapter (CLI, MCP, plugin, hooks) gets it.
@@ -317,24 +312,37 @@ export class LLClient {
     if (Buffer.byteLength(line) > MAX_LINE_BYTES) {
       throw new ProtocolError("invalid", `${method}: the request is longer than ${MAX_LINE_BYTES} bytes`);
     }
+    signal?.throwIfAborted();
     if (!this.sock || this.sock.destroyed) await this.connect();
+    signal?.throwIfAborted();
     const sock = this.ensureSock();
-    const answered = method === "acquire" ? this.trackAcquire(JSON.stringify([params.agentId, params.opKey])) : undefined;
     return new Promise<T>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (answered) this.pending.set(id, { resolve: (late: AcquireResult) => answered({ late }), reject: () => answered({}) });
-        else this.pending.delete(id);
-        reject(new ProtocolError("unavailable", `timeout waiting for daemon response to ${method}`));
-      }, timeoutMs);
+      const giveUp = (err: unknown): void => {
+        settled();
+        if (method === "acquire" || (method === "claim" && signal?.aborted)) {
+          this.pending.set(id, { resolve: (late: AcquireResult | ClaimResult) => this.giveBack(method, late), reject: () => {} });
+        } else this.pending.delete(id);
+        // The daemon must not claim for this call any more, nor keep it until the end of its wait.
+        if (method === "acquire" && Number(params.waitMs) > 0) this.request("end_wait", { callId: id }).catch(() => {});
+        reject(err);
+      };
+      const timer = setTimeout(
+        () => giveUp(new ProtocolError("unavailable", `timeout waiting for daemon response to ${method}`)),
+        timeoutMs,
+      );
+      const onAbort = (): void => giveUp(signal!.reason);
+      const settled = (): void => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
       this.pending.set(id, {
         resolve: (v) => {
-          clearTimeout(timer);
-          answered?.({ known: true });
+          settled();
           resolve(v);
         },
         reject: (e) => {
-          clearTimeout(timer);
-          answered?.({});
+          settled();
           reject(e);
         },
       });
@@ -342,35 +350,14 @@ export class LLClient {
     });
   }
 
-  /**
-   * Count one more `acquire` for `key`; the function returned takes its
-   * outcome. Once none is awaited, a request that one of them made and that no
-   * caller was told of is given back. One made before them is the agent's,
-   * queued or in use.
-   */
-  private trackAcquire(key: string): (outcome: { known?: true; late?: AcquireResult }) => void {
-    const attempts: AcquireAttempts = this.acquires.get(key) ?? { unanswered: 0, known: false };
-    this.acquires.set(key, attempts);
-    attempts.unanswered++;
-    return ({ known, late }) => {
-      if (known) attempts.known = true;
-      if (late) {
-        attempts.late = late;
-        if ("created" in late) attempts.made = late.entry.requestId;
-      }
-      if (--attempts.unanswered > 0) return;
-      this.acquires.delete(key);
-      if (!attempts.known && attempts.made && attempts.late?.entry?.requestId === attempts.made) this.giveBack(attempts.late);
-    };
-  }
-
-  /** Undo an `acquire`, on the connection that answered it. */
-  private giveBack({ state, entry }: AcquireResult): void {
-    if (!entry || !this.sock || this.sock.destroyed) return;
-    const undo =
-      state === "granted"
-        ? this.request("release", { permitToken: entry.permitToken })
-        : this.request("cancel", { requestId: entry.requestId, agentId: entry.agentId });
+  /** Tell the daemon that nobody reads this answer: it takes back what no other call relies on. */
+  private giveBack(method: "acquire" | "claim", late: AcquireResult | ClaimResult): void {
+    const { entry } = late;
+    // A daemon that does not count the calls would take the permit from another client.
+    if (!entry || (method === "acquire" && !("counted" in late))) return;
+    const undo = entry.permitToken
+      ? this.request("release", { permitToken: entry.permitToken, givenUp: true })
+      : this.request("cancel", { requestId: entry.requestId, agentId: entry.agentId, givenUp: true });
     undo.catch(() => {});
   }
 
@@ -529,6 +516,18 @@ export function envLabelPrefix(env: NodeJS.ProcessEnv = process.env): string | u
   return v || undefined;
 }
 
+const NOTHING_ANSWERS = { nothingAnswers: true };
+
+/** Whether a client that may not start a daemon failed because none listens: not for a refused access, nor for one that answers badly. */
+export function nothingAnswers(err: unknown): boolean {
+  return err instanceof ProtocolError && err.details === NOTHING_ANSWERS;
+}
+
+/** What a session is told, in place of the state of the machine, when its client could neither reach nor start a daemon. */
+export function unreachableBrief(err: unknown): string {
+  return `load-lock daemon is not reachable right now: ${(err as Error).message}\nEach load-lock tool call tries again.`;
+}
+
 function accessDenied(sockPath: string): string {
   return (
     `access to the load-lock socket ${sockPath} is denied: it belongs to another user, or a sandbox forbids it — ` +
@@ -556,6 +555,14 @@ function daemonMainPath(): string {
   // memory — resolve to the PATH-installed CLI's daemon entry instead of
   // spawning an ENOENT forever.
   return resolveDaemonEntry(own);
+}
+
+function startFailure(stateDir: string, sockPath: string): string {
+  const command = [process.execPath, daemonMainPath(), "--state-dir", stateDir, "--socket", sockPath].map((word) => JSON.stringify(word)).join(" ");
+  return (
+    `load-lock daemon did not come up within 10s on ${sockPath}: the end of ${join(stateDir, "daemon.log")} says why, if it got that far; ` +
+    `else start it in a terminal to see: ${command}`
+  );
 }
 
 /** Age of a spawn lock whose holder is taken for dead. */
@@ -644,7 +651,7 @@ export async function ensureDaemon(stateDir: string, sockPath: string, signal?: 
       if (await probe(sockPath)) return;
       await delay(250, undefined, { signal });
     }
-    throw new ProtocolError("unavailable", "load-lock daemon did not come up within 10s; run `load-lock doctor`");
+    throw new ProtocolError("unavailable", startFailure(stateDir, sockPath));
   } finally {
     if (holding) removeSpawnLock(lockDir);
   }

@@ -2,7 +2,7 @@
  * Commands run under a permit: the same contract on the MCP server, the
  * OpenCode plugin and the CLI, against a real daemon and real processes.
  */
-import { type CleanupScope, cliMainPath, type DaemonHandle, delay, isRunning, onCleanup, runCli, startDaemon, tempDir, trackChild, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, type DaemonHandle, delay, isRunning, onCleanup, runCli, spawnSleep, startDaemon, tempDir, trackChild, until } from "./testutil.js";
 import { connectMcp, openCodeTools } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -150,15 +150,15 @@ for (const [name, open] of Object.entries(adapters)) {
   });
 }
 
-test("run: a command that cannot start exits 65 with the permit released", async (t) => {
+test("run: a command that cannot start exits 127 with the permit released", async (t) => {
   const d = await startDaemon(t);
   const c = await connected(t, d);
   const missing = join(d.dir, "missing");
   const cwd = await runCli(d, ["run", "--cwd", missing, "--", "true"]);
-  assert.equal(cwd.code, 65, cwd.stderr);
+  assert.equal(cwd.code, 127, cwd.stderr);
   assert.ok(cwd.stderr.includes(missing), cwd.stderr);
   const binary = await runCli(d, ["run", "--", missing, "arg"]);
-  assert.equal(binary.code, 65, binary.stderr);
+  assert.equal(binary.code, 127, binary.stderr);
   assert.match(binary.stderr, /cannot start command: .*ENOENT/);
   assert.deepEqual(await holders(c), []);
 });
@@ -221,6 +221,35 @@ test("run: a refused permit exits 69 without starting the command", async (t) =>
   assert.doesNotMatch(busy.stderr, /acquire again/);
   assert.equal(existsSync(ran), false);
   assert.equal((await holders(c)).length, 1);
+});
+
+test("acquire: exits 69 for an operation whose work already runs, and 0 for a permit not started yet (#73)", async (t) => {
+  const d = await startDaemon(t);
+  const c = await connected(t, d);
+  const again = async () => {
+    const r = await runCli(d, ["acquire", "--agent", "me", "--op-key", "K", "--reason", "test"]);
+    const { state, entry } = JSON.parse(r.stdout);
+    return { code: r.code, stderr: r.stderr, state, entry };
+  };
+  const first = await again();
+  const claimed = await again();
+  assert.deepEqual([claimed.code, claimed.stderr, claimed.state, claimed.entry.phase], [0, "", "granted", "claimed"]);
+  assert.equal(claimed.entry.permitToken, first.entry.permitToken);
+
+  const { permitToken } = first.entry;
+  await c.request("mark_started", { permitToken });
+  const untracked = await again();
+  assert.deepEqual([untracked.code, untracked.state, untracked.entry.phase], [69, "granted", "running_untracked"]);
+  assert.equal(untracked.entry.permitToken, permitToken);
+  assert.match(untracked.stderr, /already runs .*do not start it again; release it once its work is done: load-lock pending/);
+
+  await c.request("release", { permitToken });
+  const { requestId, permitToken: next } = (await again()).entry;
+  await c.request("attach_pid", { permitToken: next, pid: spawnSleep(60, t).pid });
+  const tracked = await again();
+  assert.deepEqual([tracked.code, tracked.state, tracked.entry.phase], [69, "granted", "running_tracked"]);
+  assert.match(tracked.stderr, new RegExp(`do not start it again; sleep until it finishes: load-lock wait --job ${requestId}`));
+  for (const { stderr } of [untracked, tracked]) assert.doesNotMatch(stderr, /load-lock: permit /, "the Hermes plugin reads that as a refusal of the job's own run");
 });
 
 test("run: a signal's death exits 128 + its number, and background processes keep the permit", posix, async (t) => {

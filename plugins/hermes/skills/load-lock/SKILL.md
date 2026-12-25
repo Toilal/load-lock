@@ -96,6 +96,8 @@ and its current pressure.
 1. `load_lock_acquire(reason, op_key)` — idempotent per `op_key`. Result is
    either `granted` (you hold a permit; start heavy work now) or `queued`
    (keep doing light work; an offer will arrive).
+   When its `next_action` says that the work already runs (exit code 69 from
+   `load-lock acquire`), do not start it again, even if `granted`.
 2. While queued: **continue useful light work**. Do not idle-poll.
    Out of light work? `load_lock_wait_for_turn(request_id?, timeout_ms?)` — a
    bounded blocking sleep until your turn that auto-claims the offer and
@@ -168,7 +170,7 @@ agent's: give the same id to `load_lock_claim`, `load_lock_cancel`,
 - `load_lock_pending` — your own offers/queue/holds (check before giving up).
 - `load-lock status` / `load-lock recover list` (human CLI) shows orphaned
   permits with process liveness; `load-lock recover force-release --id` is the
-  explicit escape hatch (it prints holder/job info first).
+  explicit escape hatch (it prints the holder and its job, then releases without asking).
 - Daemon restart: running tracked permits and queued/offered/paused requests
   survive (journaled, same request ids); offer tokens do not — wait for a fresh
   offer.

@@ -17,6 +17,9 @@ export class ConfigFileError extends Error {
   }
 }
 
+/** Said of a config that cannot be read and holds no entry of ours. */
+export const leftAsItIs = ({ file, reason }: { file: string; reason: string }) => `left ${file} as it is: it ${reason}, and names no load-lock entry`;
+
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function isSymlink(file: string): boolean {

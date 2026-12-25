@@ -88,7 +88,8 @@ writing anything, names the file and the error, prints the entry to add by
 hand, and exits 65. It does the same, without the entry for an instructions or
 rule file, when a file it has to change is read-only or cannot be replaced (a
 file mounted on its own, a directory it cannot write). `uninstall` leaves such a file, removes the rest, reports
-it and exits 65. An absent or empty file counts as an empty config. A file
+it and exits 65, but for a `~/.claude.json` that is not valid JSON and names no
+load-lock entry: it says so, and exits 0. An absent or empty file counts as an empty config. A file
 left with nothing but our entries is deleted by `uninstall`, then its directory
 when that is empty, up to the harness's own one (`~/.gemini`,
 `~/.config/goose`) and never above it: an empty `~/.config` stays, and so do a
@@ -161,7 +162,7 @@ to a node that path no longer exists for, re-run `load-lock install`.
   plugin; ranges and tags you wrote (`@aron98/load-lock@^1`) are left alone,
   and `setup` reports the duplicate. `uninstall` removes every shape
   `install` writes, including a path to a copy that no longer exists.
-  `doctor` lists the entries (`opencodePlugins`) and warns when one points
+  `doctor` lists the entries (`opencodePlugins` with `--json`) and warns when one points
   at a missing copy or loads a version other than the CLI's; `setup`
   counts them as the installer's and converges a stale path entry.
   Verified live on OpenCode 2.3.2 (throwaway HOME): a path entry shows up
@@ -281,7 +282,8 @@ it from there (#104, see [Installing via ACE](#installing-via-ace)), but
 After the inventory, `setup` prints a **plan** that brings every harness
 that already has some load-lock wiring to the recommended layout: the
 highest rung available, exactly one of each. Without `--yes` it is a dry
-run. `--yes` applies it (`--json` adds `plan`, `applied` and `failed`).
+run. `--yes` applies it and marks each step `applied`, `FAILED` or `left to
+you` (`--json` adds `plan`, `applied` and `failed`).
 Harnesses with nothing installed are left alone; the plan names them once.
 
 With the Claude Code plugin enabled, a `~/.claude.json` that is not valid JSON
@@ -360,7 +362,7 @@ Combining the plugin with a loose `install --harness claude-code` is safe
 registers two MCP servers; keep one. Once the plugin is enabled, re-running
 `load-lock install --harness claude-code` (or `load-lock setup --yes`) moves
 the loose MCP server, hooks and `CLAUDE.md` section out (`--legacy` keeps
-them), and `load-lock doctor` reports the mode (`claudeCodeMode`: `plugin`,
+them), and `load-lock doctor --json` reports the mode (`claudeCodeMode`: `plugin`,
 `loose`, `both` or `none`) and warns on `both`.
 
 ### Installing via ACE
@@ -457,12 +459,12 @@ counting it as an active plugin.
   from the client) and records `{path, version, lastSeen}` in
   `runtimes.json`, deduped by real path, pruning copies whose path is gone.
   Small entry points (skill, plugin launchers) can read `daemon.json` /
-  `runtimes.json` to find an existing runtime without npx; `doctor` lists
+  `runtimes.json` to find an existing runtime without npx; `doctor --json` lists
   them as `daemonRuntime` and `knownRuntimes`.
 
 ```sh
-load-lock service status   # hello + pid + daemon version, and a protocol difference
-load-lock service start    # ensure running (idempotent); refusals name the conflicting pid
+load-lock service status   # hello + pid + daemon version, and a protocol difference; "not running" and exit 69 without a daemon, which it never starts
+load-lock service start    # ensure running (idempotent), and say whether one already ran; refusals name the conflicting pid
 load-lock service stop     # SIGTERM → bounded wait → SIGKILL; verifies the socket is free
 load-lock service restart  # stop then start; both phases reported; failures name the phase
 ```
@@ -477,10 +479,12 @@ socket `daemon.json` names, if both give the same pid. It escalates to SIGKILL i
 socket still answers, and only reports success once the endpoint is
 verifiably free (stale `daemon.json`/socket files are cleaned up either way).
 `service start` refuses loudly when something else owns the endpoint —
-naming the conflicting pid — instead of a bare "did not come up within 10s".
+naming the conflicting pid.
 `service restart` (since #38) composes the same two hardened phases and
 reports both lines; a failure names the phase and reason
 (`restart failed in the STOP phase: ...` / `... in the START phase ...`).
+`stop`, `restart` and `update` say how many requests were waiting, queued or
+offered: they are back in the queue once a daemon runs.
 Stopping when nothing runs is not an error: the start phase simply spawns a
 fresh daemon.
 
@@ -540,8 +544,9 @@ Hook mode (`hook ...`) never breaks or stalls a session:
   the process group is killed). Not applied to the long-lived
   `await-offer` watcher.
 - Any failure exits 0; exit 2 passes through (the `asyncRewake` wakeup).
-  A failed SessionStart that printed nothing prints one install hint
-  instead of the policy.
+  A failed SessionStart that printed nothing prints one line instead of the
+  policy: how to install load-lock when no runtime was found or npx failed,
+  else that the one it names failed or was stopped at the time limit.
 
 The MCP server mode passes the runtime's exit code through and reports a
 missing runtime on stderr. `LOAD_LOCK_LAUNCHER_DEBUG=1` prints the chosen
@@ -632,7 +637,8 @@ detected package manager — or refuses honestly rather than guessing:
 After a successful apply it runs `service restart` explicitly, so the
 daemon moves onto the new code immediately (the version handshake remains
 the safety net, not the primary means). The package manager's output is
-shown live. `--check` is a dry run that touches nothing and uses
+shown live, on stderr with `--json`: stdout then holds the report alone, or
+nothing when the update failed. `--check` is a dry run that touches nothing and uses
 script-friendly exit codes:
 
 - exit `0` — up to date (or this copy is ahead of the registry)
@@ -795,9 +801,7 @@ load-lock dashboard          # full-screen live dashboard (q quit, r resync)
 load-lock dashboard --once   # render one frame and exit (pipes, scripts, CI logs)
 ```
 
-`top` still works as a hidden compatibility alias for `dashboard` (same
-command, same flags) — existing scripts keep running; new docs and muscle
-memory should use `dashboard`.
+`top` is an alias of `dashboard` (same command, same flags).
 
 Shows pools with capacity vs in-use, holder cards (label, reason, phase,
 pid/pgid, age, start-deadline or lease countdown), offer cards with the
@@ -902,14 +906,33 @@ UI surface get exactly that — no parity claims; see `docs/COMPATIBILITY.md`.
 
 ```sh
 load-lock help             # one-screen usage of every command
-load-lock doctor            # state dir, socket, daemon reachability, effective cores, pressure
-load-lock status            # human view: usage, holders w/ phase+pid, offers, queue, paused
+load-lock doctor            # warnings first, then daemon, socket, state dir, log, machine, copies, harness hooks; --json for the whole report
+load-lock status            # human view: usage, holders w/ phase+pid, offers, queue, paused, each with its request id
 load-lock pending           # your own offers/queue entries (JSON)
 load-lock events --follow   # the events so far, then new ones as they happen (grants, offers, releases, reclaims...), one JSON per line, across daemon restarts; with --since, only those after it
 load-lock events --since <id> --epoch <epoch>   # events after that one; all of them if the daemon restarted since
 load-lock recover list      # holder diagnostics: tracked? alive? age, long-hold flags
-load-lock recover force-release --id <request-id>   # admin release (prints holder/job info)
+load-lock recover force-release --id <request-id>   # admin release: prints the holder and its job, then releases without asking
 ```
+
+`doctor` starts the daemon when none runs. It exits 69 when it cannot reach one,
+and 0 with warnings only.
+
+### Exit codes
+
+`load-lock help` prints them too.
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Done. For `wait --job`: the job has ended, whatever its own exit code, which the daemon does not know. |
+| 1 | `update --check`: an update is available. |
+| 64 | Usage: the command line is wrong, nothing was done. |
+| 65 | Refused by the daemon (invalid value, unknown request id or pool, `version_conflict`), or a config file left as it is. |
+| 68 | Not granted yet (queued, paused, denied), or the job of `wait --job` still runs. |
+| 69 | An offer, a request or a permit that cannot be used as asked: `offer_expired`, `stale_token`, `wrong_state`, or `denied` as another agent's. For `acquire`: the work of this `--op-key` already runs; the JSON still says `granted`, with its `phase`, and stderr what to do. For `wait`: a request that is gone, or whose id is unknown. For `doctor` and `service status`: no daemon runs, or none answers. |
+| 70 | Internal error, daemon unreachable, failed `service` or `update`. |
+
+`load-lock run` exits with the code of its command; its own codes are below.
 
 Recovery policy summary:
 
@@ -920,7 +943,7 @@ Recovery policy summary:
   `load-lock run` then exits with the command's code, says on stderr that the
   permit is still held, and the sweep releases it when they end.
 - `load-lock run` exits with the command's code, 128 + the signal's number when
-  a signal killed it, 65 when the command cannot start, 68 when no permit is
+  a signal killed it, 127 when the command cannot start, 68 when no permit is
   granted yet and 69 when the permit is refused. Nothing ran in those three
   cases, except when the message says that the command had started and was
   killed: the permit was lost in between. It then leaves no request nor permit
@@ -949,7 +972,7 @@ Recovery policy summary:
 | Symptom | Check / fix |
 | --- | --- |
 | Tools hang | `load-lock doctor`. Daemon down? It auto-spawns; if the socket file is stale it is detected and replaced automatically. |
-| `did not come up within 10s`, and `daemon.log` says `not started on <socket>` | A daemon already serves this state dir on another socket: one state dir has one daemon. Use its socket, or give the other daemon a state dir of its own (`LOAD_LOCK_STATE_DIR`). |
+| `did not come up within 10s`, and `daemon.log`, which the message names, says `not started on <socket>` | A daemon already serves this state dir on another socket: one state dir has one daemon. Use its socket, or give the other daemon a state dir of its own (`LOAD_LOCK_STATE_DIR`). |
 | `offer_expired` on claim or decline | Claim window elapsed (default 30s), or the offer was declined: the message says which, and where the request is now. When paused: `rejoin` it and claim promptly. Consider a longer `--offer-timeout-ms`. |
 | Agent got "undefined" wakeup / no offer | Hooks deliver the offers of their session; compare the `agentId` of the request in `load-lock status` with the one of the session (see "Session identity" in COMPATIBILITY). A request acquired under another `--agent` / `agent_id` wakes nobody, except in OpenCode, where the plugin wakes the session that called `acquire` or `rejoin` for it. |
 | `denied`: request belongs to another agent | `claim`, `cancel` and `rejoin` act on your own requests. Yours, acquired under another id: pass it as `--agent` (CLI) or `agent_id` (MCP, OpenCode, Hermes). Someone else's, to clean up: `load-lock cancel --id <request-id> --admin`. |
@@ -1155,7 +1178,9 @@ Docker, seatbelt, WSL2). To allow spawning a daemon here instead, set
 LOAD_LOCK_NO_SPAWN=0. (code: unavailable)
 ```
 
-The CLI exits with code 70 for this failure (unavailable transport). The MCP
+The CLI exits with code 70 for this failure (unavailable transport), 69 from
+`doctor` and `service status`. A session start and the dashboards show the same
+message. The MCP
 server stays up and lists its tools: each tool call that needs the daemon
 returns this error until the daemon is reachable.
 

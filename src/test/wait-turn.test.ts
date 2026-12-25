@@ -12,6 +12,7 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { LLClient } from "../shared/client.js";
 import { waitForTurn, WaitAbortedError } from "../shared/wait-turn.js";
+import { TOOLS } from "../tools/table.js";
 
 const ACQ = (agentId: string, opKey: string, extra: Record<string, unknown> = {}) => ({
   agentId,
@@ -250,9 +251,9 @@ async function heldAndQueued(
 /** `client`, with `before(method)` awaited ahead of each request. */
 function intercept(client: LLClient, before: (method: string) => Promise<void> | void): LLClient {
   const wrapped = Object.create(client) as LLClient;
-  wrapped.request = async (method, params, timeoutMs) => {
+  wrapped.request = async (method, params, opts) => {
     await before(method);
-    return client.request(method, params, timeoutMs);
+    return client.request(method, params, opts);
   };
   return wrapped;
 }
@@ -435,6 +436,62 @@ test("wait_for_turn: an abort while the state is read leaves the offer unclaimed
   const pending = await cA.request("pending", { agentId: "waitB" });
   assert.equal(pending.offers.length, 1);
   assert.equal(pending.held.length, 0);
+});
+
+for (const shared of [false, true]) {
+  test(`wait_for_turn: a permit claimed as the wait is aborted is ${shared ? "kept by the other call told of it" : "offered again"}`, async (t) => {
+    const { cA, cB, permitToken, requestId } = await heldAndQueued(t);
+    await offerToB(cA, permitToken);
+    const abort = new AbortController();
+    let other: Promise<any> | undefined;
+    const client = Object.create(cB) as LLClient;
+    client.request = async (method, params, opts) => {
+      const asked = cB.request(method, params, opts);
+      if (method === "claim") {
+        if (shared) other = cB.request("acquire", ACQ("waitB", "opB"));
+        abort.abort();
+      }
+      return asked;
+    };
+    await assert.rejects(waitForTurn({ client, agentId: "waitB", requestId, signal: abort.signal }), WaitAbortedError);
+    await cB.request("hello");
+    await cB.request("hello");
+    const { offers, held } = await cA.request("pending", { agentId: "waitB" });
+    assert.deepEqual([offers.length, held.length], shared ? [0, 1] : [1, 0]);
+    assert.equal([...offers, ...held][0].requestId, requestId);
+    if (shared) assert.equal((await other).entry.permitToken, held[0].permitToken);
+  });
+}
+
+test("wait_for_turn: a permit whose claim timed out is granted with a token that stays valid", async (t) => {
+  const { d, cA, cB, permitToken, requestId } = await heldAndQueued(t);
+  await offerToB(cA, permitToken);
+  const client = Object.create(cB) as LLClient;
+  client.request = async (method, params, opts) => {
+    if (method !== "claim") return cB.request(method, params, opts);
+    d.child.kill("SIGSTOP");
+    return cB.request(method, params, { ...opts, timeoutMs: 100 }).finally(() => setTimeout(() => d.child.kill("SIGCONT"), 100));
+  };
+  const r = await waitForTurn({ client, agentId: "waitB", requestId, timeoutMs: 5_000 });
+  assert.equal(r.state, "granted");
+  await cB.request("hello");
+  await cB.request("start_job", { permitToken: r.entry!.permitToken, pid: process.pid });
+});
+
+test("wait_for_turn: a permit claimed is offered again when the call is cancelled before its result is given", async (t) => {
+  const { cA, cB, permitToken, requestId } = await heldAndQueued(t);
+  await offerToB(cA, permitToken);
+  const abort = new AbortController();
+  let claimed = false;
+  const client = intercept(cB, (method) => {
+    if (claimed && method === "pending") abort.abort();
+    claimed ||= method === "claim";
+  });
+  const host = { client, agentId: "waitB", cwd: "/", jobs: new Map(), renewed: new Set<string>(), outlivingGroups: () => [], signal: abort.signal };
+  const result = (await TOOLS.find((tool) => tool.name === "wait_for_turn")!.run({}, host)) as { state: string };
+  assert.equal(result.state, "aborted");
+  const { offers, held } = await cA.request("pending", { agentId: "waitB" });
+  assert.deepEqual([offers.map((o: any) => o.requestId), held.length], [[requestId], 0]);
 });
 
 test("wait_for_turn: a daemon that goes away and never tells the state gives still_queued", async (t) => {

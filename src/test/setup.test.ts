@@ -349,6 +349,32 @@ test("setup converge: loose hooks that lack one install writes are completed, th
   }
 });
 
+test("setup --yes says what became of each step, and doctor which hooks are missing (#37)", async (t) => {
+  const sb = sandbox(t);
+  for (const h of ["codex", "claude-code"]) await install(sb, h);
+  const doctor = async () => {
+    const r = await runCli({ ...sb, env: { ...sb.env, LOAD_LOCK_NO_SPAWN: "1" } }, ["doctor", "--json"]);
+    const { hooks, warnings } = JSON.parse(r.stdout);
+    return [Object.fromEntries(hooks.map((w: any) => [w.harness, [w.state, w.missing]])), warnings.filter((w: string) => w.includes("hooks missing")).length];
+  };
+  assert.deepEqual(await doctor(), [{ "claude-code": ["wired", []], codex: ["wired", []] }, 0]);
+
+  const hooksFile = join(sb.home, ".codex", "hooks.json");
+  const { Stop, ...others } = JSON.parse(readFileSync(hooksFile, "utf8")).hooks;
+  assert.ok(Stop);
+  writeJsonFile(hooksFile, { hooks: others });
+  writeJsonFile(join(sb.project, ".mcp.json"), { mcpServers: { "load-lock": { command: "npx", args: ["-y", "@aron98/load-lock", "mcp"] } } });
+  assert.deepEqual(await doctor(), [{ "claude-code": ["wired", []], codex: ["incomplete", ["Stop:stop"]] }, 1]);
+
+  const yes = () => runCli(sb, ["setup", "--yes", "--project", sb.project]);
+  const first = (await yes()).stdout;
+  assert.match(first, /\nplan:\n/);
+  assert.match(first, /^ {2}applied +codex +install /m);
+  assert.match(first, /^ {2}left to you +claude-code +manual /m);
+  assert.match(first, /\ndone:\n {2}- codex: /);
+  assert.doesNotMatch((await yes()).stdout, /done:/, "only the manual step is left");
+});
+
 test("setup converge: from the home directory, whose settings are read twice, complete hooks are left and others converge", async (t) => {
   const sb = sandbox(t);
   const home = { ...sb, project: sb.home };
@@ -652,4 +678,32 @@ test("setup --yes: a read-only file it has to clean stops the harness before its
   const { failed } = JSON.parse(r.stdout);
   for (const f of [toml, project]) assert.ok(failed.some((x: string) => x.includes(`${f} is read-only`)), failed.join("\n"));
   assert.deepEqual(snapshot(sb.root), before);
+});
+
+test("doctor warns of hooks that run a removed copy, or that a broken config hides (#37)", async (t) => {
+  const sb = sandbox(t);
+  await install(sb, "codex");
+  const hooksFile = join(sb.home, ".codex", "hooks.json");
+  const installed = readFileSync(hooksFile, "utf8");
+  const gone = join(sb.root, "gone");
+  const stale = installed.replaceAll(join(repoRoot, "dist"), join(gone, "dist"));
+  const part = (text: string, ...events: string[]) => Object.fromEntries(Object.entries(JSON.parse(text).hooks).filter(([event]) => events.includes(event)));
+  const MISSING = /^codex: hooks missing: Stop:stop; `load-lock setup` says how/;
+  const GONE = new RegExp(`^codex: hooks run a missing copy: ${gone};`);
+  for (const [name, text, state, expected] of [
+    ["as installed", installed, "wired", []],
+    ["all removed copies", stale, "incomplete", [GONE]],
+    ["one removed copy", JSON.stringify({ hooks: { ...part(installed, "SessionStart", "SubagentStart"), ...part(stale, "Stop") } }), "incomplete", [GONE]],
+    ["a removed copy and a missing hook", JSON.stringify({ hooks: part(stale, "SessionStart", "SubagentStart") }), "incomplete", [GONE, MISSING]],
+    ["a missing hook", JSON.stringify({ hooks: part(installed, "SessionStart", "SubagentStart") }), "incomplete", [MISSING]],
+    ["none", "{}", "none", []],
+    ["not valid JSON", installed + ",", "unknown", [/^codex: .*hooks\.json is not valid JSON .*: load-lock can neither read nor edit it$/]],
+  ] as [string, string, string, RegExp[]][]) {
+    writeFileSync(hooksFile, text);
+    const r = await runCli({ ...sb, env: { ...sb.env, LOAD_LOCK_NO_SPAWN: "1" } }, ["doctor", "--json"]);
+    const report = JSON.parse(r.stdout);
+    const warnings = report.warnings.filter((w: string) => w.startsWith("codex:"));
+    assert.deepEqual([report.hooks.map((w: any) => w.state), warnings.length], [[state], expected.length], `${name}: ${warnings.join("\n")}`);
+    expected.forEach((re, i) => assert.match(warnings[i], re, name));
+  }
 });

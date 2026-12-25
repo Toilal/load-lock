@@ -170,6 +170,34 @@ const RUNG_LABEL: Record<Rung, string> = {
   none: "not installed",
 };
 
+/** The hooks of a harness that load-lock is wired to. */
+export interface HookWiring {
+  harness: Harness;
+  /** `plugin`: its plugin brings them; `unknown`: no entry was found, but a config cannot be read. */
+  state: "plugin" | "wired" | "incomplete" | "none" | "unknown";
+  /** Those `install` would add beside the entries there are. */
+  missing: string[];
+  /** The removed load-lock copies that entries still run. */
+  gone: string[];
+}
+
+/** Undefined for a harness without load-lock, or whose hooks are not a thing load-lock writes. */
+export function hookWiring(h: HarnessInventory): HookWiring | undefined {
+  const { hooks } = DESCRIPTORS[h.harness];
+  if (!hooks || h.rung === "none") return undefined;
+  const entries = h.integrations.filter((i) => i.kind === "hooks");
+  const gone = [...new Set(entries.filter((i) => i.stale).map((i) => i.copy ?? i.file))];
+  if (h.rung === "plugin") return { harness: h.harness, state: "plugin", missing: [], gone };
+  const missing = missingHooks(hooks, entries);
+  const absent = h.unreadable.length ? "unknown" : "none";
+  return { harness: h.harness, state: !entries.length ? absent : missing.length || gone.length ? "incomplete" : "wired", missing, gone };
+}
+
+function missingHooks(wanted: string[], entries: Integration[]): string[] {
+  const wired = entries.flatMap((i) => i.detail.split(", "));
+  return wanted.filter((name) => !wired.includes(name));
+}
+
 /** Human-readable inventory. */
 export function formatInventory(inv: Inventory): string {
   const tilde = (p: string) => (p === inv.home || p.startsWith(inv.home + path.sep) ? "~" + p.slice(inv.home.length) : p);
@@ -245,7 +273,7 @@ function needsRefresh(h: HarnessInventory): boolean {
   if (new Set(hooks.map((i) => i.copy)).size > 1) return true;
   const wired = hooks.map((i) => i.detail.split(", "));
   if (wired.some((names) => new Set(names).size !== names.length)) return true;
-  return (d.hooks ?? []).some((name) => !wired.flat().includes(name));
+  return missingHooks(d.hooks ?? [], hooks).length > 0;
 }
 
 /** Manual steps for entries we will not touch. */
@@ -387,6 +415,8 @@ export interface ApplyResult {
   done: string[];
   /** One message per harness whose step failed; the other harnesses are still converged. */
   failed: string[];
+  /** What became of each step of the plan, in its order. */
+  outcomes: ("applied" | "failed" | "manual")[];
 }
 
 /** Apply the non-manual steps in order. */
@@ -394,13 +424,18 @@ export async function applyPlan(inv: Inventory, plan: Plan, opts: ApplyOptions):
   const c = ctxOf(opts);
   const done: string[] = [];
   const failed: string[] = [];
+  const outcomes: ApplyResult["outcomes"] = [];
   for (const step of plan.steps) {
     const h = inv.harnesses.find((x) => x.harness === step.harness)!;
+    if (step.action === "manual") {
+      outcomes.push("manual");
+      continue;
+    }
     try {
       if (step.action === "remove-loose") {
         const manual: string[] = [];
         done.push(...[...removeClaudeLoose(c, manual), ...manual].map((d) => `${h.harness}: ${d}`));
-      } else if (step.action === "install") {
+      } else {
         const install = { harness: h.harness, project: opts.project, binDir: opts.binDir };
         // A refusal must come before the hooks of the project are removed.
         await installCommand({ ...install, check: true });
@@ -416,26 +451,31 @@ export async function applyPlan(inv: Inventory, plan: Plan, opts: ApplyOptions):
           );
         }
       }
+      outcomes.push("applied");
     } catch (e) {
+      outcomes.push("failed");
       failed.push(`${h.harness}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  return { done, failed };
+  return { done, failed, outcomes };
 }
+
+const MARK: Record<ApplyResult["outcomes"][number], string> = { applied: "applied", failed: "FAILED", manual: "left to you" };
 
 /** Human-readable plan. */
 export function formatPlan(plan: Plan, applied?: ApplyResult): string {
   const lines: string[] = [""];
   if (!plan.steps.length) lines.push("plan: nothing to change, every installed harness has the recommended layout");
   else {
-    lines.push(applied ? "plan (applied):" : "plan (dry run, re-run with --yes to apply):");
+    lines.push(applied ? "plan:" : "plan (dry run, re-run with --yes to apply):");
     const width = Math.max(...plan.steps.map((s) => s.harness.length));
-    for (const s of plan.steps) lines.push(`  ${s.harness.padEnd(width)}  ${s.action.padEnd(12)} ${s.detail}`);
+    plan.steps.forEach((s, i) => {
+      const outcome = applied ? `${MARK[applied.outcomes[i]].padEnd(11)} ` : "";
+      lines.push(`  ${outcome}${s.harness.padEnd(width)}  ${s.action.padEnd(12)} ${s.detail}`);
+    });
   }
   if (applied) {
-    lines.push("", "done:");
-    for (const d of applied.done) lines.push("  - " + d);
-    if (plan.steps.some((s) => s.action === "manual")) lines.push("  (manual steps above were not applied)");
+    if (applied.done.length) lines.push("", "done:", ...applied.done.map((x) => "  - " + x));
     if (applied.failed.length) lines.push("", "failed:", ...applied.failed.map((x) => "  - " + x));
   }
   for (const h of plan.hints) lines.push("", "hint: " + h);

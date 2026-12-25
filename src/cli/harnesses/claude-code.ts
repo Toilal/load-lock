@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { CLAUDE_HOOKS, claudeHooks } from "../claude-hooks.js";
-import { ConfigFileError, checkMdRemoval, checkReplaceable } from "../md-section.js";
+import { ConfigFileError, checkMdRemoval, checkReplaceable, leftAsItIs } from "../md-section.js";
 import { CLAUDE_PLUGIN_NAME, hooksIn, isObject, mcpServersIn, readJson, skillDirOwner, skillsIn } from "./entries.js";
 import type { Package } from "./package.js";
 import { hooksPart, mcpPart, prepareFile, removeHooks, removeOwn, sectionPart } from "./parts.js";
@@ -18,16 +18,29 @@ import { activePlugin, type Ctx, type HarnessDescriptor, type Integration, type 
 const claudeDir = (c: Ctx) => path.join(c.home, ".claude");
 const settingsFile = (c: Ctx) => path.join(claudeDir(c), "settings.json");
 
+/** The user-scope MCP server. A broken ~/.claude.json, which holds much more than MCP servers, does not stop a removal when it names no entry of ours. */
+function claudeJsonPart(c: Ctx): Part {
+  const file = path.join(c.home, ".claude.json");
+  const part = mcpPart({
+    file,
+    scope: "user",
+    entry: (pkg) => ({ type: "stdio", command: pkg.node, args: [pkg.mcp] }),
+    says: () => `MCP server "load-lock" in ${file}`,
+  });
+  return {
+    ...part,
+    remove(manual) {
+      const broken = unreadableConfigs(claudeCode, c).find((u) => u.file === file && !u.mentionsLoadLock);
+      return broken ? [leftAsItIs(broken)] : part.remove(manual);
+    },
+  };
+}
+
 /** What the plugin provides too: everything but the skill. */
 function looseParts(c: Ctx): Part[] {
   const root = claudeDir(c);
   return [
-    mcpPart({
-      file: path.join(c.home, ".claude.json"),
-      scope: "user",
-      entry: (pkg) => ({ type: "stdio", command: pkg.node, args: [pkg.mcp] }),
-      says: (file) => `MCP server "load-lock" in ${file}`,
-    }),
+    claudeJsonPart(c),
     hooksPart({
       file: settingsFile(c),
       scope: "user",
@@ -165,7 +178,7 @@ export function removeClaudeLoose(c: Ctx, manual: string[]): string[] {
   refuseUneditableLoose(c);
   const unreadable = unreadableConfigs(claudeCode, c);
   const readable = looseParts(c).filter((p) => !p.configs.some((file) => unreadable.some((u) => u.file === file)));
-  return [...unreadable.map((u) => `left ${u.file} as it is: it ${u.reason}, and names no load-lock entry`), ...readable.flatMap((p) => p.remove(manual)), ...removeProjectHooks(claudeCode, c)];
+  return [...unreadable.map(leftAsItIs), ...readable.flatMap((p) => p.remove(manual)), ...removeProjectHooks(claudeCode, c)];
 }
 
 /** Remove the installer's hooks from the project files `install` does not write to. */

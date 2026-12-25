@@ -872,6 +872,8 @@ test("generic: the snippet lists the tools the MCP server registers (#23)", asyn
   assert.deepEqual(/^Tools: (.+)\.$/m.exec(r.stdout)![1].split(", ").sort(), registered.sort());
 });
 
+const notRoot = { skip: process.getuid?.() === 0 };
+
 const PLUGIN_KEY = "load-lock-plugin@load-lock";
 
 /** `doctor --json` against a temp HOME and a state dir no daemon ever runs in. */
@@ -882,7 +884,7 @@ async function doctorMode(home: string): Promise<{ mode: string; warnings: strin
     LOAD_LOCK_SOCKET: join(state, "d.sock"),
     LOAD_LOCK_NO_SPAWN: "1",
   });
-  assert.equal(r.code, 0, `doctor failed: ${r.stderr}`);
+  assert.equal(r.code, 69, `no daemon runs: ${r.stderr}`);
   const rep = JSON.parse(r.stdout);
   return { mode: rep.claudeCodeMode, warnings: rep.warnings };
 }
@@ -1003,6 +1005,27 @@ test("claude-code: with the plugin enabled, a broken .claude.json without an ent
     assert.match(r.stdout, /left .*\.claude\.json as it is: it is not valid JSON/);
     assert.equal(readFileSync(claudeJson, "utf8"), "{ // mine\n}\n");
     assert.equal((await doctorMode(home)).mode, "plugin");
+  }
+});
+
+test("claude-code: uninstall passes over a broken .claude.json that names no entry of ours, and not over one that may (#37)", notRoot, async (t) => {
+  for (const [text, mode, code] of [
+    ["{ // mine\n}\n", 0o600, 0],
+    ['{ "mcpServers": { "load-lock": {} }, }\n', 0o600, 65],
+    ["{}\n", 0o000, 65],
+  ] as const) {
+    const home = tempHome(t);
+    const claudeJson = join(home, ".claude.json");
+    assert.equal((await runCli(home, ["install", "--harness", "claude-code"])).code, 0);
+    writeFileSync(claudeJson, text);
+    chmodSync(claudeJson, mode);
+    const r = await runCli(home, ["uninstall", "--harness", "claude-code"]);
+    chmodSync(claudeJson, 0o600);
+    assert.equal(r.code, code, r.stdout + r.stderr);
+    if (code === 0) assert.match(r.stdout, /uninstalled for[^]*left .*\.claude\.json as it is: it is not valid JSON/);
+    else assert.match(r.stdout, /is incomplete/);
+    assert.equal(readFileSync(claudeJson, "utf8"), text);
+    assert.deepEqual(tree(home).filter((f) => f.startsWith(".claude/")), []);
   }
 });
 
@@ -1508,7 +1531,7 @@ async function doctorOpenCode(home: string): Promise<{ plugins: any[]; warnings:
     LOAD_LOCK_SOCKET: join(state, "d.sock"),
     LOAD_LOCK_NO_SPAWN: "1",
   });
-  assert.equal(r.code, 0, `doctor failed: ${r.stderr}`);
+  assert.equal(r.code, 69, `no daemon runs: ${r.stderr}`);
   const rep = JSON.parse(r.stdout);
   return { plugins: rep.opencodePlugins, warnings: rep.warnings };
 }
@@ -1679,7 +1702,7 @@ for (const [harness, rel] of JSON_CONFIGS) {
     writeFileSync(file, broken);
     for (const cmd of ["install", "uninstall"]) {
       const r = await runCli(home, [cmd, "--harness", harness, "--project", home], configEnv(home));
-      assert.notEqual(r.code, 0, `${cmd} must fail`);
+      assert.equal(r.code, cmd === "uninstall" && rel === ".claude.json" ? 0 : 65, `${cmd}: ${r.stdout}${r.stderr}`);
       const output = r.stdout + r.stderr;
       assert.ok(output.includes(file), `${cmd} names the file: ${output}`);
       assert.match(output, /not valid JSON \(.+\)/, `${cmd} gives the parse error`);
@@ -1917,7 +1940,6 @@ const LATE_FILES: [harness: string, rel: string][] = [
   ["cursor", ".cursor/hooks.json"],
   ["cursor", ".cursor/rules/load-lock.mdc"],
 ];
-const notRoot = { skip: process.getuid?.() === 0 };
 
 for (const [harness, rel] of LATE_FILES) {
   test(`${harness}: a read-only ${rel} is refused before anything is written (#2)`, notRoot, async (t) => {

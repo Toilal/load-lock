@@ -152,7 +152,8 @@ export function probeTransport(path: string): Promise<boolean> {
       }
     };
     s.once("connect", () => {
-      s.end();
+      // Not end(): a daemon that hangs never closes its side, and would keep this process alive.
+      s.destroy();
       done(true);
     });
     s.once("error", () => {

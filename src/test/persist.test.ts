@@ -254,7 +254,7 @@ test("doctor names a damaged config.json, with the daemon started by it or none"
     writeFileSync(config, "{");
     const env = { ...daemonEnv(dir), LOAD_LOCK_NO_SPAWN: noSpawn };
     const { code, stdout, stderr } = await runCli({ env }, ["doctor", "--json"]);
-    assert.equal(code, 0, stderr);
+    assert.equal(code, noSpawn === "1" ? 69 : 0, stderr);
     const named = JSON.parse(stdout).warnings.filter((w: string) => w.startsWith(`${config} is not valid JSON`));
     assert.equal(named.length, 1, stdout);
     assert.equal(existsSync(config), noSpawn === "1", "doctor itself changes nothing");

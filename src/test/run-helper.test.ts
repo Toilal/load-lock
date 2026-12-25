@@ -165,7 +165,7 @@ test("claim, cancel, rejoin: the CLI acts as its own agent, and cancel --admin o
   const id = entry.requestId;
   const refused = async (args: string[]) => {
     const r = await runCli(session("other"), args);
-    assert.equal(r.code, 65, r.stdout);
+    assert.equal(r.code, 69, r.stdout);
     assert.match(r.stderr, /belongs to another agent, not to "claude-code:other"/);
   };
 
@@ -392,7 +392,7 @@ test("run: a command that cannot start leaves no permit on a daemon without perm
     method === "permit_info" ? { error: { code: "invalid", message: `unknown method "${method}"` } } : undefined,
   );
   const res = await runCli(old, ["run", "--", join(d.dir, "missing"), "arg"]);
-  assert.equal(res.code, 65, res.stderr);
+  assert.equal(res.code, 127, res.stderr);
   assert.deepEqual((await poolOf(c)).holders, []);
 });
 
