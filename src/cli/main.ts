@@ -91,6 +91,21 @@ function defaultAgent(): string {
 /** The holder and the reason of a request, on one line. */
 const holderText = (e: { agentLabel?: string; agentId: string; reason: string }) => printable(`${e.agentLabel || e.agentId} — ${e.reason}`);
 
+/**
+ * The permit of `--permit`, else of LOAD_LOCK_PERMIT, which keeps it out of the
+ * process arguments. The variable is removed: to call before anything is
+ * started, as neither a job nor an auto-spawned daemon may inherit it.
+ */
+function takePermit(): string | undefined {
+  const fromEnv = process.env.LOAD_LOCK_PERMIT;
+  delete process.env.LOAD_LOCK_PERMIT;
+  const permit = (args.values.permit as string | undefined) ?? fromEnv;
+  if (permit === "") fail(`${cmd}: ${args.values.permit === undefined ? "LOAD_LOCK_PERMIT" : "--permit"} is empty`);
+  return permit;
+}
+
+const requirePermit = (): string => takePermit() ?? fail(`${cmd}: --permit <token> or LOAD_LOCK_PERMIT required`);
+
 /** A held permit, for whoever is about to take it back. */
 const holderDiagText = ({ entry, diagnostics }: HolderDiag) => `  ${entry.requestId} [${entry.phase}] ${holderText(entry)}\n    ${diagnostics.note}`;
 
@@ -321,7 +336,7 @@ async function main(): Promise<void> {
     }
 
     case "release": {
-      const token = S("permit") || fail("release: --permit <token> required");
+      const token = requirePermit();
       const r = await withClient((c) => c.request("release", { permitToken: token, outcome: S("outcome") || undefined, reason: S("reason") || undefined }));
       out({ ...r, note: releaseNote(r) });
       return;
@@ -350,13 +365,13 @@ async function main(): Promise<void> {
     }
 
     case "mark-started": {
-      const token = S("permit") || fail("mark-started: --permit <token> required");
+      const token = requirePermit();
       out(await withClient((c) => c.request("mark_started", { permitToken: token })));
       return;
     }
 
     case "attach-pid": {
-      const token = S("permit") || fail("attach-pid: --permit <token> required");
+      const token = requirePermit();
       const pid = N("pid") || fail("attach-pid: --pid required");
       out(await withClient((c) => attachPid(c, token, pid, [harnessGroup()])));
       return;
@@ -423,7 +438,6 @@ async function main(): Promise<void> {
     // ----------------------------------------------------------- run helper
     case "run": {
       if (rest.length === 0) fail("run: missing command: load-lock run [flags] -- <cmd>");
-      if (args.values.permit === "") fail("run: --permit is empty");
       if (args.values["status-file"] === "") fail("run: --status-file is empty");
       if (statusFile !== undefined) {
         try {
@@ -435,11 +449,7 @@ async function main(): Promise<void> {
           fail(`run: cannot write --status-file: ${(err as Error).message}`);
         }
       }
-      // Taken out before anything is started: neither the job nor an auto-spawned daemon inherits it.
-      const envPermit = process.env.LOAD_LOCK_PERMIT;
-      delete process.env.LOAD_LOCK_PERMIT;
-      if (envPermit === "" && args.values.permit === undefined) fail("run: LOAD_LOCK_PERMIT is empty");
-      await runWithPermit(rest, S("permit") || envPermit);
+      await runWithPermit(rest, takePermit());
       return;
     }
 

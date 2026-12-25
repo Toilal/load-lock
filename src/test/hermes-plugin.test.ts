@@ -539,7 +539,7 @@ test("hermes plugin: release records its outcome and reason; wait_for_completion
   assert.deepEqual([unnamed.state, unnamed.offers], ["job_unknown", undefined], "nothing to wait for: the CLI is not run");
 });
 
-test("hermes plugin: the permit token stays out of the arguments of load-lock run", { skip: noPython }, async (t) => {
+test("hermes plugin: the permit token stays out of the arguments of the CLI", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
   onCleanup(t, () => c.close());
@@ -551,27 +551,51 @@ test("hermes plugin: the permit token stays out of the arguments of load-lock ru
     `import { appendFileSync } from "node:fs";
      const args = process.argv.slice(2);
      appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
-     if (process.env.LOAD_LOCK_TEST_OLD_CLI && args[0] === "help") console.log("load-lock run");
+     if (process.env.LOAD_LOCK_TEST_OLD_CLI && args[0] === "help") console.log("load-lock " + args[1]);
      else await import(${JSON.stringify(pathToFileURL(cliMainPath).href)});`,
   );
+  const phase = async () => (await c.request("status")).pools[0].holders[0]?.phase;
   const runWith = async (extra: Record<string, string>) => {
     writeFileSync(log, "");
-    const permit = (await c.request("acquire", { agentId: "hermes", opKey: "op", reason: "test" })).entry.permitToken;
+    const acquire = async () => (await c.request("acquire", { agentId: "hermes", opKey: "op", reason: "test" })).entry.permitToken;
+    const permit = await acquire();
     const env = { ...d.env, LOAD_LOCK_NO_SPAWN: "1", ...extra };
     const python = trackChild(spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cli], { env, stdio: ["pipe", "pipe", "inherit"] }), t);
-    python.stdin!.end(JSON.stringify(["h_run_with_permit", { permit_token: permit, command: "exit 3", wait: true, wait_timeout_ms: 20_000 }]) + "\n");
-    const [line] = await once(createInterface({ input: python.stdout! }), "line");
-    const { exit_code, permit_released } = JSON.parse(line);
+    const lines = createInterface({ input: python.stdout! })[Symbol.asyncIterator]();
+    const call = async (name: string, args: unknown) => {
+      python.stdin!.write(JSON.stringify([name, args]) + "\n");
+      return JSON.parse((await lines.next()).value as string);
+    };
+    const { exit_code, permit_released } = await call("h_run_with_permit", { permit_token: permit, command: "exit 3", wait: true, wait_timeout_ms: 20_000 });
     assert.deepEqual([exit_code, permit_released], [3, true]);
-    return { permit, args: readFileSync(log, "utf8") };
+
+    const tracked = await acquire();
+    assert.equal((await call("h_attach_pid", { permit_token: tracked, pid: process.pid })).ok, true);
+    assert.equal(await phase(), "running_tracked");
+    assert.equal((await call("h_release", { permit_token: tracked, outcome: "success" })).ok, true);
+    assert.equal(await phase(), undefined);
+    const untracked = await acquire();
+    assert.equal((await call("h_mark_started", { permit_token: untracked })).ok, true);
+    assert.equal(await phase(), "running_untracked");
+    assert.equal((await call("h_release", { permit_token: untracked })).ok, true);
+    assert.equal(await phase(), undefined);
+    return { permit, tracked, untracked, args: readFileSync(log, "utf8") };
   };
 
   const current = await runWith({});
   assert.match(current.args, /^\["run","--status-file","[^"]+","--","exit 3"\]$/m);
-  assert.ok(!current.args.includes(current.permit), current.args);
+  for (const name of ["attach-pid", "mark-started", "release"]) assert.ok(current.args.includes(`["${name}"`), name);
+  for (const token of [current.permit, current.tracked, current.untracked]) assert.ok(!current.args.includes(token), current.args);
 
   const old = await runWith({ LOAD_LOCK_TEST_OLD_CLI: "1" });
-  assert.ok(old.args.includes(JSON.stringify(["run", "--permit", old.permit, "--", "exit 3"])), old.args);
+  for (const args of [
+    ["run", "--permit", old.permit, "--", "exit 3"],
+    ["attach-pid", "--permit", old.tracked, "--pid", String(process.pid), "--json"],
+    ["release", "--permit", old.tracked, "--outcome=success", "--json"],
+    ["mark-started", "--permit", old.untracked, "--json"],
+  ]) {
+    assert.ok(old.args.includes(JSON.stringify(args)), old.args);
+  }
 });
 
 function processAlive(pid: number): boolean {
