@@ -432,8 +432,11 @@ counting it as an active plugin.
   what [sandboxed clients](#sandboxes) are given (not on Windows). When it
   cannot be opened, `doctor` says why and the main socket still serves.
 - Output of the `run_with_permit` jobs: `<state dir>/jobs/`, one file per job,
-  removed when the job is over (after a day when the process that started it was
-  killed). As with a shell redirection, a file takes as much disk as the command
+  removed when the job is over (after a day, by a later job, when the process
+  that started it was killed). A file is left there, to remove by hand, when
+  nothing proves that its job is over: the name of the host or the container
+  changed since, or the process was killed just as the job started
+  (`starting_*.log`). As with a shell redirection, a file takes as much disk as the command
   writes, a command fails to write once the disk is full, and
   `> /dev/stderr` or `> /dev/stdout` in a script empties it first, on Linux:
   `>&2`, or `>>`, does not. A process that leaves the process group of its job
