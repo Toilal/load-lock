@@ -326,11 +326,15 @@ export function inspectMachine(
   const pools: Record<string, PoolConfig> = config?.pools ?? { heavy: { capacity: 1 } };
   const capacities = Object.entries(pools).map(([name, { capacity }]) => `${name} ${capacity}`);
   const suggestedCapacity = suggestCapacity(effectiveCores, effectiveLimitBytes);
+  // Capacity 0 pauses the pool on purpose.
+  const ruleOfThumb = pools.heavy?.capacity
+    ? `As a rule of thumb, a capacity of ${suggestedCapacity} suits the heavy pool for these cores and this memory: one unit for each ` +
+      `${CORES_PER_UNIT} cores and ${BYTES_PER_UNIT / 1024 ** 3} GiB, at least 1. `
+    : "";
   const suggestion =
     `Machines vary: this one exposes ~${effectiveCores} effective core(s) and ~` +
     `${(effectiveLimitBytes / 1024 ** 3).toFixed(1)} GiB effective memory (including cgroup/container limits). ` +
-    `Lock capacity per pool, each a budget of its own: ${capacities.join(", ")}. As a rule of thumb, a capacity of ${suggestedCapacity} suits the ` +
-    `heavy pool on a machine of this size: one unit for each ${CORES_PER_UNIT} cores and ${BYTES_PER_UNIT / 1024 ** 3} GiB. Judge heavy vs light by expected ` +
+    `Lock capacity per pool, each a budget of its own: ${capacities.join(", ")}. ${ruleOfThumb}Judge heavy vs light by expected ` +
     `CPU/memory/IO impact; adjust capacity via load-lock configure when warranted — this is a ` +
     `cooperative budget, not an enforced one.`;
 

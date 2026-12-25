@@ -119,7 +119,13 @@ test("inspect: the suggested capacity is a unit for each 8 cores and 8 GiB, the 
   ];
   for (const [cores, gib, capacity] of sizes) assert.equal(suggested(cores, gib).suggestedCapacity, capacity, `${cores} cores, ${gib} GiB`);
   assert.equal(suggested(16, 27, { load: 100, free: GIB }).suggestedCapacity, 2, "whatever the load of the moment");
-  assert.match(suggested(16, 27).suggestion, /As a rule of thumb, a capacity of 2 suits the heavy pool/);
+  assert.match(suggested(16, 27).suggestion, /As a rule of thumb, a capacity of 2 suits the heavy pool .* 8 cores and 8 GiB, at least 1\./);
+});
+
+test("inspect: the sentence advises no capacity for a heavy pool that is paused or gone", (t) => {
+  const config = (pools: Record<string, { capacity: number }>) => ({ pools }) as unknown as MachineConfig;
+  const advised = (pools: Record<string, { capacity: number }>) => /rule of thumb/.test(inspect(t, {}, { config: config(pools) }).loadLock.suggestion);
+  assert.deepEqual([{ heavy: { capacity: 3 } }, { heavy: { capacity: 0 } }, { gpu: { capacity: 1 } }].map(advised), [true, false, false]);
 });
 
 test("inspect: in a container, the suggested capacity follows its limits, not the host", (t) => {
