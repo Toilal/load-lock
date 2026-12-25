@@ -138,7 +138,9 @@ What it registers:
   refused is told from one that ran by the `--status-file` of `load-lock run`,
   or by the text of the refusal when the CLI has no such flag, and the three
   tools answer it alike, `state: failed`. `job_stop` kills
-  after 5 s the process group the daemon tracks for the permit. A run stopped
+  after 5 s the process group the daemon tracks for the permit; when the run has
+  exited and the daemon does not answer in time, it says that it cannot tell yet
+  whether processes are left, and to call again. A run stopped
   before its command started leaves its permit, which the plugin then releases;
   `wait_for_completion(job_id)` waits, within its own timeout, until the daemon
   has seen the end of the processes of a job.
@@ -151,7 +153,8 @@ What it registers:
   background heartbeat thread (every 15 s) so the untracked permits of an
   open session aren't reclaimed. Hermes finalizes no cron run, and not every
   subagent: a permit is renewed for 4 hours at most after the last load-lock
-  call of its session. `on_session_end` is not used: Hermes calls it at the
+  call of its session. After a restart of Hermes, the thread asks the daemon once
+  for the permits a session had marked as started. `on_session_end` is not used: Hermes calls it at the
   end of every turn.
 - `pre_tool_call` giving `run_with_permit` the `terminal` tool's
   dangerous-command gate: a command Hermes's detector flags is escalated

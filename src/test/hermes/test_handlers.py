@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -190,6 +191,49 @@ class Requests(FakeCli):
         self.assertEqual(tools.h_status({})["pools"], pools)
         self.assertEqual(tools.h_inspect_machine({})["stderr"], "load-lock: /tmp/\u00e9t\u00e9")
 
+    @under_the_c_locale
+    def test_text_is_passed_as_utf_8_whatever_the_locale(self):
+        text = "p\u00f4le \U0001f512"
+        self.settings["pool"] = text
+        self.answers(help={"stdout": "--status-file"}, run={"exit": 0})
+        tools.h_acquire({"reason": text, "op_key": text}, session_id=text)
+        tools.h_run_with_permit({"permit_token": "prm", "command": text, "cwd": text}, session_id="s1")
+        passed = [arg for call in self.calls() for arg in call]
+        for arg in (f"--reason={text}", f"--op-key={text}", f"--agent=hermes:{text}", f"--pool={text}", f"--cwd={text}", text):
+            self.assertIn(arg, passed)
+        self.assertEqual(json.loads((self.dir / "session").read_text()), f"hermes:{text}")
+
+    @unittest.skipUnless(sys.platform == "linux", "only there a path may hold any bytes")
+    @under_the_c_locale
+    def test_the_command_setting_is_run_whatever_the_locale_and_a_path_of_the_system_stays_as_it_is(self):
+        setting = "p\u00f4le.py"
+        shutil.copy(HERE / "fake_cli.py", os.fsencode(self.dir) + b"/" + setting.encode())
+        tmp = os.fsdecode(os.fsencode(self.dir) + b"/\xe9t\xe9")
+        os.mkdir(tmp)
+        self.answers(help={"stdout": "--status-file"}, run={"exit": 0, "status": {"started": True, "exitCode": 0}})
+        prefix = [sys.executable, "-B", f"{self.dir}/{setting}"]
+        with mock.patch.object(runtime, "resolve_runtime", lambda: (prefix, "config")), mock.patch.object(tempfile, "tempdir", tmp):
+            got = tools.h_run_with_permit({"permit_token": "prm", "command": "true"}, session_id="s1")
+            self.assertEqual((got["ok"], got["exit_code"]), (True, 0), got)
+            self.assertEqual(tools.JOBS.get(got["job_id"]).status, {"started": True, "exit_code": 0})
+
+    def test_a_value_that_cannot_be_passed_is_an_error(self):
+        tmp = self.dir / "tmp"
+        tmp.mkdir()
+        for value in ("\ud800", "a\0b"):
+            for handler, args in (
+                (tools.h_status, {"pool": value}),
+                (tools.h_release, {"permit_token": value}),
+                (tools.h_run_with_permit, {"permit_token": "prm", "command": value}),
+                (tools.h_run_with_permit, {"permit_token": value, "command": "true"}),
+            ):
+                with self.subTest(handler.__name__, args=args), mock.patch.object(tempfile, "tempdir", str(tmp)):
+                    self.answers(help={"stdout": "LOAD_LOCK_PERMIT --status-file"})
+                    got = handler(args, session_id="s1")
+                    self.assertFalse(got["ok"], got)
+                    self.assertIn("cannot be passed", got.get("error") or got["stderr"])
+                    self.assertEqual(list(tmp.iterdir()), [])
+
     @unittest.skipIf(os.name == "nt", "the shim is a shell script")
     @under_the_c_locale
     def test_the_version_of_a_shim_is_read_whatever_the_locale(self):
@@ -326,6 +370,58 @@ class Jobs(FakeCli):
     def test_stop_at_the_exit_of_a_command_that_left_nothing(self):
         _, answer = self.stop_at_exit("sleep 0.5")
         self.assertEqual((answer["stopping"], answer["permit_released"], answer["note"]), (False, True, "The job had already exited."))
+
+    def test_stop_says_that_it_cannot_tell_while_the_daemon_is_slow_then_ends_what_is_left(self):
+        ask, answers = tools._permit_holder, threading.Event()
+        self.addCleanup(answers.set)
+        with mock.patch.object(tools, "_SETTLE_S", 0.2), mock.patch.object(tools, "_permit_holder", lambda token: answers.wait(20) and ask(token)):
+            job_id = self.start("sleep 60 >/dev/null 2>&1 & sleep 0.5")
+            tools.JOBS.get(job_id).proc.wait()
+            for _ in range(2):
+                self.assert_unknown(tools.h_job_stop({"job_id": job_id}))
+            answers.set()
+            self.end(job_id)
+            self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
+        self.assertEqual(self.released(job_id)["state"], "finished")
+
+    def test_stop_says_that_it_cannot_tell_when_the_daemon_gave_no_answer(self):
+        self.answers(status={"exit": 70, "stderr": "load-lock: daemon unreachable"})
+        job_id = self.start("sleep 60 >/dev/null 2>&1 & sleep 0.5")
+        self.end(job_id)
+        got = tools.h_job_stop({"job_id": job_id})
+        self.assert_unknown(got)
+        self.assertIn("daemon unreachable", got["note"])
+        self.answers()
+        self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
+        self.released(job_id)
+
+    def test_stop_says_that_it_cannot_tell_when_the_daemon_misses_one_answer(self):
+        job_id = self.start("sleep 60 >/dev/null 2>&1 & sleep 0.5")
+        self.end(job_id)
+        entry = tools._held_entry("prm_fake")
+        with mock.patch.object(tools, "_held_entry", side_effect=[entry, RuntimeError("timed out"), entry]):
+            self.assert_unknown(tools.h_job_stop({"job_id": job_id}))
+        self.assertTrue(tools.h_job_stop({"job_id": job_id})["stopping"])
+        self.released(job_id)
+
+    def test_stop_says_that_it_cannot_tell_which_of_several_runs_left_the_processes(self):
+        job_id = self.start("sleep 60 >/dev/null 2>&1 & sleep 0.5")
+        self.end(job_id)
+        first = tools.JOBS.get(job_id)
+        second = tools.Job(first.proc, "true", "prm_fake", "hermes:s1", first.spawned_ms)
+        second.exit_code = 0
+        with mock.patch.dict(tools.JOBS._jobs, {second.id: second}):
+            got = tools.h_job_stop({"job_id": job_id})
+        self.assertEqual((got["stopping"], got["permit_released"]), (False, False))
+        self.assertNotIn("had already exited", got["note"])
+        self.assertIn("several runs", got["note"])
+        self.assertIn(f"process group {self.group()}", got["note"])
+
+    def assert_unknown(self, answer):
+        self.assertEqual((answer["stopping"], answer["permit_released"]), (False, False), answer)
+        self.assertNotIn("had already exited", answer["note"])
+        self.assertIn("not known yet", answer["note"])
+        self.assertIn("load_lock_job_stop again", answer["note"])
 
     def test_stop_ends_the_command_of_a_killed_run(self):
         job_id = self.start(f"trap '' TERM; touch '{self.dir}/ready'; while :; do sleep 0.05; done")
@@ -499,6 +595,21 @@ class Jobs(FakeCli):
         os.waitpid(pid, 0)
         self.assertFalse(tools._group_alive(pid))
 
+    @unittest.skipUnless(Path("/proc/self/stat").exists(), "the threads of a process are read in /proc")
+    def test_a_job_runs_until_the_last_thread_of_its_last_process_ends(self):
+        lone_thread = "import ctypes, threading, time; threading.Thread(target=time.sleep, args=(60,)).start(); ctypes.CDLL(None).pthread_exit(None)"
+        job_id = self.start(f"exec '{sys.executable}' -c '{lone_thread}'")
+        self.wait_for("pgid")
+        pid = self.group()
+        deadline = time.monotonic() + 20
+        while Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z":
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.01)
+        self.assertTrue(tools._group_alive(pid))
+        self.assertIn("processes still run under it", tools._permit_holder("prm_fake")[0])
+        tools.h_job_stop({"job_id": job_id})
+        self.released(job_id)
+
     def test_a_process_that_lives_holds_the_permit_at_once(self):
         job_id = self.start("sleep 60 >/dev/null 2>&1 & sleep 0.5")
         got = self.end(job_id)
@@ -554,10 +665,95 @@ class Heartbeats(FakeCli):
         def run_cli(args, env=None, **_):
             sent.append((args, env))
             beat.stop()
+            return 70, "", ""
 
         with mock.patch.object(runtime, "run_cli", run_cli):
             beat._run()
-        self.assertEqual(sent, [(["heartbeat", "--agent=hermes:s1"], {"LOAD_LOCK_NO_SPAWN": "1"})])
+        self.assertEqual([args[0] for args, _ in sent], ["heartbeat", "pending"])
+        self.assertEqual([env for _, env in sent], [{"LOAD_LOCK_NO_SPAWN": "1"}] * 2)
+
+
+class Restart(FakeCli):
+    """A session resumed in a new process of Hermes, as its first calls find the daemon."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = 1000.0
+        self.beat = tools.Heartbeat()
+        for patch in (mock.patch.object(tools, "HEARTBEAT", self.beat), mock.patch.object(tools.time, "monotonic", lambda: self.now)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.held(("prm", "running_untracked"))
+
+    def held(self, *permits):
+        held = [{"requestId": "r", "agentId": "hermes:s1", "permitToken": token, "phase": phase} for token, phase in permits]
+        self.answers(pending={"stdout": {"offers": [], "queue": [], "paused": [], "held": held}}, status={"stdout": {"pools": []}})
+
+    def listings(self):
+        return [call for call in self.calls() if call[0] == "pending"]
+
+    def test_a_permit_marked_as_started_before_it_is_renewed_for_4_hours_after_the_last_call(self):
+        tools.h_status({}, session_id="s1")
+        self.beat.beat()
+        self.now += 3600
+        tools.h_status({}, session_id="s1")
+        self.beat.beat()
+        self.now += 4 * 3600 - 1
+        self.assertEqual(self.beat.renewed(), ["hermes:s1"])
+        self.now += 1
+        self.assertEqual(self.beat.renewed(), [])
+        self.assertEqual(self.listings(), [["pending", "--agent=hermes:s1", "--json"]], "asked once")
+
+    def test_a_listing_of_the_session_is_enough(self):
+        for handler in (tools.h_pending, tools.h_wait_for_turn, tools.h_wait_for_completion):
+            with self.subTest(handler.__name__), mock.patch.object(tools, "HEARTBEAT", tools.Heartbeat()):
+                (self.dir / "calls").unlink(missing_ok=True)
+                handler({"job_id": "j"} if handler is tools.h_wait_for_completion else {}, session_id="s1")
+                tools.HEARTBEAT.beat()
+                self.now += 4 * 3600 - 1
+                self.assertEqual((tools.HEARTBEAT.renewed(), len(self.listings())), (["hermes:s1"], 1))
+
+    def test_the_listing_of_another_agent_is_not_that_of_the_session(self):
+        tools.h_pending({"agent_id": "worker"}, session_id="s1")
+        self.now += 900
+        self.assertEqual(self.beat.renewed(), [])
+        self.now -= 900
+        self.beat.beat()
+        self.assertEqual([call[1] for call in self.listings()], ["--agent=worker", "--agent=hermes:s1"])
+
+    def test_a_permit_released_while_it_is_listed_is_not_renewed(self):
+        call_cli = runtime.call_cli
+
+        def released_meanwhile(args, **options):
+            listing = call_cli(args, **options)
+            self.held()
+            self.beat.release("prm")
+            return listing
+
+        self.beat.touch("hermes:s1")
+        with mock.patch.object(runtime, "call_cli", released_meanwhile):
+            self.beat.beat()
+        self.beat.beat()
+        self.now += 900
+        self.assertEqual((self.beat.renewed(), len(self.listings())), ([], 2))
+
+    def test_a_daemon_that_does_not_answer_is_asked_again_at_the_next_call(self):
+        self.answers(pending={"exit": 70, "stderr": "load-lock: daemon unreachable"}, status={"stdout": {}})
+        tools.h_status({}, session_id="s1")
+        for _ in range(3):
+            self.beat.beat()
+        self.assertEqual(len(self.listings()), 1)
+        self.held(("prm", "running_untracked"))
+        tools.h_status({}, session_id="s1")
+        self.beat.beat()
+        self.now += 900
+        self.assertEqual((self.beat.renewed(), len(self.listings())), (["hermes:s1"], 2))
+
+    def test_a_permit_not_marked_as_started_needs_nothing(self):
+        self.held(("tracked", "running_tracked"), ("claimed", "claimed"))
+        tools.h_pending({}, session_id="s1")
+        self.now += 900
+        self.assertEqual(self.beat.renewed(), [])
 
 
 class SessionEnd(FakeCli):
