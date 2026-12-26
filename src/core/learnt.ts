@@ -162,14 +162,16 @@ function keptRuns(history: JobRun[]): JobRun[] {
 export function forecastOf(history: JobRun[]): Forecast | undefined {
   const runs = history.filter((run) => !run.notLearnt);
   const durationMs = usual(runs, (run) => (run.untimed ? undefined : run.durationMs));
-  if (durationMs === undefined) return undefined;
+  const memory = highMemory(runs);
+  if (durationMs === undefined && !memory.memory) return undefined;
+  const timed = runs.filter((run) => !run.untimed).length;
   return {
     from: "job",
-    confidence: runs.length >= GOOD_RUNS ? "good" : "low",
-    runs: runs.length,
-    durationMs: Math.round(durationMs),
+    confidence: timed >= GOOD_RUNS ? "good" : "low",
+    runs: timed || runs.length,
+    durationMs: durationMs && Math.round(durationMs),
     cores: usual(runs, (run) => (run.partial || run.untimed ? undefined : run.cores)),
-    ...highMemory(runs),
+    ...memory,
   };
 }
 
@@ -210,7 +212,7 @@ function together(from: "family" | "project", jobs: StoredJob[]): Forecast | und
     from,
     confidence: "guess",
     runs: forecasts.reduce((sum, { runs }) => sum + runs, 0),
-    durationMs: middle(forecasts.map((forecast) => forecast.durationMs))!,
+    durationMs: middle(forecasts.flatMap(({ durationMs }) => durationMs ?? [])),
     cores: middle(forecasts.flatMap(({ cores }) => cores ?? [])),
     ...(memory && { memory, memoryBytes: Math.max(...forecasts.flatMap((forecast) => (forecast.memory === memory ? forecast.memoryBytes! : []))) }),
   };

@@ -698,9 +698,10 @@ export interface Forecast {
   from: "job" | "family" | "project";
   /** "good" from three runs of the job, "low" below, "guess" from other jobs. */
   confidence: "good" | "low" | "guess";
-  /** How many runs it rests on. */
+  /** How many runs it rests on: those that tell a duration, when there are any. */
   runs: number;
-  durationMs: number;
+  /** Absent when each run is JobRun.untimed. */
+  durationMs?: number;
   /** On average over a run. Absent, as the memory, when no run was measured. */
   cores?: number;
   /** The most at one time: a high value, where the others are usual ones. */

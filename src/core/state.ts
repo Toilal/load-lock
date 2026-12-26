@@ -1035,7 +1035,7 @@ export class Machine {
   private usualHoldMs(e: Entry): number | undefined {
     const forecast = e.job && this.learnt.forecast(e.job);
     const ofOperation = this.endedPermits.usualHoldMs(operationOf(e));
-    if (!forecast || forecast.from === "project" || (forecast.from === "family" && ofOperation !== undefined)) return ofOperation;
+    if (forecast?.durationMs === undefined || forecast.from === "project" || (forecast.from === "family" && ofOperation !== undefined)) return ofOperation;
     return forecast.durationMs + (e.startedAt === undefined ? 0 : Math.max(0, e.startedAt - e.since));
   }
 

@@ -436,6 +436,19 @@ test("a run during which the machine slept, or its clock went back, teaches its 
   assert.ok(hold(120_000, false, 5).durationMs > 60_000, "the next job is timed again");
 });
 
+test("untimed runs count for the memory of a forecast, not for its confidence", () => {
+  const { learnt, teach } = learner();
+  const slept = run({ untimed: true, durationMs: 9e7, memoryBytes: 700 * MIB });
+  teach(job(), slept);
+  const only = learnt.forecast(job())!;
+  assert.deepEqual([only.from, only.confidence, only.runs, only.durationMs, only.memoryBytes], ["job", "low", 1, undefined, 700 * MIB]);
+  assert.match(formatExplained(learnt.explain({ job: job() }), job(), 0), /^forecast +700Mi; confidence: low/m);
+  assert.equal(learnt.forecast(job("build other"))!.memoryBytes, 700 * MIB);
+  teach(job(), run(), slept);
+  const { confidence, runs, durationMs } = learnt.forecast(job())!;
+  assert.deepEqual([confidence, runs, durationMs], ["low", 1, 60_000]);
+});
+
 test("the daemon sees that the machine slept from the gap in its clock", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
   const daemon = new Daemon({ stateDir: tempDir("ll-learnt-", t) }) as unknown as { machine: { clockJumped: () => void }; watchClock: () => void };
