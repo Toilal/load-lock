@@ -4,7 +4,7 @@
  *
  * The exit codes are in args.ts, as the help prints them.
  */
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { resolve } from "node:path";
@@ -12,11 +12,11 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { LLClient, withClient } from "../shared/client.js";
 import { cursorAt } from "../shared/event-cursor.js";
-import { type AcquireResult, type AdminListResult, type ErrorCode, type EventsResult, type HolderDiag, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type RejoinResult, type ReleaseResult, type StatsResult, type StatusResult, isUnknownMethod } from "../shared/protocol.js";
-import { MAX_REASON, boundedOpKey, printable, printableJson, printableLines } from "../shared/text.js";
+import { type AcquireResult, type AdminListResult, type ErrorCode, type EventsResult, type ExplainJobResult, type ForgetJobResult, type HolderDiag, type JobIdentity, type JobParams, type KeepApartResult, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type RejoinResult, type ReleaseResult, type RpcMethod, type StatsResult, type StatusResult, isUnknownMethod } from "../shared/protocol.js";
+import { boundedOpKey, printable, printableJson, printableLines } from "../shared/text.js";
 import { waitForTurn, waitForTurnAnswer } from "../shared/wait-turn.js";
-import { jobOf } from "../shared/recognise.js";
-import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
+import { jobOf, recogniseJob } from "../shared/recognise.js";
+import { JobStartError, type PermitJob, startJobUnderPermit, tellStopping } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
 import { refuseTooHeavy, requestPermit } from "../shared/weight.js";
 import { killProcessGroup } from "../shared/transport.js";
@@ -26,7 +26,8 @@ import { doctorReport, formatDoctor } from "./doctor.js";
 import { type Outcome, installCommand, pinFrom, uninstallCommand } from "./install.js";
 import { ConfigFileError } from "./md-section.js";
 import { hookCommand } from "./hook.js";
-import { formatStats } from "./stats.js";
+import { formatExplained, formatStats, shortId } from "./stats.js";
+import { runningText } from "../dashboard/view.js";
 import { topCommand } from "./top.js";
 import { serviceRestart, serviceStart, serviceStatus, serviceStop, ServiceError } from "./service.js";
 import { updateCommand } from "./update.js";
@@ -198,7 +199,7 @@ async function main(): Promise<void> {
   switch (cmd) {
     // ------------------------------------------------------------- read-only
     case "status": {
-      const r = await withClient((c) => c.request("status", S("pool") ? { pool: S("pool") } : {}));
+      const r = await withClient((c) => c.request("status", { ...(S("pool") ? { pool: S("pool") } : {}), jobs: true }));
       out(r, () => {
         const lines: string[] = [];
         for (const p of (r as any).pools) {
@@ -212,6 +213,7 @@ async function main(): Promise<void> {
             lines.push(
               `  held: ${holderText(h)} (${Math.round((h.heldFor ?? 0) / 1000)}s)${weightText(h)}${phase}${idText(h)}`,
             );
+            if (h.running) lines.push(`    ${runningText(h.running)}`);
           }
           for (const o of p.offers) lines.push(`  offer: ${holderText(o)} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)${weightText(o)}${idText(o)}`);
           p.queue.forEach((q: any, i: number) => {
@@ -310,16 +312,33 @@ async function main(): Promise<void> {
     case "stats": {
       const daemon = await serviceStatus();
       if (!daemon.running) {
-        out({ running: daemon.running, socket: daemon.socket, reason: daemon.reason }, () => `load-lock: nothing to show, the stats live in the daemon: ${daemon.reason}`);
+        out({ running: daemon.running, socket: daemon.socket, reason: daemon.reason }, () => `load-lock: nothing to show, the stats are given by the daemon, which keeps what it learnt of the jobs: ${daemon.reason}`);
         process.exitCode = 69;
         return;
       }
-      const { daemonVersion, sandbox } = daemon.hello;
-      const r = await withClient((c) => c.request<StatsResult>("stats", {}), { spawnDaemon: false }).catch((err) => {
-        if (!isUnknownMethod(err)) throw err;
-        fail(`stats: the daemon${daemonVersion ? ` v${printable(daemonVersion)}` : ""} keeps no stats and must be updated: ${skewHint(sandbox)}`, PROTOCOL_EXIT.unknown_method);
-      });
+      const r = await withClient((c) => c.request<StatsResult>("stats", {}), { spawnDaemon: false }).catch((err) => refuseOlder(err, "keeps no stats", daemon.hello));
       out(r, () => formatStats(r, Date.now(), process.stdout.columns || 100));
+      return;
+    }
+
+    case "explain": {
+      const asked = askedJob();
+      const { job } = asked;
+      if (B("apart")) {
+        if (!job) fail("explain: --apart needs the command, between quotes: an id stands for all the commands of a job");
+        const r = await learnt<KeepApartResult>("keep_apart", { job });
+        out({ ...r, recognised: job }, () => `load-lock: ${r.apartNow ? "kept apart from now on" : "already kept apart"}: ${r.learnt.job.name} [${shortId(r.learnt)}]; forget it to undo: load-lock forget ${shortId(r.learnt)}`);
+        return;
+      }
+      const r = await learnt<ExplainJobResult>("explain_job", asked);
+      out({ ...r, ...(job ? { recognised: job } : {}) }, () => formatExplained(r, job, Date.now()));
+      return;
+    }
+
+    case "forget": {
+      if (B("all") && rest[0] !== undefined) fail("forget: --all goes with neither a command nor an id");
+      const { forgotten } = await learnt<ForgetJobResult>("forget_job", B("all") ? { all: true } : askedJob());
+      out({ forgotten }, () => `load-lock: ${forgotten} job${forgotten === 1 ? "" : "s"} forgotten`);
       return;
     }
 
@@ -660,11 +679,26 @@ async function main(): Promise<void> {
 
 const estimateOf = (r: AcquireResult): string | undefined => (r.state === "queued" ? waitEstimate(r.ahead) : undefined);
 
-/** The command as the daemon stores it: a long one, such as a list of files, is cut and told apart by its digest. */
-function describeCommand(command: string): string {
-  if (command.length <= MAX_REASON) return command;
-  const end = `… (sha256 ${createHash("sha256").update(command).digest("hex").slice(0, 12)})`;
-  return command.slice(0, MAX_REASON - end.length) + end;
+/** The command as others see it and the daemon writes it, without a value that may be secret: one that has some is told from the others by an id. */
+const describeCommand = (job: JobIdentity | undefined): string => (job ? job.job.name + (job.job.name.includes("…") ? ` #${job.job.id.slice(0, 6)}` : "") : "a command");
+
+/** The job that `explain` and `forget` are given, by its id or by its command. */
+function askedJob(): JobParams {
+  const word = rest[0]?.trim() || fail(`${cmd}: give a command between quotes, or the id of a job in load-lock stats`);
+  if (/^[0-9a-f]{6,16}$/.test(word)) return { id: word };
+  return { job: recogniseJob(word, resolve(S("cwd"))) };
+}
+
+async function learnt<T>(method: RpcMethod, params: object): Promise<T> {
+  const daemon = await serviceStatus();
+  if (!daemon.running) fail(`${cmd}: the daemon keeps what it learnt of the jobs: ${daemon.reason}`, 69);
+  return withClient((c) => c.request<T>(method, { ...params }), { spawnDaemon: false }).catch((err) => refuseOlder(err, "learns no jobs", daemon.hello));
+}
+
+/** Rethrows `err`, unless it says that the daemon lacks the method. */
+function refuseOlder(err: unknown, lack: string, { daemonVersion, sandbox }: { daemonVersion?: string; sandbox?: boolean }): never {
+  if (!isUnknownMethod(err)) throw err;
+  fail(`${cmd}: the daemon${daemonVersion ? ` v${printable(daemonVersion)}` : ""} ${lack} and must be updated: ${skewHint(sandbox)}`, PROTOCOL_EXIT.unknown_method);
 }
 
 /** How long giving a request or a permit back may delay the exit. */
@@ -689,10 +723,12 @@ const GIVE_BACK_MS = 3_000;
  * The command is not told of `--status-file`: what the file says is the run's.
  */
 async function runWithPermit(jobArgv: string[], givenPermit: string | undefined): Promise<void> {
-  const described = describeCommand(jobArgv.join(" "));
+  const recognised = jobOf(shellLineOrArgv(jobArgv), resolve(S("cwd")));
+  const described = describeCommand(recognised);
   const client = new LLClient();
   let asked: AskedRequest | undefined;
   let pid: number | undefined;
+  let permitToken = givenPermit;
   let stopping: Promise<never> | undefined;
 
   const giveBack = async (): Promise<GivenBack> =>
@@ -707,6 +743,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
   };
   const onSignal = (signal: "SIGTERM" | "SIGINT") => {
     if (pid !== undefined) {
+      if (permitToken) tellStopping(client, permitToken);
       killProcessGroup(pid, signal);
       return;
     }
@@ -724,7 +761,6 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
 
   try {
     await step(client.connect());
-    let permitToken = givenPermit;
     if (!permitToken) {
       const named = S("op-key") !== "";
       const request = {
@@ -734,7 +770,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
           reason: S("reason") || described,
           waitMs: B("no-queue") ? 0 : (N("wait-ms") ?? 5_000),
         }),
-        job: jobOf(shellLineOrArgv(jobArgv), resolve(S("cwd"))),
+        job: recognised,
         session: `run/${randomUUID()}`,
         unnamed: !named,
       };

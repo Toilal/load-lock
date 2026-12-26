@@ -34,7 +34,7 @@ after(async () => {
 test("load-lock help prints a grouped one-screen usage", async () => {
   const r = await runCli(d, ["help"]);
   assert.equal(r.code, 0);
-  for (const group of ["permit operations:", "waiting & running:", "read-only:", "configuration:", "service & diagnostics:", "setup & docs:"]) {
+  for (const group of ["permit operations:", "waiting & running:", "read-only:", "configuration:", "learnt jobs:", "service & diagnostics:", "setup & docs:"]) {
     assert.ok(r.stdout.includes(group), `group "${group}" present`);
   }
   // Every command has its line, with its aliases and what it does.
@@ -43,8 +43,9 @@ test("load-lock help prints a grouped one-screen usage", async () => {
   assert.deepEqual(described, [
     "acquire", "claim", "release", "cancel", "decline", "rejoin", "mark-started", "attach-pid", "heartbeat",
     "wait", "run",
-    "status", "pending", "stats", "events", "inspect (machine)", "config (get-config)", "dashboard (top)", "version",
+    "status", "pending", "stats", "explain", "events", "inspect (machine)", "config (get-config)", "dashboard (top)", "version",
     "configure",
+    "forget",
     "service", "update", "doctor", "recover",
     "install", "uninstall", "setup", "hook", "mcp", "agent-guide", "help",
   ]);
@@ -254,7 +255,7 @@ test("a boolean flag does not take the next word as its value", async () => {
 });
 
 test("a word that a command does not expect exits 64 naming it, and nothing is done", async () => {
-  const words: Record<string, string[]> = { service: ["stop"], recover: ["list"], help: ["update"] };
+  const words: Record<string, string[]> = { service: ["stop"], recover: ["list"], help: ["update"], explain: ["npm test"], forget: ["npm test"] };
   for (const command of COMMAND_GROUPS.flatMap((g) => g.items)) {
     if (command.runs || command.lenient) continue;
     for (const name of command.names) {

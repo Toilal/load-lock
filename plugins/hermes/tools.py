@@ -1046,7 +1046,12 @@ def h_status(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     pool = _as_str(args.get("pool"))
     if pool:
         cli.append(flag("pool", pool))
-    return _envelope(cli, kwargs, 60.0)
+    answer = _envelope(cli, kwargs, 60.0)
+    # The CLI answers the person at a terminal: an agent is not shown the jobs of the others.
+    for listed in answer.get("pools") or []:
+        for holder in listed.get("holders") or []:
+            holder.pop("running", None)
+    return answer
 
 
 def h_inspect_machine(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:

@@ -1,11 +1,11 @@
 /** Samples the jobs that the daemon names, in a thread of its own: a reading may take long, and never holds the daemon. */
 import { parentPort } from "node:worker_threads";
-import type { Footprint } from "../shared/protocol.js";
+import type { Footprint, JobUse } from "../shared/protocol.js";
 import { FootprintSampler, type FollowedJob } from "./footprint.js";
 import { processReader, type ProcessReader } from "./process-readers.js";
 
 export interface Sampled {
-  footprints: [requestId: string, Footprint][];
+  footprints: [requestId: string, Footprint, JobUse?][];
   /** Why this sample gives no figure. */
   failure?: string;
 }
@@ -60,7 +60,7 @@ export function followJobs(reader: ProcessReader, send: (sampled: Sampled) => vo
     const start = performance.now();
     let delay = AFTER_FAILURE_MS;
     try {
-      const footprints = [...(await sampler.sample(sampled))];
+      const footprints = [...(await sampler.sample(sampled))].map(([requestId, footprint]): Sampled["footprints"][number] => [requestId, footprint, sampler.uses.get(requestId)]);
       const end = performance.now();
       const total = reader.spentMs?.();
       delay = pace.delayMs(end, total === undefined ? end - start : total - spent, end - Math.max(...sampled.map(({ requestId }) => since.get(requestId)!)));

@@ -12,6 +12,8 @@ const FLAGS = {
   version: { type: "boolean" },
   json: { type: "boolean" },
   admin: { type: "boolean" },
+  all: { type: "boolean" },
+  apart: { type: "boolean" },
   agent: { type: "string", value: "<id>" },
   author: { type: "string", value: "<name>" },
   capture: { type: "boolean" },
@@ -109,7 +111,8 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
     items: [
       { names: ["status"], desc: "pools, holders, offers, queue — the machine-wide view", optional: ["pool", "json"] },
       { names: ["pending"], desc: "your outstanding offers, queue entries and paused requests", optional: ["agent"] },
-      { names: ["stats"], desc: "how long permits were waited for and held since the daemon started, per operation and per agent; starts no daemon", optional: ["json"] },
+      { names: ["stats"], desc: "how long permits were waited for and held since the daemon started, per operation and per agent, and what each job is expected to need, by project; starts no daemon", optional: ["json"] },
+      { names: ["explain"], desc: "what a command, given between quotes, or a job, by its id in stats, is taken for: what of it was ignored, its last runs and where its forecast comes from; the command is not run; --apart has it learnt apart from the commands that differ by their files or variables only (forget undoes it)", word: "<command line> | <job id>", optional: ["cwd", "apart", "json"] },
       { names: ["events"], desc: "event log of the running daemon", optional: ["since", "epoch", "agent", "follow"] },
       { names: ["inspect", "machine"], desc: "machine resources (incl. cgroup limits) and current pressure" },
       { names: ["config", "get-config"], desc: "current configuration" },
@@ -126,6 +129,12 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
         required: ["reason"],
         optional: ["author", "expected-version", "pool", "capacity", "create", "remove", "offer-timeout-ms", "max-wait-ms", "max-turn-wait-ms", "start-timeout-ms", "untracked-lease-ms", "sample-footprint", "heavy-work-heuristic"],
       },
+    ],
+  },
+  {
+    title: "learnt jobs",
+    items: [
+      { names: ["forget"], desc: "forget what was learnt of a job, given as to explain, or of all with --all", word: "<command line> | <job id>", optional: ["cwd", "all", "json"] },
     ],
   },
   {

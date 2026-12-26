@@ -13,7 +13,7 @@ export const PRIVATE_DIR_MODE = 0o700;
 const SHARED_DIR_MODE = 0o710;
 
 const STATE_FILE =
-  /^(?:(?:config|journal|daemon|runtimes)\.json(?:\.corrupt)?|\.(?:config|journal|daemon|runtimes)\.json\.tmp-\d+|daemon\.lock(?:\..+)?|daemon\.log(?:\.1)?)$/;
+  /^(?:(?:config|journal|daemon|runtimes|learnt)\.json(?:\.corrupt)?|\.(?:config|journal|daemon|runtimes|learnt)\.json\.tmp-\d+|daemon\.lock(?:\..+)?|daemon\.log(?:\.1)?)$/;
 
 /** Mode of the sandbox socket. The main one is the user's alone: what it carries is trusted. */
 export function sandboxSocketMode(raw = process.env.LOAD_LOCK_SOCKET_MODE): { mode: number; problem?: string } {

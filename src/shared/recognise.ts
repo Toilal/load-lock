@@ -30,6 +30,12 @@ import { type Project, projectOf } from "./project.js";
 import type { JobIdentity } from "./protocol.js";
 import { parseShell, type Pipeline, type Word } from "./shell-words.js";
 
+/**
+ * Raised with each change that gives a command other ids: copies of different versions share what is learnt of the
+ * jobs, and the costs of two jobs must not be taken for those of one.
+ */
+export const RECOGNITION_RULES = 1;
+
 const HASH_LENGTH = 16;
 const MAX_COMMAND = 64 * 1024;
 const MAX_NAME = 120;
@@ -50,20 +56,25 @@ export function recogniseJob(command: Command, cwd: string): JobIdentity | undef
   const ignored = new Set<string>();
   const pipelines = text.length > MAX_COMMAND ? undefined : typeof command === "string" ? parseShell(command) : [{ commands: [{ words: command.map(asWord), redirections: [] }] }];
   const leftOut = new Set<string>();
-  const opened = pipelines && openShells(pipelines, leftOut);
+  const variables: string[] = [];
+  const opened = pipelines && openShells(pipelines, leftOut, variables);
   if (opened) for (const part of leftOut) ignored.add(part);
-  const from = opened ? enterDirectory(opened, resolve(cwd), ignored) : { dir: resolve(cwd), pipelines: undefined };
+  const from = opened ? enterDirectory(opened, resolve(cwd), ignored, variables) : { dir: resolve(cwd), pipelines: undefined };
   const place = new Place(from.dir, ignored);
-  const work = from.pipelines ? describe(from.pipelines, place, ignored) : wholeCommand(text, place);
+  const work = from.pipelines ? describe(from.pipelines, place, ignored, variables) : wholeCommand(text, place);
 
   const { project, directory } = place;
-  const id = (...parts: unknown[]) => hash([project.key, ...parts]);
+  const id = (...parts: unknown[]) => hash([RECOGNITION_RULES, project.key, ...parts]);
   const plural = (count: number) => (count === 1 ? "" : "s");
-  if (work.files) ignored.add(`the name${plural(work.files)} of ${work.files} file${plural(work.files)}`);
+  const files = work.files.length;
+  if (files) ignored.add(`the name${plural(files)} of ${files} file${plural(files)}`);
+  const distinct = from.pipelines ? [...variables.filter((set) => !SECRET.test(nameOf(set))), ...work.files].map((text) => place.clean(text)).sort() : [];
   return {
+    rules: RECOGNITION_RULES,
     project: { id: id("project"), name: safeName(project.name) },
     ...(directory ? { directory } : {}),
     job: { id: id("job", directory, work.key), name: bounded(work.name) },
+    ...(distinct.length ? { variant: id("variant", directory, work.key, distinct) } : {}),
     family: { id: id("family", directory, work.family), name: bounded(work.familyName) },
     tool: { id: id("tool", work.tools), name: bounded(work.toolName) },
     ignored: [...ignored].slice(0, MAX_IGNORED).map(bounded),
@@ -86,7 +97,7 @@ interface Work {
   familyName: string;
   tools: string[];
   toolName: string;
-  files: number;
+  files: string[];
 }
 
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, HASH_LENGTH);
@@ -97,13 +108,13 @@ const asWord = (text: string): Word => ({ text, quoted: true });
 function wholeCommand(text: string, place: Place): Work {
   const cleaned = place.clean(text.trim().replace(/\\([\s"'`:,;()<>|&])/g, "$1"));
   const name = `shell command #${hash(cleaned).slice(0, 6)}`;
-  return { key: ["whole", cleaned], name, family: ["whole", cleaned], familyName: name, tools: ["shell"], toolName: "shell command", files: 0 };
+  return { key: ["whole", cleaned], name, family: ["whole", cleaned], familyName: name, tools: ["shell"], toolName: "shell command", files: [] };
 }
 
 // ------------------------------------------------------------------ the shell
 
 /** Puts the commands of `bash -c "…"` in its place, and leaves out what filters the output; undefined when they cannot be parsed. */
-function openShells(pipelines: Pipeline[], ignored: Set<string>, depth = 0): Pipeline[] | undefined {
+function openShells(pipelines: Pipeline[], ignored: Set<string>, variables: string[], depth = 0): Pipeline[] | undefined {
   const opened: Pipeline[] = [];
   for (const { after, commands } of pipelines) {
     let count = commands.length;
@@ -115,9 +126,11 @@ function openShells(pipelines: Pipeline[], ignored: Set<string>, depth = 0): Pip
       continue;
     }
     const parsed = depth < MAX_SHELLS ? parseShell(script) : undefined;
-    const inner = parsed && openShells(parsed, ignored, depth + 1);
+    const inner = parsed && openShells(parsed, ignored, variables, depth + 1);
     if (!inner) return undefined;
-    for (const wrapper of unwrap(commands[0].words).wrappers) ignored.add(wrapper);
+    const around = unwrap(commands[0].words);
+    for (const wrapper of around.wrappers) ignored.add(wrapper);
+    variables.push(...around.variables);
     opened.push({ ...inner[0], after }, ...inner.slice(1));
   }
   return opened;
@@ -141,7 +154,7 @@ function shellScript(given: Word[]): string | undefined {
 }
 
 /** Follows the `cd` that a command starts with. */
-function enterDirectory(pipelines: Pipeline[], cwd: string, ignored: Set<string>): { dir: string; pipelines: Pipeline[] } {
+function enterDirectory(pipelines: Pipeline[], cwd: string, ignored: Set<string>, variables: string[]): { dir: string; pipelines: Pipeline[] } {
   let dir = cwd;
   let at = 0;
   for (; at < pipelines.length - 1; at++) {
@@ -153,7 +166,7 @@ function enterDirectory(pipelines: Pipeline[], cwd: string, ignored: Set<string>
     dir = resolve(dir, target.quoted ? target.text : fromHome(target.text));
     ignored.add(`cd ${MASKED}`);
   }
-  for (const { commands } of pipelines.slice(0, at)) if (commands[0].words[0].text !== "cd") ignored.add(shown(commands[0].words));
+  for (const { commands } of pipelines.slice(0, at)) if (commands[0].words[0].text !== "cd") leaveOut(commands[0].words, ignored, variables);
   return { dir, pipelines: pipelines.slice(at) };
 }
 
@@ -190,9 +203,10 @@ class Place {
         slash.lastIndex = Math.max(slash.lastIndex, found.index + known);
         continue;
       }
-      const inside = checkout ? checkout.length - (path.length - rest.length) : 0;
+      const expanded = path.length - rest.length;
+      const inside = checkout ? Math.max(1, checkout.length - expanded) : 0;
       const end = this.beforeCheckout(rest, inside + 1, inside + rest.slice(inside).search(PATH_END_OR_LAST));
-      cleaned += text.slice(at, found.index) + (checkout ? this.insidePath(checkout.directory + rest.slice(inside, end)) : this.outsidePath(rest.slice(0, end)));
+      cleaned += text.slice(at, found.index) + (checkout ? this.insidePath(checkout.directory + path.slice(checkout.length, end + expanded)) : this.outsidePath(rest.slice(0, end)));
       at = found.index + end;
       slash.lastIndex = Math.max(at, found.index + 1);
     }
@@ -288,31 +302,38 @@ const temporaryDirs = () => (temporary ??= [...new Set([tmpdir(), realpathOr(tmp
 
 // --------------------------------------------------------------- the commands
 
-function describe(pipelines: Pipeline[], place: Place, ignored: Set<string>): Work {
+function describe(pipelines: Pipeline[], place: Place, ignored: Set<string>, variables: string[]): Work {
   const heavy = pipelines.filter(({ commands }) => commands.length > 1 || !isLight(commands[0].words));
   const kept = heavy.length ? heavy : pipelines;
-  for (const pipeline of pipelines) if (!kept.includes(pipeline)) ignored.add(shown(pipeline.commands[0].words));
+  for (const pipeline of pipelines) if (!kept.includes(pipeline)) leaveOut(pipeline.commands[0].words, ignored, variables);
 
   const all: { operator: string; command: DescribedCommand }[] = [];
   for (const { after = ";", commands } of kept) {
     commands.forEach(({ words }, i) => all.push({ operator: i ? "|" : after, command: describeCommand(words, place, ignored) }));
   }
   all[0].operator = "";
+  for (const { command } of all) variables.push(...command.variables);
   const joined = (name: (command: DescribedCommand) => string) => all.map(({ operator, command }) => (operator ? ` ${operator} ` : "") + name(command)).join("");
   const tools = new Map(all.map(({ command }) => [command.tool, command.toolName]).sort(([a], [b]) => (a < b ? -1 : 1)) as [string, string][]);
   return {
-    key: all.map(({ operator, command }) => [operator, command.tool, command.args, command.files]),
+    key: all.map(({ operator, command }) => [operator, command.tool, command.args, command.files.length]),
     name: joined((command) => command.name),
     family: all.map(({ command }) => [command.tool, command.subcommands]),
     familyName: joined((command) => [command.toolName, ...command.subcommands].join(" ")),
     tools: [...tools.keys()],
     toolName: [...tools.values()].join(" + "),
-    files: all.reduce((sum, { command }) => sum + command.files, 0),
+    files: all.flatMap(({ command }) => command.files),
   };
 }
 
 /** It weighs nothing beside a job: a light command, or variables set for what follows. */
 const isLight = (words: Word[]) => LIGHT_COMMANDS.has(words[0].text) || words.every(({ text }) => ASSIGNMENT.test(text));
+
+/** Notes a command that weighs nothing, and the variables that it sets for the others. */
+function leaveOut(words: Word[], ignored: Set<string>, variables: string[]): void {
+  ignored.add(shown(words));
+  if (words[0].text === "export" || ASSIGNMENT.test(words[0].text)) variables.push(...words.map(({ text }) => text).filter((text) => ASSIGNMENT.test(text)));
+}
 
 interface DescribedCommand {
   tool: string;
@@ -320,12 +341,14 @@ interface DescribedCommand {
   subcommands: string[];
   /** What tells a job from another of its family, in order, its files left out. */
   args: string[];
-  files: number;
+  files: string[];
+  /** Those set for it alone, with their values. */
+  variables: string[];
   name: string;
 }
 
 function describeCommand(given: Word[], place: Place, ignored: Set<string>): DescribedCommand {
-  const { words, wrappers } = unwrap(given);
+  const { words, wrappers, variables } = unwrap(given);
   for (const wrapper of wrappers) ignored.add(wrapper);
   const script = scriptIndex(words);
   const program = words[script];
@@ -335,7 +358,7 @@ function describeCommand(given: Word[], place: Place, ignored: Set<string>): Des
   const names = words.slice(1, script).map(({ text }) => shownArg(text));
   const subcommands: string[] = [];
   const counts = countsFiles(words, script, toolName);
-  let files = 0;
+  const files: string[] = [];
   let option: string | undefined;
   for (const word of words.slice(script + 1)) {
     const { text } = word;
@@ -348,7 +371,7 @@ function describeCommand(given: Word[], place: Place, ignored: Set<string>): Des
     }
     const says = !option && !word.expands && subcommands.length < subcommandsOf(toolName, subcommands) && /^:?[A-Za-z][\w:.-]{0,39}$/.test(text);
     if (!says && counts && isFile(word) && !(option && FILE_OPTIONS.has(option))) {
-      files++;
+      files.push(text.replace(/^\.\/(?=.)/, ""));
     } else {
       args.push(place.clean(text).replace(/^\.\/(?=.)/, "").replace(/(?<=.)\/$/, ""));
       if (says) subcommands.push(text);
@@ -356,30 +379,35 @@ function describeCommand(given: Word[], place: Place, ignored: Set<string>): Des
     }
     option = undefined;
   }
-  const count = files ? [`(${files} file${files === 1 ? "" : "s"})`] : [];
-  return { tool, toolName, subcommands, args, files, name: spaced([toolName, ...names, ...count]) };
+  const count = files.length ? [`(${files.length} file${files.length === 1 ? "" : "s"})`] : [];
+  return { tool, toolName, subcommands, args, files, variables, name: spaced([toolName, ...names, ...count]) };
 }
 
 /** Takes away the variables set and the commands that run the one that matters. */
-function unwrap(given: Word[]): { words: Word[]; wrappers: string[] } {
+function unwrap(given: Word[]): { words: Word[]; wrappers: string[]; variables: string[] } {
   let words = given;
   const wrappers: string[] = [];
+  const variables: string[] = [];
   const leave = (count: number) => {
     wrappers.push(shown(words.slice(0, count)));
     words = words.slice(count);
   };
   for (;;) {
     const set = words.findIndex(({ text }) => !ASSIGNMENT.test(text));
-    if (set > 0) leave(set);
+    if (set > 0) {
+      variables.push(...words.slice(0, set).map(({ text }) => text));
+      leave(set);
+    }
     const wrapper = WRAPPERS.find((w) => w.words.every((name, i) => (i ? words[i]?.text === name : programName(words[0].text) === name)));
     const count = wrapper && ownWords(wrapper, words);
-    if (!count || count >= words.length) return { words, wrappers };
+    if (!count || count >= words.length) return { words, wrappers, variables };
     leave(count);
     if (wrapper.versions) words = [{ ...words[0], text: words[0].text.replace(/(?<=.)@[^@/]*$/, "") }, ...words.slice(1)];
   }
 }
 
 const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
+const nameOf = (assignment: string) => assignment.slice(0, assignment.indexOf("="));
 
 /** How many words are the wrapper's; undefined when one of its options is unknown, as the command cannot be told from a value. */
 function ownWords(wrapper: Wrapper, words: Word[]): number | undefined {
@@ -478,7 +506,7 @@ function shown(words: Word[]): string {
   return bounded(
     spaced(
       words.map(({ text }, i) => {
-        if (ASSIGNMENT.test(text) && (setsVariables || i < program)) return `${text.slice(0, text.indexOf("="))}=${MASKED}`;
+        if (ASSIGNMENT.test(text) && (setsVariables || i < program)) return `${nameOf(text)}=${MASKED}`;
         if (i < (wrapper?.words.length ?? 0)) return text;
         const before = option;
         option = isOption(text) && !text.includes("=") ? text : undefined;

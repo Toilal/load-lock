@@ -27,6 +27,8 @@ export interface PermitJob extends WaitableAdapterJob {
   exitCode: number | null;
   exitPromise: Promise<number | null>;
   refreshHold: () => Promise<void>;
+  /** Has the daemon learn nothing from this run, which is about to be stopped. */
+  tellStopping: () => void;
   output?: JobOutput;
   /** Resolves once the command has exited and, when its output goes through pipes, nothing writes to them any more. */
   closed: Promise<void>;
@@ -110,6 +112,7 @@ export async function startJobUnderPermit(
     exitPromise: undefined!,
     closed: undefined!,
     refreshHold: () => refreshHold(client, job),
+    tellStopping: () => tellStopping(client, permitToken),
   };
 
   let associated!: (ok: boolean) => void;
@@ -142,6 +145,11 @@ export async function startJobUnderPermit(
   return job;
 }
 
+/** See PermitJob.tellStopping. A daemon without the method, or gone, changes nothing to the stop. */
+export function tellStopping(client: LLClient, permitToken: string): void {
+  client.request("job_stopping", { permitToken }, { spawnDaemon: false }).catch(() => {});
+}
+
 /**
  * Terminates the job's process group, SIGKILL following SIGTERM. False when
  * nothing of it runs any more. Throws when only the daemon can tell and it is
@@ -150,6 +158,7 @@ export async function startJobUnderPermit(
 export async function stopJob(job: PermitJob): Promise<boolean> {
   if (!(await stillRuns(job))) return false;
   if (!job.exited) job.stopRequested = true;
+  job.tellStopping();
   killProcessGroup(job.pid, "SIGTERM");
   job.stopping = true;
   setTimeout(() => {

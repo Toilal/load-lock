@@ -8,9 +8,9 @@
  * share one daemon, and refused in `configure.changes`, where they mean a
  * lost setting.
  */
-import { ConfigChange, JournalEntry, MachineConfig, MAX_WAIT_MS, ProtocolError, type RpcMethod, type RpcParams } from "./protocol.js";
+import { ConfigChange, type JobIdentity, type JobRun, JournalEntry, MachineConfig, MAX_WAIT_MS, ProtocolError, type RpcMethod, type RpcParams, type StoredJob } from "./protocol.js";
 import { isPoolName, POOL_NAME_FORM } from "./pool-names.js";
-import { MAX_PREFIXED_LABEL, boundedRequestText } from "./text.js";
+import { MAX_PREFIXED_LABEL, boundedJob, boundedRequestText } from "./text.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -34,6 +34,8 @@ const jobIdentity: Kind = {
     isJsonObject(v) &&
     [v.project, v.job, v.family, v.tool].every(isRecognised) &&
     (v.directory === undefined || text.accepts(v.directory)) &&
+    (v.rules === undefined || integer.accepts(v.rules)) &&
+    (v.variant === undefined || nonEmptyText.accepts(v.variant)) &&
     Array.isArray(v.ignored) &&
     v.ignored.every(text.accepts),
   expected: "a recognised job",
@@ -77,10 +79,14 @@ export const RPC_PARAMS: { [M in RpcMethod]: SpecOf<RpcParams<M>> } = {
   start_job: { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { pgid: positiveInteger, job: jobIdentity } },
   mark_started: { required: { permitToken: nonEmptyText } },
   attach_pid: { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { ignorePgids: positiveIntegers, job: jobIdentity } },
+  job_stopping: { required: { permitToken: nonEmptyText } },
   heartbeat: { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } },
   pending: { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } },
-  status: { optional: { pool: text } },
+  status: { optional: { pool: text, jobs: flag } },
   stats: {},
+  explain_job: { optional: { id: nonEmptyText, job: jobIdentity } },
+  keep_apart: { required: { job: jobIdentity } },
+  forget_job: { optional: { id: nonEmptyText, job: jobIdentity, all: flag } },
   get_config: {},
   configure: { required: { expectedVersion: integer, changes: object, reason: nonEmptyText, author: nonEmptyText } },
   inspect: {},
@@ -306,6 +312,28 @@ export function readJournalEntry(value: unknown): JournalEntry | null {
   const entry: JsonObject = { ...value, reason: text.accepts(reason) ? reason : "" };
   for (const [name, kind] of Object.entries(JOURNAL_ENTRY.optional)) if (!kind.accepts(entry[name])) delete entry[name];
   return boundedRequestText(entry as unknown as JournalEntry, MAX_PREFIXED_LABEL);
+}
+
+const LEARNT_JOB = {
+  required: { runs: nonNegative, lastAt: finite, history: { accepts: Array.isArray, expected: "a list" } },
+};
+const JOB_RUN = {
+  required: { at: finite, durationMs: nonNegative, alone: flag },
+  optional: { cores: nonNegative, memoryBytes: nonNegative, memory: nonEmptyText, partial: flag, exitCode: integer, variant: nonEmptyText, notLearnt: nonEmptyText, expected: object },
+};
+
+/** A stored job fit to forecast from, without its malformed runs, or null. What a newer version wrote beside is kept. */
+export function readLearntJob(value: unknown): StoredJob | null {
+  if (!isJsonObject(value) || !jobIdentity.accepts(value) || !fits(value, LEARNT_JOB)) return null;
+  const history = (value.history as unknown[]).filter((run): run is JobRun => isJsonObject(run) && fits(run, JOB_RUN));
+  return { ...value, ...boundedJob(value as unknown as JobIdentity), history } as unknown as StoredJob;
+}
+
+function fits(value: JsonObject, { required = {}, optional = {} }: ParamSpec): boolean {
+  return (
+    Object.entries(required).every(([name, kind]) => kind.accepts(value[name])) &&
+    Object.entries(optional).every(([name, kind]) => value[name] === undefined || kind.accepts(value[name]))
+  );
 }
 
 /** Assigning the key `__proto__` sets a prototype instead of adding an entry. */

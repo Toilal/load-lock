@@ -1,8 +1,8 @@
 /**
  * The CPU and the memory that each tracked job uses, from samples of its processes: those that descend from its
- * command, those of its process group, and those that carry its mark. For the stats only.
+ * command, those of its process group, and those that carry its mark. For the stats and the forecasts.
  */
-import type { Footprint } from "../shared/protocol.js";
+import type { Footprint, JobUse } from "../shared/protocol.js";
 import type { JobProcess, ProcessReader } from "./process-readers.js";
 
 /** The CPU times are counted by 10 ms at best: a shorter time says little. */
@@ -31,12 +31,15 @@ interface Track {
   group: Group;
   cpu: GroupCpu;
   memoryBytes: number;
+  sampled?: { at: number; usedMs: number };
   memoryOf: (processes: JobProcess[]) => number;
 }
 
 const addedUp = (processes: JobProcess[]) => processes.reduce((total, { memory = 0 }) => total + memory, 0);
 
 export class FootprintSampler {
+  /** What each job used at its last sample. */
+  readonly uses = new Map<string, JobUse>();
   private tracks = new Map<string, Track>();
 
   constructor(
@@ -47,7 +50,11 @@ export class FootprintSampler {
   /** Reads the processes of `jobs`, forgets the others, and gives the footprint of the jobs followed long enough. */
   async sample(jobs: FollowedJob[]): Promise<Map<string, Footprint>> {
     const footprints = new Map<string, Footprint>();
-    for (const requestId of this.tracks.keys()) if (!jobs.some((job) => job.requestId === requestId)) this.tracks.delete(requestId);
+    for (const requestId of this.tracks.keys()) {
+      if (jobs.some((job) => job.requestId === requestId)) continue;
+      this.tracks.delete(requestId);
+      this.uses.delete(requestId);
+    }
     if (jobs.length === 0) {
       this.reader.close?.();
       return footprints;
@@ -66,7 +73,11 @@ export class FootprintSampler {
       track.rootStart ??= group.get(pid)?.start;
       track.cpu.update(group);
       track.group = group;
-      track.memoryBytes = Math.max(track.memoryBytes, track.memoryOf([...group.values()]));
+      const memoryBytes = track.memoryOf([...group.values()]);
+      track.memoryBytes = Math.max(track.memoryBytes, memoryBytes);
+      const { at: before, usedMs } = track.sampled ?? { at: track.since, usedMs: 0 };
+      if (at > before) this.uses.set(requestId, { cores: Math.max(0, track.cpu.usedMs - usedMs) / (at - before), memoryBytes });
+      track.sampled = { at, usedMs: track.cpu.usedMs };
       const sampledMs = at - track.since;
       if (sampledMs < MIN_SPAN_MS) continue;
       footprints.set(requestId, { cores: track.cpu.usedMs / sampledMs, sampledMs: Math.round(sampledMs), memoryBytes: track.memoryBytes, memory: this.reader.memory });

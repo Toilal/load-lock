@@ -9,7 +9,7 @@
  * "now" is always an explicit parameter, which makes countdowns testable.
  */
 import type * as P from "../shared/protocol.js";
-import { printable } from "../shared/text.js";
+import { fmtDuration, printable } from "../shared/text.js";
 import { packageVersion, compareVersions } from "../shared/version.js";
 import type { InstallDrift } from "../shared/installs.js";
 
@@ -34,6 +34,8 @@ export interface HolderCard {
   pgid?: number;
   /** How long the permit has been held (now - claimedAt proxy). */
   heldMs: number;
+  /** What its job is expected to need, and uses. */
+  running?: string;
   /** Only for phase "claimed": ms until the start deadline reclaims it. */
   startDeadlineInMs?: number;
   /** Only for phase "running_untracked": ms until the lease lapses. */
@@ -180,6 +182,22 @@ export function fmtClock(ts: number): string {
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
 }
 
+/** "45s, 3.2 cores, 1.1Gi": what is known of them. */
+export const needsText = ({ durationMs, cores, memoryBytes }: { durationMs?: number; cores?: number; memoryBytes?: number }): string =>
+  [durationMs !== undefined && fmtDuration(durationMs), cores !== undefined && `${cores.toFixed(1)} cores`, memoryBytes !== undefined && fmtBytes(memoryBytes)].filter(Boolean).join(", ");
+
+const GUESS: Record<P.Forecast["from"], string> = { job: "", family: " (a guess from its family)", project: " (a guess from its project)" };
+
+/** The job of a holder: its name, its forecast and what it uses now. */
+export function runningText({ name, project, directory, forecast, uses }: P.RunningJob): string {
+  const parts = [
+    `job: ${name} (${project}${directory ? `, ${directory}` : ""})`,
+    forecast ? `expected: ${needsText(forecast)}${forecast.confidence === "low" ? " (few runs)" : GUESS[forecast.from]}` : "expected: not known yet",
+    ...(uses ? [`uses now: ${needsText(uses)}, at most ${fmtBytes(uses.highestMemoryBytes)}`] : []),
+  ];
+  return printable(parts.join(" · "));
+}
+
 /** One-line label for a permit phase. */
 export function phaseLabel(p: P.PermitPhase): string {
   switch (p) {
@@ -285,6 +303,7 @@ function holderCard(e: P.EntrySnapshot, now: number): HolderCard {
     pid: e.pid,
     pgid: e.pgid,
     heldMs: now - e.since,
+    running: e.running && runningText(e.running),
     startDeadlineInMs: e.startDeadline !== undefined ? e.startDeadline - now : undefined,
     leaseDeadlineInMs: e.leaseDeadline !== undefined ? e.leaseDeadline - now : undefined,
   };

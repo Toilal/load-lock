@@ -3,19 +3,19 @@
  * State dir: $XDG_STATE_HOME/load-lock (default ~/.local/state/load-lock;
  * Windows: %LOCALAPPDATA%\load-lock — see shared/transport.ts).
  *
- * Configuration persists across daemon restarts, plus the journal
- * (journal.json): held permits AND queued/offered requests. Held permits
+ * Configuration persists across daemon restarts, plus what is learnt of the
+ * jobs (learnt.json) and the journal (journal.json): held permits AND queued/offered requests. Held permits
  * are restored conservatively (tracked jobs re-checked for liveness, same
  * permit tokens so late releases stay idempotent); queued requests are
  * re-queued FIFO with the same requestIds (see docs/ARCHITECTURE.md).
  */
-import { copyFileSync, renameSync, readFileSync } from "node:fs";
+import { copyFileSync, readdirSync, renameSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { MachineConfig, ConfigHistoryEntry, JournalEntry } from "../shared/protocol.js";
+import { MachineConfig, ConfigHistoryEntry, JournalEntry, type StoredJob } from "../shared/protocol.js";
 import { defaultConfig } from "./state.js";
 import { createStateDir } from "../shared/permissions.js";
 import { replaceFile } from "../shared/replace-file.js";
-import { checkStoredConfig, isJsonObject } from "../shared/validate.js";
+import { checkStoredConfig, isJsonObject, readLearntJob } from "../shared/validate.js";
 
 // --------------------------------------------------------------------------
 // Format version + compatibility (issue #51). Several runtime copies may share
@@ -127,6 +127,11 @@ export function stateFileProblems(dir: string): string[] {
   } catch (err) {
     problems.push(`${(err as Error).message}; the daemon sets it aside and starts without its permits and requests`);
   }
+  try {
+    problems.push(...readLearnt(dir).problems);
+  } catch (err) {
+    problems.push(`${(err as Error).message}; the daemon sets it aside and learns the jobs again when it starts`);
+  }
   return problems;
 }
 
@@ -181,4 +186,45 @@ export function copyJournalAside(dir: string): string {
 
 export function saveJournal(dir: string, entries: JournalEntry[]): void {
   replaceFile(journalPath(dir), entries.map((e) => ({ formatVersion: STATE_FORMAT_VERSION, ...e })));
+}
+
+// --------------------------------------------------------------------------
+// What is learnt of the jobs. Daemons up to 1.7.4 do not read it.
+
+const LEARNT = "learnt.json";
+
+export interface StoredLearnt {
+  jobs: StoredJob[];
+  /** What a newer version wrote beside the jobs, to be written back. */
+  extra: Record<string, unknown>;
+  problems: string[];
+}
+
+function readLearnt(dir: string): StoredLearnt {
+  const path = join(dir, LEARNT);
+  const raw = readJson(path);
+  if (raw === undefined) return { jobs: [], extra: {}, problems: [] };
+  if (!isJsonObject(raw) || !Array.isArray(raw.jobs)) throw new Error(`${path} holds no jobs`);
+  const { formatVersion: _, jobs: stored, ...extra } = raw;
+  const jobs = stored.map(readLearntJob).filter((job) => job !== null);
+  const lost = stored.length - jobs.length;
+  return { jobs, extra, problems: lost ? [`${path}: ${lost} malformed job${lost === 1 ? " is" : "s are"} left out`] : [] };
+}
+
+/** Never throws: a damaged learnt.json is set aside. */
+export function loadLearnt(dir: string): StoredLearnt {
+  try {
+    return readLearnt(dir);
+  } catch (err) {
+    return { jobs: [], extra: {}, problems: [`${(err as Error).message}; ${setAside(join(dir, LEARNT))}, the jobs are learnt again`] };
+  }
+}
+
+export function saveLearnt(dir: string, jobs: StoredJob[], extra: Record<string, unknown>): void {
+  replaceFile(join(dir, LEARNT), { formatVersion: STATE_FORMAT_VERSION, ...extra, jobs });
+}
+
+/** Removes the copies of learnt.json that a damage or a crash left, which may hold a job that is forgotten. */
+export function removeLearntCopies(dir: string): void {
+  for (const name of readdirSync(dir)) if (/^(?:learnt\.json\.corrupt|\.learnt\.json\.tmp-\d+)$/.test(name)) rmSync(join(dir, name), { force: true });
 }

@@ -51,12 +51,14 @@ export function boundedOpKey(opKey: string, clean = printable(opKey)): string {
 }
 
 /** A job as the daemon stores it: the fields it knows, bounded. */
-export function boundedJob({ project, directory, job, family, tool, ignored }: JobIdentity): JobIdentity {
+export function boundedJob({ rules, project, directory, job, variant, family, tool, ignored }: JobIdentity): JobIdentity {
   const recognised = ({ id, name }: Recognised) => ({ id: boundedText(id, MAX_JOB_ID), name: boundedText(name, MAX_JOB_NAME) });
   return {
+    ...(rules === undefined ? {} : { rules }),
     project: recognised(project),
     ...(directory === undefined ? {} : { directory: boundedText(directory, MAX_CWD) }),
     job: recognised(job),
+    ...(variant === undefined ? {} : { variant: boundedText(variant, MAX_JOB_ID) }),
     family: recognised(family),
     tool: recognised(tool),
     ignored: ignored.slice(0, MAX_JOB_IGNORED).map((text) => boundedText(text, MAX_JOB_NAME)),

@@ -1,11 +1,11 @@
 /** The footprints of the tracked jobs, as the daemon gets them from the thread that samples. */
 import { Worker } from "node:worker_threads";
-import type { Footprint } from "../shared/protocol.js";
+import type { Footprint, JobUse } from "../shared/protocol.js";
 import { type FollowedJob, monotonicEpochMs } from "./footprint.js";
 import type { Sampled } from "./footprint-worker.js";
 
 export interface FootprintsOptions {
-  onFootprint: (requestId: string, footprint: Footprint) => void;
+  onFootprint: (requestId: string, footprint: Footprint, use?: JobUse) => void;
   /** Called once for a failure that lasts. */
   onFailure: (failure: string) => void;
   worker?: URL;
@@ -43,7 +43,7 @@ export class Footprints {
       worker.unref();
       worker.on("message", ({ footprints, failure }: Sampled) => {
         this.failed(failure);
-        for (const [requestId, footprint] of footprints) this.opts.onFootprint(requestId, footprint);
+        for (const sampledJob of footprints) this.opts.onFootprint(...sampledJob);
       });
       // The jobs of now stay without a figure; the next ones get another thread.
       worker.on("error", (err) => {
