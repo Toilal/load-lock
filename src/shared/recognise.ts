@@ -158,9 +158,19 @@ class Place {
     this.directory = slashes(relative(this.project.root, realpathOr(dir)));
   }
 
+  /** The same for one word, which is or ends with a path whatever its characters. */
+  cleanWord(text: string): string {
+    const [, before = "", path] = /^((?:-[^=/]*|\w+)=)?(~?\/(?!\/).*)$/s.exec(text) ?? [];
+    if (path && this.inCheckout(fromHome(path)) !== undefined) return before + this.cleanPath(fromHome(path), path);
+    return this.clean(text);
+  }
+
   /** `text` with the paths of the checkout made relative to the directory of the command, and the temporary ones left out. */
   clean(text: string): string {
-    return text.replace(/(^|[\s=:,@"'(<>])(~?\/(?!\/)[^\s"'`:,;()<>|&]*)/g, (_, before: string, path: string) => before + this.cleanPath(fromHome(path), path));
+    const { root } = this.project;
+    // The pattern below ends a path at such a character.
+    const whole = /[\s"'`:,;()<>|&]/.test(root) ? text.split(root).join(relative(join(sep, this.directory), sep) || ".") : text;
+    return whole.replace(/(^|[\s=:,@"'(<>])(~?\/(?!\/)[^\s"'`:,;()<>|&]*)/g, (_, before: string, path: string) => before + this.cleanPath(fromHome(path), path));
   }
 
   isTemporary(path: string): boolean {
@@ -253,7 +263,7 @@ function describeCommand(given: Word[], place: Place, ignored: Set<string>): Des
   const program = words[script];
   const { tool, toolName } = toolOf(program, place);
 
-  const args = words.slice(1, script).map(({ text }) => place.clean(text));
+  const args = words.slice(1, script).map(({ text }) => place.cleanWord(text));
   const names = words.slice(1, script).map(({ text }) => shownArg(text));
   const subcommands: string[] = [];
   let files = 0;
@@ -262,7 +272,7 @@ function describeCommand(given: Word[], place: Place, ignored: Set<string>): Des
     const { text } = word;
     if (text === "--") continue;
     if (isOption(text) && !(option && SECRET.test(option))) {
-      args.push(place.clean(text));
+      args.push(place.cleanWord(text));
       names.push(shownArg(text));
       option = text.includes("=") || FLAGS.has(text) || /^-[A-Za-z][\d$]/.test(text) ? undefined : text;
       continue;
@@ -271,7 +281,7 @@ function describeCommand(given: Word[], place: Place, ignored: Set<string>): Des
     if (!says && isFile(word) && !(option && FILE_OPTIONS.has(option))) {
       files++;
     } else {
-      args.push(place.clean(text).replace(/^\.\/(?=.)/, "").replace(/(?<=.)\/$/, ""));
+      args.push(place.cleanWord(text).replace(/^\.\/(?=.)/, "").replace(/(?<=.)\/$/, ""));
       if (says) subcommands.push(text);
       names.push(says ? text : shownArg(text, option));
     }
@@ -353,7 +363,7 @@ function toolOf({ text }: Word, place: Place): { tool: string; toolName: string 
   const installed = !text.includes("/") || /(?:^|\/)\.?s?bin\/[^/]*$/.test(text) || name in ALIASES || Object.values(ALIASES).includes(name);
   if (installed) return { tool: name, toolName };
   const path = fromHome(text);
-  return { tool: place.isTemporary(path) ? `${TEMPORARY}/${name}` : place.clean(text).replace(/^(?:\.\/)+/, ""), toolName };
+  return { tool: place.isTemporary(path) ? `${TEMPORARY}/${name}` : place.cleanWord(text).replace(/^(?:\.\/)+/, ""), toolName };
 }
 
 // ---------------------------------------------------------------- what is shown

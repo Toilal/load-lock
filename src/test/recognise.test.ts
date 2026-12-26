@@ -15,8 +15,9 @@ import { Machine } from "../core/state.js";
 const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { env: testEnv({ GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }), stdio: "pipe" });
 
 /** A git repository with a commit, and `origin` as its remote. */
-function repository(t: CleanupScope, origin?: string): string {
-  const dir = realpathSync(tempDir("ll-job-", t));
+function repository(t: CleanupScope, origin?: string, name = "app"): string {
+  const dir = join(realpathSync(tempDir("ll-job-", t)), name);
+  mkdirSync(dir);
   git(dir, "init", "-q");
   git(dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "first");
   if (origin) git(dir, "remote", "add", "origin", origin);
@@ -51,6 +52,17 @@ test("AC-1: a command is one job in two worktrees and in a clone of a repository
   }
   git(two, "switch", "-q", "-c", "other-branch");
   assert.equal(common("npm test", "npm test", one, two), "job", "whatever the branch");
+});
+
+test("AC-1: the characters of the path of a checkout change nothing", (t) => {
+  const repo = repository(t, undefined, "My, Projects (new): it's");
+  const [one, two] = [worktree(repo, "agent-1"), worktree(repo, "agent-2")];
+  const commands = (dir: string) => [`pytest --rootdir="${dir}" "${dir}/tests/unit"`, `"${dir}/scripts/run" x`, `ROOT="${dir}" cmake --build "${dir}/build dir"`, `(cd "${dir}/x" && make)`];
+  for (const [i, command] of commands(one).entries()) assert.equal(common(command, commands(two)[i], one, two), "job", command);
+  assert.equal(common(commands(one)[0], "pytest --rootdir=. tests/unit", one), "job");
+  for (const dir of [one, two]) mkdirSync(join(dir, "a", "b"), { recursive: true });
+  assert.equal(common(`(cd "${one}/x" && make)`, "(cd \"../../x\" && make)", join(one, "a", "b")), "job");
+  assert.doesNotMatch(JSON.stringify(recognised(commands(one)[1], one)), /Projects.*scripts/);
 });
 
 test("AC-2: wrappers, variables, filters and what goes beside the work leave the same job", (t) => {
