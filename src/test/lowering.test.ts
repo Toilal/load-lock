@@ -549,7 +549,12 @@ test("a job is not taken out of a group that limits it, that it is alone in, or 
 
 const threadsOf = (pid: number) => readdirSync(`/proc/${pid}/task`).map(Number);
 const niceOf = (pid: number) => threadsOf(pid).map((thread) => os.getPriority(thread));
-const readProcess = async (pid: number) => (await processReader().read(() => true, true)).find((p) => p.pid === pid)!;
+const readProcess = async (pid: number) => {
+  const reader = processReader();
+  const processes = await reader.read(() => true, true);
+  reader.close?.();
+  return processes.find((process) => process.pid === pid)!;
+};
 
 test("AC-10: every thread of a running process is lowered, and what it starts then is born so", { skip: linuxOnly }, async (t) => {
   const dir = tempDir("ll-nice-", t);
