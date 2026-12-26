@@ -673,6 +673,10 @@ test("what makes a job lowered, or never so, is known after a restart", () => {
   const { requestId, permitToken } = m.acquire({ agentId: "a", opKey: "op", reason: "r", harness: "proc:55:123" }).entry!;
   m.startJob(permitToken!, 10, 10, "1", undefined, true);
   m.recordLowered(requestId, { how: "cpu_weight", since: 5 });
+  const back = new Machine(Date.now, m.config);
+  back.restore(JSON.parse(JSON.stringify(m.journalEntries())), () => true);
+  back.recordLowered(requestId, { how: "cpu_weight", since: 5, until: 6 });
+  assert.equal(back.eventsSince(0).at(-1)!.detail, "it no longer gives way to the rest of the machine", "whatever the reason");
   const restored = new Machine(Date.now, m.config);
   restored.restore(JSON.parse(JSON.stringify(m.journalEntries())), () => true);
   const [job] = restored.trackedJobs();

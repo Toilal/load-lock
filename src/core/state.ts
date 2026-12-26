@@ -727,7 +727,7 @@ export class Machine {
     if (e?.state !== "held") return;
     e.lowered = lowered;
     if (lowered.until === undefined) this.emit("lowered", e, { detail: "the machine is short of CPU" });
-    else this.emit("priority_restored", e, { detail: "the machine has enough CPU again" });
+    else this.emit("priority_restored", e, { detail: "it no longer gives way to the rest of the machine" });
   }
 
   /** See CommandExitedParams. */
