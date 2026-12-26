@@ -12,6 +12,7 @@ import { accessSync, constants, statSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 
 import type { LLClient } from "./client.js";
+import { JOB_MARK_ENV, jobMark } from "./job-mark.js";
 import { captureOutput, type JobOutput, outputForCaller } from "./job-output.js";
 import { type ErrorCode, isUnknownMethod, type PermitInfoResult, ProtocolError, type ReleaseParams, type ReleaseResult, type StatusResult } from "./protocol.js";
 import { killProcessGroup, processGroupAlive } from "./transport.js";
@@ -81,7 +82,7 @@ export async function startJobUnderPermit(
   const output = outputOf(opts.stdio, client.stateDirPath());
   let child: ChildProcess;
   try {
-    child = await spawnGroup(command, opts.cwd, output?.stdio ?? "inherit");
+    child = await spawnGroup(command, opts.cwd, output?.stdio ?? "inherit", { ...process.env, [JOB_MARK_ENV]: jobMark(permitToken) });
   } catch (err) {
     output?.finish();
     const cause = `cannot start command: ${spawnFailure(err as NodeJS.ErrnoException, opts.cwd)}`;
@@ -244,9 +245,9 @@ function outputOf(stdio: StartJobOpts["stdio"], stateDir: string): JobOutput | u
 }
 
 /** Spawns `command` as the leader of its own process group; rejects when it did not start. */
-function spawnGroup(command: string | string[], cwd: string | undefined, stdio: StdioOptions): Promise<ChildProcess> {
+function spawnGroup(command: string | string[], cwd: string | undefined, stdio: StdioOptions, env: NodeJS.ProcessEnv): Promise<ChildProcess> {
   return new Promise((resolve, reject) => {
-    const opts = { cwd, env: process.env, detached: true, stdio };
+    const opts = { cwd, env, detached: true, stdio };
     const child = typeof command === "string" ? spawn(command, { ...opts, shell: true }) : spawn(command[0], command.slice(1), opts);
     child.on("error", reject);
     if (child.pid !== undefined) resolve(child);
@@ -281,7 +282,7 @@ async function settlePermit(client: LLClient, job: PermitJob): Promise<void> {
     return;
   }
   job.output?.finish();
-  const released = await release(client, job.permitToken, job.exitCode === 0 ? "success" : "failure");
+  const released = await release(client, job.permitToken, job.exitCode === 0 ? "success" : "failure", { exitCode: job.exitCode ?? undefined });
   job.releaseError = released instanceof Error ? released : undefined;
   job.permitReleased = job.releaseError === undefined;
 }
@@ -328,7 +329,7 @@ async function release(
   client: LLClient,
   permitToken: string,
   outcome: "success" | "failure",
-  how: Pick<ReleaseParams, "givenUp" | "session" | "unused"> = {},
+  how: Pick<ReleaseParams, "givenUp" | "session" | "unused" | "exitCode"> = {},
 ): Promise<ReleaseResult | Error | undefined> {
   try {
     return await client.request<ReleaseResult>("release", { permitToken, outcome, ...how });

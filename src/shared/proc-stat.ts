@@ -9,6 +9,8 @@ export interface ProcStat {
   ppid: number;
   pgid: number;
   threads: number;
+  /** Forked, and still running the program of its parent. */
+  forked: boolean;
   /** Clock ticks since boot, as written. */
   startTime: string;
   /** CPU time, in clock ticks. */
@@ -16,6 +18,8 @@ export interface ProcStat {
   /** That of the children it reaped, and of those they reaped. */
   reapedTicks: number;
 }
+
+const PF_FORKNOEXEC = 0x40;
 
 /** Null when the process is gone, or without a /proc. */
 export function procStat(pid: number | string, procRoot = "/proc"): ProcStat | null {
@@ -37,6 +41,7 @@ export function procStat(pid: number | string, procRoot = "/proc"): ProcStat | n
     ppid: Number(fields[1]),
     pgid: Number(fields[2]),
     threads: Number(fields[17]),
+    forked: (Number(fields[6]) & PF_FORKNOEXEC) !== 0,
     startTime: fields[19],
     ownTicks: Number(fields[11]) + Number(fields[12]),
     reapedTicks: Number(fields[13]) + Number(fields[14]),

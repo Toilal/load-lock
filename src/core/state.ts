@@ -58,6 +58,7 @@ import {
   EventsParams,
   EventsResult,
   Footprint,
+  JobMeasure,
   GetConfigResult,
   HolderAhead,
   HolderDiag,
@@ -80,6 +81,8 @@ import {
 import { withoutAdapterCopies } from "../shared/configure.js";
 import { boundedRequestText, boundedText, MAX_LABEL, MAX_OUTCOME, MAX_REASON } from "../shared/text.js";
 import { checkConfigChanges, checkNewPoolName, readJournalEntry } from "../shared/validate.js";
+import type { FollowedJob } from "./footprint.js";
+import { jobMark } from "../shared/job-mark.js";
 import { EndedPermits } from "./stats.js";
 import { checkWeight } from "../shared/weight.js";
 
@@ -103,7 +106,7 @@ export function defaultConfig(): MachineConfig {
     maxTurnWaitMs: 600_000,
     startTimeoutMs: 120_000,
     untrackedLeaseMs: 15 * 60_000,
-    sampleFootprint: false,
+    sampleFootprint: true,
     guidance: {},
   };
 }
@@ -139,6 +142,8 @@ interface Entry {
   unnamed?: boolean;
   endCause?: EndCause;
   footprint?: Footprint;
+  /** Another job ran at some time of this one. */
+  overlapped?: boolean;
   /** Journal fields this version doesn't know (written by a newer daemon); written back as-is (issue #51). */
   journalExtra?: Record<string, unknown>;
 }
@@ -164,7 +169,7 @@ const JOURNAL_FIELDS: Record<keyof JournalEntry, true> = {
   formatVersion: true, requestId: true, pool: true, agentId: true, harness: true, agentLabel: true, cwd: true, opKey: true,
   reason: true, weight: true, permitToken: true, phase: true, pid: true, pgid: true, pidStartTime: true, claimedAt: true,
   startDeadline: true, startedAt: true, state: true, enqueuedAt: true, requestedAt: true,
-  unnamed: true,
+  unnamed: true, overlapped: true,
 };
 /**
  * Journal entry fields this version understands; everything else is carried through (issue #51).
@@ -639,6 +644,7 @@ export class Machine {
     e.pgid = pgid;
     e.pidStartTime = pidStartTime;
     e.startedAt = this.now();
+    this.noteOverlap();
     this.emit("started", e, { detail: `tracked pid ${pid}` });
     return this.ownerSnapshot(e);
   }
@@ -657,8 +663,14 @@ export class Machine {
     e.startedAt = this.now();
     e.lastSeen = this.now();
     e.leaseDeadline = this.now() + this.config.untrackedLeaseMs;
+    this.noteOverlap();
     this.emit("started", e, { detail: "untracked (lease applies)" });
     return this.ownerSnapshot(e);
+  }
+
+  private noteOverlap(): void {
+    const running = [...this.entries.values()].filter((e) => e.state === "held" && e.startedAt !== undefined);
+    if (running.length > 1) for (const e of running) e.overlapped = true;
   }
 
   /** Adapter heartbeat: extends untracked leases and records agent liveness. */
@@ -676,7 +688,7 @@ export class Machine {
   // ------------------------------------------------------------------ release
 
   /** Idempotent release: a second release returns the terminal state. */
-  release(permitToken: string, { outcome = "", reason = "", unused = false }: Omit<ReleaseParams, "permitToken"> = {}): ReleaseResult {
+  release(permitToken: string, { outcome = "", reason = "", unused = false, exitCode }: Omit<ReleaseParams, "permitToken"> = {}): ReleaseResult {
     const id = this.permitTokens.get(permitToken);
     if (!id) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     const e = this.entries.get(id)!;
@@ -687,7 +699,7 @@ export class Machine {
     this.finish(e, "released", "released", {
       outcome: boundedText(outcome.trim(), MAX_OUTCOME).trim() || undefined,
       detail: boundedText(reason.trim(), MAX_REASON).trim() || undefined,
-    }, unused);
+    }, { unused, exitCode });
     return { entry: this.snapshot(e), releasedNow: true };
   }
 
@@ -702,7 +714,7 @@ export class Machine {
     this.finish(e, "auto_released", "job_ended", { detail: cause });
   }
 
-  private finish(e: Entry, eventType: EventType, cause: EndCause, says: Pick<MachineEvent, "outcome" | "detail">, unused = false): void {
+  private finish(e: Entry, eventType: EventType, cause: EndCause, says: Pick<MachineEvent, "outcome" | "detail">, { unused = false, exitCode }: Pick<ReleaseParams, "unused" | "exitCode"> = {}): void {
     const pool = e.pool;
     if (!unused) {
       this.endedPermits.add({
@@ -711,7 +723,7 @@ export class Machine {
         waitMs: e.requestedAt === undefined ? undefined : Math.max(0, e.since - e.requestedAt),
         heldMs: Math.max(0, this.now() - e.since),
         reclaimed: RECLAIMED[cause],
-        footprint: e.footprint,
+        footprint: e.footprint && this.measureOf(e, e.footprint, exitCode),
       });
     }
     e.state = "released";
@@ -720,6 +732,13 @@ export class Machine {
     this.retire(e);
     this.emit(eventType, e, says);
     this.admit(pool);
+  }
+
+  private measureOf(e: Entry, footprint: Footprint, exitCode?: number): JobMeasure {
+    const durationMs = Math.max(0, this.now() - (e.startedAt ?? e.since));
+    // Only the end of a command that load-lock ran comes at once: another is seen by the next sweep, or told by its agent.
+    const cpuMs = Math.round(footprint.cores * (exitCode === undefined ? footprint.sampledMs : durationMs));
+    return { ...footprint, durationMs, cpuMs, exitCode, alone: !e.overlapped };
   }
 
   // ------------------------------------------------------------------ expiry
@@ -929,7 +948,8 @@ export class Machine {
 
   /** The latest measure of a job, for the stats: nothing else reads it. */
   recordFootprint(requestId: string, footprint: Footprint): void {
-    this.entryById(requestId).footprint = footprint;
+    const e = this.entries.get(requestId);
+    if (e?.state === "held" && this.config.sampleFootprint) e.footprint = footprint;
   }
 
   /** Undefined when no permit of the operations that hold the pool has ended. A holder past its usual time may never end: it comes last. */
@@ -954,6 +974,13 @@ export class Machine {
     const out: (EntrySnapshot & { pgid?: number })[] = [];
     for (const e of this.entries.values()) if (e.state === "held") out.push(this.snapshot(e) as EntrySnapshot & { pgid?: number });
     return out;
+  }
+
+  /** The running jobs whose processes are known. */
+  trackedJobs(): FollowedJob[] {
+    return [...this.entries.values()].flatMap(({ id, state, phase, pid, pgid, permitToken }) =>
+      state === "held" && phase === "running_tracked" && pid !== undefined ? [{ requestId: id, pid, pgid, mark: permitToken && jobMark(permitToken) }] : [],
+    );
   }
 
   entryByPermit(permitToken: string): Entry | undefined {
@@ -1157,6 +1184,7 @@ export class Machine {
         claimedAt: e.since,
         startDeadline: e.startDeadline,
         startedAt: e.startedAt,
+        overlapped: e.overlapped,
       });
     }
     // In queue order: enqueue times can be equal.
@@ -1229,6 +1257,7 @@ export class Machine {
         pgid: j.pgid,
         pidStartTime: j.pidStartTime,
         startedAt: j.startedAt,
+        overlapped: j.overlapped,
         lastSeen: this.now(),
       };
       const unobservable = e.phase === "running_tracked" && e.pid === undefined && e.pgid === undefined;

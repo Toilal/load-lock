@@ -1,0 +1,139 @@
+/** The readers of processes of each system (#192), on recorded output and on the system that runs the tests. */
+import { trackChild } from "./testutil.js";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { parsePs, parseWindowsList, PowerShellReader, processReader, ProcReader, PsReader, type JobProcess, type ProcessReader } from "../core/process-readers.js";
+import { FootprintSampler } from "../core/footprint.js";
+import type { Footprint } from "../shared/protocol.js";
+
+const MIB = 1024 ** 2;
+
+/** `ps -A -o pid=,ppid=,pgid=,rss=,time=,lstart=` in the format of macOS, in the C locale and in UTC. */
+const MACOS = `    1     0     1  14528   3:29.41 Tue Nov 25 08:12:44 2026
+  412     1   412   9216 123:45.67 Tue Nov 25 08:13:02 2026
+ 5120   412  5120  61440   0:12.34 Fri Nov 27 10:00:01 2026
+ 5121  5120  5120   2048   0:00.02 Fri Nov 27 10:00:02 2026
+`;
+
+test("macOS: ps gives the processes, their CPU time and their resident memory", () => {
+  const at = (iso: string) => Date.parse(iso);
+  assert.deepEqual(parsePs(MACOS), [
+    { pid: 1, ppid: 0, pgid: 1, start: at("2026-11-25T08:12:44Z"), ownMs: 209_410, reapedMs: 0, memory: 14528 * 1024 },
+    { pid: 412, ppid: 1, pgid: 412, start: at("2026-11-25T08:13:02Z"), ownMs: 7_425_670, reapedMs: 0, memory: 9 * MIB },
+    { pid: 5120, ppid: 412, pgid: 5120, start: at("2026-11-27T10:00:01Z"), ownMs: 12_340, reapedMs: 0, memory: 60 * MIB },
+    { pid: 5121, ppid: 5120, pgid: 5120, start: at("2026-11-27T10:00:02Z"), ownMs: 20, reapedMs: 0, memory: 2 * MIB },
+  ]);
+  assert.deepEqual(parsePs("  7  1  7  10 1-02:03:04 Fri Nov 27 10:00:02 2026\n").map((p) => p.ownMs), [93_784_000], "days and hours, as other systems write them");
+  assert.deepEqual(parsePs("ps: illegal option\n\n 12 1 12 4 0:00.00 -\n"), []);
+});
+
+/** What the script of the reader gave on Windows Server, a runner of GitHub, cut to a few processes. */
+const WINDOWS = [
+  "0 0 639338768490255950 6417812500 61440",
+  "4 0 639338768490255950 75781250 40960",
+  "844 708 639338768578794990 468750 2076672",
+  "940 844 639338768582107020 21250000 5431296",
+  "1064 940 639338768599913110 9062500 6955008\r",
+  "",
+].join("\n");
+
+test("Windows: the list gives the processes, their CPU time and their private memory", () => {
+  const listed = parseWindowsList(WINDOWS);
+  assert.deepEqual(listed.slice(2).map(({ start: _, ...process }) => process), [
+    { pid: 844, ppid: 708, ownMs: 46.875, reapedMs: 0, memory: 2_076_672 },
+    { pid: 940, ppid: 844, ownMs: 2_125, reapedMs: 0, memory: 5_431_296 },
+    { pid: 1064, ppid: 940, ownMs: 906.25, reapedMs: 0, memory: 6_955_008 },
+  ]);
+  assert.deepEqual([listed.length, listed[2].start < listed[3].start, Math.round(listed[3].start - listed[2].start)], [5, true, 331]);
+  assert.throws(() => parseWindowsList("FAILED Access denied \r\n"), /cannot list the processes: Access denied/);
+});
+
+/** One reading after another of a reader without a process that lasts. */
+const readerOf = (...readings: JobProcess[][]): ProcessReader => ({ memory: "private", share: 1, read: async () => readings.shift()! });
+
+test("a system without process groups nor reaped time gives the figures of a job from its descendants", async () => {
+  const [, , , parent, child] = parseWindowsList(WINDOWS);
+  let now = 0;
+  const other = { ...parent, pid: 9, ppid: 1, ownMs: 0, memory: 900 * MIB };
+  const later = { ...child, ownMs: child.ownMs + 2_000 };
+  const sampler = new FootprintSampler(readerOf([parent, child, other], [parent, later, { ...other, ownMs: 9_000 }], [{ ...parent, ownMs: parent.ownMs + 1_000 }, other]), () => now);
+  const job = [{ requestId: "r", pid: parent.pid, pgid: parent.pid }];
+  await sampler.sample(job);
+  now = 2_000;
+  assert.deepEqual((await sampler.sample(job)).get("r"), { cores: 1, sampledMs: 2_000, memoryBytes: parent.memory! + child.memory!, memory: "private" });
+  now = 4_000;
+  assert.equal((await sampler.sample(job)).get("r")!.cores, 0.75, "what an ended process used stays counted");
+});
+
+// ------------------------------------------------------- the system of the tests
+
+const READERS: [string, () => ProcessReader, boolean][] = [
+  ["the reader of this system", processReader, true],
+  ["ps", () => new PsReader(), process.platform !== "win32" && spawnSync("ps", ["-o", "lstart="]).status === 0],
+];
+for (const [name, make, here] of READERS) {
+  test(`${name} finds a process, its CPU time and its memory`, { skip: here ? false : "not on this system" }, async (t) => {
+    const script = "const kept = Buffer.alloc(200 << 20, 1); while (process.cpuUsage().user < 2e6); process.stdout.write(JSON.stringify(process.cpuUsage())); setTimeout(() => process.exit(kept[0]), 60000)";
+    const child = trackChild(spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] }), t);
+    const { user, system } = JSON.parse(String((await once(child.stdout!, "data"))[0]));
+    const reader = make();
+    t.after(() => reader.close?.());
+    const started = performance.now();
+    const found = (await reader.read(() => false, true)).find(({ pid }) => pid === child.pid);
+    assert.ok(found, "the process is listed");
+    const memory = reader.memoryOf?.([found]) ?? found.memory!;
+    t.diagnostic(`${JSON.stringify(found)}, ${Math.round(memory / MIB)} MiB ${reader.memory}, for ${user / 1000} + ${system / 1000} ms, read in ${Math.round(performance.now() - started)} ms`);
+    assert.equal(found.ppid, process.pid);
+    const told = (user + system) / 1000;
+    // The ps of Linux gives whole seconds.
+    assert.ok(Math.abs(found.ownMs - told) < Math.max(told * 0.1, 1_000 * Number(reader instanceof PsReader && process.platform === "linux")), `${found.ownMs} ms`);
+    assert.ok(memory > 200 * MIB && memory < 400 * MIB, `${memory} bytes`);
+    const again = (await reader.read(() => true, true)).find(({ pid }) => pid === child.pid);
+    assert.equal(again?.start, found.start);
+  });
+}
+
+/** Two processes at work for 4 s, each holding 100 MiB, started by a third, and what they used in the end. */
+const JOB = `
+const busy = "const kept = Buffer.alloc(100 << 20, 1); const end = Date.now() + 4000; while (Date.now() < end); const { user, system } = process.cpuUsage(); process.stdout.write(JSON.stringify((user + system) / 1000)); setTimeout(() => process.exit(kept[0]), 60000)";
+for (let i = 0; i < 2; i++) require("node:child_process").spawn(process.execPath, ["-e", busy], { stdio: ["ignore", "pipe", "inherit"] }).stdout.on("data", (ms) => console.log(String(ms)));
+`;
+
+test("a job of several processes on this system has the figures that they tell themselves", async (t) => {
+  const job = trackChild(spawn(process.execPath, ["-e", JOB], { stdio: ["ignore", "pipe", "inherit"], detached: process.platform !== "win32" }), t);
+  const told: number[] = [];
+  job.stdout!.on("data", (lines) => told.push(...String(lines).trim().split("\n").map(Number)));
+  const reader = processReader();
+  t.after(() => reader.close?.());
+  const sampler = new FootprintSampler(reader);
+  const jobs = [{ requestId: "r", pid: job.pid!, whole: true }];
+  let footprint: Footprint | undefined;
+  for (let last = false; !last; ) {
+    last = told.length === 2;
+    footprint = (await sampler.sample(jobs)).get("r");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+  const processes = (await reader.read(() => false, true)).filter(({ ppid }) => ppid === job.pid).map(({ pid }) => pid);
+  for (const pid of processes) process.kill(pid);
+  const cpuMs = footprint!.cores * footprint!.sampledMs;
+  const expected = told[0] + told[1];
+  t.diagnostic(`${Math.round(cpuMs)} ms for ${Math.round(expected)} ms, ${Math.round(footprint!.memoryBytes / MIB)} MiB ${footprint!.memory} for 200 MiB held`);
+  assert.ok(Math.abs(cpuMs / expected - 1) < 0.1, `${cpuMs} ms for ${expected}`);
+  assert.ok(footprint!.memoryBytes > 200 * MIB && footprint!.memoryBytes < 400 * MIB, `${footprint!.memoryBytes} bytes`);
+});
+
+test("a reader that cannot run fails, and says why", async (t) => {
+  await assert.rejects(new ProcReader({ procRoot: "/nonexistent" }).read(() => false, true), /\/nonexistent cannot be read/);
+  await assert.rejects(new PowerShellReader("/nonexistent/powershell").read(), /PowerShell did not start/);
+  const path = process.env.PATH;
+  t.after(() => (process.env.PATH = path));
+  process.env.PATH = "/nonexistent";
+  await assert.rejects(new PsReader().read(), /ps gave no process/);
+});
+
+test("PowerShell that ends at once is a failure, and is started again for the next reading", { skip: process.platform === "win32" && "a shell stands for PowerShell" }, async () => {
+  const reader = new PowerShellReader("/bin/false");
+  for (let i = 0; i < 2; i++) await assert.rejects(reader.read(), /PowerShell ended/);
+});

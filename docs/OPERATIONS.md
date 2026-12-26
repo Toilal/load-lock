@@ -840,9 +840,9 @@ Semantics of changes:
   "another pool".
 - **Guidance per agent** (`guidance.agent`, tools only) — `remove: true` removes
   the entry of an agent; the 50 most recently updated are kept.
-- **Footprints** (`--sample-footprint on|off`, `sample_footprint` in the tools; a
-  prototype, off by default) — samples the CPU and the memory of tracked jobs for
-  `load-lock stats` (see "Diagnostics & recovery"). An older daemon refuses it.
+- **Footprints** (`--sample-footprint on|off`, `sample_footprint` in the tools; on by
+  default) — samples the CPU and the memory of tracked jobs for `load-lock stats` (see
+  "Diagnostics & recovery"). An older daemon refuses it.
 
 ```sh
 load-lock configure --pool gpu --capacity 1 --create --reason "one GPU" --author ops
@@ -1113,29 +1113,35 @@ keeps in memory the last 100 permits of each of the 200 operations used last, an
 writes none of it: a restart empties the figures. `stats` starts no daemon, and
 exits 69 when none runs.
 
-With `load-lock configure --sample-footprint on --reason "..."`, a prototype for Linux,
 `stats` also gives two figures per operation, in a table of their own: `cores`, the median over its permits of
-the average number of cores in use, and `memory`, the highest total of resident memory
-met in a sample. The daemon samples the process group of each tracked job at its start,
-then every 5 s. Nothing else uses these figures, and nothing is sampled while the
-setting is off. What they do not tell:
+the average number of cores in use, and `memory`, the most memory met in a sample. The daemon samples the
+processes of each tracked job: the descendants of its command, those of its process group,
+and on Linux those that left both, when `load-lock run` or `run_with_permit` started
+the job. In `--json`, `footprint.latest` gives the last job: its CPU time, its duration, its
+exit code, and whether it was alone. Nothing else uses these figures;
+`load-lock configure --sample-footprint off --reason "..."` turns the sampling off.
 
-- A job that ends before the first sweep that comes a second after its start has no
-  figure, and the last seconds of any job, 5 at most, are not covered.
-- A process that left the group (`setsid`, a daemon, the containers of `docker run` and
-  `docker build`) is missed, unless a sample saw it in the group before. So is most of the CPU time of short processes left behind by
-  their parent: one that ends between two samples counts only through a parent in the
-  group that waited for it, as `make`, `xargs` and shells do. A permit without a
-  process, or tracked by its pid alone, has no figure.
-- A peak of memory between two samples is missed, and pages that several processes
-  share are counted for each of them: four Node processes read as 390 MiB when they use
-  240 together. The page cache is not counted.
+| | Read with | CPU time of processes that ended between two samples | Memory (`footprint.latest.memory`) | Verified |
+| --- | --- | --- | --- | --- |
+| Linux | `/proc` | counted once their parent waited for them | `pss`: shared pages are divided among the processes | against a cgroup, on the same runs |
+| macOS | `ps` | missed | `rss`: shared pages are counted for each process | **not verified** on a Mac |
+| Windows | PowerShell (WMI) | missed | `private`: shared pages are left out | the reader alone, on Windows Server; the daemon is not |
+
+On Linux the sampling costs under 1% of one core, measured on 16 cores with 540 processes: 0.5 s of CPU
+time for a job of a minute, 0.1 to 0.25 s for one of a few seconds. On macOS and Windows,
+where each sample lists every process, it may take 5% of the time. What the figures do not tell:
+
+- A job shorter than a second has no figure, or than 3 s on Windows, where PowerShell starts first; a peak of memory between two samples, 2 s apart at most
+  for an old job on a machine that is not overloaded, is missed.
+- What another program runs for the job is missed: the containers of `docker run` and
+  `docker build`, a build server that ran before. A permit without a process has no figure.
+- The page cache is not counted: a job that reads large files uses more than its figure.
 - Permits attached to processes of one group, as those a shell started in the
   background, each get the figures of the whole group.
 - After a restart of the daemon, or when the setting is turned on, a job already
   running is measured from then on. Turned off before a job ends, it gives no figure for it.
 
-On another platform, `stats` says that it is not sampled.
+When the processes cannot be read, `stats` says why, and so does the log of the daemon.
 
 `doctor` starts the daemon when none runs. It exits 69 when it cannot reach one,
 and 0 with warnings only. A `capacity` line gives the capacity of the pool `heavy`

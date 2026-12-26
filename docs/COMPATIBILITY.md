@@ -728,8 +728,8 @@ Labels stay human-readable: session-derived ids get a short holder label
 | Platform | Status | Notes |
 | --- | --- | --- |
 | **Linux** | Implemented + live-verified | Primary target; all daemon/protocol/CLI tests and the 3-worktree demo run here. `/proc`-based liveness with start-time PID-reuse defense. |
-| **macOS** | Implemented, limitations documented | Works; liveness uses `ps` instead of `/proc` (start-time PID-reuse defense at 1 s resolution, process-group scan; `kill(pid, 0)` fallback if `ps` fails), available memory read from `vm_stat` (tested on planted output, not verified on a Mac), no cgroup limits. See OPERATIONS.md. |
-| **Windows** | Implemented, unit-tested on Linux — **not Windows-verified** | Named-pipe transport (`\\.\pipe\load-lock-<user>`), `%LOCALAPPDATA%` state dir, `kill(pid, 0)` liveness, `taskkill /T` job-tree kills. Covered by `src/test/platform.test.ts` via platform injection; no Windows machine was available for end-to-end verification. See the Windows procedure in OPERATIONS.md. |
+| **macOS** | Implemented, limitations documented | Works; liveness uses `ps` instead of `/proc` (start-time PID-reuse defense at 1 s resolution, process-group scan; `kill(pid, 0)` fallback if `ps` fails), available memory read from `vm_stat` (tested on planted output, not verified on a Mac), CPU and memory of the jobs read from `ps` (same), no cgroup limits. See OPERATIONS.md. |
+| **Windows** | Implemented, unit-tested on Linux — **not Windows-verified** | Named-pipe transport (`\\.\pipe\load-lock-<user>`), `%LOCALAPPDATA%` state dir, `kill(pid, 0)` liveness, `taskkill /T` job-tree kills. Only the reader of the CPU and memory of processes runs on a real Windows, in the CI. The rest is covered by `src/test/platform.test.ts` via platform injection; no Windows machine was available for end-to-end verification. See the Windows procedure in OPERATIONS.md. |
 
 ## Verified vs proposed — summary counts
 

@@ -187,12 +187,22 @@ daemon was down is left out, as its end is not known. `load-lock stats` shows
 them, and a `queued` answer gives the median hold of the holder expected to end
 first, never the text of its request.
 
-**Footprints (issue #43, a prototype, off by default).** With `sampleFootprint` on,
-the daemon reads `/proc` at the start of each tracked job and in its sweep
-(`src/core/footprint.ts`): the CPU time and the resident memory of the processes of
-its group. `cutime` and `cstime` carry the CPU time of a process that ended to the one
-that reaped it, so that of short processes is counted while their parent is in the
-group. Only the stats read these figures: admission does not. Linux only.
+**Footprints (issues #43 and #192).** Unless `sampleFootprint` is off, a worker thread
+of the daemon (`src/core/footprint-worker.ts`, through `footprints.ts`) samples the
+processes of the tracked jobs: a reading never delays the daemon nor a permit, and one
+that fails gives no figure. `footprint.ts` holds the one rule of what a job is: the
+descendants of its command, the processes of its group, those that an earlier sample saw
+there (by pid and start time), and on Linux those whose environment carries
+`LOAD_LOCK_JOB`, a digest of the permit token that `run-job.ts` sets. `process-readers.ts`
+holds a reader per system: `/proc`, `ps`, and one PowerShell that lives as long as the
+jobs. On Linux `cutime` and `cstime` carry the CPU time of a process that ended to the
+one that waited for it, so that of short processes is counted.
+
+A sample comes 250 ms after the one before for a young job, and up to 2 s for an old one,
+later when the samples would take more than their share of the time: 0.4% of a core on
+Linux, plus 0.2% for the proportional memory (`smaps_rollup`, milliseconds for a large
+process), which is read less often than the memory a process shares with nobody. Each job lets
+0.16 s be spent ahead. Only the stats read these figures: admission does not.
 
 **Ownership.** A request belongs to the agent id that acquired it, and to the
 session of the harness process it was acquired from. `claim`, `cancel` and

@@ -1,0 +1,92 @@
+/** Samples the jobs that the daemon names, in a thread of its own: a reading may take long, and never holds the daemon. */
+import { parentPort } from "node:worker_threads";
+import type { Footprint } from "../shared/protocol.js";
+import { FootprintSampler, type FollowedJob } from "./footprint.js";
+import { processReader, type ProcessReader } from "./process-readers.js";
+
+export interface Sampled {
+  footprints: [requestId: string, Footprint][];
+  /** Why this sample gives no figure. */
+  failure?: string;
+}
+
+/** Between two samples, an eighth of the age of the youngest job: its last sample then covers most of it. */
+const AGE_PART = 8;
+const [SHORTEST_MS, LONGEST_MS] = [250, 2_000];
+const AFTER_FAILURE_MS = 10_000;
+/** The first readings of a job cost more than the next ones: each job lets this much of the share be spent ahead. */
+const AHEAD_MS = 30_000;
+
+/** Spaces the samples out, so that they take no more than `share` of the time. */
+export class Pace {
+  private creditMs: number;
+  private at = 0;
+
+  constructor(private readonly share: number) {
+    this.creditMs = share * AHEAD_MS;
+  }
+
+  jobStarted(): void {
+    this.creditMs = this.share * AHEAD_MS;
+  }
+
+  /** How long to wait after a sample that ended at `now` and took `tookMs`, for a youngest job of `ageMs`. */
+  delayMs(now: number, tookMs: number, ageMs: number): number {
+    this.creditMs = Math.min(this.share * AHEAD_MS, this.creditMs + (now - this.at) * this.share) - tookMs;
+    this.at = now;
+    return Math.max(Math.min(Math.max(ageMs / AGE_PART, SHORTEST_MS), LONGEST_MS), -this.creditMs / this.share);
+  }
+}
+
+export function followJobs(reader: ProcessReader, send: (sampled: Sampled) => void): (jobs: FollowedJob[]) => void {
+  const sampler = new FootprintSampler(reader);
+  const pace = new Pace(reader.share);
+  const since = new Map<string, number>();
+  let jobs: FollowedJob[] = [];
+  let timer: NodeJS.Timeout | undefined;
+  let sampling = false;
+  let changed = false;
+  let spent = reader.spentMs?.() ?? 0;
+
+  const sample = async () => {
+    sampling = true;
+    changed = false;
+    const sampled = jobs;
+    const start = performance.now();
+    let delay = AFTER_FAILURE_MS;
+    try {
+      const footprints = [...(await sampler.sample(sampled))];
+      const end = performance.now();
+      const total = reader.spentMs?.();
+      delay = pace.delayMs(end, total === undefined ? end - start : total - spent, end - Math.max(...sampled.map(({ requestId }) => since.get(requestId)!)));
+      spent = total ?? 0;
+      if (sampled.length) send({ footprints });
+    } catch (err) {
+      send({ footprints: [], failure: (err as Error).message });
+    }
+    sampling = false;
+    if (changed) void sample();
+    else if (jobs.length) timer = setTimeout(() => void sample(), delay);
+  };
+
+  return (next) => {
+    const now = performance.now();
+    for (const { requestId } of next) {
+      if (since.has(requestId)) continue;
+      since.set(requestId, now);
+      pace.jobStarted();
+    }
+    for (const requestId of since.keys()) if (!next.some((job) => job.requestId === requestId)) since.delete(requestId);
+    jobs = next;
+    changed = true;
+    if (sampling) return;
+    clearTimeout(timer);
+    void sample();
+  };
+}
+
+if (parentPort) {
+  const port = parentPort;
+  const follow = followJobs(processReader(), (sampled) => port.postMessage(sampled));
+  port.on("message", follow);
+}

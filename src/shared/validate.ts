@@ -58,7 +58,7 @@ export const RPC_PARAMS: { [M in RpcMethod]: SpecOf<RpcParams<M>> } = {
   },
   end_wait: { required: { callId: finite } },
   claim: { required: { offerToken: nonEmptyText }, optional: { agentId: nonEmptyText, harness: nonEmptyText } },
-  release: { required: { permitToken: nonEmptyText }, optional: { outcome: text, reason: text, givenUp: flag, session: nonEmptyText, unused: flag } },
+  release: { required: { permitToken: nonEmptyText }, optional: { outcome: text, reason: text, givenUp: flag, session: nonEmptyText, unused: flag, exitCode: integer } },
   decline: { required: { offerToken: nonEmptyText } },
   cancel: { required: { requestId: nonEmptyText }, optional: { agentId: nonEmptyText, harness: nonEmptyText, admin: flag, givenUp: flag, session: nonEmptyText, endedSession: nonEmptyText } },
   rejoin: { required: { requestId: nonEmptyText }, optional: { agentId: nonEmptyText, harness: nonEmptyText, session: nonEmptyText } },
@@ -273,6 +273,7 @@ const JOURNAL_ENTRY = {
     enqueuedAt: finite,
     requestedAt: finite,
     unnamed: flag,
+    overlapped: flag,
   },
 };
 

@@ -1,0 +1,60 @@
+/** The footprints of the tracked jobs, as the daemon gets them from the thread that samples. */
+import { Worker } from "node:worker_threads";
+import type { Footprint } from "../shared/protocol.js";
+import type { FollowedJob } from "./footprint.js";
+import type { Sampled } from "./footprint-worker.js";
+
+export interface FootprintsOptions {
+  onFootprint: (requestId: string, footprint: Footprint) => void;
+  /** Called once for a failure that lasts. */
+  onFailure: (failure: string) => void;
+  worker?: URL;
+}
+
+export class Footprints {
+  /** Why the last sample gave no figure; undefined once one did. */
+  failure: string | undefined;
+  private worker: Worker | undefined;
+  private followed = "";
+
+  constructor(private readonly opts: FootprintsOptions) {}
+
+  /** Samples `jobs`, and no other from now on. The thread starts with the first job. */
+  follow(jobs: FollowedJob[]): void {
+    const ids = jobs.map(({ requestId }) => requestId).join();
+    if (ids === this.followed) return;
+    this.followed = ids;
+    if (jobs.length > 0) this.worker ??= this.start();
+    this.worker?.postMessage(jobs);
+  }
+
+  stop(): void {
+    void this.worker?.terminate();
+    this.worker = undefined;
+  }
+
+  private start(): Worker | undefined {
+    try {
+      const worker = new Worker(this.opts.worker ?? new URL("./footprint-worker.js", import.meta.url));
+      worker.unref();
+      worker.on("message", ({ footprints, failure }: Sampled) => {
+        this.failed(failure);
+        for (const [requestId, footprint] of footprints) this.opts.onFootprint(requestId, footprint);
+      });
+      // The jobs of now stay without a figure; the next ones get another thread.
+      worker.on("error", (err) => {
+        if (this.worker === worker) this.worker = undefined;
+        this.failed(String((err as Error)?.message ?? err));
+      });
+      return worker;
+    } catch (err) {
+      this.failed((err as Error).message);
+      return undefined;
+    }
+  }
+
+  private failed(failure: string | undefined): void {
+    if (failure && failure !== this.failure) this.opts.onFailure(failure);
+    this.failure = failure;
+  }
+}

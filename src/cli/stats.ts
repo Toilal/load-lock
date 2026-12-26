@@ -1,5 +1,5 @@
 /** `load-lock stats` as text: a table, or a list where the terminal is too narrow for one. */
-import type { DurationStats, EndedPermitStats, FootprintStats, StatsResult } from "../shared/protocol.js";
+import type { DurationStats, EndedPermitStats, FootprintStats, MemoryKind, StatsResult } from "../shared/protocol.js";
 import { fmtDuration, printable } from "../shared/text.js";
 import { fmtBytes, fmtClock, trunc } from "../dashboard/view.js";
 
@@ -39,6 +39,12 @@ const FOOTPRINT: Figure[] = [
   { group: "memory", title: "highest", of: (r) => (r.footprint ? fmtBytes(r.footprint.highestMemoryBytes) : NONE) },
 ];
 
+const SHARED_PAGES: Record<MemoryKind, string> = {
+  pss: "shared pages divided among the processes",
+  rss: "shared pages counted for each process",
+  private: "shared pages left out",
+};
+
 function table(title: string, rows: Row[], width: number, figuresShown = FIGURES): string[] {
   const columns = figuresShown.map(({ group = "", title, of }) => {
     const cells = [group, title, ...rows.map(of)];
@@ -65,8 +71,14 @@ function stacked(row: Row, width: number): string[] {
 
 export function formatStats({ since, operations, agents, kept, footprints }: StatsResult, now: number, width: number): string {
   const counted = `since the daemon started at ${fmtClock(since)}, ${fmtDuration(Math.max(0, now - since))} ago`;
-  const unsupported = footprints?.on && !footprints.supported ? ["cores, memory: not sampled on this platform, Linux only"] : [];
-  if (operations.length === 0) return [`no permit has ended ${counted}`, ...unsupported].join("\n");
+  const unmeasured = !footprints?.on
+    ? []
+    : !footprints.supported
+      ? ["cores, memory: not sampled on this platform"]
+      : footprints.failure
+        ? [`cores, memory: the last sample failed: ${printable(footprints.failure)}`]
+        : undefined;
+  if (operations.length === 0) return [`no permit has ended ${counted}`, ...(unmeasured ?? [])].join("\n");
   const named = operations.map((o) => ({ ...o, name: printable(o.operation) }));
   const measured = named.filter((o) => o.footprint);
   return [
@@ -81,12 +93,10 @@ export function formatStats({ since, operations, agents, kept, footprints }: Sta
     "reclaimed: permits taken back, counted apart (median time held)",
     ...(measured.length
       ? [
-          "cores, memory: samples of the process group of tracked jobs; what left the group, as a container, is missed",
-          "cores: the average of a job; memory: the most in one sample, pages that processes share counted for each",
+          "cores, memory: samples of the processes of each job; what another program runs for it, as a container, is missed",
+          `cores: the average of a job; memory: the most in one sample, ${SHARED_PAGES[measured[0].footprint!.latest.memory]}`,
         ]
-      : footprints?.on && footprints.supported
-        ? ["cores, memory: sampled, no job measured yet"]
-        : unsupported),
+      : (unmeasured ?? ["cores, memory: sampled, no job measured yet"])),
     `figures: the last ${kept.permitsPerOperation} permits of each of the last ${kept.operations} operations`,
   ].join("\n");
 }

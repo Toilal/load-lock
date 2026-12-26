@@ -2,7 +2,7 @@
  * Waits and hold durations of the permits that ended since the daemon started,
  * by operation and by agent. Bounded, in memory only.
  */
-import type { DurationStats, Footprint, FootprintStats, PermitStats, StatsResult } from "../shared/protocol.js";
+import type { DurationStats, FootprintStats, JobMeasure, PermitStats, StatsResult } from "../shared/protocol.js";
 
 export const PERMITS_KEPT = 100;
 export const OPERATIONS_KEPT = 200;
@@ -16,7 +16,7 @@ export interface EndedPermit {
   heldMs: number;
   /** Taken back rather than ended by its owner or its job. */
   reclaimed: boolean;
-  footprint?: Footprint;
+  footprint?: JobMeasure;
 }
 
 export class EndedPermits {
@@ -83,6 +83,7 @@ function footprintStats(permits: EndedPermit[]): FootprintStats | undefined {
     count: footprints.length,
     medianCores: median(footprints.map((f) => f.cores).sort((a, b) => a - b)),
     highestMemoryBytes: Math.max(...footprints.map((f) => f.memoryBytes)),
+    latest: footprints[footprints.length - 1],
   };
 }
 

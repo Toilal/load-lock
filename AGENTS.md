@@ -56,7 +56,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
 
 - `src/core/` — daemon (`daemon-main.ts` entry, `daemon.ts` loop), state
   machine (`state.ts`), journal/persistence (`persist.ts`), machine
-  inspection (`sysinfo.ts`). The daemon is a long-lived process,
+  inspection (`sysinfo.ts`), CPU and memory of the jobs (`footprint*.ts`, in a
+  worker thread, with a reader per system in `process-readers.ts`). The daemon is a long-lived process,
   auto-spawned by clients on first use, communicating over a Unix socket.
 - `src/shared/` — `protocol.ts` (wire types; its `RpcMethods` map types the
   checks and the handlers of the daemon), `validate.ts` (daemon-side
