@@ -14,10 +14,10 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   ALIASES,
   FILE_OPTIONS,
-  FLAGS,
   hasSubcommands,
   INTERPRETER_VALUES,
   INTERPRETERS,
+  isFlag,
   LIGHT_COMMANDS,
   LONG_OPTIONS,
   OUTPUT_FILTERS,
@@ -275,7 +275,7 @@ function describeCommand(given: Word[], place: Place, ignored: Set<string>): Des
     if (isOption(text) && !(option && SECRET.test(option))) {
       args.push(place.cleanWord(text));
       names.push(shownArg(text));
-      option = text.includes("=") || FLAGS.has(text) || /^-[A-Za-z][\d$]/.test(text) ? undefined : text;
+      option = text.includes("=") || isFlag(toolName, text) || /^-[A-Za-z][\d$]/.test(text) ? undefined : text;
       continue;
     }
     const says = !option && !word.expands && subcommands.length < subcommandsOf(toolName, subcommands) && /^:?[A-Za-z][\w:.-]{0,39}$/.test(text);

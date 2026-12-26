@@ -106,7 +106,30 @@ export function subcommandsOf(tool: string, known: string[]): number {
 }
 
 /** Options of most tools that take no value: the word after them is not theirs. */
-export const FLAGS = new Set(["-s", "-q", "-v", "-B", "--silent", "--quiet", "--verbose"]);
+const FLAGS = new Set(
+  (
+    "-s -q -v -B --silent --quiet --verbose --debug --info --offline --locked --frozen --frozen-lockfile --recursive --continue --keep-going --release --all --workspaces " +
+    "--force --watch --stacktrace --scan --build-cache --configuration-cache --rerun-tasks --daemon --batch-mode --update-snapshots --also-make --if-present --ignore-scripts"
+  ).split(" "),
+);
+/** Those of one tool: with another, the word after them is their value. */
+const OWN_FLAGS: Record<string, string[]> = {
+  make: ["-k", "-i", "-n", "-r", "-R", "-w", "-S", "-t"],
+  gmake: ["-k", "-i", "-n", "-r", "-R", "-w", "-S", "-t"],
+  gradle: ["-i", "-d", "-S", "-m", "--parallel"],
+  mvn: ["-U", "-e", "-X", "-o", "-N", "-am", "-amd", "-ntp", "-fae", "-ff", "-fn", "-nsu"],
+  pnpm: ["-r", "-w", "--parallel", "--workspace-root", "--stream"],
+  yarn: ["--immutable"],
+  npm: ["--ws", "--include-workspace-root"],
+  docker: ["-D", "--tls", "--tlsverify"],
+  bazel: ["--batch"],
+};
+
+/** Whether an option of `tool` takes no value; one that is not known does, as that value may be secret. */
+export function isFlag(tool: string, option: string): boolean {
+  return FLAGS.has(option) || /^--no-[a-z-]+$/.test(option) || (Object.hasOwn(OWN_FLAGS, tool) && OWN_FLAGS[tool].includes(option));
+}
+
 /** Options whose value is a file that says what is run, as a configuration does, rather than one of the files it runs on. */
 export const FILE_OPTIONS = new Set(["-f", "-c", "-p", "-b", "-jar", "--file", "--config", "--config-file", "--configFile", "--project", "--build", "--manifest-path", "--settings", "--tsconfig"]);
 /** Options written with a single dash and several letters. */

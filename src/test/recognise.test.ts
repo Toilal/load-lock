@@ -33,6 +33,8 @@ function worktree(repo: string, name: string): string {
 const recognised = (command: Command, dir: string): JobIdentity => recogniseJob(command, dir) ?? assert.fail("nothing recognised");
 const ids = ({ job, family, tool, project }: JobIdentity) => ({ project: project.id, tool: tool.id, family: family.id, job: job.id });
 
+const programs: Record<string, string> = { "./gradlew": "gradle" };
+
 /** The first level at which two commands meet. */
 function common(a: Command, b: Command, dir: string, other = dir): string {
   const [left, right] = [ids(recognised(a, dir)), ids(recognised(b, other))];
@@ -108,6 +110,13 @@ test("AC-3: the options and the number of files make jobs of one family, another
   assert.equal(common("npm run test.unit", "npm run build.prod", dir), "tool");
   assert.equal(common("make test.unit", "make build.prod", dir), "tool");
   assert.equal(recognised("npm test a.test.js src/b.test.js", dir).job.name, "npm test (2 files)");
+  for (const run of ["gradle --no-daemon", "./gradlew --no-daemon --stacktrace", "pnpm -r", "make -k", "mvn -U -ntp", "mvn --batch-mode", "docker -D", "npm --silent"]) {
+    const plain = programs[run.split(" ")[0]] ?? run.split(" ")[0];
+    assert.equal(common(`${run} build`, `${plain} build`, dir), "family", run);
+    assert.equal(common(`${run} build`, `${run} test`, dir), "tool", run);
+  }
+  assert.equal(recognised("make -C lib test", dir).job.name, "make -C … test", "what an option takes is no target");
+  assert.equal(recognised("docker --context prod build", dir).family.name, "docker build");
   assert.equal(common("docker compose build", "docker compose up", dir), "tool");
   assert.equal(common("make -j$(nproc) test", "make test", dir), "family");
   assert.equal(common("node build.js", "node bench.js", dir), "project", "a script is what it runs");
