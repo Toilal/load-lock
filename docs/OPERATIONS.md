@@ -843,7 +843,7 @@ Semantics of changes:
   the entry of an agent; the 50 most recently updated are kept.
 - **Footprints** (`--sample-footprint on|off`, `sample_footprint` in the tools; on by
   default) — samples the CPU and the memory of tracked jobs for `load-lock stats` and the forecasts (see
-  "Diagnostics & recovery"). An older daemon refuses it.
+  "Diagnostics & recovery"). An older daemon refuses it. Off, the processes are still looked at as long as `lower_priority` is on.
 - **Priority** (`--lower-priority on|off`, `lower_priority` in the tools; on by default) — makes the last
   job started give way while the machine is short of CPU (see "When the CPU runs short"). An older daemon refuses it.
 
@@ -1141,8 +1141,9 @@ the average number of cores in use, and `memory`, the most memory met in a sampl
 processes of each tracked job: the descendants of its command, those of its process group,
 and on Linux those that left both, when `load-lock run` or `run_with_permit` started
 the job. In `--json`, `footprint.latest` gives the last job: its CPU time, its duration, its
-exit code, and whether it was alone. Only the forecasts use these figures;
-`load-lock configure --sample-footprint off --reason "..."` turns the sampling off.
+exit code, and whether it was alone. Only the forecasts use these figures, which
+`load-lock configure --sample-footprint off --reason "..."` turns off. The processes are still looked at to lower
+a job (see "When the CPU runs short"): add `--lower-priority off` for no sampling at all.
 
 | | Read with | CPU time of processes that ended between two samples | Memory (`footprint.latest.memory`) | Verified |
 | --- | --- | --- | --- | --- |
