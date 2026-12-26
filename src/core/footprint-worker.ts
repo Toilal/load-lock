@@ -92,8 +92,9 @@ export function followJobs(reader: ProcessReader, send: (sampled: Sampled) => vo
       delay = pace.delayMs(end, total === undefined ? end - start : total - spent, end - Math.max(...sampled.map(({ requestId }) => since.get(requestId)!)));
       spent = total ?? 0;
       if (sampled.length) send({ footprints });
-      if (!lower) await lowering.stop(sampled);
-      const again = lower && (await lowering.look({ jobs: sampled, processesOf: (id) => sampler.processesOf(id), usedMs: (id) => sampler.usedMs(id), outsideMs: sampler.outsideMs }));
+      const processesOf = (id: string) => sampler.processesOf(id);
+      if (!lower) await lowering.stop({ jobs: sampled, processesOf });
+      const again = lower && (await lowering.look({ jobs: sampled, processesOf, usedMs: (id) => sampler.usedMs(id), outsideMs: sampler.outsideMs }));
       atOnce = again && atOnce < MOST_AT_ONCE ? atOnce + 1 : 0;
       if (atOnce) delay = 0;
     } catch (err) {

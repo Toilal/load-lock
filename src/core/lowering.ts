@@ -96,10 +96,13 @@ export class Lowering {
   }
 
   /** Gives back what can be, what was lowered before this thread included. */
-  async stop(jobs: FollowedJob[]): Promise<void> {
-    this.takeUp(jobs);
+  async stop(seen: Pick<JobsSeen, "jobs" | "processesOf">): Promise<void> {
+    this.takeUp(seen.jobs);
     this.settleUnsure();
-    for (const requestId of this.lowered.keys()) await this.giveBack(requestId);
+    for (const [requestId, given] of this.lowered) {
+      if (seen.jobs.some((job) => job.requestId === requestId)) given.processes = this.ownProcesses(requestId, seen);
+      await this.giveBack(requestId);
+    }
     this.missed();
   }
 
@@ -152,7 +155,7 @@ export class Lowering {
   }
 
   /** Those of a job that a job started since, in it, does not have. */
-  private ownProcesses(requestId: string, { jobs, processesOf }: JobsSeen): JobProcess[] {
+  private ownProcesses(requestId: string, { jobs, processesOf }: Pick<JobsSeen, "jobs" | "processesOf">): JobProcess[] {
     const later = jobs.slice(jobs.findIndex((job) => job.requestId === requestId) + 1);
     const others = new Set(later.flatMap((job) => processesOf(job.requestId).map(({ pid }) => pid)));
     return processesOf(requestId).filter(({ pid }) => !others.has(pid));

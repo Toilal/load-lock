@@ -36,6 +36,7 @@ function machine({ refuses = [] as LoweredHow[] } = {}) {
   const told: [string, Lowered][] = [];
   const refused: string[] = [];
   const stuck = new Set<string>();
+  let raised: number[] = [];
   const weighed = new Set<string>();
   /** What the first way is asked for and does late: whether it is done. */
   const late = new Map<string, boolean>();
@@ -44,7 +45,7 @@ function machine({ refuses = [] as LoweredHow[] } = {}) {
     lower: async (id, list) => (back && late.has(id) ? (done.push(`late ${id}`), "unsure" as const) : !refuses.includes(how) && (done.push(`${how} ${id} ${list.map(({ pid }) => pid)}`), back && weighed.add(id), true)),
     ...(back && { isLowered: (id: string) => late.get(id) ?? weighed.has(id) }),
     keep: () => ({ changed: 0, beyond: [] }),
-    ...(back && { giveBack: async (id: string) => (done.push(`back ${id}`), !stuck.has(id) && (weighed.delete(id), true)) }),
+    ...(back && { giveBack: async (id: string, list: JobProcess[]) => (done.push(`back ${id}`), (raised = list.map(({ pid }) => pid)), !stuck.has(id) && (weighed.delete(id), true)) }),
     forget: () => {},
   });
   const cpu = {
@@ -74,7 +75,8 @@ function machine({ refuses = [] as LoweredHow[] } = {}) {
     job: (id: string, more: Partial<FollowedJob>) => (jobs = jobs.map((job) => (job.requestId === id ? { ...job, ...more } : job))),
     holds: (id: string, ...pids: number[]) => processes.set(id, pids.map(processOf)),
     restart: () => (lowering = make()),
-    stop: () => lowering.stop(jobs),
+    raised: () => raised,
+    stop: () => lowering.stop({ jobs, processesOf: (id) => processes.get(id) ?? [] }),
     async pass(seconds: number) {
       for (let i = 0; i < seconds; i++) {
         ms += 1000;
@@ -341,8 +343,10 @@ test("turned off, it gives back what it can", async () => {
   await m.pass(12);
   m.restart();
   m.job("b", { lowered: m.told[0][1] });
+  m.holds("a", 100, 200, 201);
+  m.holds("b", 200, 201);
   await m.stop();
-  assert.deepEqual(m.done.slice(1), ["back b"], "even after a restart");
+  assert.deepEqual([m.done.slice(1), m.raised()], [["back b"], [200, 201]], "even after a restart");
 });
 
 // ------------------------------------------------------------------- figures
