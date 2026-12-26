@@ -14,6 +14,8 @@ const ASKING_PER_CORE = 0.03;
 const ASKING_LEAST = 0.1;
 /** Those that are not lowered are still short of CPU when they take this share of it: beside them, a lowered job keeps about a tenth. */
 const TAKEN = 0.8;
+/** How many times a way that does not say in time is asked before the job is left as it is. */
+const MOST_ASKED = 3;
 /** The figures of a shorter time say little. */
 const MIN_SPAN_MS = 200;
 
@@ -54,7 +56,7 @@ export class Lowering {
   /** What no way lowers, or that is as low already. */
   private left = new Set<string>();
   /** What a way may still lower, after it did not say in time. */
-  private unsure = new Map<string, Way>();
+  private unsure = new Map<string, { way: Way; asked: number }>();
   private timesBack = new Map<string, number>();
   private short: Lasting | undefined;
   private enough: Lasting | undefined;
@@ -119,9 +121,10 @@ export class Lowering {
   }
 
   private settleUnsure(): void {
-    for (const [requestId, way] of this.unsure) {
+    for (const [requestId, { way }] of this.unsure) {
       if (!way.isLowered?.(requestId)) continue;
       this.unsure.delete(requestId);
+      this.left.delete(requestId);
       this.record(requestId, way);
     }
   }
@@ -210,8 +213,10 @@ export class Lowering {
     for (const way of this.options.ways) {
       const result = await way.lower(requestId, processes);
       if (result === "unsure") {
-        this.unsure.set(requestId, way);
-        return false;
+        const asked = (this.unsure.get(requestId)?.asked ?? 0) + 1;
+        this.unsure.set(requestId, { way, asked });
+        if (asked < MOST_ASKED) return false;
+        break;
       }
       if (result === true) {
         this.unsure.delete(requestId);

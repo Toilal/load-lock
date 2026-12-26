@@ -199,13 +199,18 @@ test("a job that may still be lowered gets no second way, is asked for again, an
   assert.deepEqual([m.done, m.told, m.refused], [["late b"], [], []]);
   await m.pass(11);
   assert.deepEqual(m.done, ["late b", "late b"]);
+  await m.pass(22);
+  assert.deepEqual([m.done.slice(2), m.refused], [["late b", "cpu_weight a 100"], ["b"]], "then the next job has its turn");
   m.set("enough", { a: 1, b: 1 });
   m.late.set("b", true);
   await m.pass(1);
-  assert.deepEqual(m.told.map(([id, { how }]) => [id, how]), [["b", "cpu_weight"]]);
+  assert.deepEqual(m.told.map(([id, { how }]) => [id, how]), [["a", "cpu_weight"], ["b", "cpu_weight"]]);
   m.late.delete("b");
-  await m.pass(32);
-  assert.deepEqual(m.done.slice(2), ["back b"]);
+  await m.pass(64);
+  assert.deepEqual(m.done.slice(4), ["back a", "back b"]);
+  m.set("short", { a: 5, b: 5 });
+  await m.pass(12);
+  assert.deepEqual(m.done.slice(6), ["cpu_weight b 200"], "and it can be lowered again");
 
   const off = machine();
   off.late.set("b", false);
