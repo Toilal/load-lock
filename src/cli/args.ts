@@ -12,6 +12,8 @@ const FLAGS = {
   version: { type: "boolean" },
   json: { type: "boolean" },
   admin: { type: "boolean" },
+  all: { type: "boolean" },
+  apart: { type: "boolean" },
   agent: { type: "string", value: "<id>" },
   author: { type: "string", value: "<name>" },
   capture: { type: "boolean" },
@@ -93,6 +95,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
       { names: ["decline"], desc: "decline an offered permit (capacity passes to the next waiter)", required: ["offer"] },
       { names: ["rejoin"], desc: "rejoin the queue after your offer expired or you declined", required: ["id"], optional: ["agent"] },
       { names: ["mark-started"], desc: "mark a permit, given by --permit or LOAD_LOCK_PERMIT, as started when no pid can be attached", optional: ["permit"] },
+      { names: ["mark-stopping"], desc: "tell that the job of a permit, given by --permit or LOAD_LOCK_PERMIT, is about to be stopped: nothing is learnt of its run; starts no daemon", optional: ["permit"] },
       { names: ["attach-pid"], desc: "tie a running process and its process group to a permit, given by --permit or LOAD_LOCK_PERMIT (auto-release on exit); --command is that of the process, when it is not the one given to acquire, run in the current directory unless it starts with cd <dir> &&", required: ["pid"], optional: ["permit", "command"] },
       { names: ["heartbeat"], desc: "renew the untracked-permit lease of an agent (adapters call this periodically)", optional: ["agent"] },
     ],
@@ -109,7 +112,8 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
     items: [
       { names: ["status"], desc: "pools, holders, offers, queue — the machine-wide view", optional: ["pool", "json"] },
       { names: ["pending"], desc: "your outstanding offers, queue entries and paused requests", optional: ["agent"] },
-      { names: ["stats"], desc: "how long permits were waited for and held since the daemon started, per operation and per agent; starts no daemon", optional: ["json"] },
+      { names: ["stats"], desc: "how long permits were waited for and held since the daemon started, per operation and per agent, and what each job is expected to need, by project; starts no daemon", optional: ["json"] },
+      { names: ["explain"], desc: "what a command, given between quotes, or a job, by its id in stats, is taken for: what of it was ignored, its last runs and where its forecast comes from; the command is not run; --apart has it learnt apart from the commands that differ by their files or variables only (once forgotten, it is learnt with them again, without its past runs)", word: "<command line> | <job id>", optional: ["cwd", "apart", "json"] },
       { names: ["events"], desc: "event log of the running daemon", optional: ["since", "epoch", "agent", "follow"] },
       { names: ["inspect", "machine"], desc: "machine resources (incl. cgroup limits) and current pressure" },
       { names: ["config", "get-config"], desc: "current configuration" },
@@ -126,6 +130,12 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
         required: ["reason"],
         optional: ["author", "expected-version", "pool", "capacity", "create", "remove", "offer-timeout-ms", "max-wait-ms", "max-turn-wait-ms", "start-timeout-ms", "untracked-lease-ms", "sample-footprint", "heavy-work-heuristic"],
       },
+    ],
+  },
+  {
+    title: "learnt jobs",
+    items: [
+      { names: ["forget"], desc: "forget what was learnt of a job, given as to explain, or of all with --all", word: "<command line> | <job id>", optional: ["cwd", "all", "json"] },
     ],
   },
   {

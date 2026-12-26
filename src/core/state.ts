@@ -59,6 +59,7 @@ import {
   EventsResult,
   Footprint,
   JobMeasure,
+  JobUse,
   GetConfigResult,
   HolderAhead,
   HolderDiag,
@@ -76,6 +77,7 @@ import {
   RejoinParams,
   ReleaseParams,
   ReleaseResult,
+  RunningJob,
   StatsResult,
   StatusResult,
 } from "../shared/protocol.js";
@@ -85,6 +87,7 @@ import { checkConfigChanges, checkNewPoolName, readJournalEntry } from "../share
 import type { FollowedJob } from "./footprint.js";
 import { jobMark } from "../shared/job-mark.js";
 import { EndedPermits } from "./stats.js";
+import { type EndedRun, LearntJobs } from "./learnt.js";
 import { checkWeight } from "../shared/weight.js";
 
 import { randomBytes } from "node:crypto";
@@ -145,6 +148,14 @@ interface Entry {
   job?: JobIdentity;
   endCause?: EndCause;
   footprint?: Footprint;
+  /** At the last sample. */
+  use?: JobUse;
+  /** See JobStoppingParams. */
+  stopping?: boolean;
+  /** See CommandExitedParams. */
+  exitCode?: number;
+  /** See JobRun.untimed. */
+  untimed?: boolean;
   /** Another job ran at some time of this one. */
   overlapped?: boolean;
   /** Journal fields this version doesn't know (written by a newer daemon); written back as-is (issue #51). */
@@ -172,7 +183,7 @@ const JOURNAL_FIELDS: Record<keyof JournalEntry, true> = {
   formatVersion: true, requestId: true, pool: true, agentId: true, harness: true, agentLabel: true, cwd: true, opKey: true,
   reason: true, weight: true, permitToken: true, phase: true, pid: true, pgid: true, pidStartTime: true, claimedAt: true,
   startDeadline: true, startedAt: true, state: true, enqueuedAt: true, requestedAt: true,
-  unnamed: true, job: true, overlapped: true,
+  unnamed: true, job: true, overlapped: true, stopping: true, exitCode: true, untimed: true,
 };
 /**
  * Journal entry fields this version understands; everything else is carried through (issue #51).
@@ -228,6 +239,11 @@ function journaled(e: Entry) {
   };
 }
 
+/** What `timeout` exits with when it stops its command. */
+const TIMED_OUT = 124;
+/** 128 plus the number of the signal that ended a command. */
+const endedBySignal = (exitCode: number) => exitCode > 128 && exitCode <= 192;
+
 const RECLAIMED: Record<EndCause, boolean> = { released: false, job_ended: false, start_deadline: true, lease_expired: true, admin: true };
 
 /** What the stats count a request under. */
@@ -249,6 +265,7 @@ export class Machine {
   private events: MachineEvent[] = [];
   private nextEventId = 1;
   private endedPermits = new EndedPermits();
+  readonly learnt: LearntJobs;
   private clock: () => number;
   startedAt: number;
 
@@ -256,6 +273,7 @@ export class Machine {
     this.clock = clock;
     this.startedAt = clock();
     this.config = config ?? defaultConfig();
+    this.learnt = new LearntJobs(clock);
     this.pushEvent({ type: "daemon_started", targetAgent: "*" });
   }
 
@@ -683,6 +701,23 @@ export class Machine {
     if (running.length > 1) for (const e of running) e.overlapped = true;
   }
 
+  /** See JobStoppingParams. */
+  jobStopping(permitToken: string): void {
+    const e = this.heldByPermit(permitToken);
+    if (e) e.stopping = true;
+  }
+
+  /** The clock went on without the jobs that run, or back. */
+  clockJumped(): void {
+    for (const e of this.entries.values()) if (e.state === "held" && e.startedAt !== undefined) e.untimed = true;
+  }
+
+  /** See CommandExitedParams. */
+  commandExited(permitToken: string, exitCode: number): void {
+    const e = this.heldByPermit(permitToken);
+    if (e) e.exitCode = exitCode;
+  }
+
   /** Adapter heartbeat: extends untracked leases and records agent liveness. */
   heartbeat(agentId: string, harness?: string): void {
     const now = this.now();
@@ -709,7 +744,7 @@ export class Machine {
     this.finish(e, "released", "released", {
       outcome: boundedText(outcome.trim(), MAX_OUTCOME).trim() || undefined,
       detail: boundedText(reason.trim(), MAX_REASON).trim() || undefined,
-    }, { unused, exitCode });
+    }, { unused, exitCode, succeeded: exitCode === undefined ? outcome.trim() !== "failure" : exitCode === 0 });
     return { entry: this.snapshot(e), releasedNow: true };
   }
 
@@ -721,20 +756,22 @@ export class Machine {
   autoRelease(entryId: string, cause: string): void {
     const e = this.entries.get(entryId);
     if (!e || e.state !== "held") return;
-    this.finish(e, "auto_released", "job_ended", { detail: cause });
+    this.finish(e, "auto_released", "job_ended", { detail: cause }, { exitCode: e.exitCode, succeeded: e.exitCode === 0 });
   }
 
-  private finish(e: Entry, eventType: EventType, cause: EndCause, says: Pick<MachineEvent, "outcome" | "detail">, { unused = false, exitCode }: Pick<ReleaseParams, "unused" | "exitCode"> = {}): void {
+  private finish(e: Entry, eventType: EventType, cause: EndCause, says: Pick<MachineEvent, "outcome" | "detail">, { unused = false, exitCode, succeeded = false }: Pick<ReleaseParams, "unused" | "exitCode"> & { succeeded?: boolean } = {}): void {
     const pool = e.pool;
     if (!unused) {
+      const measure = e.footprint && this.measureOf(e, e.footprint, cause === "released", exitCode);
       this.endedPermits.add({
         operation: operationOf(e),
         agentId: e.agentId,
         waitMs: e.requestedAt === undefined ? undefined : Math.max(0, e.since - e.requestedAt),
         heldMs: Math.max(0, this.now() - e.since),
         reclaimed: RECLAIMED[cause],
-        footprint: e.footprint && this.measureOf(e, e.footprint, exitCode),
+        footprint: measure,
       });
+      if (e.job && e.startedAt !== undefined) this.learnt.add(e.job, { ...this.runOf(e, cause, measure, exitCode), succeeded });
     }
     e.state = "released";
     e.endCause = cause;
@@ -744,11 +781,25 @@ export class Machine {
     this.admit(pool);
   }
 
-  private measureOf(e: Entry, footprint: Footprint, exitCode?: number): JobMeasure {
+  private measureOf(e: Entry, footprint: Footprint, seenAtOnce: boolean, exitCode?: number): JobMeasure {
     const durationMs = Math.max(0, this.now() - (e.startedAt ?? e.since));
     // Only the end of a command that load-lock ran comes at once: another is seen by the next sweep, or told by its agent.
-    const cpuMs = Math.round(footprint.cores * (exitCode === undefined ? footprint.sampledMs : durationMs));
+    const cpuMs = Math.round(footprint.cores * (seenAtOnce && exitCode !== undefined && !e.untimed ? durationMs : footprint.sampledMs));
     return { ...footprint, durationMs, cpuMs, exitCode, alone: !e.overlapped };
+  }
+
+  private runOf(e: Entry, cause: EndCause, measure?: JobMeasure, exitCode?: number): Omit<EndedRun, "succeeded"> {
+    const durationMs = Math.max(0, this.now() - e.startedAt!);
+    const stopped = e.stopping || (exitCode !== undefined && (exitCode === TIMED_OUT || endedBySignal(exitCode)));
+    const partial = measure && !e.untimed && measure.sampledMs < durationMs / 2;
+    return {
+      durationMs,
+      exitCode,
+      alone: !e.overlapped,
+      ...(e.untimed && { untimed: true as const }),
+      ...(measure && { memoryBytes: measure.memoryBytes, memory: measure.memory, ...(partial ? { partial } : { cores: measure.cores }) }),
+      ...(RECLAIMED[cause] ? { notLearnt: "reclaimed" } : stopped ? { notLearnt: "stopped" } : {}),
+    };
   }
 
   // ------------------------------------------------------------------ expiry
@@ -915,7 +966,8 @@ export class Machine {
 
   // ------------------------------------------------------------------- status
 
-  status(pool?: string): StatusResult {
+  /** `jobs`: see StatusParams. */
+  status(pool?: string, jobs = false): StatusResult {
     const pools: PoolStatus[] = [];
     for (const name of pool ? [pool] : this.poolNames()) {
       if (!Object.hasOwn(this.config.pools, name)) throw this.unknownPool(name);
@@ -925,7 +977,7 @@ export class Machine {
       const paused: EntrySnapshot[] = [];
       for (const e of this.entries.values()) {
         if (e.pool !== name) continue;
-        if (e.state === "held") holders.push(this.snapshot(e));
+        if (e.state === "held") holders.push({ ...this.snapshot(e), ...(jobs && { running: this.runningJob(e) }) });
         else if (e.state === "offered") offers.push(this.snapshot(e));
         else if (e.state === "paused") paused.push(this.snapshot(e));
       }
@@ -950,19 +1002,44 @@ export class Machine {
     };
   }
 
+  private runningJob({ job, startedAt, use, footprint }: Entry): RunningJob | undefined {
+    if (!job || startedAt === undefined) return undefined;
+    return {
+      id: this.learnt.idOf(job),
+      name: job.job.name,
+      project: job.project.name,
+      directory: job.directory,
+      forecast: this.learnt.forecast(job),
+      uses: use && footprint && { ...use, highestMemoryBytes: footprint.memoryBytes, memory: footprint.memory },
+    };
+  }
+
   // ------------------------------------------------------------------- stats
 
   stats(): StatsResult {
     return { since: this.startedAt, ...this.endedPermits.report() };
   }
 
-  /** The latest measure of a job, for the stats: nothing else reads it. */
-  recordFootprint(requestId: string, footprint: Footprint): void {
+  /** The latest measure of a job, for what is shown and learnt: no permit depends on it. */
+  recordFootprint(requestId: string, footprint: Footprint, use?: JobUse): void {
     const e = this.entries.get(requestId);
-    if (e?.state === "held" && this.config.sampleFootprint) e.footprint = footprint;
+    if (e?.state !== "held" || !this.config.sampleFootprint) return;
+    e.footprint = footprint;
+    e.use = use;
   }
 
-  /** Undefined when no permit of the operations that hold the pool has ended. A holder past its usual time may never end: it comes last. */
+  /**
+   * How long the permit is usually held: by the forecast of its job, else as those of the operation were, else by the
+   * forecast of the family of its job. That of its project says too little.
+   */
+  private usualHoldMs(e: Entry): number | undefined {
+    const forecast = e.job && this.learnt.forecast(e.job);
+    const ofOperation = this.endedPermits.usualHoldMs(operationOf(e));
+    if (forecast?.durationMs === undefined || forecast.from === "project" || (forecast.from === "family" && ofOperation !== undefined)) return ofOperation;
+    return forecast.durationMs + (e.startedAt === undefined ? 0 : Math.max(0, e.startedAt - e.since));
+  }
+
+  /** Undefined when nothing tells it for the holders of the pool. A holder past its usual time may never end: it comes last. */
   holderAhead(pool: string): HolderAhead | undefined {
     let first: HolderAhead | undefined;
     const sooner = (a: HolderAhead, b: HolderAhead) => {
@@ -971,7 +1048,7 @@ export class Machine {
     };
     for (const e of this.entries.values()) {
       if (e.pool !== pool || e.state !== "held") continue;
-      const usualHoldMs = this.endedPermits.usualHoldMs(operationOf(e));
+      const usualHoldMs = this.usualHoldMs(e);
       if (usualHoldMs === undefined) continue;
       const holder = { usualHoldMs, heldForMs: Math.max(0, this.now() - e.since) };
       if (!first || sooner(holder, first)) first = holder;
@@ -1139,7 +1216,7 @@ export class Machine {
     this.config = next;
     this.history = history;
     // A figure of the first part of a job would pass for that of the whole job.
-    if (!next.sampleFootprint) for (const e of this.entries.values()) e.footprint = undefined;
+    if (!next.sampleFootprint) for (const e of this.entries.values()) e.footprint = e.use = undefined;
 
     this.pushEvent({
       type: "config_changed",
@@ -1195,6 +1272,9 @@ export class Machine {
         startDeadline: e.startDeadline,
         startedAt: e.startedAt,
         overlapped: e.overlapped,
+        stopping: e.stopping,
+        exitCode: e.exitCode,
+        untimed: e.untimed,
       });
     }
     // In queue order: enqueue times can be equal.
@@ -1270,6 +1350,9 @@ export class Machine {
         pidStartTime: j.pidStartTime,
         startedAt: j.startedAt,
         overlapped: j.overlapped,
+        stopping: j.stopping,
+        exitCode: j.exitCode,
+        untimed: j.untimed,
         lastSeen: this.now(),
       };
       if (e.startedAt !== undefined) running.push(e);

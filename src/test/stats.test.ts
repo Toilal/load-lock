@@ -265,7 +265,7 @@ test("load-lock stats starts no daemon, and says that none runs", async (t) => {
   const none = { env: daemonEnv(dir) };
   const { code, stdout } = await runCli(none, ["stats"]);
   assert.equal(code, 69);
-  assert.match(stdout, /^load-lock: nothing to show, the stats live in the daemon: daemon not running on /);
+  assert.match(stdout, /^load-lock: nothing to show, the stats are given by the daemon, which keeps what it learnt of the jobs: daemon not running on /);
   assert.equal((await statsOf(none)).running, false);
   assert.deepEqual(daemonsIn([dir]), []);
 });

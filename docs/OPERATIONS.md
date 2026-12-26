@@ -477,12 +477,12 @@ counting it as an active plugin.
 - `LOAD_LOCK_SESSION`: the session an adapter runs `acquire` or `rejoin` for,
   to name again in `cancel --ended-session`. Set by the Hermes plugin.
 - Files: `config.json` (settings + history), `journal.json` (held permits +
-  queued requests), `daemon.json` (pid, plus since #52 the daemon's
+  queued requests), `learnt.json` (what each job needs, from its last runs), `daemon.json` (pid, plus since #52 the daemon's
   `packageRoot` and `version`), `runtimes.json` (known runtime copies, see
   below), `spawn.lock` (bootstrap race guard), `daemon.lock` (held by the running
   daemon; one left by a crash is replaced at the next start), `daemon.log` (one line per
   start, stop, damaged file or failed write; becomes `daemon.log.1` at 1 MiB),
-  `config.json.corrupt` / `journal.json.corrupt` (the latest damaged file the
+  `config.json.corrupt` / `journal.json.corrupt` / `learnt.json.corrupt` (the latest damaged file the
   daemon set aside at start, or a copy of the journal when it left entries
   out).
 - **Known runtime copies** (since #52): every client envelope carries its
@@ -841,7 +841,7 @@ Semantics of changes:
 - **Guidance per agent** (`guidance.agent`, tools only) — `remove: true` removes
   the entry of an agent; the 50 most recently updated are kept.
 - **Footprints** (`--sample-footprint on|off`, `sample_footprint` in the tools; on by
-  default) — samples the CPU and the memory of tracked jobs for `load-lock stats` (see
+  default) — samples the CPU and the memory of tracked jobs for `load-lock stats` and the forecasts (see
   "Diagnostics & recovery"). An older daemon refuses it.
 
 ```sh
@@ -1089,8 +1089,12 @@ load-lock help
 load-lock doctor
 # human view: usage, holders w/ phase+pid, offers, queue, paused, each with its request id
 load-lock status
-# how long permits were waited for and held, per operation and per agent; --json for the figures in ms
+# what each job is expected to need, then how long permits were waited for and held; --json for the figures in ms
 load-lock stats
+# what a command is taken for, and where its forecast comes from
+load-lock explain "npm test"
+# forget what was learnt of a job, by its id or its command
+load-lock forget <id>
 # your own offers/queue entries (JSON)
 load-lock pending
 # the events so far, then new ones as they happen (grants, offers, releases, reclaims...), one JSON per line, across daemon restarts; with --since, only those after it
@@ -1103,22 +1107,38 @@ load-lock recover list
 load-lock recover force-release --id <request-id>
 ```
 
-`stats` helps to choose the capacity. It gives the count, the median and the
+`stats` starts with what each job is expected to need, by project: its runs, its duration, its cores
+and its memory (a high value), what its last run used with the gap to the forecast it had then, and
+the confidence: `good` from three runs, `low` below, `guess` when it comes from other
+jobs of its family or its project. `status` and `top` show the same for each job that runs, with what it uses now.
+Before you stop a job that `load-lock run` or `run_with_permit` does not run any more, `load-lock mark-stopping`
+with its permit has nothing learnt of that run. How a forecast is made is in [ARCHITECTURE.md](ARCHITECTURE.md). No permit depends on it.
+
+`explain` takes a command between quotes, from the directory it would run in (or `--cwd`), or the
+id of a job. It says the job and family the command is taken for, what of it was ignored, and
+its last runs, those that taught nothing included. The command is not run. When commands that differ by their
+files or their variables have been taken for one job by mistake, `load-lock explain "<command>" --apart`
+has that one learnt apart from then on, with its past runs; `load-lock forget` with its id
+removes these runs and has it learnt with the others again.
+`load-lock forget <id>` removes a job from the disk, and `forget --all` every job. Values of commands are never kept:
+names show `…` in their place. Jobs are forgotten after 90 days without a run, and 500 are kept.
+
+The rest of `stats` helps to choose the capacity. It gives the count, the median and the
 longest wait (from the request to the permit) and hold (from the permit to its
 end) of the permits that ended since the daemon started. Permits taken back
 (never started, lease expired, force-released) are counted apart, and those
 given back because no command could start are left out. An operation is
 the op key, or the reason for a `load-lock run` without `--op-key`. The daemon
 keeps in memory the last 100 permits of each of the 200 operations used last, and
-writes none of it: a restart empties the figures. `stats` starts no daemon, and
-exits 69 when none runs.
+writes none of it: a restart empties these figures, not what was learnt of the jobs. `stats`, `explain` and
+`forget` start no daemon, and exit 69 when none runs.
 
 `stats` also gives two figures per operation, in a table of their own: `cores`, the median over its permits of
 the average number of cores in use, and `memory`, the most memory met in a sample. The daemon samples the
 processes of each tracked job: the descendants of its command, those of its process group,
 and on Linux those that left both, when `load-lock run` or `run_with_permit` started
 the job. In `--json`, `footprint.latest` gives the last job: its CPU time, its duration, its
-exit code, and whether it was alone. Nothing else uses these figures;
+exit code, and whether it was alone. Only the forecasts use these figures;
 `load-lock configure --sample-footprint off --reason "..."` turns the sampling off.
 
 | | Read with | CPU time of processes that ended between two samples | Memory (`footprint.latest.memory`) | Verified |
@@ -1403,7 +1423,7 @@ and fragment the budget. The recipes below all use the same two mechanisms:
 
 **Grant the `sandbox` directory, never the state dir itself.** The files next
 to the main socket (`config.json`, `daemon.json`, `runtimes.json`,
-`journal.json`) are for the host only.
+`journal.json`, `learnt.json`) are for the host only.
 
 **If you set a sandbox up from an earlier version of these recipes, apply it
 again.** Setups that grant the whole state dir keep working through

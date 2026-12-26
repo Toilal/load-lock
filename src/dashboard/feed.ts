@@ -13,7 +13,8 @@
  *   retrying.
  * - Pulls `status` after each event burst (debounced) and a slow periodic
  *   refresh keeps heartbeat-driven fields (untracked lease deadlines)
- *   honest. No polling storm: event-driven by design.
+ *   honest. It comes more often while the use of a job is shown. No polling
+ *   storm: event-driven by design.
  *
  * Read-only: it never acquires a permit; dashboards are light work.
  */
@@ -38,6 +39,10 @@ export interface FeedOptions {
   eventHistory?: number;
   /** Slow safety refresh while live (default 15_000 ms; 0 disables). */
   slowRefreshMs?: number;
+  /** Ask for the job of each holder (default false). */
+  jobs?: boolean;
+  /** The refresh while a holder has a job, when they are asked for (default 2_000 ms; 0 disables). */
+  jobRefreshMs?: number;
   /** Debounce window for post-event status pulls (default 40 ms). */
   refreshDebounceMs?: number;
   /** Inspect refresh cadence (default 60_000 ms). */
@@ -62,6 +67,8 @@ export interface FeedOptions {
 const DEFAULTS = {
   eventHistory: 60,
   slowRefreshMs: 15_000,
+  jobs: false,
+  jobRefreshMs: 2_000,
   refreshDebounceMs: 40,
   inspectEveryMs: 60_000,
   reconnectBaseMs: 250,
@@ -89,6 +96,7 @@ export class DashboardFeed {
   private daemonStartedAt = 0;
   private refreshTimer: NodeJS.Timeout | null = null;
   private slowTimer: NodeJS.Timeout | null = null;
+  private jobTimer: NodeJS.Timeout | null = null;
   private driftTimer: NodeJS.Timeout | null = null;
   private drift: InstallDrift | null = null;
   private stopped = false;
@@ -161,6 +169,13 @@ export class DashboardFeed {
           }, this.opts.slowRefreshMs)
         : null;
     this.slowTimer?.unref?.();
+    this.jobTimer =
+      this.opts.jobs && this.opts.jobRefreshMs > 0
+        ? setInterval(() => {
+            if (this.state === "live" && this.status?.pools.some(({ holders }) => holders.some((h) => h.running))) void this.refresh().catch(() => {});
+          }, this.opts.jobRefreshMs)
+        : null;
+    this.jobTimer?.unref?.();
     this.driftTimer =
       this.opts.driftCheckMs > 0
         ? setInterval(() => {
@@ -185,9 +200,11 @@ export class DashboardFeed {
     this.waiting?.abort();
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     if (this.slowTimer) clearInterval(this.slowTimer);
+    if (this.jobTimer) clearInterval(this.jobTimer);
     if (this.driftTimer) clearInterval(this.driftTimer);
     this.refreshTimer = null;
     this.slowTimer = null;
+    this.jobTimer = null;
     this.driftTimer = null;
     this.unsub?.();
     this.unsub = null;
@@ -239,7 +256,7 @@ export class DashboardFeed {
     let pulled: NewEvents;
     try {
       [status, pulled] = await Promise.all([
-        this.ask<P.StatusResult>("status"),
+        this.ask<P.StatusResult>("status", { jobs: this.opts.jobs }),
         pullNewEvents({ request: this.ask }, this.cursor),
       ]);
       const startedAt = status.daemon?.startedAt;
@@ -285,7 +302,7 @@ export class DashboardFeed {
   async refresh(): Promise<void> {
     if (this.stopped) return;
     try {
-      this.setStatus(await this.ask<P.StatusResult>("status"));
+      this.setStatus(await this.ask<P.StatusResult>("status", { jobs: this.opts.jobs }));
     } catch (e) {
       if ((e as P.ProtocolError)?.code === "unavailable") {
         void this.handleDisconnect();

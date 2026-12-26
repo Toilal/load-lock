@@ -404,3 +404,30 @@ test("a job that is not one is refused, or left out of a journal that holds one"
   assert.equal(m.acquire({ agentId: "a", opKey: "k", reason: "r" }).entry?.job, entry?.job, "asked again without a command");
   assert.equal(m.acquire({ agentId: "a", opKey: "k", reason: "r", job }).entry?.job?.job.name, "npm test", "asked again with another one");
 });
+
+test("two commands that differ behind ~/ in quotes are two jobs, with the home inside a checkout (#198)", (t) => {
+  const home = process.env.HOME!;
+  const outer = repository(t);
+  const nested = join(outer, "home", "me");
+  mkdirSync(join(nested, "sub"), { recursive: true });
+  t.after(() => void (process.env.HOME = home));
+  process.env.HOME = nested;
+  for (const [a, b] of [["tool '~/a'", "tool '~/b'"], ["tool --out='~/a/x'", "tool --out='~/b/x'"], ["tool '~/a;~/c'", "tool '~/b;~/c'"]]) {
+    for (const dir of [outer, nested]) assert.notEqual(common(a, b, dir), "job", `${a}, in ${dir}`);
+  }
+  assert.equal(common("tool '~/sub'", `tool '${nested}/sub'`, outer), "job");
+});
+
+test("the variant of a job is told by its files and its variables, without its secrets nor the path of the checkout", (t) => {
+  const repo = repository(t);
+  const tree = worktree(repo, "agent-1");
+  const variant = (command: string, dir = repo) => recognised(command, dir).variant;
+  assert.equal(variant("npm test"), undefined);
+  assert.equal(common("pytest a.py", "pytest b.py", repo), "job");
+  assert.notEqual(variant("pytest a.py"), variant("pytest b.py"));
+  assert.notEqual(variant("MODE=full make"), variant("MODE=quick make"));
+  assert.notEqual(variant("export MODE=full && make"), variant("export MODE=quick && make"));
+  assert.equal(variant("pytest a.py b.py"), variant("timeout 60 pytest ./b.py a.py | tail -3"));
+  assert.equal(variant(`pytest ${tree}/a.py`, tree), variant(`pytest ${repo}/a.py`));
+  assert.equal(variant("API_TOKEN=x make"), undefined);
+});

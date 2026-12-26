@@ -1,7 +1,7 @@
 /** `load-lock stats` as text: a table, or a list where the terminal is too narrow for one. */
-import type { DurationStats, EndedPermitStats, FootprintStats, MemoryKind, StatsResult } from "../shared/protocol.js";
+import type { DurationStats, EndedPermitStats, ExplainJobResult, FootprintStats, Forecast, JobIdentity, JobRun, LearntJob, MemoryKind, StatsResult } from "../shared/protocol.js";
 import { fmtDuration, printable } from "../shared/text.js";
-import { fmtBytes, fmtClock, trunc } from "../dashboard/view.js";
+import { fmtBytes, fmtClock, needsText, trunc } from "../dashboard/view.js";
 
 const NONE = "-";
 const GAP = "  ";
@@ -39,7 +39,7 @@ const FOOTPRINT: Figure[] = [
   { group: "memory", title: "highest", of: (r) => (r.footprint ? fmtBytes(r.footprint.highestMemoryBytes) : NONE) },
 ];
 
-const SHARED_PAGES: Record<MemoryKind, string> = {
+const SHARED_PAGES: Record<string, string> = {
   pss: "shared pages divided among the processes",
   rss: "shared pages counted for each process",
   private: "shared pages left out",
@@ -69,7 +69,11 @@ function stacked(row: Row, width: number): string[] {
   ];
 }
 
-export function formatStats({ since, operations, agents, kept, footprints }: StatsResult, now: number, width: number): string {
+export function formatStats(stats: StatsResult, now: number, width: number): string {
+  return [...(stats.jobs?.length ? [learntJobs(stats.jobs, now, width), ""] : []), endedPermits(stats, now, width)].join("\n");
+}
+
+function endedPermits({ since, operations, agents, kept, footprints }: StatsResult, now: number, width: number): string {
   const counted = `since the daemon started at ${fmtClock(since)}, ${fmtDuration(Math.max(0, now - since))} ago`;
   const unmeasured = !footprints?.on
     ? []
@@ -100,4 +104,103 @@ export function formatStats({ since, operations, agents, kept, footprints }: Sta
       : (unmeasured ?? ["cores, memory: sampled, no job measured yet"])),
     `figures: the last ${kept.permitsPerOperation} permits of each of the last ${kept.operations} operations`,
   ].join("\n");
+}
+
+// -------------------------------------------------------------- learnt jobs
+
+/** In the text: `--json` gives them all. */
+const JOBS_SHOWN = 50;
+
+export const shortId = ({ id }: Pick<LearntJob, "id">): string => id.slice(0, 8);
+
+const plural = (count: number, what: string) => `${count} ${what}${count === 1 ? "" : "s"}`;
+const ago = (at: number, now: number) => `${fmtDuration(Math.max(0, now - at))} ago`;
+
+const FROM: Record<Forecast["from"], string> = { job: "of this job", family: "of other jobs of its family", project: "of other jobs of its project" };
+const confidenceText = ({ confidence, runs, from }: Forecast) => `${confidence}, from ${plural(runs, "run")} ${FROM[from]}`;
+
+const NOT_LEARNT: Record<string, string> = { stopped: "stopped", reclaimed: "its permit was taken back", ended_early: "ended much sooner than usual, without a known success" };
+const notLearntText = ({ notLearnt, untimed }: JobRun) =>
+  notLearnt ? `nothing learnt: ${NOT_LEARNT[notLearnt] ?? "of no use to a forecast"}` : untimed ? "only its memory learnt: the machine slept, or its clock changed" : "";
+
+const gap = (used?: number, expected?: number) => {
+  if (used === undefined || !expected) return "";
+  const percent = Math.round((used / expected - 1) * 100);
+  return ` (${percent < 0 ? "" : "+"}${percent}%)`;
+};
+
+/** Duration, cores and memory; for a run, with the gap to the forecast that it had. */
+function needs({ durationMs, cores, memoryBytes, memory }: Partial<Pick<Forecast, "durationMs" | "cores" | "memoryBytes" | "memory">>, expected?: Forecast): string[] {
+  const comparable = expected?.memory === memory ? expected?.memoryBytes : undefined;
+  return [
+    durationMs === undefined ? NONE : fmtDuration(durationMs) + gap(durationMs, expected?.durationMs),
+    cores === undefined ? NONE : `${cores.toFixed(1)} cores${gap(cores, expected?.cores)}`,
+    memoryBytes === undefined ? NONE : fmtBytes(memoryBytes) + gap(memoryBytes, comparable),
+  ];
+}
+
+/** Rows of cells, each column as wide as its widest one. */
+function aligned(rows: string[][]): string[] {
+  const sizes = rows[0].map((_, column) => Math.max(...rows.map((row) => row[column].length)));
+  return rows.map((row) => row.map((cell, column) => cell.padEnd(sizes[column])).join(GAP).trimEnd());
+}
+
+function learntJobs(jobs: LearntJob[], now: number, width: number): string {
+  const shown = jobs.slice(0, JOBS_SHOWN);
+  const byProject = new Map<string, LearntJob[]>();
+  for (const job of shown) {
+    const same = byProject.get(job.project.id);
+    if (same) same.push(job);
+    else byProject.set(job.project.id, [job]);
+  }
+  const figures = aligned(shown.flatMap(({ forecast, last }) => [["forecast", ...needs(forecast ?? {})], ["last run", ...needs(last ?? {}, last?.expected)]]));
+  const lines = ["what each job is expected to need, from its runs"];
+  for (const same of byProject.values()) {
+    lines.push("", `project ${same[0].project.name}`);
+    for (const job of same) {
+      const at = shown.indexOf(job) * 2;
+      const { directory, variant, runs, forecast, last } = job;
+      const title = `  ${shortId(job)}  ${job.job.name}${directory ? ` in ${directory}` : ""}${variant ? " (kept apart)" : ""}`;
+      lines.push(
+        trunc(title, width),
+        `    ${plural(runs, "run")}, the last ${last ? ago(last.at, now) : "not known"}; confidence: ${forecast ? confidenceText(forecast) : "none"}`,
+        `    ${figures[at]}`,
+        ...(last ? [`    ${figures[at + 1]}${notLearntText(last) && `  ${notLearntText(last)}`}`] : []),
+      );
+    }
+  }
+  return [
+    ...lines.map(printable),
+    "",
+    "forecast: of the next run, with a high value for the memory; last run: what it used, against the forecast it had then",
+    "load-lock explain <id> tells where a forecast comes from, load-lock forget <id> forgets it",
+    ...(jobs.length > shown.length ? [`${plural(jobs.length - shown.length, "job")} that ran before these: load-lock stats --json`] : []),
+  ].join("\n");
+}
+
+/** `load-lock explain` as text. `recognised`: the command that was given, unless an id was. */
+export function formatExplained({ learnt, history, forecast }: ExplainJobResult, recognised: JobIdentity | undefined, now: number): string {
+  const { project, directory, job, family, ignored } = (recognised ?? learnt)!;
+  const variants = [...new Set(history.map(({ variant }) => variant))];
+  const several = variants.length > 1;
+  const runs = history.map((run) => [
+    ago(run.at, now),
+    ...needs(run, run.expected),
+    run.exitCode === undefined ? "" : `exit ${run.exitCode}`,
+    run.alone ? "" : "beside others",
+    several ? `variant ${run.variant?.slice(0, 4) ?? "none"}` : "",
+    notLearntText(run),
+  ]);
+  return [
+    `command   ${job.name}`,
+    `project   ${project.name}${directory ? `, in ${directory}` : ""}`,
+    `job       ${learnt ? `${shortId(learnt)}${learnt.variant ? ", kept apart from the other commands of its job" : ""}, ${plural(learnt.runs, "run")}` : "never ran"}`,
+    `family    ${family.name}`,
+    `ignored   ${ignored.join("; ") || "nothing"}`,
+    `forecast  ${forecast ? `${needsText(forecast)}; confidence: ${confidenceText(forecast)}` : "none: neither this job nor another of its project has run"}`,
+    ...(runs.length ? ["", "last runs, the gap to the forecast that each had in brackets", ...aligned(runs).map((row) => `  ${row}`)] : []),
+    ...(several ? ["", "These runs differ by the names of their files or their variables. To have one learnt apart: load-lock explain '<its command>' --apart"] : []),
+  ]
+    .map(printable)
+    .join("\n");
 }

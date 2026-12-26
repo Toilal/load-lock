@@ -125,8 +125,10 @@ use the generic stdio server; plain shells use the CLI:
 load-lock run --reason "nightly build" -- npm run build
 # machine-wide view
 load-lock status
-# waits and durations of finished permits, to choose the capacity
+# what each job needs, by project, then waits and durations of finished permits
 load-lock stats
+# what a command is taken for, and where its forecast comes from
+load-lock explain "npm run build"
 # live read-only dashboard (q quits)
 load-lock dashboard
 # one-screen usage of every command

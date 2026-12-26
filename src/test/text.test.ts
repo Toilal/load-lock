@@ -119,7 +119,7 @@ test("run gives back its request when its command is longer than an op key", asy
   assert.deepEqual((await c.request("status", {})).pools[0].queue, []);
 });
 
-test("run keeps the digest of a long command in its reason", async (t) => {
+test("run gives as its reason its command without the values, and an id that tells them apart", async (t) => {
   const d = await startDaemon(t);
   const c = d.client();
   onCleanup(t, () => c.close());
@@ -127,8 +127,7 @@ test("run keeps the digest of a long command in its reason", async (t) => {
   assert.equal(code, 0);
   const { events } = await c.request("events", {});
   const { reason } = events.find((e: any) => e.type === "granted").entry;
-  assert.match(reason, /^true x+… \(sha256 [0-9a-f]{12}\)$/);
-  assert.equal(reason.length, MAX_REASON);
+  assert.match(reason, /^true … #[0-9a-f]{6}$/);
 });
 
 test("run sends its op key as given: a daemon of an earlier version matches it so", async (t) => {

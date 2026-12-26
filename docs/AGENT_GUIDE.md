@@ -309,7 +309,7 @@ load-lock wait --id <request-id> --timeout 120000
 load-lock help
 ```
 
-`run`, `release`, `attach-pid` and `mark-started` also take the permit from the
+`run`, `release`, `attach-pid`, `mark-started` and `mark-stopping` also take the permit from the
 `LOAD_LOCK_PERMIT` environment variable, which keeps it out of the process list;
 `--permit` wins when both are given. What they start does not inherit it.
 

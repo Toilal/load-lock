@@ -184,8 +184,36 @@ held, and whether it was reclaimed. The operation is the op key, or the reason o
 a request nobody can name again (`unnamed`). The last 100 permits of the 200
 operations used last are kept, in memory only; a permit whose job ended while the
 daemon was down is left out, as its end is not known. `load-lock stats` shows
-them, and a `queued` answer gives the median hold of the holder expected to end
-first, never the text of its request.
+them, and a `queued` answer gives how long the holder expected to end first usually
+holds its permit, by the forecast of its job, else by this median, never the text of its request.
+
+**Forecasts (issue #194).** Each run of a recognised job teaches what it needs
+(`src/core/learnt.ts`): its duration, its cores, its memory. `learnt.json` keeps its last 10
+runs that teach something, 5 that do not, and a forecast is worked out from them whenever
+one is asked for.
+
+- **Memory** is the highest of the runs, each counting in full until two others have
+  followed it, then 10% less with each one: a run above the forecast raises it at once, and it
+  comes down slowly. Only runs whose memory was read the same way (`pss`, `rss`, `private`)
+  as the latest one count.
+- **Duration and cores** follow the runs, by half of the gap up and a fifth of it down, and
+  less for a run that had another job beside it.
+- **A sleep of the machine**, or a change of its clock, shows as a gap between two sweeps of the
+  daemon: the jobs that ran then teach their memory only (`untimed`).
+- **Nothing is learnt** from a run that was stopped (by `job_stop`, a signal or `timeout`),
+  whose permit was taken back, or that ended in under half of its usual duration
+  (10 s when none is known) without being known to have succeeded: it failed, or the daemon saw
+  the processes of `attach_pid` end, whose exit code nobody tells. It is kept with its reason (`notLearnt`), for `explain`.
+- **A job that never ran** takes the forecast of the jobs of its family, else of its project:
+  their middle duration and cores, their highest memory, and `guess` for its confidence.
+- **Bounds:** 500 jobs, those that ran the longest ago going first, and 90 days without a run.
+- **Variants:** the names of files and the variables set do not count for a job. The client sends
+  a digest of them (`variant`), kept with each run, so that `explain --apart` can have one variant learnt
+  as a job of its own, with its past runs.
+- **Rules:** the ids of a job depend on `RECOGNITION_RULES`, sent with it. A copy of load-lock with other rules
+  gives other ids, so that its runs never teach the same forecast.
+
+No permit depends on a forecast.
 
 **Footprints (issues #43 and #192).** Unless `sampleFootprint` is off, a worker thread
 of the daemon (`src/core/footprint-worker.ts`, through `footprints.ts`) samples the
@@ -205,7 +233,7 @@ process), which is read less often than the memory backed by no file (`statm`). 
 another show what they share as their own: `proportional-memory.ts` takes together those that
 have the same stack address, which the kernel draws for each program run and a fork keeps.
 Between two readings each counts for its part in the last one and what it gained since, and one
-that came for what it has beyond the process it was forked from. Each job lets 0.16 s be spent ahead. Only the stats read these figures: admission does not.
+that came for what it has beyond the process it was forked from. Each job lets 0.16 s be spent ahead. Only the stats and the forecasts read these figures: admission does not.
 
 **Ownership.** A request belongs to the agent id that acquired it, and to the
 session of the harness process it was acquired from. `claim`, `cancel` and
@@ -254,9 +282,9 @@ own updated copy or the PATH install, when one is at least that new — see the 
 [OPERATIONS.md](OPERATIONS.md#update-lifecycle).
 
 **Damaged state (issue #6).** The daemon always starts on what it can read. A
-`config.json` or `journal.json` that is not valid JSON, or cannot be read, is
+`config.json`, `journal.json` or `learnt.json` that is not valid JSON, or cannot be read, is
 kept as `<file>.corrupt` (the latest one only) and the daemon goes on with the
-default configuration, or without the lost permits and requests. A bad value in
+default configuration, or without the lost permits and requests, or learns the jobs again. A bad value in
 a valid `config.json` gives way to its default, and a journal entry whose
 id, owner, weight, token or time is missing or mistyped is skipped: a permit
 without a numeric weight would disable the capacity limit. Its other fields are
@@ -356,12 +384,12 @@ reaches is in [COMPATIBILITY.md](COMPATIBILITY.md#rung-per-harness).
 An op key names one request, and agents number theirs at each run. A job is
 recognised by its command and its project instead (`src/shared/recognise.ts`), as
 the `job` of its request: what `acquire` was given, then what was started by
-`run`, `run_with_permit` or `attach_pid`. Nothing depends on it yet.
+`run`, `run_with_permit` or `attach_pid`. What it needs is learnt from its runs (see
+"Forecasts" above).
 
 - **The client does it**, and sends the result: the `job` holds no command, nor
   does anything else that `command` serves for. A `load-lock run` without
-  `--op-key` or `--reason` still names its request after its command, which other
-  agents then see: give it both when the command holds a secret. The paths mean something where the
+  `--op-key` or `--reason` names its request after the name of its job. The paths mean something where the
   client runs, which may be a container. Copies of different versions may
   recognise a job differently, which then counts as two.
 - **The project** is the address of the remote `origin` (or of the only remote)
@@ -381,7 +409,9 @@ the `job` of its request: what `acquire` was given, then what was started by
 - **Names hold no value** but the subcommands of known tools and numbers of 6 digits
   at most: any other is shown as `…`, and only counts in the hashes.
 
-The owner of a request sees its `job`; `status` and the events do not have it.
+The owner of a request sees its `job`, and the person at the terminal those of all
+(`load-lock stats`, `explain`, `status` and `top`). The tools of the agents do not give
+the jobs of the others, nor do the events, and a sandbox gets nothing of what was learnt.
 
 ## Notification honesty
 
@@ -540,7 +570,7 @@ open: no session id, no daemon running, a daemon without `hook_once`
 | Background job outlives the tool call | pgid tracking retains the permit until the whole group exits |
 | Daemon crash/restart | Auto-respawn on next connect; journal reconciliation of held permits (conservative: dead ⇒ released, alive ⇒ kept); queued/offered requests re-queued FIFO with same ids, offered entries re-offered with fresh tokens; paused ones stay paused |
 | Session over with requests waiting | Cancelled at once where the harness tells (Claude Code, OpenCode, Hermes for the sessions it finalizes); elsewhere the offer expires and the paused request is cancelled after 1 hour |
-| Damaged `config.json` / `journal.json` | Kept as `<file>.corrupt`; the daemon starts on defaults / without the lost entries, and says so in `status`, `doctor` and `daemon.log` |
+| Damaged `config.json` / `journal.json` / `learnt.json` | Kept as `<file>.corrupt`; the daemon starts on defaults / without the lost entries / without the forecasts, and says so in `status`, `doctor` and `daemon.log` |
 | Several daemons started at once, or over what a crash left | `daemon.lock` lets one serve; the others exit without touching the sockets or the state files |
 | State dir not writable, disk full | No daemon can start, and the client says why at once. A running one keeps serving from memory; `status` reports the failed write until one succeeds; `configure` fails and changes nothing |
 | Daemon unreachable when an MCP session opens | The MCP server starts anyway; tool calls that need the daemon return an error naming the cause, and connect by themselves once the daemon is up |
@@ -583,7 +613,7 @@ respawned onto, keeps a restart from repeating.
 ```
 <state dir>/
   daemon.sock      main socket
-  config.json  journal.json  daemon.json  runtimes.json  daemon.log
+  config.json  journal.json  learnt.json  daemon.json  runtimes.json  daemon.log
   daemon.lock      held by the running daemon
   jobs/            output of the jobs of run_with_permit
   sandbox/

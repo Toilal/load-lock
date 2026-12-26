@@ -25,8 +25,9 @@ import { StringDecoder } from "node:string_decoder";
 import { Machine, type FoundRequest } from "./state.js";
 import { DaemonLock } from "./daemon-lock.js";
 import { openLog } from "./log.js";
-import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal } from "./persist.js";
+import { copyAside, journalPath, loadState, saveState, loadJournal, loadLearnt, removeLearntCopies, saveJournal, saveLearnt } from "./persist.js";
 import { Footprints } from "./footprints.js";
+import type { LearntJobs } from "./learnt.js";
 import { footprintSupported } from "./process-readers.js";
 import { CpuUse, inspectMachine } from "./sysinfo.js";
 import {
@@ -48,7 +49,7 @@ import {
   type WaitForCompletionResult,
 } from "../shared/protocol.js";
 import { completionOutcome, stillRunning } from "../shared/completion.js";
-import { MAX_CWD, boundedText } from "../shared/text.js";
+import { MAX_CWD, boundedJob, boundedText } from "../shared/text.js";
 import { checkRpcParams, isJsonObject, isRpcMethod } from "../shared/validate.js";
 import { isWindows, mainSocketPath, maxSocketPathBytes, probeTransport, sandboxDir, sandboxSocketPath, socketPath as defaultSocket, stateDir as defaultStateDir } from "../shared/transport.js";
 import { createStateDir, restrictStateDir, setMode, socketDirMode, sandboxSocketMode, PRIVATE_FILE_MODE } from "../shared/permissions.js";
@@ -82,6 +83,11 @@ interface Client {
 
 /** A result, and the agent whose `pending` goes with it unless the request names one. */
 type Answer<M extends RpcMethod> = [result: RpcResult<M>, agentId?: string];
+
+/** A gap that a loaded machine does not make. */
+const CLOCK_JUMP_MS = 60_000;
+/** What setting the clock right by a little takes back. */
+const CLOCK_BACK_MS = 1_000;
 
 type Handlers = { [M in RpcMethod]: (params: RpcParams<M>, client: Client) => Answer<M> | Promise<Answer<M>> };
 
@@ -181,12 +187,13 @@ export class Daemon {
   private sweepMs: number;
   private readonly cpuUse = new CpuUse();
   private readonly footprints = new Footprints({
-    onFootprint: (requestId, footprint) => this.machine.recordFootprint(requestId, footprint),
+    onFootprint: (requestId, footprint, use) => this.machine.recordFootprint(requestId, footprint, use),
     onFailure: (failure) => this.log(`the jobs have no CPU nor memory figure: ${failure}`),
   });
   private expiryTimer: NodeJS.Timeout | null = null;
   private restartTimer: NodeJS.Timeout | null = null;
   private stopped = false;
+  private clockSeenAt = Date.now();
   private info: DaemonInfo | null = null;
   private log: (message: string) => void;
   /** Problems met while restoring the state, for as long as this daemon runs. */
@@ -194,6 +201,8 @@ export class Daemon {
   /** Bad values of config.json, there until the file is saved without them. */
   private configWarnings: string[] = [];
   private recreatedPools: string[] = [];
+  /** See StoredLearnt.extra. */
+  private learntExtra: Record<string, unknown> = {};
   /** Failures of the last write of each state file, by file name. */
   private writeFailures = new Map<string, string>();
   /** Known runtime copies (issue #52), mirrored to runtimes.json. */
@@ -220,6 +229,10 @@ export class Daemon {
     this.machine = new Machine(Date.now, st.config);
     this.machine.history.push(...st.history);
     this.reportRecovery(st.problems, st.damaged ? this.recoveryWarnings : this.configWarnings);
+    const learnt = loadLearnt(this.stateDirPath);
+    this.machine.learnt.restore(learnt.jobs);
+    this.learntExtra = learnt.extra;
+    this.reportRecovery(learnt.problems);
     // Conservative restart reconciliation: keep permits whose job still
     // runs; release permits whose process is confirmed dead. Same permit
     // tokens remain valid, so a late explicit release after restart works.
@@ -237,7 +250,7 @@ export class Daemon {
     this.recreatedPools = recreatedPools;
     this.reportRecovery(this.poolWarnings(), []);
     if (lost.length > 0) {
-      this.reportRecovery([`${journalPath(this.stateDirPath)}: ${lost.join(", ")}; ${copyJournalAside(this.stateDirPath)}`]);
+      this.reportRecovery([`${journalPath(this.stateDirPath)}: ${lost.join(", ")}; ${copyAside(journalPath(this.stateDirPath))}`]);
     }
   }
 
@@ -289,6 +302,15 @@ export class Daemon {
 
   private persistJournal(): void {
     this.persist("journal.json", () => saveJournal(this.stateDirPath, this.machine.journalEntries()));
+  }
+
+  private persistLearnt(): void {
+    const { learnt } = this.machine;
+    if (!learnt.changed) return;
+    this.persist("learnt.json", () => {
+      saveLearnt(this.stateDirPath, learnt.stored(), this.learntExtra);
+      learnt.changed = false;
+    });
   }
 
   // -------------------------------------------------------------------- start
@@ -528,6 +550,7 @@ export class Daemon {
     }
     // A request still waiting for admission is not in the journal yet.
     this.persistJournal();
+    this.persistLearnt();
     this.stopped = true;
     this.log("stopped");
     this.footprints.stop();
@@ -759,6 +782,7 @@ export class Daemon {
 
   private answer<M extends RpcMethod>(method: M, params: unknown, client: Client): Answer<M> | Promise<Answer<M>> {
     checkRpcParams(method, params);
+    this.watchClock();
     return this.handlers[method](params, client);
   }
 
@@ -854,6 +878,16 @@ export class Daemon {
       return [{ entry }, entry.agentId];
     },
 
+    job_stopping: ({ permitToken }) => {
+      this.machine.jobStopping(permitToken);
+      return [DONE];
+    },
+
+    command_exited: ({ permitToken, exitCode }) => {
+      this.machine.commandExited(permitToken, exitCode);
+      return [DONE];
+    },
+
     attach_pid: ({ permitToken, pid, ignorePgids, job }) => {
       const { pgid, note } = groupToTrack(pid, ignorePgids);
       const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid), job);
@@ -868,15 +902,41 @@ export class Daemon {
 
     pending: ({ agentId, harness }) => [this.machine.pending(agentId, harness), agentId],
 
-    status: ({ pool }, { trusted }) => {
-      const res = this.machine.status(pool);
+    status: ({ pool, jobs }, { trusted }) => {
+      const res = this.machine.status(pool, trusted && jobs);
       res.daemon.daemonVersion = DAEMON_VERSION;
       res.warnings = [...this.configWarnings, ...this.poolWarnings(), ...this.recoveryWarnings, ...this.writeFailures.values()];
       if (!trusted) res.daemon.sandbox = true;
       return [res];
     },
 
-    stats: () => [{ ...this.machine.stats(), footprints: { on: this.machine.config.sampleFootprint === true, supported: footprintSupported(), failure: this.footprints.failure } }],
+    stats: (_, { trusted }) => [
+      {
+        ...this.machine.stats(),
+        footprints: { on: this.machine.config.sampleFootprint === true, supported: footprintSupported(), failure: this.footprints.failure },
+        ...(trusted ? { jobs: this.machine.learnt.report() } : {}),
+      },
+    ],
+
+    explain_job: (asked, client) => [this.learntFor(client).explain(asked)],
+
+    keep_apart: ({ job }, client) => {
+      const res = this.learntFor(client).keepApart(boundedJob(job));
+      this.writeLearnt("kept apart");
+      return [res];
+    },
+
+    forget_job: (asked, client) => {
+      const forgotten = this.learntFor(client).forget(asked);
+      if (asked.all) this.learntExtra = {};
+      this.writeLearnt("forgotten");
+      try {
+        removeLearntCopies(this.stateDirPath);
+      } catch (err) {
+        throw new ProtocolError("internal", `forgotten, but a copy of learnt.json may be left in ${this.stateDirPath}: ${(err as Error).message}`);
+      }
+      return [{ forgotten }];
+    },
 
     get_config: () => [this.machine.getConfig()],
 
@@ -957,6 +1017,19 @@ export class Daemon {
       return [res];
     },
   };
+
+  /** What was learnt names the jobs of every project: it is not for a sandbox. */
+  private learntFor({ trusted }: Client): LearntJobs {
+    if (!trusted) throw new ProtocolError("denied", "what was learnt of the jobs is not given to a sandbox: ask on the host");
+    return this.machine.learnt;
+  }
+
+  /** Unlike the end of a job, what a user asks for fails when it cannot be written. */
+  private writeLearnt(what: string): void {
+    this.persistLearnt();
+    const failure = this.writeFailures.get("learnt.json");
+    if (failure) throw new ProtocolError("internal", `${what} until this daemon stops: ${failure}`);
+  }
 
   private aheadOf(state: AcquireResult["state"] | EntryState, entry: EntrySnapshot | null): { ahead?: HolderAhead } {
     return entry && state === "queued" ? { ahead: this.machine.holderAhead(entry.pool) } : {};
@@ -1169,6 +1242,7 @@ export class Daemon {
     // guarantee: a woken agent sees the pool as free).
     this.resolveCompletionWaiters();
     this.persistJournal();
+    this.persistLearnt();
     this.armExpiryTimer();
   }
 
@@ -1211,7 +1285,15 @@ export class Daemon {
    * Untracked permits are never released on duration alone — only when their
    * lease lapses, which requires the owner's adapter to be gone.
    */
+  /** A sleep of the machine, or a change of its clock, shows as a gap between two looks at it: a sweep comes every few seconds. */
+  private watchClock(): void {
+    const now = Date.now();
+    if (now - this.clockSeenAt > CLOCK_JUMP_MS + this.sweepMs || now < this.clockSeenAt - CLOCK_BACK_MS) this.machine.clockJumped();
+    this.clockSeenAt = now;
+  }
+
   private sweep(): void {
+    this.watchClock();
     if (!this.mayWrite()) return;
     this.cpuUse.sample();
     void this.reopenSockets();
@@ -1227,6 +1309,7 @@ export class Daemon {
       }
     }
     this.sampleFootprints();
+    m.learnt.forgetOld();
     this.afterOp();
     if (this.writeFailures.has("daemon.json")) this.persistInfo();
   }

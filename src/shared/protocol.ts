@@ -199,12 +199,16 @@ export interface Recognised {
  * the command that may be secret: its values are only in the hashes.
  */
 export interface JobIdentity {
+  /** RECOGNITION_RULES of the copy that made it: other rules give other ids. */
+  rules?: number;
   /** The git repository, whichever its checkout, else the directory. */
   project: Recognised;
   /** Where the command runs in the project; absent at its root. */
   directory?: string;
   /** The same command with the same options, on as many files. */
   job: Recognised;
+  /** The names of its files and the variables set, which do not count for `job`: a digest, absent when there are none. */
+  variant?: string;
   /** The same command with any options and files. */
   family: Recognised;
   /** The same tool in the project. */
@@ -244,6 +248,8 @@ export interface EntrySnapshot {
   startedAt?: number;
   /** Set once the permit has ended. Daemons up to 1.7.4 never send it. */
   endCause?: EndCause;
+  /** Of a holder whose work has started, in a `status` asked with `jobs`. */
+  running?: RunningJob;
 }
 
 /** Snapshot with tokens: for the owner, and for hooks that match offers by cwd. */
@@ -299,6 +305,10 @@ export interface JournalEntry {
   unnamed?: boolean;
   /** Held permits only: another job ran at some time of this one. */
   overlapped?: boolean;
+  /** The same: what makes its run teach less, or nothing. See JobStoppingParams, CommandExitedParams and JobRun. */
+  stopping?: boolean;
+  exitCode?: number;
+  untimed?: boolean;
   job?: JobIdentity;
 }
 
@@ -644,6 +654,17 @@ export interface MarkStartedParams {
   permitToken: string;
 }
 
+/** The job of this permit is about to be stopped: how long it ran says nothing of the next one. Daemons up to 1.7.4 do not have it. */
+export interface JobStoppingParams {
+  permitToken: string;
+}
+
+/** The command of this permit has exited, and processes that it left hold the permit. Daemons up to 1.7.4 do not have it. */
+export interface CommandExitedParams {
+  permitToken: string;
+  exitCode: number;
+}
+
 export interface HeartbeatParams {
   agentId: string;
   /** See PendingParams.harness. */
@@ -664,6 +685,129 @@ export interface PendingResult {
 
 export interface StatusParams {
   pool?: string;
+  /** With the job of each holder, for the person at a terminal: an agent is not shown the jobs of the others. Ignored on the sandbox socket, and by daemons up to 1.7.4. */
+  jobs?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// What is learnt of the jobs
+
+/** What a job is expected to need. */
+export interface Forecast {
+  /** What it rests on: runs of the job itself, else of the jobs of its family, else of those of its project. */
+  from: "job" | "family" | "project";
+  /** "good" from three runs of the job, "low" below, "guess" from other jobs. */
+  confidence: "good" | "low" | "guess";
+  /** How many runs it rests on: those that tell a duration, when there are any. */
+  runs: number;
+  /** Absent when each run is JobRun.untimed. */
+  durationMs?: number;
+  /** On average over a run. Absent, as the memory, when no run was measured. */
+  cores?: number;
+  /** The most at one time: a high value, where the others are usual ones. */
+  memoryBytes?: number;
+  memory?: MemoryKind;
+}
+
+/** Why a run says nothing of what the next one needs. */
+export type NotLearnt = "stopped" | "reclaimed" | "ended_early";
+
+export interface JobRun {
+  /** When it ended, epoch ms. */
+  at: number;
+  durationMs: number;
+  cores?: number;
+  memoryBytes?: number;
+  memory?: MemoryKind;
+  /** Its samples cover less than half of it: its memory may have been higher, and its cores are left out. */
+  partial?: true;
+  exitCode?: number;
+  /** Its duration, and so its cores, say nothing: the machine slept, or its clock was changed. */
+  untimed?: true;
+  /** No other job ran at any time of it. */
+  alone: boolean;
+  /** See JobIdentity.variant. */
+  variant?: string;
+  /** Any text from a newer version. */
+  notLearnt?: NotLearnt;
+  /** The forecast before it. */
+  expected?: Forecast;
+}
+
+/** A job that ran, as it is kept. Nothing of it holds a value of its command: see JobIdentity. */
+export interface LearntJob {
+  /** That of the job, or of its variant kept apart: what `explain_job` and `forget_job` take, or its first characters. */
+  id: string;
+  rules?: number;
+  project: Recognised;
+  directory?: string;
+  job: Recognised;
+  family: Recognised;
+  /** Set for a variant kept apart from its job. */
+  variant?: string;
+  ignored: string[];
+  /** Its runs since it is known, whether something was learnt from them or not. */
+  runs: number;
+  /** When it last ran, or was set apart, epoch ms. */
+  lastAt: number;
+  forecast?: Forecast;
+  last?: JobRun;
+}
+
+/** The same in learnt.json. `variant` is only there for one kept apart. */
+export interface StoredJob extends JobIdentity {
+  runs: number;
+  lastAt: number;
+  /** Oldest first. */
+  history: JobRun[];
+}
+
+/** What the job of a holder needs, and uses. */
+export interface RunningJob {
+  /** See LearntJob.id; absent for a job that never ran before. */
+  id?: string;
+  name: string;
+  project: string;
+  directory?: string;
+  forecast?: Forecast;
+  /** Absent without a sample. */
+  uses?: JobUse & { highestMemoryBytes: number; memory: MemoryKind };
+}
+
+/** What the processes of a job use at one time. */
+export interface JobUse {
+  /** Since the sample before. */
+  cores: number;
+  memoryBytes: number;
+}
+
+/** One of them: a job by the start of its id, or as a client recognises a command. */
+export interface JobParams {
+  id?: string;
+  job?: JobIdentity;
+}
+export interface ExplainJobResult {
+  /** Absent for a command whose job never ran. */
+  learnt?: LearntJob;
+  /** The last runs, the latest first. */
+  history: JobRun[];
+  forecast?: Forecast;
+}
+export interface KeepApartParams {
+  /** With its `variant`. */
+  job: JobIdentity;
+}
+export interface KeepApartResult {
+  learnt: LearntJob;
+  /** False when it already was. */
+  apartNow: boolean;
+}
+export interface ForgetJobParams extends JobParams {
+  /** Every job, instead of one. */
+  all?: boolean;
+}
+export interface ForgetJobResult {
+  forgotten: number;
 }
 
 export interface DurationStats {
@@ -728,6 +872,8 @@ export interface StatsResult {
   kept: { permitsPerOperation: number; operations: number };
   /** Whether the daemon samples footprints now, whether it can on its platform, and why its last sample failed. Absent from an older daemon. */
   footprints?: { on: boolean; supported: boolean; failure?: string };
+  /** What was learnt of each job, the one that ran last first, whichever the daemon it ran under. Absent on the sandbox socket and from daemons up to 1.7.4. */
+  jobs?: LearntJob[];
 }
 
 export interface GetConfigResult {
@@ -950,10 +1096,15 @@ export interface RpcMethods {
   start_job: { params: StartJobParams; result: StartedResult };
   mark_started: { params: MarkStartedParams; result: StartedResult };
   attach_pid: { params: AttachPidParams; result: AttachPidResult };
+  job_stopping: { params: JobStoppingParams; result: DoneResult };
+  command_exited: { params: CommandExitedParams; result: DoneResult };
   heartbeat: { params: HeartbeatParams; result: DoneResult };
   pending: { params: PendingParams; result: PendingResult };
   status: { params: StatusParams; result: StatusResult };
   stats: { params: NoParams; result: StatsResult };
+  explain_job: { params: JobParams; result: ExplainJobResult };
+  keep_apart: { params: KeepApartParams; result: KeepApartResult };
+  forget_job: { params: ForgetJobParams; result: ForgetJobResult };
   get_config: { params: NoParams; result: GetConfigResult };
   configure: { params: ConfigureParams; result: ConfigureResult };
   inspect: { params: NoParams; result: InspectResult };

@@ -99,6 +99,7 @@ function poolLines(p: PoolView): Line[] {
   for (const h of p.holders) {
     push(`  HELD   ${h.agent} (${h.requestId.slice(0, 14)}) · ${holderMeta(h)} · age ${fmtDuration(h.heldMs)}${weightText(h)}`, "good");
     push(`         reason: ${h.reason}`, "dim");
+    if (h.running) push(`         ${h.running}`, "dim");
   }
   for (const o of p.offers) {
     const window = o.claimInMs >= 0 ? `claim within ${fmtDuration(o.claimInMs)}` : "claim window elapsed (pause pending)";
