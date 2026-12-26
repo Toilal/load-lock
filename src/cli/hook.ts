@@ -133,7 +133,7 @@ async function sessionWait(c: LLClient, harness: string, sessionId: string | und
   const agentId = sessionId && sessionIdentity({ env, fallback: "" }).id;
   if (!agentId) {
     const found = await Promise.all(spellings(cwd).map((dir) => c.request("offers_for_cwd", { cwd: dir })));
-    return { offers: found.flatMap(({ offers }) => offers), waiting: true, claimed: false };
+    return { offers: found.flatMap(({ offers }) => offers), waiting: cwd !== "", claimed: false };
   }
   const { offers, queue, held } = (await c.request("pending", { agentId, harness: harnessProcess()?.id })) as PendingResult;
   return {

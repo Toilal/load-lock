@@ -554,7 +554,7 @@ test("hooks: one started in a directory that was removed ends normally (#203)", 
   const run = (args: string[], input: object) => {
     mkdirSync(gone);
     const script = `process.chdir(${JSON.stringify(gone)}); fs.rmdirSync(${JSON.stringify(gone)}); import(${JSON.stringify(pathToFileURL(cliMainPath).href)});`;
-    return runNode(["-e", script, "--", cliMainPath, "hook", ...args], { env: { ...d.env, LOAD_LOCK_AWAIT_MS: "500" }, input: JSON.stringify(input) });
+    return runNode(["-e", script, "--", cliMainPath, "hook", ...args], { env: { ...d.env, LOAD_LOCK_AWAIT_MS: "30000" }, input: JSON.stringify(input), timeoutMs: 10_000 });
   };
   const cursor = await run(["cursor", "stop"], { workspace_roots: [workspace], loop_count: 0 });
   assert.equal(cursor.code, 0, cursor.stderr);
