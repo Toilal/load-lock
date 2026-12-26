@@ -341,7 +341,7 @@ test("configure: every flag reaches the config, and a version that has moved on 
   const { config, history } = JSON.parse((await runCli(own, ["config"])).stdout);
   const { pools, guidance, ...settings } = config;
   assert.deepEqual([pools, guidance], [{ heavy: { capacity: 3 } }, { heavyWorkHeuristic: "full builds" }]);
-  assert.deepEqual(settings, { version: 2, offerTimeoutMs: 41_000, maxWaitMs: 42_000, maxTurnWaitMs: 43_000, startTimeoutMs: 44_000, untrackedLeaseMs: 65_000, sampleFootprint: true });
+  assert.deepEqual(settings, { version: 2, offerTimeoutMs: 41_000, maxWaitMs: 42_000, maxTurnWaitMs: 43_000, startTimeoutMs: 44_000, untrackedLeaseMs: 65_000, sampleFootprint: true, lowerPriority: true });
   assert.deepEqual([history.length, history[0].author, history[0].reason], [1, "me", "more room"]);
 
   for (const [args, code, message] of [
@@ -624,7 +624,8 @@ test("doctor says first that the daemon is unreachable, and exits 69", async (t)
   assert.ok(!("procs" in report));
   const human = await runCli({ env }, ["doctor"]);
   assert.equal(human.code, 0);
-  assert.match(human.stdout, new RegExp(`^daemon +pid ${report.hello.pid}, v[\\d.]+$`, "m"));
+  const daemonLine = human.stdout.split("\n").find((line) => line.startsWith("daemon "));
+  assert.equal(daemonLine?.replace(/ +/, " "), `daemon pid ${report.hello.pid}, v${packageVersion()}`);
 });
 
 test("service start tells a start from a daemon found; stop says how many requests wait", async (t) => {

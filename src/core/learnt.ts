@@ -23,7 +23,11 @@ const EARLY_PART = 0.5;
 const EARLY_MS = 10_000;
 
 /** What `forecastOf` works on: a run, and what is learnt from it. */
-export type EndedRun = Omit<JobRun, "at" | "variant" | "expected"> & { succeeded: boolean };
+export type EndedRun = Omit<JobRun, "at" | "variant" | "expected"> & {
+  succeeded: boolean;
+  /** It is untimed for having been lowered only: it lasted no less than it would have. */
+  slowed?: true;
+};
 
 export class LearntJobs {
   /** Whether something differs from what was last written. */
@@ -44,12 +48,12 @@ export class LearntJobs {
     return [...this.jobs.values()];
   }
 
-  add(identity: JobIdentity, { succeeded, ...ended }: EndedRun): void {
+  add(identity: JobIdentity, { succeeded, slowed, ...ended }: EndedRun): void {
     const { variant } = identity;
     const known = this.of(identity);
     const expected = this.forecast(identity);
     const usualMs = known && forecastOf(known.history)?.durationMs;
-    const early = !succeeded && !ended.untimed && ended.durationMs < (usualMs === undefined ? EARLY_MS : usualMs * EARLY_PART);
+    const early = !succeeded && (!ended.untimed || slowed) && ended.durationMs < (usualMs === undefined ? EARLY_MS : usualMs * EARLY_PART);
     const run: JobRun = {
       ...ended,
       at: this.now(),

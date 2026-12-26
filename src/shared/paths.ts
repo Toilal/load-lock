@@ -7,6 +7,16 @@ export function within(path: string, root: string): boolean {
   return rel.split(sep)[0] !== ".." && !isAbsolute(rel);
 }
 
+/**
+ * Is `path` inside `root`, or `root` itself, through whatever links lead to
+ * either? A copy knows its own path with the links resolved, while `$HOME`,
+ * the caches and `npm root -g` are given as configured.
+ */
+export function isUnder(path: string, root: string): boolean {
+  const roots = [root, realpathOr(root)];
+  return [path, realpathOr(path)].some((p) => roots.some((r) => within(p, r)));
+}
+
 /** `path` with its links resolved, or as given when it does not exist. */
 export function realpathOr(path: string): string {
   try {

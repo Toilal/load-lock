@@ -1666,6 +1666,18 @@ test("opencodeCacheRoot: XDG_CACHE_HOME, else ~/.cache, on every platform (issue
   assert.equal(opencodeCacheDir("darwin", { HOME: "/Users/u" }), "/Users/u/.cache/opencode");
 });
 
+test("a cache copy is told by its resolved path under a home that is a link, and the reverse (#200)", { skip: process.platform === "win32" }, (t) => {
+  const real = realpathSync(tempDir("ll-linked-", t));
+  const linked = join(real, "link");
+  const inCaches = [join(".npm", "_npx", "abc"), join(".cache", "opencode")].map((dir) => join(dir, "node_modules", "@aron98", "load-lock"));
+  for (const dir of [...inCaches, "elsewhere"]) mkdirSync(join(real, "home", dir), { recursive: true });
+  symlinkSync("home", linked);
+  for (const [copies, home] of [[join(real, "home"), linked], [linked, join(real, "home")]]) {
+    for (const dir of inCaches) assert.equal(inPrunableCache(join(copies, dir), "linux", { HOME: home }), true, `${dir} of ${copies}`);
+    assert.equal(inPrunableCache(join(copies, "elsewhere"), "linux", { HOME: home }), false);
+  }
+});
+
 test("opencode: a copy in the npx or opencode cache defaults to its version, not its path", () => {
   const env = { HOME: "/h", npm_config_cache: "/h/.npm", XDG_CACHE_HOME: "/h/xdg" };
   assert.equal(inPrunableCache("/h/.npm/_npx/abc/node_modules/@aron98/load-lock", "linux", env), true);

@@ -3,7 +3,7 @@ import { DRIVER, hermesTools, noPython, pluginDir, processAlive } from "./hermes
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -327,10 +327,10 @@ test("hermes plugin: a value that starts with two hyphens reaches the daemon as 
   const { version } = (await c.request("get_config")).config;
   const odd = await call("h_configure", { expected_version: version, reason: "r", author: "a", changes: { sample_footprint: "true", max_wait_ms: 1 } });
   assert.deepEqual([odd.ok, odd.error], [false, "sample_footprint must be a boolean"]);
-  const changes = { sample_footprint: true, guidance: { heavy_work_heuristic: "--all" } };
+  const changes = { sample_footprint: true, lower_priority: false, guidance: { heavy_work_heuristic: "--all" } };
   assert.equal((await call("h_configure", { expected_version: version, reason: "--why", author: "--author", changes })).ok, true);
   const { config } = await c.request("get_config");
-  assert.deepEqual([config.guidance.heavyWorkHeuristic, config.sampleFootprint], ["--all", true]);
+  assert.deepEqual([config.guidance.heavyWorkHeuristic, config.sampleFootprint, config.lowerPriority], ["--all", true, false]);
   const changed = (await c.request("events")).events.find((e: any) => e.type === "config_changed");
   assert.equal(changed.detail, "by --author: --why");
 
@@ -342,7 +342,7 @@ test("hermes plugin: text that is not ASCII reaches the daemon and the command a
   const c = d.client();
   onCleanup(t, () => c.close());
   const call = hermesTools({ ...d, env: { ...d.env, LC_ALL: "C", PYTHONUTF8: "0", PYTHONCOERCECLOCALE: "0", PYTHONIOENCODING: "utf-8" } }, t);
-  const cwd = join(d.dir, "été");
+  const cwd = join(realpathSync(d.dir), "été");
   mkdirSync(cwd);
   const { permit_token } = await call("h_acquire", { reason: "pôle 🔒", op_key: "clé", agent_id: "élan" });
   const [holder] = (await c.request("status")).pools[0].holders;

@@ -181,6 +181,20 @@ test("hermes dashboards: a request says its weight above 1 (#40)", async () => {
   for (const [name, tree] of await surfaces(all(1))) assert.doesNotMatch(text(tree), /weight/, name);
 });
 
+test("hermes dashboards: a job that gives way is shown, and its events have their tone (#196)", async () => {
+  const lowered = { how: "nice", since: 1 };
+  const events = ["lowered", "priority_restored"].map((type, i) => ({ id: i + 1, type, at: Date.now(), entry: entry("e") }));
+  const snap = snapshot({ holders: [entry("now", { lowered }), entry("before", { lowered: { ...lowered, until: 2 } })] });
+  for (const [name, tree] of await surfaces(snap, events)) {
+    const prefix = name === "web" ? "ll" : "hermes-ll";
+    assert.deepEqual(withClass(tree, `${prefix}-badge`).map(text).filter((said) => said.includes("priority lowered")), ["priority lowered"], name);
+    assert.ok(text(tree).includes("reason now priority lowered"), name);
+    for (const [type, tone] of [["lowered", "warn"], ["priority_restored", "info"]]) {
+      assert.ok([...elements(tree)].some((el) => text(el).trim().replace(" ", "_") === type && String(el.props.className).includes(`${prefix}-tone-${tone}`)), `${name}: ${type}`);
+    }
+  }
+});
+
 test("hermes dashboards: a full pool is normal, one over its capacity is not (#21)", async () => {
   for (const [used, tone, words] of [[0, "muted", "0 of 3 in use"], [3, "good", "3 of 3 in use"], [4, "bad", "4 of 3 in use · over by 1"]] as const) {
     const snap = snapshot({ used });

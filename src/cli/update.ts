@@ -24,7 +24,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { compareVersions, packageVersion } from "../shared/version.js";
-import { checkoutRoot, realpathOr, within } from "../shared/paths.js";
+import { checkoutRoot, isUnder } from "../shared/paths.js";
 import { npxCacheRoot, opencodeCacheRoot, PKG_NAME } from "../shared/pkginfo.js";
 import { userHome } from "../shared/transport.js";
 import { thisCopy } from "./copies.js";
@@ -53,19 +53,6 @@ export interface ClassifyCtx {
   cacheRoot: string | null;
   /** npx cache root (<npm cache>/_npx); null/absent when unknown. */
   npxRoot?: string | null;
-}
-
-/**
- * Containment that survives symlinks on either side (issue #108): the copy's
- * root comes realpath'd from thisCopy(), while `npm root -g`, the npx/opencode
- * cache roots and $HOME are reported as configured — on macOS e.g. under
- * /var -> /private/var, or a symlinked prefix/HOME — so compare every
- * combination of the raw and resolved paths.
- */
-function isUnder(dir: string, root: string): boolean {
-  const dirs = [dir, realpathOr(dir)];
-  const roots = [root, realpathOr(root)];
-  return dirs.some((d) => roots.some((r) => within(d, r)));
 }
 
 /**
