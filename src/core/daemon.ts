@@ -26,7 +26,8 @@ import { Machine, type FoundRequest } from "./state.js";
 import { DaemonLock } from "./daemon-lock.js";
 import { openLog } from "./log.js";
 import { copyJournalAside, journalPath, loadState, saveState, loadJournal, saveJournal } from "./persist.js";
-import { FootprintSampler, footprintSupported } from "./footprint.js";
+import { Footprints } from "./footprints.js";
+import { footprintSupported } from "./process-readers.js";
 import { CpuUse, inspectMachine } from "./sysinfo.js";
 import {
   type AcquireParams,
@@ -179,7 +180,10 @@ export class Daemon {
   private sweepTimer: NodeJS.Timeout | null = null;
   private sweepMs: number;
   private readonly cpuUse = new CpuUse();
-  private readonly footprints = new FootprintSampler();
+  private readonly footprints = new Footprints({
+    onFootprint: (requestId, footprint) => this.machine.recordFootprint(requestId, footprint),
+    onFailure: (failure) => this.log(`the jobs have no CPU nor memory figure: ${failure}`),
+  });
   private expiryTimer: NodeJS.Timeout | null = null;
   private restartTimer: NodeJS.Timeout | null = null;
   private stopped = false;
@@ -526,6 +530,7 @@ export class Daemon {
     this.persistJournal();
     this.stopped = true;
     this.log("stopped");
+    this.footprints.stop();
     for (const w of [...this.waiters]) this.endWait(w);
     // Resolve blocked wait_for_completion calls first so no promise dangles.
     // Responses may not make it out (conns are destroyed below) — that is
@@ -840,7 +845,7 @@ export class Daemon {
     // The start time is read here (/proc on Linux, ps on macOS), to tell a reused pid apart.
     start_job: ({ permitToken, pid, pgid, job }) => {
       const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid), job);
-      this.sampleFootprints();
+      this.sampleFootprints(entry.requestId);
       return [{ entry }, entry.agentId];
     },
 
@@ -871,7 +876,7 @@ export class Daemon {
       return [res];
     },
 
-    stats: () => [{ ...this.machine.stats(), footprints: { on: this.machine.config.sampleFootprint === true, supported: footprintSupported() } }],
+    stats: () => [{ ...this.machine.stats(), footprints: { on: this.machine.config.sampleFootprint === true, supported: footprintSupported(), failure: this.footprints.failure } }],
 
     get_config: () => [this.machine.getConfig()],
 
@@ -1226,12 +1231,11 @@ export class Daemon {
     if (this.writeFailures.has("daemon.json")) this.persistInfo();
   }
 
-  /** At the start of a job and in each sweep. A job tracked by its pid alone is left out: its children cannot be told from the others of their group. */
-  private sampleFootprints(): void {
+  /** At the start of a job and in each sweep. `justStarted` was started for its permit. */
+  private sampleFootprints(justStarted?: string): void {
     const m = this.machine;
-    const sampled = m.config.sampleFootprint && footprintSupported() ? m.heldEntries() : [];
-    const jobs = sampled.flatMap(({ requestId, phase, pgid }) => (phase === "running_tracked" && pgid !== undefined ? [{ requestId, pgid }] : []));
-    for (const [requestId, footprint] of this.footprints.sample(jobs)) m.recordFootprint(requestId, footprint);
+    const jobs = m.config.sampleFootprint && footprintSupported() ? m.trackedJobs() : [];
+    this.footprints.follow(jobs, justStarted);
   }
 }
 

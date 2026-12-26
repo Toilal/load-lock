@@ -297,6 +297,8 @@ export interface JournalEntry {
   /** When the request was made, and AcquireParams.unnamed. Absent from journals of daemons up to 1.7.4. */
   requestedAt?: number;
   unnamed?: boolean;
+  /** Held permits only: another job ran at some time of this one. */
+  overlapped?: boolean;
   job?: JobIdentity;
 }
 
@@ -529,6 +531,8 @@ export interface ReleaseParams {
   session?: string;
   /** No work started under the permit: the stats leave it out, as one `givenUp`. Daemons up to 1.7.4 ignore it. */
   unused?: boolean;
+  /** Of the command that ran under the permit, for the stats. Daemons up to 1.7.4 ignore it. */
+  exitCode?: number;
 }
 export interface ReleaseResult {
   entry: EntrySnapshot;
@@ -673,18 +677,38 @@ export interface PermitStats {
   /** From the grant to the end. */
   held?: DurationStats;
 }
-/** What the process group of a job used, from samples. */
+/**
+ * How the memory of processes adds up: "pss" divides the pages they share among them, "rss" counts them for
+ * each, "private" leaves them out.
+ */
+export type MemoryKind = "pss" | "rss" | "private";
+/** What the processes of a job used, from samples. */
 export interface Footprint {
-  /** CPU cores, on average between its first and its last sample. */
+  /** CPU cores, on average over `sampledMs`. */
   cores: number;
-  /** The most resident memory met in a sample, that of each process added up. */
+  /** From its first to its last sample: shorter than the job, by far when the daemon restarted meanwhile. */
+  sampledMs: number;
+  /** The most memory met in a sample, that of each process added up. */
   memoryBytes: number;
+  memory: MemoryKind;
+}
+/** A footprint, with how the job ran. */
+export interface JobMeasure extends Footprint {
+  /** From its start to the end of its permit. */
+  durationMs: number;
+  /** CPU time. That after the last sample is counted at the average of the job when load-lock ran its command, and left out otherwise. */
+  cpuMs: number;
+  /** Absent when load-lock did not run the command, or processes of it outlived it. */
+  exitCode?: number;
+  /** No other job was running at any time of it. */
+  alone: boolean;
 }
 export interface FootprintStats {
   /** The completed permits that the figures are about: those sampled over a second at least. */
   count: number;
   medianCores: number;
   highestMemoryBytes: number;
+  latest: JobMeasure;
 }
 export interface EndedPermitStats {
   /** Released by their owner, or whose job has ended. */
@@ -702,8 +726,8 @@ export interface StatsResult {
   agents: ({ agentId: string } & EndedPermitStats)[];
   /** The last permits of each operation, and the operations used last, that the figures are about. */
   kept: { permitsPerOperation: number; operations: number };
-  /** Whether the daemon samples footprints now, and whether it can on its platform. Absent from an older daemon. */
-  footprints?: { on: boolean; supported: boolean };
+  /** Whether the daemon samples footprints now, whether it can on its platform, and why its last sample failed. Absent from an older daemon. */
+  footprints?: { on: boolean; supported: boolean; failure?: string };
 }
 
 export interface GetConfigResult {

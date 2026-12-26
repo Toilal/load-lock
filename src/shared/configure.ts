@@ -35,7 +35,7 @@ export const CONFIGURE_CHANGES_SCHEMA = {
     max_turn_wait_ms: { type: "integer" },
     start_timeout_ms: { type: "integer" },
     untracked_lease_ms: { type: "integer" },
-    sample_footprint: { type: "boolean", description: "Prototype, off by default: sample the CPU and memory of tracked jobs for `load-lock stats` (Linux)" },
+    sample_footprint: { type: "boolean", description: "Sample the CPU and memory of the processes of each job, for `load-lock stats`; on by default" },
     guidance: {
       type: "object",
       properties: {

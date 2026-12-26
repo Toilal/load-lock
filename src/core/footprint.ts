@@ -1,162 +1,188 @@
 /**
- * Prototype, off by default: the CPU and the memory that the process group of each tracked job uses,
- * from samples of `/proc`. Linux only, for the stats only.
+ * The CPU and the memory that each tracked job uses, from samples of its processes: those that descend from its
+ * command, those of its process group, and those that carry its mark. For the stats only.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import type { Footprint } from "../shared/protocol.js";
-import { processIds, procStat, type ProcStat } from "../shared/proc-stat.js";
+import type { JobProcess, ProcessReader } from "./process-readers.js";
 
-/** `/proc` counts the CPU time in ticks of 10 ms, whatever the kernel's own: a shorter time says little. */
-const TICKS_PER_SECOND = 100;
+/** The CPU times are counted by 10 ms at best: a shorter time says little. */
 const MIN_SPAN_MS = 1_000;
 
-export interface SampledJob {
+/** The same in every thread, and never set back. */
+export const monotonicEpochMs = (): number => performance.timeOrigin + performance.now();
+
+export interface FollowedJob {
   requestId: string;
-  pgid: number;
+  pid: number;
+  pgid?: number;
+  /** See shared/job-mark.ts. */
+  mark?: string;
+  /** When load-lock started its command, epoch ms: what it used before its first sample counts. Absent for a process that ran before. */
+  startedAt?: number;
 }
 
-/** The processes of a job in one sample, by pid: those of its group, and those that an earlier sample saw there. */
-type Group = Map<number, ProcStat>;
+/** The processes of a job in one sample, by pid. */
+type Group = Map<number, JobProcess>;
 
 interface Track {
   since: number;
+  /** When its command started, from the first sample that saw it. */
+  rootStart?: number;
   group: Group;
   cpu: GroupCpu;
   memoryBytes: number;
+  memoryOf: (processes: JobProcess[]) => number;
 }
 
-/** Where the samples are read, for tests to plant processes. */
-export interface FootprintSources {
-  procRoot?: string;
-  now?: () => number;
-  readStat?: (pid: number) => ProcStat | null;
-}
-
-export const footprintSupported = (platform: NodeJS.Platform = process.platform): boolean => platform === "linux";
+const addedUp = (processes: JobProcess[]) => processes.reduce((total, { memory = 0 }) => total + memory, 0);
 
 export class FootprintSampler {
   private tracks = new Map<string, Track>();
-  private readonly procRoot: string;
-  private readonly now: () => number;
-  private readonly readStat: (pid: number) => ProcStat | null;
 
-  constructor({ procRoot = "/proc", now = () => performance.now(), readStat = (pid) => procStat(pid, procRoot) }: FootprintSources = {}) {
-    this.procRoot = procRoot;
-    this.now = now;
-    this.readStat = readStat;
-  }
+  constructor(
+    private readonly reader: ProcessReader,
+    private readonly now: () => number = monotonicEpochMs,
+  ) {}
 
-  /** Reads the groups of `jobs`, forgets the others, and gives the footprint of the jobs followed long enough. */
-  sample(jobs: SampledJob[]): Map<string, Footprint> {
-    const tracks = new Map<string, Track>();
+  /** Reads the processes of `jobs`, forgets the others, and gives the footprint of the jobs followed long enough. */
+  async sample(jobs: FollowedJob[]): Promise<Map<string, Footprint>> {
     const footprints = new Map<string, Footprint>();
-    const groups = jobs.length ? this.readGroups(jobs) : undefined;
-    const at = this.now();
-    for (const { requestId } of jobs) {
-      const group = groups?.get(requestId);
-      let track = this.tracks.get(requestId);
-      if (group) {
-        track ??= { since: at, group, cpu: new GroupCpu(group), memoryBytes: 0 };
-        track.cpu.update(group);
-        track.group = group;
-        track.memoryBytes = Math.max(track.memoryBytes, this.residentBytes(group));
-        const span = at - track.since;
-        if (span >= MIN_SPAN_MS) {
-          const cores = track.cpu.usedTicks / TICKS_PER_SECOND / (span / 1000);
-          footprints.set(requestId, { cores, memoryBytes: track.memoryBytes });
-        }
-      }
-      if (track) tracks.set(requestId, track);
+    for (const requestId of this.tracks.keys()) if (!jobs.some((job) => job.requestId === requestId)) this.tracks.delete(requestId);
+    if (jobs.length === 0) {
+      this.reader.close?.();
+      return footprints;
     }
-    this.tracks = tracks;
+    const groups = await this.readGroups(jobs);
+    const at = this.now();
+    for (const { requestId, pid, startedAt } of jobs) {
+      const group = groups.get(requestId)!;
+      let track = this.tracks.get(requestId);
+      if (group.size === 0 && !track) continue;
+      if (!track) {
+        track = { since: startedAt ?? at, group, cpu: new GroupCpu(startedAt === undefined ? group : new Map()), memoryBytes: 0, memoryOf: this.reader.memoryOfJob?.() ?? addedUp };
+        this.tracks.set(requestId, track);
+      }
+      if (group.size === 0) continue;
+      track.rootStart ??= group.get(pid)?.start;
+      track.cpu.update(group);
+      track.group = group;
+      track.memoryBytes = Math.max(track.memoryBytes, track.memoryOf([...group.values()]));
+      const sampledMs = at - track.since;
+      if (sampledMs < MIN_SPAN_MS) continue;
+      footprints.set(requestId, { cores: track.cpu.usedMs / sampledMs, sampledMs: Math.round(sampledMs), memoryBytes: track.memoryBytes, memory: this.reader.memory });
+    }
     return footprints;
   }
 
-  private readGroups(jobs: SampledJob[]): Map<string, Group> {
-    const jobsOf = (pid: number, stat: ProcStat) =>
-      jobs.filter(({ requestId, pgid }) => {
-        const seen = this.tracks.get(requestId)?.group;
-        return stat.pgid === pgid || (seen !== undefined && isIn(seen, pid, stat));
-      });
-    const found: [number, ProcStat][] = [];
-    for (const pid of (processIds(this.procRoot) ?? []).map(Number)) {
-      const stat = this.readStat(pid);
-      if (stat && jobsOf(pid, stat).length) found.push([pid, stat]);
+  private async readGroups(jobs: FollowedJob[]): Promise<Map<string, Group>> {
+    const inJob = (pid: number) => [...this.tracks.values()].some(({ group }) => group.has(pid));
+    const afresh = jobs.some(({ requestId }) => !this.tracks.has(requestId));
+    // A command of a job may have started this daemon, which is of no job.
+    const read = (await this.reader.read(inJob, afresh)).filter(({ pid }) => pid !== process.pid);
+    const marks = this.marksOf(afresh ? read : read.filter(({ pid }) => !inJob(pid)), jobs);
+    const children = new Map<number, JobProcess[]>();
+    for (const process of read) {
+      const siblings = children.get(process.ppid);
+      if (siblings) siblings.push(process);
+      else children.set(process.ppid, [process]);
     }
-    // Read again, each parent before its children: one reaped meanwhile is then missing, never counted twice.
-    found.sort(([, a], [, b]) => Number(a.startTime) - Number(b.startTime));
+
     const groups = new Map<string, Group>();
-    for (const [pid, { startTime }] of found) {
-      const stat = this.readStat(pid);
-      if (stat?.startTime !== startTime) continue;
-      for (const { requestId } of jobsOf(pid, stat)) {
-        const group = groups.get(requestId) ?? new Map();
-        groups.set(requestId, group.set(pid, stat));
-      }
+    for (const job of jobs) {
+      const group: Group = new Map();
+      const add = (process: JobProcess) => {
+        if (group.has(process.pid)) return;
+        group.set(process.pid, process);
+        // An older "child" had another parent, whose pid was given again.
+        for (const child of children.get(process.pid) ?? []) if (child.start >= process.start) add(child);
+      };
+      read.filter((process) => this.isOf(job, process, marks)).forEach(add);
+      groups.set(job.requestId, this.reader.again ? this.readAgain(group) : group);
     }
     return groups;
   }
 
-  /** Nothing for a process that has exited. */
-  private residentBytes(group: Group): number {
-    let kib = 0;
-    for (const pid of group.keys()) {
-      try {
-        kib += Number(/^VmRSS:\s*(\d+) kB$/m.exec(readFileSync(join(this.procRoot, String(pid), "status"), "utf8"))?.[1] ?? 0);
-      } catch {
-        /* gone meanwhile */
-      }
+  /** Whether a process is of the job by itself, whatever its parent. */
+  private isOf({ requestId, pid, pgid, mark }: FollowedJob, process: JobProcess, marks: Map<number, string>): boolean {
+    const track = this.tracks.get(requestId);
+    return (
+      (process.pid === pid && (track?.rootStart ?? process.start) === process.start) ||
+      (pgid !== undefined && process.pgid === pgid) ||
+      (track !== undefined && isIn(track.group, process)) ||
+      (mark !== undefined && marks.get(process.pid) === mark)
+    );
+  }
+
+  /** The marks of the processes that are not older than all the marked jobs. */
+  private marksOf(read: JobProcess[], jobs: FollowedJob[]): Map<number, string> {
+    const marks = new Map<number, string>();
+    if (!this.reader.markOf) return marks;
+    const starts = jobs.flatMap(({ requestId, pid, mark }) => (mark ? [this.tracks.get(requestId)?.rootStart ?? read.find((p) => p.pid === pid)?.start ?? 0] : []));
+    const oldest = Math.min(...starts);
+    for (const { pid, start } of read) {
+      const mark = start >= oldest ? this.reader.markOf(pid) : undefined;
+      if (mark) marks.set(pid, mark);
     }
-    return kib * 1024;
+    return marks;
+  }
+
+  /** Each parent before its children: one reaped meanwhile is then missing, never counted twice. */
+  private readAgain(group: Group): Group {
+    const again: Group = new Map();
+    for (const { pid, start } of [...group.values()].sort((a, b) => a.start - b.start)) {
+      const process = this.reader.again!(pid);
+      if (process?.start === start) again.set(pid, process);
+    }
+    return again;
   }
 }
 
 interface ProcessCpu {
-  stat: ProcStat;
+  process: JobProcess;
   /** Counted while descendants ran that ended since the sample before: due to come again in its reaped time, by the next sample at the latest. */
-  dueTicks: number;
+  dueMs: number;
 }
 
 /**
- * The CPU time that a group used since its first sample: the rise of the own time of each process, and that of its
+ * The CPU time that a job used since it is followed: the rise of the own time of each process, and that of its
  * reaped time beyond what was counted of its descendants while they ran. A descendant whose time does not come by the
- * sample that follows was reaped by nobody of the group.
+ * sample that follows was reaped by nobody of the job.
  */
 class GroupCpu {
-  usedTicks = 0;
+  usedMs = 0;
   private processes: Map<number, ProcessCpu>;
 
-  constructor(group: Group) {
-    this.processes = new Map([...group].map(([pid, stat]) => [pid, { stat, dueTicks: 0 }]));
+  /** What the processes of `counted` used until now is left out. */
+  constructor(counted: Group) {
+    this.processes = new Map([...counted].map(([pid, process]) => [pid, { process, dueMs: 0 }]));
   }
 
   update(group: Group): void {
     const due = new Map<number, number>();
-    for (const [pid, { stat, dueTicks }] of this.processes) {
-      if (isIn(group, pid, stat)) continue;
-      const heir = this.livingAncestor(group, stat);
-      if (heir !== undefined) due.set(heir, (due.get(heir) ?? 0) + stat.ownTicks + stat.reapedTicks + dueTicks);
+    for (const [pid, { process, dueMs }] of this.processes) {
+      if (isIn(group, process)) continue;
+      const heir = this.livingAncestor(group, process);
+      if (heir !== undefined) due.set(heir, (due.get(heir) ?? 0) + process.ownMs + process.reapedMs + dueMs);
     }
     const processes = new Map<number, ProcessCpu>();
-    for (const [pid, stat] of group) {
+    for (const [pid, process] of group) {
       const known = this.processes.get(pid);
-      const before = known && isIn(group, pid, known.stat) ? known : undefined;
+      const before = known && isIn(group, known.process) ? known : undefined;
       const added = due.get(pid) ?? 0;
-      const reaped = stat.reapedTicks - (before?.stat.reapedTicks ?? 0);
-      const beyondDue = reaped - (before?.dueTicks ?? 0) - added;
-      this.usedTicks += stat.ownTicks - (before?.stat.ownTicks ?? 0) + Math.max(0, beyondDue);
-      processes.set(pid, { stat, dueTicks: Math.min(added, Math.max(0, -beyondDue)) });
+      const reaped = process.reapedMs - (before?.process.reapedMs ?? 0);
+      const beyondDue = reaped - (before?.dueMs ?? 0) - added;
+      this.usedMs += process.ownMs - (before?.process.ownMs ?? 0) + Math.max(0, beyondDue);
+      processes.set(pid, { process, dueMs: Math.min(added, Math.max(0, -beyondDue)) });
     }
     this.processes = processes;
   }
 
-  private livingAncestor(group: Group, { ppid }: ProcStat): number | undefined {
+  private livingAncestor(group: Group, { ppid }: JobProcess): number | undefined {
     const seen = new Set<number>();
     for (let pid = ppid; !seen.has(pid); ) {
-      const parent = this.processes.get(pid)?.stat;
+      const parent = this.processes.get(pid)?.process;
       if (!parent) return undefined;
-      if (isIn(group, pid, parent)) return pid;
+      if (isIn(group, parent)) return pid;
       seen.add(pid);
       pid = parent.ppid;
     }
@@ -164,4 +190,4 @@ class GroupCpu {
   }
 }
 
-const isIn = (group: Group, pid: number, { startTime }: ProcStat) => group.get(pid)?.startTime === startTime;
+const isIn = (group: Group, { pid, start }: JobProcess) => group.get(pid)?.start === start;
