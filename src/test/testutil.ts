@@ -125,7 +125,8 @@ function listProcesses(): [number, string][] {
       .filter((name) => /^\d+$/.test(name))
       .map((pid) => [Number(pid), readProcFile(pid, "cmdline").replaceAll("\0", " ")]);
   }
-  const ps = spawnSync("ps", ["-A", "-ww", "-o", "pid=,args="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  // By its path: a cleanup may run while a test has changed PATH.
+  const ps = spawnSync("/bin/ps", ["-A", "-ww", "-o", "pid=,args="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (ps.status !== 0) throw new Error(`cannot list processes: ${ps.error ?? ps.stderr}`);
   return ps.stdout.split("\n").map((line) => [parseInt(line, 10), line]);
 }
