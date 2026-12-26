@@ -35,11 +35,12 @@ function machine({ refuses = [] as LoweredHow[] } = {}) {
   const done: string[] = [];
   const told: [string, Lowered][] = [];
   const refused: string[] = [];
+  const stuck = new Set<string>();
   const way = (how: LoweredHow, back: boolean): Way => ({
     how,
     lower: async (id, list) => !refuses.includes(how) && (done.push(`${how} ${id} ${list.map(({ pid }) => pid)}`), true),
     keep: () => ({ changed: 0, beyond: [] }),
-    ...(back && { giveBack: async (id: string) => void done.push(`back ${id}`) }),
+    ...(back && { giveBack: async (id: string) => (done.push(`back ${id}`), !stuck.has(id)) }),
     forget: () => {},
   });
   const cpu = {
@@ -52,6 +53,8 @@ function machine({ refuses = [] as LoweredHow[] } = {}) {
     done,
     told,
     refused,
+    /** The jobs that the system does not give back what they had. */
+    stuck,
     /** `ofJob`: the cores each job uses. The rest of the machine uses `rest`. */
     set(figure: typeof state, ofJob: Record<string, number>, rest = 0) {
       state = figure;
@@ -155,6 +158,30 @@ test("AC-9: a job gets back what it had once the shortage has ended for long eno
   assert.equal(m.done.length, 3);
   await m.pass(25);
   assert.deepEqual(m.done.slice(3), ["back b"]);
+});
+
+test("AC-9: a job that could not be given back what it had is still told as lowered, and tried again", async () => {
+  const m = machine();
+  m.set("short", { a: 5, b: 5 });
+  await m.pass(12);
+  m.stuck.add("b");
+  m.set("enough", { a: 1, b: 1 });
+  await m.pass(35);
+  assert.deepEqual([m.done.slice(1), m.told.length], [["back b"], 1]);
+  await m.stop();
+  assert.deepEqual([m.done.slice(1), m.told.length], [["back b", "back b"], 1], "turned off too");
+  m.stuck.clear();
+  await m.pass(35);
+  assert.equal(m.done.length, 4);
+  assert.ok(m.told[1][1].until);
+  m.set("short", { a: 5, b: 5 });
+  await m.pass(12);
+  m.stuck.add("b");
+  m.set("short", { a: 5 });
+  await m.pass(1);
+  m.set("short", { a: 5, c: 1 }, 1);
+  await m.pass(12);
+  assert.ok(m.done.at(-1)!.startsWith("cpu_weight c"), "one that has ended counts no more");
 });
 
 test("a lowered job that only waits for itself gets back what it had", async () => {
@@ -346,6 +373,8 @@ const SCOPE = `${MANAGER}/app.slice/load-lock-req_1.scope`;
 function plantedSystemd(t: CleanupScope, { fails = false } = {}) {
   const [procRoot, cgroupRoot] = [tempDir("ll-proc-", t), tempDir("ll-cgroup-", t)];
   const calls: string[][] = [];
+  /** By method, how it fails. */
+  const answers = new Map<string, string>();
   const set = (group: string, files: Record<string, string>) => {
     mkdirSync(join(cgroupRoot, group), { recursive: true });
     for (const [name, value] of Object.entries(files)) writeFileSync(join(cgroupRoot, group, name), value);
@@ -357,6 +386,7 @@ function plantedSystemd(t: CleanupScope, { fails = false } = {}) {
   };
   const busctl = async (args: string[]) => {
     calls.push(args);
+    for (const [method, failure] of answers) if (args.includes(method)) throw new Error(failure);
     if (fails) throw new Error("refused");
     if (args.includes("DefaultTasksMax")) return "t 1000\n";
     if (args.includes("StartTransientUnit")) {
@@ -369,7 +399,7 @@ function plantedSystemd(t: CleanupScope, { fails = false } = {}) {
   set(TERMINAL, { "cgroup.procs": "9\n10\n11\n", "cpu.weight": "100\n", "memory.max": "max\n", "memory.min": "0\n", "cpu.max": "max 100000\n", "pids.max": "1000\n" });
   for (const pid of [9, 10, 11]) put(pid, TERMINAL);
   const scope = new OwnScope({ procRoot, cgroupRoot, uid: 7, busctl });
-  return { scope, calls, set, put, moved: () => readFileSync(join(cgroupRoot, SCOPE, "cgroup.procs"), "utf8").trim().split("\n").filter(Boolean).map(Number), cgroupRoot };
+  return { scope, calls, answers, set, put, moved: () => readFileSync(join(cgroupRoot, SCOPE, "cgroup.procs"), "utf8").trim().split("\n").filter(Boolean).map(Number), cgroupRoot };
 }
 const [first, second] = [processOf(10), processOf(11)];
 
@@ -404,9 +434,13 @@ test("the weight is given back to the scope as long as it exists", async (t) => 
   assert.equal(s.scope.isLowered("req_1"), true);
   await s.scope.giveBack("req_1");
   assert.deepEqual(s.calls.at(-1)!.slice(-6), ["load-lock-req_1.scope", "true", "1", "CPUWeight", "t", "100"]);
+  s.answers.set("SetUnitProperties", "Call failed: Connection timed out");
+  assert.equal(await s.scope.giveBack("req_1"), false);
+  s.set(SCOPE, { "cpu.weight": "100" });
+  assert.equal(await s.scope.giveBack("req_1"), true, "done although the answer did not come");
   rmSync(join(s.cgroupRoot, SCOPE), { recursive: true });
   const before = s.calls.length;
-  await s.scope.giveBack("req_1");
+  assert.equal(await s.scope.giveBack("req_1"), true);
   assert.deepEqual([s.calls.length, s.scope.isLowered("req_1")], [before, false]);
 });
 

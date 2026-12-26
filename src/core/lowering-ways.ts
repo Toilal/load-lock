@@ -14,8 +14,8 @@ export interface Way {
   lower(requestId: string, processes: JobProcess[]): Promise<boolean | "low">;
   /** Lowers the processes that came since: how many were, and those that this way does not reach. */
   keep(requestId: string, processes: JobProcess[]): { changed: number; beyond: JobProcess[] };
-  /** Absent where the system refuses the way back. Never fails. */
-  giveBack?(requestId: string, processes: JobProcess[]): Promise<void>;
+  /** Absent where the system refuses the way back. False when it did not work this time. */
+  giveBack?(requestId: string, processes: JobProcess[]): Promise<boolean>;
   /** Whether the job is still lowered from before this thread started. */
   isLowered?(requestId: string): boolean;
   forget(requestId: string): void;
@@ -150,9 +150,10 @@ export class OwnScope implements Way {
     return { changed, beyond };
   }
 
-  async giveBack(requestId: string): Promise<void> {
+  async giveBack(requestId: string): Promise<boolean> {
     // Gone with its last process.
-    if (existsSync(this.path(this.scopeOf(requestId)))) await this.setWeight(requestId, FULL_WEIGHT).catch(() => {});
+    if (!existsSync(this.path(this.scopeOf(requestId)))) return true;
+    return this.setWeight(requestId, FULL_WEIGHT).then(() => true, () => !this.isLowered(requestId));
   }
 
   isLowered(requestId: string): boolean {
@@ -285,6 +286,7 @@ export class LowPriority implements Way {
       this.giveBack = async (requestId, processes) => {
         const kept = this.ownLow.get(requestId) ?? [];
         for (const process of processes) if (!kept.some(({ pid, start }) => pid === process.pid && start === process.start)) this.raise(process);
+        return true;
       };
     }
   }

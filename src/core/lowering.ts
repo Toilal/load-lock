@@ -222,7 +222,7 @@ export class Lowering {
   private async giveBack(requestId: string, tell = true): Promise<void> {
     const { way, lowered, processes } = this.lowered.get(requestId)!;
     if (!way.giveBack) return;
-    await way.giveBack(requestId, processes);
+    if (!(await way.giveBack(requestId, processes))) return;
     this.lowered.delete(requestId);
     this.timesBack.set(requestId, (this.timesBack.get(requestId) ?? 0) + 1);
     if (tell) this.options.tell(requestId, { ...lowered, until: Date.now() });
