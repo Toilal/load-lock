@@ -1,7 +1,7 @@
 /** The footprints of the tracked jobs, as the daemon gets them from the thread that samples. */
 import { Worker } from "node:worker_threads";
 import type { Footprint } from "../shared/protocol.js";
-import type { FollowedJob } from "./footprint.js";
+import { type FollowedJob, monotonicEpochMs } from "./footprint.js";
 import type { Sampled } from "./footprint-worker.js";
 
 export interface FootprintsOptions {
@@ -16,16 +16,20 @@ export class Footprints {
   failure: string | undefined;
   private worker: Worker | undefined;
   private followed = "";
+  /** By request, for the jobs that load-lock started, as long as they are followed. */
+  private startedAt = new Map<string, number>();
 
   constructor(private readonly opts: FootprintsOptions) {}
 
-  /** Samples `jobs`, and no other from now on. The thread starts with the first job. */
-  follow(jobs: FollowedJob[]): void {
+  /** Samples `jobs`, and no other from now on; the command of `justStarted` has just been started. The thread starts with the first job. */
+  follow(jobs: FollowedJob[], justStarted?: string): void {
     const ids = jobs.map(({ requestId }) => requestId).join();
     if (ids === this.followed) return;
     this.followed = ids;
+    if (justStarted) this.startedAt.set(justStarted, monotonicEpochMs());
+    for (const id of this.startedAt.keys()) if (!jobs.some(({ requestId }) => requestId === id)) this.startedAt.delete(id);
     if (jobs.length > 0) this.worker ??= this.start();
-    this.worker?.postMessage(jobs);
+    this.worker?.postMessage(jobs.map((job) => ({ ...job, startedAt: this.startedAt.get(job.requestId) })));
   }
 
   stop(): void {

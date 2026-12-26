@@ -1235,7 +1235,7 @@ export class Daemon {
   private sampleFootprints(justStarted?: string): void {
     const m = this.machine;
     const jobs = m.config.sampleFootprint && footprintSupported() ? m.trackedJobs() : [];
-    this.footprints.follow(jobs.map((job) => ({ ...job, whole: job.requestId === justStarted })));
+    this.footprints.follow(jobs, justStarted);
   }
 }
 

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { parsePs, parseWindowsList, PowerShellReader, processReader, ProcReader, PsReader, type JobProcess, type ProcessReader } from "../core/process-readers.js";
-import { FootprintSampler } from "../core/footprint.js";
+import { FootprintSampler, monotonicEpochMs } from "../core/footprint.js";
 import type { Footprint } from "../shared/protocol.js";
 
 const MIB = 1024 ** 2;
@@ -108,7 +108,7 @@ test("a job of several processes on this system has the figures that they tell t
   const reader = processReader();
   t.after(() => reader.close?.());
   const sampler = new FootprintSampler(reader);
-  const jobs = [{ requestId: "r", pid: job.pid!, whole: true }];
+  const jobs = [{ requestId: "r", pid: job.pid!, startedAt: monotonicEpochMs() }];
   let footprint: Footprint | undefined;
   for (let last = false; !last; ) {
     last = told.length === 2;

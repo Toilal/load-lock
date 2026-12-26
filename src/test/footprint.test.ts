@@ -3,7 +3,7 @@ import { runCli, startDaemon, tempDir, trackChild, until, type CleanupScope, typ
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatStats } from "../cli/stats.js";
 import { FootprintSampler, type FollowedJob } from "../core/footprint.js";
@@ -82,7 +82,7 @@ test("sampler: the CPU time of the job since the first sample, and its highest m
 
 test("sampler: what a job used before its first sample counts when it has just started", async (t) => {
   const p = plantedProc(t);
-  const job = { ...JOB, whole: true };
+  const job = { ...JOB, startedAt: 0 };
   p.put(10, { pgid: 10, ticks: [100, 0, 100, 0], mib: 1 });
   await p.after(0, [job]);
   p.put(10, { pgid: 10, ticks: [200, 0, 100, 0], mib: 1 });
@@ -92,6 +92,36 @@ test("sampler: what a job used before its first sample counts when it has just s
 const MARK = "f00d";
 const MARKED: FollowedJob = { requestId: "r", pid: 10, mark: MARK };
 const IDLE: [number, number, number, number] = [0, 0, 0, 0];
+
+test("sampler: the average of a job runs from its start, however late its first sample is", async (t) => {
+  const p = plantedProc(t);
+  const job = { ...JOB, startedAt: 0 };
+  p.put(10, { pgid: 10, ticks: [300, 0, 0, 0], mib: 1 });
+  assert.deepEqual(await p.after(3, [job]), { r: figures(1, 3000, 1) }, "a single sample is enough then");
+  p.put(10, { pgid: 10, ticks: [400, 0, 0, 0], mib: 1 });
+  assert.deepEqual(await p.after(1, [job]), { r: figures(1, 4000, 1) });
+});
+
+test("a job keeps its start in all that the thread is told of it, and another process has none", async (t) => {
+  const file = join(tempDir("ll-told-", t), "told");
+  const code = `import { parentPort } from "node:worker_threads"; import { appendFileSync } from "node:fs"; parentPort.on("message", (jobs) => appendFileSync(${JSON.stringify(file)}, JSON.stringify(jobs) + "\\n"));`;
+  const footprints = new Footprints({ onFootprint: () => {}, onFailure: (failure) => assert.fail(failure), worker: new URL(`data:text/javascript,${encodeURIComponent(code)}`) });
+  t.after(() => footprints.stop());
+  const [a, b, attached] = ["a", "b", "attached"].map((requestId) => ({ ...JOB, requestId }));
+  const before = Date.now();
+  footprints.follow([a], "a");
+  footprints.follow([a, b], "b");
+  footprints.follow([a, b, attached]);
+  footprints.follow([attached]);
+  footprints.follow([attached, a]);
+  const told = () => readFileSync(file, "utf8").trim().split("\n").map((line): FollowedJob[] => JSON.parse(line));
+  await until("all is told", () => existsSync(file) && told().length === 5);
+  const [first, second, third, , last] = told();
+  assert.ok(Math.abs(first[0].startedAt! - before) < 5_000);
+  assert.deepEqual([second[0], third[0]], [first[0], first[0]]);
+  assert.deepEqual([third[1], third[2].startedAt], [second[1], undefined]);
+  assert.equal(last[1].startedAt, undefined, "not followed meanwhile");
+});
 
 test("sampler: descendants in other groups, orphans once seen and marked processes are of the job, no other", async (t) => {
   const p = plantedProc(t);

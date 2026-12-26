@@ -8,14 +8,17 @@ import type { JobProcess, ProcessReader } from "./process-readers.js";
 /** The CPU times are counted by 10 ms at best: a shorter time says little. */
 const MIN_SPAN_MS = 1_000;
 
+/** The same in every thread, and never set back. */
+export const monotonicEpochMs = (): number => performance.timeOrigin + performance.now();
+
 export interface FollowedJob {
   requestId: string;
   pid: number;
   pgid?: number;
   /** See shared/job-mark.ts. */
   mark?: string;
-  /** Its command has just started: what it used before its first sample counts. */
-  whole?: boolean;
+  /** When load-lock started its command, epoch ms: what it used before its first sample counts. Absent for a process that ran before. */
+  startedAt?: number;
 }
 
 /** The processes of a job in one sample, by pid. */
@@ -35,7 +38,7 @@ export class FootprintSampler {
 
   constructor(
     private readonly reader: ProcessReader,
-    private readonly now: () => number = () => performance.now(),
+    private readonly now: () => number = monotonicEpochMs,
   ) {}
 
   /** Reads the processes of `jobs`, forgets the others, and gives the footprint of the jobs followed long enough. */
@@ -48,12 +51,12 @@ export class FootprintSampler {
     }
     const groups = await this.readGroups(jobs);
     const at = this.now();
-    for (const { requestId, pid, whole } of jobs) {
+    for (const { requestId, pid, startedAt } of jobs) {
       const group = groups.get(requestId)!;
       let track = this.tracks.get(requestId);
       if (group.size === 0 && !track) continue;
       if (!track) {
-        track = { since: at, group, cpu: new GroupCpu(whole ? new Map() : group), memoryBytes: 0 };
+        track = { since: startedAt ?? at, group, cpu: new GroupCpu(startedAt === undefined ? group : new Map()), memoryBytes: 0 };
         this.tracks.set(requestId, track);
       }
       if (group.size === 0) continue;
