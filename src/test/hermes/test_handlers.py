@@ -183,6 +183,21 @@ class Requests(FakeCli):
         self.assertRegex(got["error"], "nothing was acquired.*load-lock: out of order")
         self.assertEqual([call[0] for call in self.calls()], ["help"])
 
+    def test_the_command_is_passed_unless_the_cli_refuses_the_flag(self):
+        flags = lambda: [[arg for arg in call if arg.startswith("--command")] for call in self.calls() if call[0] in ("acquire", "attach-pid")]
+        granted = {"stdout": {"state": "granted", "entry": {}}}
+        self.answers(acquire=granted, **{"attach-pid": {"stdout": {"entry": {}}}})
+        tools.h_acquire({"reason": "r", "op_key": "k", "command": "npm test"}, session_id="s1")
+        tools.h_attach_pid({"permit_token": "p", "pid": 1, "command": "--odd"}, session_id="s1")
+        tools.h_attach_pid({"permit_token": "p", "pid": 1}, session_id="s1")
+        self.assertEqual(flags(), [["--command=npm test"], ["--command=--odd"], []])
+
+        (self.dir / "calls").unlink()
+        refused = {"exit": 64, "stderr": "load-lock: acquire: unknown flag --command (it takes --help)"}
+        self.answers(acquire=refused)
+        tools.h_acquire({"reason": "r", "op_key": "k", "command": "npm test"}, session_id="s1")
+        self.assertEqual(flags(), [["--command=npm test"], []])
+
     def test_a_value_that_starts_with_two_hyphens_is_that_of_its_flag(self):
         self.settings["pool"] = "--set"
         self.answers()

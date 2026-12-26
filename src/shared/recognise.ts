@@ -1,0 +1,391 @@
+/**
+ * Tells that a command is the same job as one that ran before, from its text and
+ * the project it runs in, whatever the op key given to it.
+ *
+ * The command and what its repository holds are not trusted: nothing of them is
+ * run, only `.git` files are read, and they decide of a name only. A command may
+ * hold secrets: what is returned has hashes, and names made of the tool, its
+ * options, its numbers and a count of files, with "…" for any other value.
+ */
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import {
+  ALIASES,
+  FILE_OPTIONS,
+  FLAGS,
+  INTERPRETER_VALUES,
+  INTERPRETERS,
+  LIGHT_COMMANDS,
+  LONG_OPTIONS,
+  OUTPUT_FILTERS,
+  SHELLS,
+  subcommandsOf,
+  WITHOUT_SCRIPT,
+  type Wrapper,
+  WRAPPERS,
+} from "./command-tools.js";
+import { gitRoot, realpathOr, within } from "./paths.js";
+import { type Project, projectOf } from "./project.js";
+import type { JobIdentity } from "./protocol.js";
+import { parseShell, type Pipeline, type Word } from "./shell-words.js";
+
+const HASH_LENGTH = 16;
+const MAX_COMMAND = 64 * 1024;
+const MAX_NAME = 120;
+const MAX_IGNORED = 20;
+const MAX_SHELLS = 5;
+const MASKED = "…";
+const TEMPORARY = "<tmp>";
+
+/** A command as a shell command line, or as the words of an argv. */
+export type Command = string | readonly string[];
+
+/** What `command`, run in `cwd`, is recognised as; undefined for an empty one. */
+export function recogniseJob(command: Command, cwd: string): JobIdentity | undefined {
+  const text = typeof command === "string" ? command : command.join(" ");
+  if (!text.trim()) return undefined;
+  const ignored = new Set<string>();
+  const pipelines = text.length > MAX_COMMAND ? undefined : typeof command === "string" ? parseShell(command) : [{ commands: [{ words: command.map(asWord), redirections: [] }] }];
+  const opened = pipelines && openShells(pipelines);
+  const from = opened ? enterDirectory(opened, resolve(cwd), ignored) : { dir: resolve(cwd), pipelines: undefined };
+  const place = new Place(from.dir, ignored);
+  const work = from.pipelines ? describe(from.pipelines, place, ignored) : wholeCommand(text, place);
+
+  const { project, directory } = place;
+  const id = (...parts: unknown[]) => hash([project.key, ...parts]);
+  const plural = (count: number) => (count === 1 ? "" : "s");
+  if (work.files) ignored.add(`the name${plural(work.files)} of ${work.files} file${plural(work.files)}`);
+  return {
+    project: { id: id("project"), name: safeName(project.name) },
+    ...(directory ? { directory } : {}),
+    job: { id: id("job", directory, work.key), name: bounded(work.name) },
+    family: { id: id("family", directory, work.family), name: bounded(work.familyName) },
+    tool: { id: id("tool", work.tools), name: bounded(work.toolName) },
+    ignored: [...ignored].slice(0, MAX_IGNORED).map(bounded),
+  };
+}
+
+/** The same for a caller whose work goes on without it: what cannot be recognised is not. */
+export function jobOf(command: Command | undefined, cwd: string): JobIdentity | undefined {
+  try {
+    return command === undefined ? undefined : recogniseJob(command, cwd);
+  } catch {
+    return undefined;
+  }
+}
+
+interface Work {
+  key: unknown;
+  name: string;
+  family: unknown;
+  familyName: string;
+  tools: string[];
+  toolName: string;
+  files: number;
+}
+
+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, HASH_LENGTH);
+const bounded = (text: string) => (text.length > MAX_NAME ? `${text.slice(0, MAX_NAME - 1)}…` : text);
+const safeName = (name: string) => name.replace(/[^\p{L}\p{N} ._+@-]/gu, "?");
+const asWord = (text: string): Word => ({ text, quoted: true });
+
+function wholeCommand(text: string, place: Place): Work {
+  const cleaned = place.clean(text.trim());
+  const name = `shell command #${hash(cleaned).slice(0, 6)}`;
+  return { key: ["whole", cleaned], name, family: ["whole", cleaned], familyName: name, tools: ["shell"], toolName: "shell command", files: 0 };
+}
+
+// ------------------------------------------------------------------ the shell
+
+/** Puts the commands of `bash -c "…"` in its place; undefined when they cannot be parsed. */
+function openShells(pipelines: Pipeline[], depth = 0): Pipeline[] | undefined {
+  const opened: Pipeline[] = [];
+  for (const pipeline of pipelines) {
+    const script = pipeline.commands.length === 1 ? shellScript(pipeline.commands[0].words) : undefined;
+    if (script === undefined) {
+      opened.push(pipeline);
+      continue;
+    }
+    const parsed = depth < MAX_SHELLS ? parseShell(script) : undefined;
+    const inner = parsed && openShells(parsed, depth + 1);
+    if (!inner) return undefined;
+    opened.push({ ...inner[0], after: pipeline.after }, ...inner.slice(1));
+  }
+  return opened;
+}
+
+function shellScript(given: Word[]): string | undefined {
+  const words = unwrap(given).words;
+  if (!SHELLS.has(programName(words[0].text))) return undefined;
+  const at = words.findIndex(({ text }, i) => i > 0 && !/^-[a-z]+$|^--(?:login|noprofile|norc)$/.test(text));
+  return at > 1 && at === words.length - 1 && /^-[a-z]*c$/.test(words[at - 1].text) ? words[at].text : undefined;
+}
+
+/** Follows the `cd` that a command starts with. */
+function enterDirectory(pipelines: Pipeline[], cwd: string, ignored: Set<string>): { dir: string; pipelines: Pipeline[] } {
+  let dir = cwd;
+  let at = 0;
+  for (; at < pipelines.length - 1; at++) {
+    const { commands } = pipelines[at];
+    const [program, target, ...others] = commands[0].words;
+    if (commands.length > 1) break;
+    if (LIGHT_COMMANDS.has(program.text)) continue;
+    if (program.text !== "cd" || !target || others.length || target.expands || /^-|^~[^/]/.test(target.text)) break;
+    dir = resolve(dir, target.quoted ? target.text : fromHome(target.text));
+    ignored.add(`cd ${MASKED}`);
+  }
+  for (const { commands } of pipelines.slice(0, at)) if (commands[0].words[0].text !== "cd") ignored.add(shown(commands[0].words));
+  return { dir, pipelines: pipelines.slice(at) };
+}
+
+const fromHome = (path: string) => path.replace(/^~(?=\/|$)/, () => homedir());
+
+// ------------------------------------------------------------------ the paths
+
+/** Where a command runs. */
+class Place {
+  readonly project: Project;
+  /** Of the command within its checkout, with "/" between its parts; "" at the root. */
+  readonly directory: string;
+  private readonly dir: string;
+  private readonly checkouts = new Map<string, string | undefined>();
+
+  constructor(dir: string, private readonly ignored: Set<string>) {
+    this.dir = dir;
+    this.project = projectOf(dir);
+    this.directory = slashes(relative(this.project.root, realpathOr(dir)));
+  }
+
+  /** `text` with the paths of the checkout made relative to the directory of the command, and the temporary ones left out. */
+  clean(text: string): string {
+    return text.replace(/(^|[\s=:,@"'(<>])(~?\/(?!\/)[^\s"'`:,;()<>|&]*)/g, (_, before: string, path: string) => before + this.cleanPath(fromHome(path), path));
+  }
+
+  isTemporary(path: string): boolean {
+    return isAbsolute(path) && this.inCheckout(path) === undefined && temporaryDirs().some((dir) => within(path, dir) && path !== dir);
+  }
+
+  private cleanPath(path: string, written: string): string {
+    const inCheckout = this.inCheckout(path);
+    if (inCheckout !== undefined) {
+      this.ignored.add("the path of the checkout");
+      return slashes(relative(join(sep, this.directory), join(sep, inCheckout))) || ".";
+    }
+    if (!this.isTemporary(path)) return written;
+    this.ignored.add("a temporary path");
+    return TEMPORARY;
+  }
+
+  /** `path` from the root of its checkout, when that is one of this project. */
+  private inCheckout(path: string): string | undefined {
+    const checkout = existsSync(join(path, ".git")) ? this.ownCheckout(path) : this.checkoutAbove(dirname(path));
+    if (checkout !== undefined) return relative(checkout, path);
+    return within(path, this.dir) ? join(this.directory, relative(this.dir, path)) : undefined;
+  }
+
+  private checkoutAbove(dir: string): string | undefined {
+    if (!this.checkouts.has(dir)) {
+      const root = gitRoot(dir);
+      this.checkouts.set(dir, root === null ? undefined : this.ownCheckout(root));
+    }
+    return this.checkouts.get(dir);
+  }
+
+  private ownCheckout(root: string): string | undefined {
+    return projectOf(root).key === this.project.key ? root : undefined;
+  }
+}
+
+const slashes = (path: string) => path.split(sep).join("/");
+
+let temporary: string[] | undefined;
+const temporaryDirs = () => (temporary ??= [...new Set([tmpdir(), realpathOr(tmpdir()), "/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders"])]);
+
+// --------------------------------------------------------------- the commands
+
+function describe(pipelines: Pipeline[], place: Place, ignored: Set<string>): Work {
+  const heavy = pipelines.filter(({ commands }) => commands.length > 1 || !LIGHT_COMMANDS.has(commands[0].words[0].text));
+  const kept = heavy.length ? heavy : pipelines;
+  for (const pipeline of pipelines) if (!kept.includes(pipeline)) ignored.add(shown(pipeline.commands[0].words));
+
+  const all: { operator: string; command: DescribedCommand }[] = [];
+  for (const { after = ";", commands } of kept) {
+    let count = commands.length;
+    while (count > 1 && OUTPUT_FILTERS.has(programName(commands[count - 1].words[0].text))) ignored.add(`| ${shown(commands[--count].words)}`);
+    commands.forEach(({ words, redirections }, i) => {
+      for (const redirection of redirections) ignored.add(shownRedirection(redirection));
+      if (i < count) all.push({ operator: i ? "|" : after, command: describeCommand(words, place, ignored) });
+    });
+  }
+  all[0].operator = "";
+  const joined = (name: (command: DescribedCommand) => string) => all.map(({ operator, command }) => (operator ? ` ${operator} ` : "") + name(command)).join("");
+  const tools = new Map(all.map(({ command }) => [command.tool, command.toolName]).sort(([a], [b]) => (a < b ? -1 : 1)) as [string, string][]);
+  return {
+    key: all.map(({ operator, command }) => [operator, command.tool, command.args, command.files]),
+    name: joined((command) => command.name),
+    family: all.map(({ command }) => [command.tool, command.subcommands]),
+    familyName: joined((command) => [command.toolName, ...command.subcommands].join(" ")),
+    tools: [...tools.keys()],
+    toolName: [...tools.values()].join(" + "),
+    files: all.reduce((sum, { command }) => sum + command.files, 0),
+  };
+}
+
+interface DescribedCommand {
+  tool: string;
+  toolName: string;
+  subcommands: string[];
+  /** What tells a job from another of its family, in order, its files left out. */
+  args: string[];
+  files: number;
+  name: string;
+}
+
+function describeCommand(given: Word[], place: Place, ignored: Set<string>): DescribedCommand {
+  const { words, wrappers } = unwrap(given);
+  for (const wrapper of wrappers) ignored.add(wrapper);
+  const script = scriptIndex(words);
+  const program = words[script];
+  const { tool, toolName } = toolOf(program, place);
+
+  const args = words.slice(1, script).map(({ text }) => place.clean(text));
+  const names = words.slice(1, script).map(({ text }) => shownArg(text));
+  const subcommands: string[] = [];
+  let files = 0;
+  let option: string | undefined;
+  for (const word of words.slice(script + 1)) {
+    const { text } = word;
+    if (text === "--") continue;
+    if (isOption(text) && !(option && SECRET.test(option))) {
+      args.push(place.clean(text));
+      names.push(shownArg(text));
+      option = text.includes("=") || FLAGS.has(text) || /^-[A-Za-z][\d$]/.test(text) ? undefined : text;
+      continue;
+    }
+    if (isFile(word) && !(option && FILE_OPTIONS.has(option))) {
+      files++;
+    } else {
+      args.push(place.clean(text).replace(/^\.\/(?=.)/, "").replace(/(?<=.)\/$/, ""));
+      const says = !option && !word.expands && subcommands.length < subcommandsOf(toolName, subcommands) && /^:?[A-Za-z][\w:.-]{0,39}$/.test(text);
+      if (says) subcommands.push(text);
+      names.push(says ? text : shownArg(text, option));
+    }
+    option = undefined;
+  }
+  const count = files ? [`(${files} file${files === 1 ? "" : "s"})`] : [];
+  return { tool, toolName, subcommands, args, files, name: spaced([toolName, ...names, ...count]) };
+}
+
+/** Takes away the variables set and the commands that run the one that matters. */
+function unwrap(given: Word[]): { words: Word[]; wrappers: string[] } {
+  let words = given;
+  const wrappers: string[] = [];
+  const leave = (count: number) => {
+    wrappers.push(shown(words.slice(0, count)));
+    words = words.slice(count);
+  };
+  for (;;) {
+    const set = words.findIndex(({ text }) => !ASSIGNMENT.test(text));
+    if (set > 0) leave(set);
+    const wrapper = WRAPPERS.find((w) => w.words.every((name, i) => (i ? words[i]?.text === name : programName(words[0].text) === name)));
+    const count = wrapper && ownWords(wrapper, words);
+    if (!count || count >= words.length) return { words, wrappers };
+    leave(count);
+    if (wrapper.versions) words = [{ ...words[0], text: words[0].text.replace(/(?<=.)@[^@/]*$/, "") }, ...words.slice(1)];
+  }
+}
+
+const ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
+
+/** How many words are the wrapper's; undefined when one of its options is unknown, as the command cannot be told from a value. */
+function ownWords(wrapper: Wrapper, words: Word[]): number | undefined {
+  let at = wrapper.words.length;
+  if (!wrapper.flags && wrapper.needsEnd) return words.findIndex(({ text }) => wrapper.ends?.includes(text)) + 1 || undefined;
+  let ended = false;
+  for (; !ended && at < words.length && isOption(words[at].text); at++) {
+    const { text } = words[at];
+    if (wrapper.ends?.includes(text)) ended = true;
+    else if (text === "--") break;
+    else if (wrapper.values?.includes(text)) at++;
+    else if (!wrapper.flags?.test(text) && !wrapper.values?.includes(text.replace(/=.*/s, ""))) return undefined;
+  }
+  if (wrapper.needsEnd && !ended) return undefined;
+  at += wrapper.operands ?? 0;
+  return !ended && words[at]?.text === "--" ? at + 1 : at;
+}
+
+const isOption = (text: string) => /^-./s.test(text);
+/** A name with an extension, or a test in one: `test_a.py::test_one`. */
+const isFile = ({ text, expands }: Word) => !expands && !/[\s=]|:\/\//.test(text) && /[^./][^/]*\.[A-Za-z][A-Za-z0-9]{0,9}$|^\.[A-Za-z][\w.-]*$/.test(text.replace(/:(?::.*|\d+(?::\d+)?)$/, "").replace(/^.*\//, ""));
+
+/** The name of a program, whatever the directory it is installed in and its version. */
+function programName(text: string): string {
+  const name = text.replace(/^.*[/\\]/, "").replace(/\.(?:exe|cmd|bat)$/i, "");
+  if (/^python[\d.]+$/.test(name)) return "python";
+  return Object.hasOwn(ALIASES, name) ? ALIASES[name] : name;
+}
+
+/** The word that says what is run: the script of an interpreter, else the program. */
+function scriptIndex(words: Word[]): number {
+  if (!INTERPRETERS.has(programName(words[0].text))) return 0;
+  for (let at = 1; at < words.length; at++) {
+    const { text } = words[at];
+    if (WITHOUT_SCRIPT.has(text) || (isOption(text) && SECRET.test(text))) return 0;
+    if (INTERPRETER_VALUES.has(text)) at++;
+    else if (!isOption(text)) return isFile(words[at]) || text.includes("/") ? at : 0;
+  }
+  return 0;
+}
+
+/** A program that is installed goes by its name, one of the project by its path too. */
+function toolOf({ text }: Word, place: Place): { tool: string; toolName: string } {
+  const name = programName(text);
+  const toolName = /^[\w.+@-]{1,60}$/.test(name) ? name : MASKED;
+  const installed = !text.includes("/") || /(?:^|\/)\.?s?bin\/[^/]*$/.test(text) || name in ALIASES || Object.values(ALIASES).includes(name);
+  if (installed) return { tool: name, toolName };
+  const path = fromHome(text);
+  return { tool: place.isTemporary(path) ? `${TEMPORARY}/${name}` : place.clean(text).replace(/^(?:\.\/)+/, ""), toolName };
+}
+
+// ---------------------------------------------------------------- what is shown
+
+const SECRET = /pass|secret|token|key|auth|cred|pin$/i;
+const NUMBER = /^\d{1,6}(?:\.\d{1,3})?(?:ms|[smhdkgKMG%]|[KMG]i?B)?$/;
+
+const shownValue = (text: string) => (NUMBER.test(text) ? text : MASKED);
+
+/** A word of a command as it can be shown: an option, with its value when that is a number, or a number. */
+function shownArg(text: string, option = ""): string {
+  if (SECRET.test(option)) return MASKED;
+  if (!isOption(text)) return shownValue(text);
+  const [, name, value] = /^(--?[A-Za-z][\w.-]{0,40})(?:=(.*))?$/s.exec(text) ?? [];
+  if (name && (name.startsWith("--") || LONG_OPTIONS.has(name))) {
+    return value === undefined ? name : `${name}=${SECRET.test(name) ? MASKED : shownValue(value)}`;
+  }
+  return /^-(?:([A-Za-z])\1*|[A-Za-z]?\d{1,6})$/.test(text) ? text : `${/^-[A-Za-z]/.exec(text)?.[0] ?? ""}${MASKED}`;
+}
+
+/** What was left out of a command: its program, then its options. */
+function shown(words: Word[]): string {
+  const wrapper = WRAPPERS.find((w) => w.words.every((name, i) => words[i]?.text === name));
+  let option: string | undefined;
+  return bounded(
+    spaced(
+      words.map(({ text }, i) => {
+        if (ASSIGNMENT.test(text)) return `${text.slice(0, text.indexOf("="))}=${MASKED}`;
+        if (i < (wrapper?.words.length ?? 0)) return text;
+        const before = option;
+        option = isOption(text) && !text.includes("=") ? text : undefined;
+        const name = programName(text);
+        return i === 0 && (OUTPUT_FILTERS.has(name) || LIGHT_COMMANDS.has(name) || name === "python") ? name : shownArg(text, before);
+      }),
+    ),
+  );
+}
+
+const shownRedirection = (redirection: string) => (/^[&\d]*>+(?:&\d|\/dev\/null)$/.test(redirection) ? redirection : `${/^[&\d]*[<>&|]+/.exec(redirection)?.[0] ?? ""} ${MASKED}`);
+
+/** On one line, consecutive masked values shown once. */
+const spaced = (parts: string[]) => parts.filter((part, i) => part !== MASKED || parts[i - 1] !== MASKED).join(" ");

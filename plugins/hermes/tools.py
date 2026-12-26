@@ -853,6 +853,16 @@ def _request_envelope(cli: List[str], args: Dict[str, Any], kwargs: Dict[str, An
     return envelope
 
 
+def _with_command(cli: List[str], args: Dict[str, Any], call: Callable[[List[str]], Dict[str, Any]]) -> Dict[str, Any]:
+    """The call with the command of the job, or without it for a CLI that refuses the flag and then does nothing."""
+    command = _as_str(args.get("command"))
+    if not command:
+        return call(cli)
+    envelope = call([*cli, flag("command", command)])
+    refused = envelope.get("exit_code") == runtime.EXIT_USAGE and "unknown flag --command" in str(envelope.get("stderr"))
+    return call(cli) if refused else envelope
+
+
 def _caller(args: Dict[str, Any], kwargs: Dict[str, Any]) -> str:
     return _as_str(args.get("agent_id")) or agent_id(kwargs)
 
@@ -898,7 +908,7 @@ def h_acquire(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     if passed:
         cli.append(flag("weight", str(weight)))
     timeout = 60.0 if wait_ms is None else max(wait_ms / 1000.0 + 30.0, 30.0)
-    envelope = _request_envelope(cli, args, kwargs, timeout)
+    envelope = _with_command(cli, args, lambda cli: _request_envelope(cli, args, kwargs, timeout))
     _hoist_entry(envelope, "request_id", "pool", "weight", "position", "permit_token", "start_deadline", "reason")
     if weighs and not passed and envelope.get("state"):
         envelope["weight_note"] = f"The load-lock CLI in use has no --weight: the weight of {weight} was not passed, and a new request weighs 1. A newer load-lock takes it."
@@ -1106,7 +1116,7 @@ def h_attach_pid(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     pid = _as_int(args.get("pid"))
     if not token or pid is None or pid <= 0:
         return {"ok": False, "error": "attach_pid requires 'permit_token' and a positive integer 'pid'"}
-    return _permit_envelope("attach-pid", token, kwargs, ["--pid", str(pid)])
+    return _with_command(["--pid", str(pid)], args, lambda cli: _permit_envelope("attach-pid", token, kwargs, cli))
 
 
 def h_mark_started(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:

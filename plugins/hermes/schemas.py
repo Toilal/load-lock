@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any, Dict
 
 ACQUIRE_DESC = """Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
-Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key and pool return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.
+Pass a short reason, the command you will run and a stable op_key identifying the pending operation (duplicate acquires for the same op_key and pool return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.
 exit_code 68 means not granted: read state. On "denied" (subscribe_if_busy: false, and no capacity or others waiting for it) you are not queued and no offer will come. On "queued" keep working on light tasks; offers arrive in the "pending" section of the results that act on a request or a permit, and in load_lock_pending: call it between light tasks and claim promptly, they expire.
 exit_code 69 with state "granted" means that the work of this op_key is already running: do not start it again, follow next_action."""
 
@@ -93,6 +93,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
             "properties": {
                 "reason": _str_param("Why you need the machine (shown to other agents, e.g. 'cargo test --all in worktree feat-x')"),
                 "op_key": _str_param("Stable key for the pending operation (idempotency; e.g. 'wt-feat-x/cargo-test')"),
+                "command": _str_param("The exact command you will run, to recognise the job whatever its op_key; it is neither run nor shown to other agents, and not kept: only a masked name and hashes are"),
                 "agent_id": _str_param("Override agent identity (rarely needed); give the same one to load_lock_claim, load_lock_cancel, load_lock_rejoin, load_lock_pending and load_lock_wait_for_turn"),
                 "label_prefix": _str_param("Prefix prepended to your holder label so sandboxed clients are identifiable"),
                 "wait_ms": _int_param("Bounded blocking wait for capacity, clamped by config (default 0)"),
@@ -256,6 +257,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
             "properties": {
                 "permit_token": _str_param("Token from acquire/claim"),
                 "pid": _int_param("Process id to attach (must be positive)"),
+                "command": _str_param("The command of the process, when it is not the one given to load_lock_acquire"),
             },
             "required": ["permit_token", "pid"],
         },

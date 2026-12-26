@@ -188,6 +188,31 @@ export type CompletionCause =
   | "stopped" // by job_stop
   | "daemon_stopping"; // the wait ended with its daemon; the job is untouched
 
+/** Something recognised from one job to the next: `id` is the same each time, `name` is to be shown. */
+export interface Recognised {
+  id: string;
+  name: string;
+}
+
+/**
+ * What a command is recognised as (src/shared/recognise.ts). It holds nothing of
+ * the command that may be secret: its values are only in the hashes.
+ */
+export interface JobIdentity {
+  /** The git repository, whichever its checkout, else the directory. */
+  project: Recognised;
+  /** Where the command runs in the project; absent at its root. */
+  directory?: string;
+  /** The same command with the same options, on as many files. */
+  job: Recognised;
+  /** The same command with any options and files. */
+  family: Recognised;
+  /** The same tool in the project. */
+  tool: Recognised;
+  /** What of the command does not count, its values masked. */
+  ignored: string[];
+}
+
 export interface EntrySnapshot {
   requestId: string;
   pool: string;
@@ -227,6 +252,8 @@ export interface OwnerEntrySnapshot extends EntrySnapshot {
   permitToken?: string;
   /** See AcquireParams.harness. */
   harness?: string;
+  /** Of the command given with the request, then of the one started. Daemons up to 1.7.4 never send it. */
+  job?: JobIdentity;
 }
 
 // ---------------------------------------------------------------------------
@@ -270,6 +297,7 @@ export interface JournalEntry {
   /** When the request was made, and AcquireParams.unnamed. Absent from journals of daemons up to 1.7.4. */
   requestedAt?: number;
   unnamed?: boolean;
+  job?: JobIdentity;
 }
 
 // ---------------------------------------------------------------------------
@@ -444,6 +472,8 @@ export interface AcquireParams {
   weight?: number; // default 1; at most the pool's capacity, or 1 in a pool of capacity 0
   subscribeIfBusy?: boolean; // default true
   waitMs?: number; // bounded blocking wait, clamped to config.maxWaitMs
+  /** What the command to run is recognised as: the client never sends the command. Daemons up to 1.7.4 ignore it. */
+  job?: JobIdentity;
 }
 
 /** The highest `maxWaitMs` a daemon accepts. */
@@ -563,6 +593,8 @@ export interface StartJobParams {
   permitToken: string;
   pid: number;
   pgid?: number; // process group of the job (covers subprocesses/background jobs)
+  /** Of the command started: it replaces that of the request. Daemons up to 1.7.4 ignore it. */
+  job?: JobIdentity;
 }
 /** Of `start_job` and `mark_started`. */
 export interface StartedResult {
@@ -579,6 +611,8 @@ export interface AttachPidParams {
    * tracked alone too.
    */
   ignorePgids?: number[];
+  /** See StartJobParams.job. */
+  job?: JobIdentity;
 }
 export interface AttachPidResult {
   entry: OwnerEntrySnapshot;

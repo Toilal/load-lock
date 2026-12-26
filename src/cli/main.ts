@@ -15,6 +15,7 @@ import { cursorAt } from "../shared/event-cursor.js";
 import { type AcquireResult, type AdminListResult, type ErrorCode, type EventsResult, type HolderDiag, type OwnerEntrySnapshot, type PendingResult, ProtocolError, type RejoinResult, type ReleaseResult, type StatsResult, type StatusResult, isUnknownMethod } from "../shared/protocol.js";
 import { MAX_REASON, boundedOpKey, printable, printableJson, printableLines } from "../shared/text.js";
 import { waitForTurn, waitForTurnAnswer } from "../shared/wait-turn.js";
+import { jobOf } from "../shared/recognise.js";
 import { JobStartError, type PermitJob, startJobUnderPermit } from "../shared/run-job.js";
 import { waitForTrackedJob } from "../shared/wait-completion.js";
 import { refuseTooHeavy, requestPermit } from "../shared/weight.js";
@@ -352,6 +353,7 @@ async function main(): Promise<void> {
               reason: S("reason") || fail("acquire: --reason is required"),
               waitMs: N("wait-ms") ?? 0,
             }),
+            job: jobOf(S("command"), resolve(S("cwd"))),
             session: callingSession(),
           },
         ),
@@ -410,7 +412,7 @@ async function main(): Promise<void> {
     case "attach-pid": {
       const token = requirePermit();
       const pid = N("pid") || fail("attach-pid: --pid required");
-      out(await withClient((c) => attachPid(c, token, pid, [harnessGroup()])));
+      out(await withClient((c) => attachPid(c, token, pid, [harnessGroup()], jobOf(S("command"), process.cwd()))));
       return;
     }
 
@@ -732,6 +734,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
           reason: S("reason") || described,
           waitMs: B("no-queue") ? 0 : (N("wait-ms") ?? 5_000),
         }),
+        job: jobOf(shellLineOrArgv(jobArgv), resolve(S("cwd"))),
         session: `run/${randomUUID()}`,
         unnamed: !named,
       };
@@ -768,9 +771,8 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
 
     let job: PermitJob;
     try {
-      // A single argument is a shell command line; several are an argv, executed as is so quoting survives.
       job = await step(
-        startJobUnderPermit(client, permitToken, jobArgv.length === 1 ? jobArgv[0] : jobArgv, {
+        startJobUnderPermit(client, permitToken, shellLineOrArgv(jobArgv), {
           cwd: resolve(S("cwd")),
           stdio: B("capture") ? "file" : "inherit",
           givenUp: asked && givenUpBy(asked),
@@ -814,6 +816,9 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
     client.close();
   }
 }
+
+/** A single argument is a shell command line; several are an argv, executed as is so quoting survives. */
+const shellLineOrArgv = (jobArgv: string[]) => (jobArgv.length === 1 ? jobArgv[0] : jobArgv);
 
 /** A request of `run`, asked for `at` that time: `unnamed` without `--op-key`, made for a `session` of this run alone. */
 interface AskedRequest {

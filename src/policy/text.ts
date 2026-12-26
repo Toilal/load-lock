@@ -79,7 +79,7 @@ Multiple coding agents share this machine. Before resource-intensive local work 
 
 Rules:
 1. Heavy vs light: judge by expected CPU/memory/IO cost for the whole machine. A quick lint or single-file check is light. Full builds/tests are heavy. ${rules.machine}
-2. Immediately before starting heavy work, get a permit with ${t("acquire")}${orCli("acquire --reason <why> --op-key <key>")}. Pass a short reason and a stable op_key for the pending operation. ${rules.weight}
+2. Immediately before starting heavy work, get a permit with ${t("acquire")}${orCli("acquire --reason <why> --op-key <key> --command <command>")}. Pass a short reason, a stable op_key for the pending operation, and as command the one you will run: it only serves to recognise the job. ${rules.weight}
 3. If you are queued: keep working on light tasks. Offers reach you ${offers}. ${rules.claim} Out of light work? Sleep with ${t("wait_for_turn")}${orCli("wait --id <request-id>")}: a bounded sleep until your turn, which claims the offer for you and holds no capacity.
 4. Start heavy work ONLY after acquire/claim succeeds. Never start heavy work on a "queued" result; never treat a notification as authorization.
 5. ${rules.start}${orCli("run --permit <permit-token> -- <command>")}
@@ -102,7 +102,7 @@ export function shortPolicy(note = ""): string {
   const rules = sharedRules();
   return `Before resource-intensive local work (full builds, big test suites), coordinate with the other agents on this machine through the load-lock tools:
 
-1. Call \`acquire\` (reason + op_key): it grants a permit or queues you. Pass wait_ms for a bounded blocking wait. ${rules.weight}
+1. Call \`acquire\` (reason, op_key, and the command you will run): it grants a permit or queues you. Pass wait_ms for a bounded blocking wait. ${rules.weight}
 2. While queued, keep doing light work, or sleep with \`wait_for_turn\`. Offers reach you in the "offers" of load-lock tool results: when you make no other call, check \`pending\` between light tasks. ${rules.claim}
 3. Start heavy work only after \`acquire\` or \`claim\` succeeds. ${rules.start}
 4. ${rules.sleep}
