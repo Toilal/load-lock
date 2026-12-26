@@ -19,8 +19,9 @@ export interface FollowedJob {
   mark?: string;
   /** When load-lock started its command, epoch ms: what it used before its first sample counts. Absent for a process that ran before. */
   startedAt?: number;
-  /** See JournalEntry. */
+  /** The agents known: a job that holds one of them is never lowered. */
   agentPids?: number[];
+  /** See JournalEntry. */
   mayLower?: boolean;
   /** As the daemon was last told. */
   lowered?: Lowered;

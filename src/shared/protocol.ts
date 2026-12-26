@@ -331,13 +331,8 @@ export interface JournalEntry {
   untimed?: boolean;
   lowered?: Lowered;
   /**
-   * The processes that may be the agent, its terminal or its load-lock server, for a permit given to a running process:
-   * a job is never lowered with one of them in it.
-   */
-  agentPids?: number[];
-  /**
    * Its processes are known to be those of the job. Absent when a sandbox gave its pid, which may be that of another
-   * process here, when its caller did not tell of its agent, and from an older daemon, which did not tell them apart.
+   * process here, when it may hold the agent that gave it, and from an older daemon, which did not tell them apart.
    */
   mayLower?: boolean;
   job?: JobIdentity;
@@ -658,6 +653,8 @@ export interface AttachPidParams {
    * tracked alone too.
    */
   ignorePgids?: number[];
+  /** Whether the caller is that process or runs under it, as its agent then does. Daemons up to 1.7.4 ignore it. */
+  holdsCaller?: boolean;
   /** See StartJobParams.job. */
   job?: JobIdentity;
 }

@@ -1223,7 +1223,8 @@ What to know:
   Stopping the unit of the terminal does not stop it any more. Its parent, process group, output and exit code are the same.
 - The scope lives as long as the processes of the job, and goes with the last one. When a job still runs as the daemon stops, the next daemon takes over.
 - Never lowered: a permit without a process, one taken from a sandbox, one given with `attach_pid` to a process that holds the
-  agent, or by a caller that does not tell what the agent runs in, as an older client and any on Windows.
+  agent, or by a caller that does not tell whether it does, as an older client and any on Windows, and a job that was running
+  when the daemon was updated from a version without this.
 - The containers of `docker run` are not processes of the job: they keep their share.
 
 `doctor` starts the daemon when none runs. It exits 69 when it cannot reach one,

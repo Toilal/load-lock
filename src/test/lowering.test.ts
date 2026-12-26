@@ -13,6 +13,7 @@ import { LOW_PRIORITY, LowPriority, OwnScope, type Way } from "../core/lowering-
 import { type JobProcess, processReader } from "../core/process-readers.js";
 import { defaultConfig, Machine } from "../core/state.js";
 import { LLClient } from "../shared/client.js";
+import { holdsCaller } from "../shared/identity.js";
 import { sandboxSocketPath } from "../shared/transport.js";
 import type { Lowered, LoweredHow, StatusResult } from "../shared/protocol.js";
 
@@ -539,17 +540,23 @@ test("AC-2, AC-6, AC-7, AC-10, AC-11: under a daemon, without systemd", { skip: 
 test("what makes a job lowered, or never so, is known after a restart", () => {
   const m = new Machine(Date.now, defaultConfig());
   const { requestId, permitToken } = m.acquire({ agentId: "a", opKey: "op", reason: "r", harness: "proc:55:123" }).entry!;
-  m.startJob(permitToken!, 10, 10, "1", undefined, { agentPids: [4], mayLower: true });
+  m.startJob(permitToken!, 10, 10, "1", undefined, true);
   m.recordLowered(requestId, { how: "cpu_weight", since: 5 });
   const restored = new Machine(Date.now, m.config);
   restored.restore(JSON.parse(JSON.stringify(m.journalEntries())), () => true);
   const [job] = restored.trackedJobs();
-  assert.deepEqual([job.agentPids, job.mayLower, job.lowered], [[4, 55], true, { how: "cpu_weight", since: 5 }]);
+  assert.deepEqual([job.agentPids, job.mayLower, job.lowered], [[55], true, { how: "cpu_weight", since: 5 }]);
   assert.equal(restored.journalEntries()[0].untimed, true);
 
   const older = new Machine(Date.now, m.config);
-  older.restore(m.journalEntries().map(({ mayLower: _, agentPids: __, ...entry }) => entry), () => true);
+  older.restore(m.journalEntries().map(({ mayLower: _, ...entry }) => entry), () => true);
   assert.equal(older.trackedJobs()[0].mayLower, undefined, "an older daemon did not tell a job whose pid is not to be trusted");
+});
+
+test("a process holds its caller when the caller runs under it, whichever process leads their group", { skip: process.platform === "win32" }, (t) => {
+  assert.deepEqual([holdsCaller(process.pid), holdsCaller(process.ppid), holdsCaller(spawnSleep(60, t).pid!)], [true, true, false]);
+  const unreadable = { stat: () => null, argv: () => [] };
+  assert.equal(holdsCaller(5, 6, unreadable), undefined);
 });
 
 test("AC-5: only a job whose processes are known for its own may be lowered", async (t) => {
@@ -566,9 +573,10 @@ test("AC-5: only a job whose processes are known for its own may be lowered", as
     return found;
   };
   assert.equal(await mayLower("start_job", false, {}), true);
-  assert.equal(await mayLower("attach_pid", false, { ignorePgids: [] }), true);
+  assert.equal(await mayLower("attach_pid", false, { ignorePgids: [], holdsCaller: false }), true);
+  assert.equal(await mayLower("attach_pid", false, { ignorePgids: [], holdsCaller: true }), false, "it holds the agent");
   assert.equal(await mayLower("attach_pid", false, {}), false, "an older client");
   if (process.platform === "win32") return;
   assert.equal(await mayLower("start_job", true, {}), false);
-  assert.equal(await mayLower("attach_pid", true, { ignorePgids: [] }), false);
+  assert.equal(await mayLower("attach_pid", true, { ignorePgids: [], holdsCaller: false }), false);
 });
