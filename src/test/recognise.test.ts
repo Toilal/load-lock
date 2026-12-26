@@ -71,6 +71,8 @@ test("AC-2: wrappers, variables, filters and what goes beside the work leave the
   const dir = repository(t);
   const same = [
     "timeout 900 pytest -q -n 8",
+    "timeout -k10 -sINT 15m pytest -q -n 8",
+    "uv run -p3.12 pytest -q -n 8",
     "timeout -k 5 --signal=INT 15m pytest -q -n 8",
     "pytest -q -n 8 | tail -5",
     "pytest -q -n 8 2>&1 | tee /tmp/out.log | grep -E 'FAILED|passed'",

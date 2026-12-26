@@ -323,7 +323,7 @@ function ownWords(wrapper: Wrapper, words: Word[]): number | undefined {
     if (wrapper.ends?.includes(text)) ended = true;
     else if (text === "--") break;
     else if (wrapper.values?.includes(text)) at++;
-    else if (!wrapper.flags?.test(text) && !wrapper.values?.includes(text.replace(/=.*/s, ""))) return undefined;
+    else if (!wrapper.flags?.test(text) && !wrapper.values?.includes(text.startsWith("--") ? text.replace(/=.*/s, "") : text.slice(0, 2))) return undefined;
   }
   if (wrapper.needsEnd && !ended) return undefined;
   at += wrapper.operands ?? 0;
