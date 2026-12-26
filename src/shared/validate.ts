@@ -28,6 +28,16 @@ const integer: Kind = { accepts: Number.isInteger, expected: "an integer" };
 const positiveInteger: Kind = { accepts: (v) => Number.isInteger(v) && (v as number) > 0, expected: "a positive integer" };
 const positiveIntegers: Kind = { accepts: (v) => Array.isArray(v) && v.every(positiveInteger.accepts), expected: "a list of positive integers" };
 const object: Kind = { accepts: isJsonObject, expected: "an object" };
+const isRecognised = (v: unknown) => isJsonObject(v) && nonEmptyText.accepts(v.id) && text.accepts(v.name);
+const jobIdentity: Kind = {
+  accepts: (v) =>
+    isJsonObject(v) &&
+    [v.project, v.job, v.family, v.tool].every(isRecognised) &&
+    (v.directory === undefined || text.accepts(v.directory)) &&
+    Array.isArray(v.ignored) &&
+    v.ignored.every(text.accepts),
+  expected: "a recognised job",
+};
 
 interface ParamSpec {
   required?: Record<string, Kind>;
@@ -54,6 +64,7 @@ export const RPC_PARAMS: { [M in RpcMethod]: SpecOf<RpcParams<M>> } = {
       waitMs: finite,
       session: nonEmptyText,
       unnamed: flag,
+      job: jobIdentity,
     },
   },
   end_wait: { required: { callId: finite } },
@@ -63,9 +74,9 @@ export const RPC_PARAMS: { [M in RpcMethod]: SpecOf<RpcParams<M>> } = {
   cancel: { required: { requestId: nonEmptyText }, optional: { agentId: nonEmptyText, harness: nonEmptyText, admin: flag, givenUp: flag, session: nonEmptyText, endedSession: nonEmptyText } },
   rejoin: { required: { requestId: nonEmptyText }, optional: { agentId: nonEmptyText, harness: nonEmptyText, session: nonEmptyText } },
   permit_info: { required: { permitToken: nonEmptyText } },
-  start_job: { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { pgid: positiveInteger } },
+  start_job: { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { pgid: positiveInteger, job: jobIdentity } },
   mark_started: { required: { permitToken: nonEmptyText } },
-  attach_pid: { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { ignorePgids: positiveIntegers } },
+  attach_pid: { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { ignorePgids: positiveIntegers, job: jobIdentity } },
   heartbeat: { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } },
   pending: { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } },
   status: { optional: { pool: text } },
@@ -274,6 +285,7 @@ const JOURNAL_ENTRY = {
     requestedAt: finite,
     unnamed: flag,
     overlapped: flag,
+    job: jobIdentity,
   },
 };
 

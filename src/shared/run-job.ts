@@ -15,6 +15,7 @@ import type { LLClient } from "./client.js";
 import { JOB_MARK_ENV, jobMark } from "./job-mark.js";
 import { captureOutput, type JobOutput, outputForCaller } from "./job-output.js";
 import { type ErrorCode, isUnknownMethod, type PermitInfoResult, ProtocolError, type ReleaseParams, type ReleaseResult, type StatusResult } from "./protocol.js";
+import { jobOf } from "./recognise.js";
 import { killProcessGroup, processGroupAlive } from "./transport.js";
 import type { WaitableAdapterJob } from "./wait-completion.js";
 
@@ -79,6 +80,7 @@ export async function startJobUnderPermit(
   const info = await permitInfo(client, permitToken);
   if (info && !info.startable) throw notStartable(refusal(info), "the command was not started");
 
+  const recognised = jobOf(command, opts.cwd ?? process.cwd());
   const output = outputOf(opts.stdio, client.stateDirPath());
   let child: ChildProcess;
   try {
@@ -128,7 +130,7 @@ export async function startJobUnderPermit(
   job.closed = new Promise((resolve) => child.once("close", () => resolve()));
 
   try {
-    const res = await client.request("start_job", { permitToken, pid, pgid: pid });
+    const res = await client.request("start_job", { permitToken, pid, pgid: pid, job: recognised });
     job.requestId = res.entry?.requestId;
     associated(true);
   } catch (err) {

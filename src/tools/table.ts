@@ -11,6 +11,7 @@ import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../shared/configure.j
 import { acquireNextAction, releaseNote, START_WORK, waitEstimate } from "../shared/next-action.js";
 import { requestWithOffers, withOffers } from "../shared/offers.js";
 import type { AcquireResult, EntrySnapshot, HolderAhead, OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
+import { jobOf } from "../shared/recognise.js";
 import { JobStartError, jobStatusResult, type PermitJob, startJobUnderPermit, stopJobResult, unknownJobResult } from "../shared/run-job.js";
 import { waitForLocalJob, waitForTrackedJob } from "../shared/wait-completion.js";
 import { WaitAbortedError } from "../shared/wait-start.js";
@@ -26,6 +27,7 @@ const flag = (description: string) => ({ type: "boolean", description }) as cons
 const ACT_AS = text("The agent_id given to acquire, if any");
 const SHOW_OFFERS_OF = text("The agent_id given to acquire, if any: the result shows the offers of that agent");
 const PERMIT_TOKEN = requiredText("Permit token from acquire/claim");
+const COMMAND = text("The exact command you will run, to recognise the job whatever its op_key; it is neither run nor shown to other agents, and not kept: only a masked name and hashes are. Start it with cd <dir> && when it runs elsewhere than in the directory of your session");
 const JOB_ID = requiredText("A job_id from run_with_permit");
 
 interface MaybeAs {
@@ -74,10 +76,11 @@ export const TOOLS: readonly Tool[] = [
     title: "Acquire heavy-work permit",
     description: `Acquire a machine-wide permit before starting resource-intensive local work (full builds, test suites, big compiles/containers).
 
-Pass a short reason and a stable op_key identifying the pending operation (duplicate acquires for the same op_key and pool return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.`,
+Pass a short reason, the command you will run and a stable op_key identifying the pending operation (duplicate acquires for the same op_key and pool return the existing request — do not invent a new key while one is live). Set wait_ms (default 0, capped at the machine's maxWaitMs) to block briefly for capacity instead of returning queued immediately; keep doing light work while queued. You will receive an offer to claim when capacity frees. Never start heavy work while merely queued.`,
     params: {
       reason: requiredText("Why you need the machine (shown to other agents, e.g. 'cargo test --all in worktree feat-x')"),
       op_key: requiredText("Stable key for the pending operation (idempotency; e.g. 'wt-feat-x/cargo-test')"),
+      command: COMMAND,
       agent_id: text("Override agent identity (rarely needed); give the same one to every later call about this request"),
       label_prefix: text("Prefix prepended to your holder label so sandboxed clients are identifiable, e.g. 'omac' -> 'omac:<label>' (or set env LOAD_LOCK_LABEL_PREFIX)"),
       wait_ms: integer("Bounded blocking wait for capacity, clamped by config (default 0)"),
@@ -104,6 +107,7 @@ Pass a short reason and a stable op_key identifying the pending operation (dupli
         session: host.session,
         subscribeIfBusy: input.subscribe_if_busy,
         weight: input.weight,
+        job: jobOf(input.command, host.cwd),
       };
       const res: AcquireResult & { pending?: PendingResult } = await requestPermit(host.client, asked, { signal: host.signal });
       keepAlive(host, res.entry);
@@ -343,11 +347,11 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     title: "Attach pid to permit",
     description:
       "Associate a process you already started (e.g. a harness background task's shell) with your claimed permit. Atomic: fails if the permit was reclaimed. The permit is then released automatically once every process of its process group has exited, background children included. The result's `tracks` says what is watched: `pid` when only that process is, because its group also holds the harness or the shell that started it (no job control), no group is found, or on Windows; the permit is then released when it exits, even if its children still run. A reused pid is told apart by its start time on Linux and macOS. Prefer run_with_permit for full lifecycle ownership.",
-    params: { permit_token: PERMIT_TOKEN, pid: { type: "integer", minimum: 1, description: "Process id to attach" }, agent_id: SHOW_OFFERS_OF },
+    params: { permit_token: PERMIT_TOKEN, pid: { type: "integer", minimum: 1, description: "Process id to attach" }, command: text("The command of the process, when it is not the one given to acquire, with the same cd <dir> && when needed"), agent_id: SHOW_OFFERS_OF },
     required: ["permit_token", "pid"],
     async run(input, host) {
       const client = { request: (method: string, params: Record<string, unknown>) => request(input, host, method, params) };
-      return answer(input, host, await attachPid(client, input.permit_token, input.pid, host.outlivingGroups()));
+      return answer(input, host, await attachPid(client, input.permit_token, input.pid, host.outlivingGroups(), jobOf(input.command, host.cwd)));
     },
   }),
 

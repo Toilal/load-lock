@@ -3,6 +3,7 @@
  * terminal. Cleaned, never refused, so that no caller fails over its wording.
  */
 import { createHash } from "node:crypto";
+import type { JobIdentity, Recognised } from "./protocol.js";
 
 const CONTROL = /[\x00-\x1f\x7f-\x9f]/g;
 
@@ -13,6 +14,10 @@ export const MAX_LABEL = 100;
 export const MAX_PREFIXED_LABEL = 2 * MAX_LABEL + 1;
 export const MAX_OP_KEY = 200;
 export const MAX_CWD = 4096;
+
+const MAX_JOB_ID = 64;
+const MAX_JOB_NAME = 200;
+const MAX_JOB_IGNORED = 20;
 
 const KEY_HASH_LENGTH = 16;
 
@@ -45,15 +50,29 @@ export function boundedOpKey(opKey: string, clean = printable(opKey)): string {
   return `${cut(clean, MAX_OP_KEY - KEY_HASH_LENGTH - 1)}#${hash}`;
 }
 
+/** A job as the daemon stores it: the fields it knows, bounded. */
+export function boundedJob({ project, directory, job, family, tool, ignored }: JobIdentity): JobIdentity {
+  const recognised = ({ id, name }: Recognised) => ({ id: boundedText(id, MAX_JOB_ID), name: boundedText(name, MAX_JOB_NAME) });
+  return {
+    project: recognised(project),
+    ...(directory === undefined ? {} : { directory: boundedText(directory, MAX_CWD) }),
+    job: recognised(job),
+    family: recognised(family),
+    tool: recognised(tool),
+    ignored: ignored.slice(0, MAX_JOB_IGNORED).map((text) => boundedText(text, MAX_JOB_NAME)),
+  };
+}
+
 /** The free text of a request, as the daemon stores it. */
-export function boundedRequestText<T extends { opKey: string; reason: string; agentLabel?: string; cwd?: string }>(request: T, maxLabel = MAX_LABEL): T {
-  const { opKey, reason, agentLabel, cwd } = request;
+export function boundedRequestText<T extends { opKey: string; reason: string; agentLabel?: string; cwd?: string; job?: JobIdentity }>(request: T, maxLabel = MAX_LABEL): T {
+  const { opKey, reason, agentLabel, cwd, job } = request;
   return {
     ...request,
     opKey: boundedOpKey(opKey),
     reason: boundedText(reason, MAX_REASON),
     ...(agentLabel === undefined ? {} : { agentLabel: boundedText(agentLabel, maxLabel) }),
     ...(cwd === undefined ? {} : { cwd: boundedText(cwd, MAX_CWD) }),
+    ...(job === undefined ? {} : { job: boundedJob(job) }),
   };
 }
 

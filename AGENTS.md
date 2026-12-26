@@ -66,6 +66,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   ripple everywhere. `run-job.ts` is the one lifecycle of a command under a
   permit, behind `run_with_permit` and `load-lock run`. `heavy-commands.ts` is
   the one reader of the `.load-lock.json` of a repository, which is not trusted.
+  `recognise.ts` tells the job of a command, with `project.ts` (its repository),
+  `shell-words.ts` (its words) and `command-tools.ts` (the tools it knows).
 - `src/tools/` — `table.ts`, the one definition of the agent tools (names,
   parameters, handlers), registered by the MCP server and the OpenCode plugin;
   `plugins/hermes/schemas.py` is its Python copy, compared by

@@ -4,8 +4,9 @@
  * bounds, its texts are given as JSON strings, and what is wrong with it is told
  * without quoting it.
  */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { FileProblem, readRegularFile } from "./bounded-file.js";
 import { gitRoot, realpathOr, within } from "./paths.js";
 import { boundedOpKey, boundedText, printable } from "./text.js";
 import { isJsonObject } from "./validate.js";
@@ -16,9 +17,6 @@ export const MAX_COMMAND_TEXT = 200;
 /** Of the whole list: Claude Code keeps 10,000 characters of what a hook prints, the policy and the state of the machine included. */
 export const MAX_LIST_LENGTH = 4_000;
 export const MAX_FILE_BYTES = 64 * 1024;
-
-/** What is wrong with the file, in fixed words and numbers. */
-class FileProblem extends Error {}
 
 /** The file nearest to `cwd`, up to the root of its git repository. */
 function findFile(cwd: string): { path: string; root: string } | undefined {
@@ -45,19 +43,7 @@ function exists(path: string): boolean {
 function readBounded(path: string, root: string): string {
   const real = realpathSync(path);
   if (!within(real, root)) throw new FileProblem("it is a link to a file outside the repository");
-  // Without O_NONBLOCK, opening a named pipe waits for a writer.
-  const fd = openSync(real, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) throw new FileProblem("it is not a regular file");
-    if (stat.size > MAX_FILE_BYTES) throw new FileProblem(`it is larger than ${MAX_FILE_BYTES / 1024} KiB`);
-    const buffer = Buffer.alloc(stat.size);
-    let length = 0;
-    for (let read = -1; read !== 0 && length < buffer.length; length += read) read = readSync(fd, buffer, length, buffer.length - length, null);
-    return buffer.toString("utf8", 0, length);
-  } finally {
-    closeSync(fd);
-  }
+  return readRegularFile(real, MAX_FILE_BYTES);
 }
 
 /** Line separators, and characters that show nothing or reorder the others. */

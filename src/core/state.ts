@@ -62,6 +62,7 @@ import {
   GetConfigResult,
   HolderAhead,
   HolderDiag,
+  JobIdentity,
   JournalEntry,
   MachineConfig,
   MachineEvent,
@@ -79,7 +80,7 @@ import {
   StatusResult,
 } from "../shared/protocol.js";
 import { withoutAdapterCopies } from "../shared/configure.js";
-import { boundedRequestText, boundedText, MAX_LABEL, MAX_OUTCOME, MAX_REASON } from "../shared/text.js";
+import { boundedJob, boundedRequestText, boundedText, MAX_LABEL, MAX_OUTCOME, MAX_REASON } from "../shared/text.js";
 import { checkConfigChanges, checkNewPoolName, readJournalEntry } from "../shared/validate.js";
 import type { FollowedJob } from "./footprint.js";
 import { jobMark } from "../shared/job-mark.js";
@@ -140,6 +141,8 @@ interface Entry {
   requestedAt?: number;
   /** See AcquireParams.unnamed. */
   unnamed?: boolean;
+  /** See OwnerEntrySnapshot.job. */
+  job?: JobIdentity;
   endCause?: EndCause;
   footprint?: Footprint;
   /** Another job ran at some time of this one. */
@@ -169,7 +172,7 @@ const JOURNAL_FIELDS: Record<keyof JournalEntry, true> = {
   formatVersion: true, requestId: true, pool: true, agentId: true, harness: true, agentLabel: true, cwd: true, opKey: true,
   reason: true, weight: true, permitToken: true, phase: true, pid: true, pgid: true, pidStartTime: true, claimedAt: true,
   startDeadline: true, startedAt: true, state: true, enqueuedAt: true, requestedAt: true,
-  unnamed: true, overlapped: true,
+  unnamed: true, job: true, overlapped: true,
 };
 /**
  * Journal entry fields this version understands; everything else is carried through (issue #51).
@@ -201,6 +204,7 @@ function entryOf(j: JournalEntry) {
     weight: j.weight,
     requestedAt: j.requestedAt,
     unnamed: j.unnamed,
+    job: j.job,
     journalExtra: journalExtra(j),
   };
 }
@@ -220,6 +224,7 @@ function journaled(e: Entry) {
     weight: e.weight,
     requestedAt: e.requestedAt,
     unnamed: e.unnamed,
+    job: e.job,
   };
 }
 
@@ -358,6 +363,7 @@ export class Machine {
     if (e.state === "offered" && e.offerToken) s.offerToken = e.offerToken;
     if (e.state === "held" && e.permitToken) s.permitToken = e.permitToken;
     if (e.harness) s.harness = e.harness;
+    if (e.job) s.job = e.job;
     return s;
   }
 
@@ -471,7 +477,7 @@ export class Machine {
     if (!Number.isInteger(weight) || weight < 1) throw new ProtocolError("invalid", "weight must be a positive integer");
     // Holder-label prefix (sandbox tagging): composed here so every adapter
     // gets identical behavior; falls back to agentId when no label is given.
-    const { opKey, reason, cwd, ...bounded } = boundedRequestText(p);
+    const { opKey, reason, cwd, job, ...bounded } = boundedRequestText(p);
     let agentLabel = bounded.agentLabel;
     if (p.labelPrefix !== undefined) {
       if (!p.labelPrefix.trim()) throw new ProtocolError("invalid", "labelPrefix must be a non-empty string");
@@ -489,6 +495,7 @@ export class Machine {
           `op key "${opKey}" already has request ${existing.id} in pool "${existing.pool}"; name that pool to get it, or use another op key for pool "${pool}"`,
         );
       }
+      if (job && existing.startedAt === undefined) existing.job = job;
       return this.acquireResult(existing.id);
     }
 
@@ -508,6 +515,7 @@ export class Machine {
         reason,
         weight,
         unnamed: p.unnamed,
+        job,
         requestedAt: this.now(),
         state: "held",
         since: this.now(),
@@ -535,6 +543,7 @@ export class Machine {
       reason,
       weight,
       unnamed: p.unnamed,
+      job,
       requestedAt: this.now(),
       state: "queued",
       since: this.now(),
@@ -631,7 +640,7 @@ export class Machine {
    * the start deadline. Callers that spawn the job first must kill it if this
    * call fails (see `load-lock run` / run_with_permit helpers).
    */
-  startJob(permitToken: string, pid: number, pgid?: number, pidStartTime?: string): OwnerEntrySnapshot {
+  startJob(permitToken: string, pid: number, pgid?: number, pidStartTime?: string, job?: JobIdentity): OwnerEntrySnapshot {
     const e = this.heldByPermit(permitToken);
     if (!e) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     if (e.phase !== "claimed") {
@@ -643,6 +652,7 @@ export class Machine {
     e.pid = pid;
     e.pgid = pgid;
     e.pidStartTime = pidStartTime;
+    if (job) e.job = boundedJob(job);
     e.startedAt = this.now();
     this.noteOverlap();
     this.emit("started", e, { detail: `tracked pid ${pid}` });
