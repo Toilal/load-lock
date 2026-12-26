@@ -280,8 +280,8 @@ export class LowPriority implements Way {
   private readonly procRoot: string;
   private readonly priorities: Pick<typeof os, "getPriority" | "setPriority">;
   private seen = new Seen();
-  /** By job, the processes that had a low priority of their own. */
-  private ownLow = new Map<string, JobProcess[]>();
+  /** By job, what each process had when the job was lowered; those that came since had none of their own. */
+  private before = new Map<string, Map<number, { start: number; priority: number }>>();
 
   constructor({ platform = process.platform, procRoot = "/proc", priorities = os }: PrioritySources = {}) {
     this.platform = platform;
@@ -290,17 +290,19 @@ export class LowPriority implements Way {
     this.how = platform === "win32" ? "priority_class" : "nice";
     if (platform === "win32") {
       this.giveBack = async (requestId, processes) => {
-        const kept = this.ownLow.get(requestId) ?? [];
-        for (const process of processes) if (!kept.some(({ pid, start }) => pid === process.pid && start === process.start)) this.raise(process);
+        for (const { pid, start } of processes) {
+          const had = this.before.get(requestId)?.get(pid);
+          this.raise(pid, had?.start === start ? had.priority : os.constants.priority.PRIORITY_NORMAL);
+        }
         return true;
       };
     }
   }
 
   async lower(requestId: string, processes: JobProcess[]): Promise<boolean | "low"> {
+    this.before.set(requestId, new Map(processes.map(({ pid, start }) => [pid, { start, priority: this.priorityOf(pid) }])));
     const states = processes.map((process) => this.lowerProcess(process));
     this.seen.fresh(requestId, processes);
-    this.ownLow.set(requestId, processes.filter((_, i) => states[i] === "low"));
     if (states.includes("changed")) return true;
     return states.includes("low") ? "low" : false;
   }
@@ -312,7 +314,7 @@ export class LowPriority implements Way {
 
   forget(requestId: string): void {
     this.seen.forget(requestId);
-    this.ownLow.delete(requestId);
+    this.before.delete(requestId);
   }
 
   private lowerProcess(process: JobProcess): "changed" | "low" | "refused" {
@@ -346,9 +348,17 @@ export class LowPriority implements Way {
     }
   }
 
-  private raise({ pid }: JobProcess): void {
+  private priorityOf(pid: number): number {
     try {
-      if (this.priorities.getPriority(pid) === LOW_PRIORITY) this.priorities.setPriority(pid, os.constants.priority.PRIORITY_NORMAL);
+      return this.priorities.getPriority(pid);
+    } catch {
+      return os.constants.priority.PRIORITY_NORMAL;
+    }
+  }
+
+  private raise(pid: number, priority: number): void {
+    try {
+      if (this.priorities.getPriority(pid) === LOW_PRIORITY) this.priorities.setPriority(pid, priority);
     } catch {
       /* gone, or not ours */
     }

@@ -574,16 +574,16 @@ test("AC-10: every thread of a running process is lowered, and what it starts th
 
 test("macOS and Windows: the priority of the process, given back on Windows only", async () => {
   const run = async (platform: NodeJS.Platform) => {
-    const nice = new Map([[1, 0], [2, 10], [3, 0]]);
+    const nice = new Map([[1, 0], [2, 10], [3, 0], [4, -7]]);
     const way = new LowPriority({ platform, priorities: { getPriority: (pid) => nice.get(pid!)!, setPriority: (pid: number, priority?: number) => void nice.set(pid, priority!) } });
-    assert.equal(await way.lower("r", [1, 2].map(processOf)), true);
-    assert.equal(way.keep("r", [1, 2, 3].map(processOf)).changed, 1);
+    assert.equal(await way.lower("r", [1, 2, 4].map(processOf)), true);
+    assert.equal(way.keep("r", [1, 2, 3, 4].map(processOf)).changed, 1);
     const low = [...nice.values()];
-    await way.giveBack?.("r", [1, 2, 3].map(processOf));
+    await way.giveBack?.("r", [1, 2, 3, 4].map(processOf));
     return [way.how, low, [...nice.values()]];
   };
-  assert.deepEqual(await run("darwin"), ["nice", [10, 10, 10], [10, 10, 10]]);
-  assert.deepEqual(await run("win32"), ["priority_class", [10, 10, 10], [0, 10, 0]], "one that was low by itself stays so");
+  assert.deepEqual(await run("darwin"), ["nice", [10, 10, 10, 10], [10, 10, 10, 10]]);
+  assert.deepEqual(await run("win32"), ["priority_class", [10, 10, 10, 10], [0, 10, 0, -7]], "each gets what it had of its own");
 });
 
 test("this system lowers a process", async (t) => {
