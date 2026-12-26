@@ -327,7 +327,7 @@ async function main(): Promise<void> {
       if (B("apart")) {
         if (!job) fail("explain: --apart needs the command, between quotes: an id stands for all the commands of a job");
         const r = await learnt<KeepApartResult>("keep_apart", { job });
-        out({ ...r, recognised: job }, () => `load-lock: ${r.apartNow ? "kept apart from now on" : "already kept apart"}: ${r.learnt.job.name} [${shortId(r.learnt)}]; forget it to undo: load-lock forget ${shortId(r.learnt)}`);
+        out({ ...r, recognised: job }, () => `load-lock: ${r.apartNow ? "kept apart from now on" : "already kept apart"}: ${r.learnt.job.name} [${shortId(r.learnt)}]; to have it learnt with the others again, without its past runs: load-lock forget ${shortId(r.learnt)}`);
         return;
       }
       const r = await learnt<ExplainJobResult>("explain_job", asked);

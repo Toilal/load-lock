@@ -113,7 +113,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
       { names: ["status"], desc: "pools, holders, offers, queue — the machine-wide view", optional: ["pool", "json"] },
       { names: ["pending"], desc: "your outstanding offers, queue entries and paused requests", optional: ["agent"] },
       { names: ["stats"], desc: "how long permits were waited for and held since the daemon started, per operation and per agent, and what each job is expected to need, by project; starts no daemon", optional: ["json"] },
-      { names: ["explain"], desc: "what a command, given between quotes, or a job, by its id in stats, is taken for: what of it was ignored, its last runs and where its forecast comes from; the command is not run; --apart has it learnt apart from the commands that differ by their files or variables only (forget undoes it)", word: "<command line> | <job id>", optional: ["cwd", "apart", "json"] },
+      { names: ["explain"], desc: "what a command, given between quotes, or a job, by its id in stats, is taken for: what of it was ignored, its last runs and where its forecast comes from; the command is not run; --apart has it learnt apart from the commands that differ by their files or variables only (once forgotten, it is learnt with them again, without its past runs)", word: "<command line> | <job id>", optional: ["cwd", "apart", "json"] },
       { names: ["events"], desc: "event log of the running daemon", optional: ["since", "epoch", "agent", "follow"] },
       { names: ["inspect", "machine"], desc: "machine resources (incl. cgroup limits) and current pressure" },
       { names: ["config", "get-config"], desc: "current configuration" },

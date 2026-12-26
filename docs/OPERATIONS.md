@@ -1118,7 +1118,8 @@ with its permit has nothing learnt of that run. How a forecast is made is in [AR
 id of a job. It says the job and family the command is taken for, what of it was ignored, and
 its last runs, those that taught nothing included. The command is not run. When commands that differ by their
 files or their variables have been taken for one job by mistake, `load-lock explain "<command>" --apart`
-has that one learnt apart from then on, with its past runs; `load-lock forget` with its id puts it back.
+has that one learnt apart from then on, with its past runs; `load-lock forget` with its id
+removes these runs and has it learnt with the others again.
 `load-lock forget <id>` removes a job from the disk, and `forget --all` every job. Values of commands are never kept:
 names show `…` in their place. Jobs are forgotten after 90 days without a run, and 500 are kept.
 
