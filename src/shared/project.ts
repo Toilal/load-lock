@@ -13,6 +13,8 @@ import { readRegularFile } from "./bounded-file.js";
 import { gitRoot, realpathOr } from "./paths.js";
 
 const MAX_CONFIG_BYTES = 1024 * 1024;
+/** A longer line of it is no address of a remote. */
+const MAX_CONFIG_LINE = 4 * 1024;
 const MAX_POINTER_BYTES = 8 * 1024;
 /** A clone of a clone of a clone on the same machine. */
 const MAX_LOCAL_ORIGINS = 5;
@@ -77,12 +79,22 @@ function originUrl(common: string): string | undefined {
   const urls = new Map<string, string>();
   let remote: string | undefined;
   for (const line of config.split("\n")) {
+    if (line.length > MAX_CONFIG_LINE) continue;
     const section = /^\s*\[\s*([\w.-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]/.exec(line);
     if (section) remote = section[1].toLowerCase() === "remote" ? section[2] : undefined;
-    const url = remote === undefined ? undefined : /^\s*url\s*=\s*(?:"([^"]*)"|(.*?))\s*(?:\s[#;].*)?$/i.exec(line.slice(section?.[0].length ?? 0));
-    if (url && !urls.has(remote!)) urls.set(remote!, url[1] ?? url[2]);
+    if (remote === undefined || urls.has(remote)) continue;
+    const [name, ...value] = line.slice(section?.[0].length ?? 0).split("=");
+    if (name.trim().toLowerCase() === "url") urls.set(remote, configValue(value.join("=")));
   }
   return urls.get("origin") ?? (urls.size === 1 ? [...urls.values()][0] : undefined);
+}
+
+/** A value of a git configuration, without its quotes nor the comment behind it. */
+function configValue(written: string): string {
+  const value = written.trim();
+  if (value.startsWith('"')) return value.slice(1).split('"')[0];
+  const comment = value.search(/[#;]/);
+  return (comment === -1 ? value : value.slice(0, comment)).trimEnd();
 }
 
 /** `host/path` for a remote, whatever the protocol, the user or the port, or the path of a repository of this machine. */

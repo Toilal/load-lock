@@ -150,6 +150,16 @@ test("the project of a directory whose git files are odd is still told", { timeo
   named(/^repository:/, plant(withConfig((path) => writeFileSync(path, '[remote "origin"]\nurl = .\n'))));
   named(/^remote:h.test\/a\/b$/, plant(withConfig((path) => writeFileSync(path, '[core]\n url = no\n[Remote "origin"] url = "https://h.test/a/b" ; kept\n'))));
 
+  for (const [value, key] of [['"https://h.test/a/b"', "remote:h.test/a/b"], ["https://h.test/a/b # kept", "remote:h.test/a/b"], ["https://h.test/a/b?x=1", "remote:h.test/a/b"]]) {
+    assert.equal(plant(withConfig((path) => writeFileSync(path, `[remote "origin"]\n\tURL = ${value}\n`))).key, key);
+  }
+  const blanks = " ".repeat(500_000);
+  const lines = [`url = a${blanks}b`, `url${blanks}`, `${blanks}url = x`, `[${blanks}remote`, `url = ${blanks}`, ...Array(200).fill(`url = a${" ".repeat(4_000)}b`)];
+  const start = performance.now();
+  plant(withConfig((path) => writeFileSync(path, ['[remote "origin"]', ...lines.slice(0, 1), ...lines.slice(5)].join("\n"))));
+  for (const line of lines.slice(1, 5)) plant(withConfig((path) => writeFileSync(path, `[remote "origin"]\n${line}\n`)));
+  assert.ok(performance.now() - start < 2_000, "read in a time that follows its size");
+
   const [a, b] = [repository(t), repository(t)];
   git(a, "remote", "add", "origin", b);
   git(b, "remote", "add", "origin", a);
