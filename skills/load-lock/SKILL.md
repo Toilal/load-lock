@@ -86,7 +86,8 @@ current pressure.
 
 ## Core flow
 
-1. `acquire(reason, op_key)` — idempotent per `op_key`. Result is either
+1. `acquire(reason, op_key, command)` — idempotent per `op_key`; `command` is
+   the one you will run, only to recognise the job. Result is either
    `granted` (you hold a permit; start heavy work now) or `queued`
    (keep doing light work; an offer will arrive).
    When its `next_action` says that the work already runs (exit code 69 from

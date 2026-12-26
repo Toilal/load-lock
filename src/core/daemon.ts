@@ -838,8 +838,8 @@ export class Daemon {
     permit_info: ({ permitToken }) => [this.machine.permitInfo(permitToken)],
 
     // The start time is read here (/proc on Linux, ps on macOS), to tell a reused pid apart.
-    start_job: ({ permitToken, pid, pgid }) => {
-      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid));
+    start_job: ({ permitToken, pid, pgid, job }) => {
+      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid), job);
       this.sampleFootprints();
       return [{ entry }, entry.agentId];
     },
@@ -849,9 +849,9 @@ export class Daemon {
       return [{ entry }, entry.agentId];
     },
 
-    attach_pid: ({ permitToken, pid, ignorePgids }) => {
+    attach_pid: ({ permitToken, pid, ignorePgids, job }) => {
       const { pgid, note } = groupToTrack(pid, ignorePgids);
-      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid));
+      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid), job);
       this.sampleFootprints();
       return [{ entry, tracks: pgid === undefined ? "pid" : "process_group", note }, entry.agentId];
     },

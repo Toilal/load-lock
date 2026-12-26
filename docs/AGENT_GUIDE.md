@@ -75,7 +75,7 @@ together and a third one waits. A weight above the capacity is refused.
 ## 2. Core flow
 
 ```
-acquire(reason, op_key)
+acquire(reason, op_key, command)
   ├─ granted  → you hold a permit → do the heavy work now
   ├─ queued   → keep doing LIGHT work; offers reach you at your next
   │             load-lock tool call, or via a wakeup message
@@ -141,6 +141,15 @@ Notes on the details:
   it again, and `load-lock acquire`, like `load-lock wait --id`, exits 69. Wait with `wait_for_completion`
   for work started through `run_with_permit` or `attach_pid`; for work marked
   with `mark_started`, check it yourself and release the permit once it is over.
+- `command` is the exact command you will run (`--command` on the CLI), so that
+  the job is recognised from one run to the next, whatever its `op_key` and its
+  worktree. Start it with `cd <dir> &&` when it runs elsewhere than in the
+  directory of your session, or than `--cwd` for `load-lock acquire`. This does
+  not run it, and it is neither kept nor shown to other agents: the daemon gets
+  hashes and a name where any value but a number is masked, as in
+  `pytest -q -k … (3 files)`. Work started through
+  `run_with_permit` or `load-lock run` gives its own; give it to `attach_pid`
+  when the process runs another command than the one given to `acquire`.
 - `wait_ms` makes `acquire` wait for capacity: default 0, capped at the
   machine's `maxWaitMs`. `wait_for_turn` sleeps longer.
 - An `acquire` with an explicit `agent_id` (`--agent` on the CLI) makes the
@@ -289,7 +298,7 @@ The equivalent CLI forms exist for shell-driven flows:
 
 ```sh
 # prints JSON
-load-lock acquire --reason "cargo test" --op-key "test/core"
+load-lock acquire --reason "cargo test" --op-key "test/core" --command "cargo test --quiet"
 # tracks + releases
 load-lock run --permit <permit-token> -- cargo test --quiet
 # or acquire+run in one go:

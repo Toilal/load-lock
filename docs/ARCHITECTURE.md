@@ -338,6 +338,38 @@ plugin, plus `npm i -g` + `load-lock install`) is described in
 [OPERATIONS.md](OPERATIONS.md#the-install-ladder); which rung each harness
 reaches is in [COMPATIBILITY.md](COMPATIBILITY.md#rung-per-harness).
 
+## Recognising a job
+
+An op key names one request, and agents number theirs at each run. A job is
+recognised by its command and its project instead (`src/shared/recognise.ts`), as
+the `job` of its request: what `acquire` was given, then what was started by
+`run`, `run_with_permit` or `attach_pid`. Nothing depends on it yet.
+
+- **The client does it**, and sends the result: the `job` holds no command, nor
+  does anything else that `command` serves for. A `load-lock run` without
+  `--op-key` or `--reason` still names its request after its command, which other
+  agents then see: give it both when the command holds a secret. The paths mean something where the
+  client runs, which may be a container. Copies of different versions may
+  recognise a job differently, which then counts as two.
+- **The project** is the address of the remote `origin` (or of the only remote)
+  without its protocol, user and port, else the git directory that its worktrees
+  share, else the directory. The files of git are read, `git` is not started.
+- **What does not count** is listed with the result: the variables set and the
+  wrappers (`timeout`, `env`, `nice`, `uv run`, `npx`…), a `cd` at the start, filters
+  of the output (`| tail -5`), redirections, `echo` and the like beside the work,
+  the path of the checkout, temporary paths, the names of files. The branch is not looked at.
+- **Three levels**, each with an `id` and a `name`: `job`, the same command with the
+  same options on as many files; `family`, the same tool and subcommand with any
+  options, in the same directory of the project; `tool`, the same tool in the project.
+  A directory or a pattern given to a command is a value, kept as the options are, and so
+  is a file that may be the script to run, behind an option that is not known.
+- **A line that cannot be parsed**, with a loop, a subshell or a here-document, is
+  taken as a whole. So is a script or a `make` target: what it does is not looked at.
+- **Names hold no value** but the subcommands of known tools and numbers of 6 digits
+  at most: any other is shown as `…`, and only counts in the hashes.
+
+The owner of a request sees its `job`; `status` and the events do not have it.
+
 ## Notification honesty
 
 A critical constraint discovered by research: **no harness reliably pushes
