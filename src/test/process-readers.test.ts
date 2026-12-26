@@ -12,22 +12,25 @@ import type { Footprint } from "../shared/protocol.js";
 
 const MIB = 1024 ** 2;
 
-/** `ps -A -o pid=,ppid=,pgid=,rss=,time=,lstart=` in the format of macOS, in the C locale and in UTC. */
-const MACOS = `    1     0     1  14528   3:29.41 Tue Nov 25 08:12:44 2026
-  412     1   412   9216 123:45.67 Tue Nov 25 08:13:02 2026
- 5120   412  5120  61440   0:12.34 Fri Nov 27 10:00:01 2026
- 5121  5120  5120   2048   0:00.02 Fri Nov 27 10:00:02 2026
-`;
+/** What `ps -A -o pid=,ppid=,pgid=,rss=,time=,lstart=` gave on macOS 15, a runner of GitHub, in the C locale and in UTC, cut to a few processes. */
+const MACOS = [
+  "    1     0     1  21312   0:03.97 Sat Dec 26 13:31:29 2026    ",
+  "   82     1    82  25376   0:01.19 Sat Dec 26 13:31:32 2026    ",
+  "  134     1   134    864   0:00.06 Sat Dec 26 13:31:32 2026    ",
+  "  159     1   159  18432   0:10.43 Sat Dec 26 13:31:32 2026    ",
+  "",
+].join("\n");
 
 test("macOS: ps gives the processes, their CPU time and their resident memory", () => {
-  const at = (iso: string) => Date.parse(iso);
+  const booted = Date.parse("2026-12-26T13:31:29Z");
   assert.deepEqual(parsePs(MACOS), [
-    { pid: 1, ppid: 0, pgid: 1, start: at("2026-11-25T08:12:44Z"), ownMs: 209_410, reapedMs: 0, memory: 14528 * 1024 },
-    { pid: 412, ppid: 1, pgid: 412, start: at("2026-11-25T08:13:02Z"), ownMs: 7_425_670, reapedMs: 0, memory: 9 * MIB },
-    { pid: 5120, ppid: 412, pgid: 5120, start: at("2026-11-27T10:00:01Z"), ownMs: 12_340, reapedMs: 0, memory: 60 * MIB },
-    { pid: 5121, ppid: 5120, pgid: 5120, start: at("2026-11-27T10:00:02Z"), ownMs: 20, reapedMs: 0, memory: 2 * MIB },
+    { pid: 1, ppid: 0, pgid: 1, start: booted, ownMs: 3_970, reapedMs: 0, memory: 21312 * 1024 },
+    { pid: 82, ppid: 1, pgid: 82, start: booted + 3_000, ownMs: 1_190, reapedMs: 0, memory: 25376 * 1024 },
+    { pid: 134, ppid: 1, pgid: 134, start: booted + 3_000, ownMs: 60, reapedMs: 0, memory: 864 * 1024 },
+    { pid: 159, ppid: 1, pgid: 159, start: booted + 3_000, ownMs: 10_430, reapedMs: 0, memory: 18432 * 1024 },
   ]);
-  assert.deepEqual(parsePs("  7  1  7  10 1-02:03:04 Fri Nov 27 10:00:02 2026\n").map((p) => p.ownMs), [93_784_000], "days and hours, as other systems write them");
+  const cpuMs = (time: string) => parsePs(`  7  1  7  10 ${time} Fri Nov 27 10:00:02 2026\n`).map((p) => p.ownMs);
+  assert.deepEqual([cpuMs("123:45.67"), cpuMs("1-02:03:04")], [[7_425_670], [93_784_000]], "long times, as macOS and other systems write them");
   assert.deepEqual(parsePs("ps: illegal option\n\n 12 1 12 4 0:00.00 -\n"), []);
 });
 
