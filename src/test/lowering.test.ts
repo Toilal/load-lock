@@ -36,11 +36,15 @@ function machine({ refuses = [] as LoweredHow[] } = {}) {
   const told: [string, Lowered][] = [];
   const refused: string[] = [];
   const stuck = new Set<string>();
+  const weighed = new Set<string>();
+  /** What the first way is asked for and does late: whether it is done. */
+  const late = new Map<string, boolean>();
   const way = (how: LoweredHow, back: boolean): Way => ({
     how,
-    lower: async (id, list) => !refuses.includes(how) && (done.push(`${how} ${id} ${list.map(({ pid }) => pid)}`), true),
+    lower: async (id, list) => (back && late.has(id) ? (done.push(`late ${id}`), "unsure" as const) : !refuses.includes(how) && (done.push(`${how} ${id} ${list.map(({ pid }) => pid)}`), back && weighed.add(id), true)),
+    ...(back && { isLowered: (id: string) => late.get(id) ?? weighed.has(id) }),
     keep: () => ({ changed: 0, beyond: [] }),
-    ...(back && { giveBack: async (id: string) => (done.push(`back ${id}`), !stuck.has(id)) }),
+    ...(back && { giveBack: async (id: string) => (done.push(`back ${id}`), !stuck.has(id) && (weighed.delete(id), true)) }),
     forget: () => {},
   });
   const cpu = {
@@ -55,6 +59,7 @@ function machine({ refuses = [] as LoweredHow[] } = {}) {
     refused,
     /** The jobs that the system does not give back what they had. */
     stuck,
+    late,
     /** `ofJob`: the cores each job uses. The rest of the machine uses `rest`. */
     set(figure: typeof state, ofJob: Record<string, number>, rest = 0) {
       state = figure;
@@ -182,6 +187,31 @@ test("AC-9: a job that could not be given back what it had is still told as lowe
   m.set("short", { a: 5, c: 1 }, 1);
   await m.pass(12);
   assert.ok(m.done.at(-1)!.startsWith("cpu_weight c"), "one that has ended counts no more");
+});
+
+test("a job that may still be lowered gets no second way, is asked for again, and is taken up once it is", async () => {
+  const m = machine();
+  m.late.set("b", false);
+  m.set("short", { a: 5, b: 5 });
+  await m.pass(12);
+  assert.deepEqual([m.done, m.told, m.refused], [["late b"], [], []]);
+  await m.pass(11);
+  assert.deepEqual(m.done, ["late b", "late b"]);
+  m.set("enough", { a: 1, b: 1 });
+  m.late.set("b", true);
+  await m.pass(1);
+  assert.deepEqual(m.told.map(([id, { how }]) => [id, how]), [["b", "cpu_weight"]]);
+  m.late.delete("b");
+  await m.pass(32);
+  assert.deepEqual(m.done.slice(2), ["back b"]);
+
+  const off = machine();
+  off.late.set("b", false);
+  off.set("short", { a: 5, b: 5 });
+  await off.pass(12);
+  off.late.set("b", true);
+  await off.stop();
+  assert.deepEqual(off.done, ["late b", "back b"], "turned off in between");
 });
 
 test("a lowered job that only waits for itself gets back what it had", async () => {
@@ -373,8 +403,8 @@ const SCOPE = `${MANAGER}/app.slice/load-lock-req_1.scope`;
 function plantedSystemd(t: CleanupScope, { fails = false } = {}) {
   const [procRoot, cgroupRoot] = [tempDir("ll-proc-", t), tempDir("ll-cgroup-", t)];
   const calls: string[][] = [];
-  /** By method, how it fails. */
-  const answers = new Map<string, string>();
+  /** By method, how it fails, or what it does instead. */
+  const answers = new Map<string, string | Error | (() => void)>();
   const set = (group: string, files: Record<string, string>) => {
     mkdirSync(join(cgroupRoot, group), { recursive: true });
     for (const [name, value] of Object.entries(files)) writeFileSync(join(cgroupRoot, group, name), value);
@@ -386,7 +416,13 @@ function plantedSystemd(t: CleanupScope, { fails = false } = {}) {
   };
   const busctl = async (args: string[]) => {
     calls.push(args);
-    for (const [method, failure] of answers) if (args.includes(method)) throw new Error(failure);
+    for (const [method, answer] of answers) {
+      if (!args.includes(method)) continue;
+      if (typeof answer !== "function") throw typeof answer === "string" ? new Error(answer) : answer;
+      answer();
+      if (existsSync(join(procRoot, "10"))) return "";
+      throw new Error("Call failed: No such process");
+    }
     if (fails) throw new Error("refused");
     if (args.includes("DefaultTasksMax")) return "t 1000\n";
     if (args.includes("StartTransientUnit")) {
@@ -399,7 +435,7 @@ function plantedSystemd(t: CleanupScope, { fails = false } = {}) {
   set(TERMINAL, { "cgroup.procs": "9\n10\n11\n", "cpu.weight": "100\n", "memory.max": "max\n", "memory.min": "0\n", "cpu.max": "max 100000\n", "pids.max": "1000\n" });
   for (const pid of [9, 10, 11]) put(pid, TERMINAL);
   const scope = new OwnScope({ procRoot, cgroupRoot, uid: 7, busctl });
-  return { scope, calls, answers, set, put, moved: () => readFileSync(join(cgroupRoot, SCOPE, "cgroup.procs"), "utf8").trim().split("\n").filter(Boolean).map(Number), cgroupRoot };
+  return { scope, calls, answers, set, put, procRoot, moved: () => readFileSync(join(cgroupRoot, SCOPE, "cgroup.procs"), "utf8").trim().split("\n").filter(Boolean).map(Number), cgroupRoot };
 }
 const [first, second] = [processOf(10), processOf(11)];
 
@@ -426,6 +462,33 @@ test("the scope of a job may have as many tasks as the unit it leaves", async (t
     const start = s.calls.at(-1)!;
     assert.equal(start[start.indexOf("TasksMax") + 2], asked);
   }
+});
+
+test("systemd that is late, or a process that ended first, is no refusal", async (t) => {
+  const asked = async (method: string, failure: string, change = (_: ReturnType<typeof plantedSystemd>) => {}) => {
+    const s = plantedSystemd(t);
+    s.answers.set(method, failure);
+    change(s);
+    return s.scope.lower("req_1", [first, second]);
+  };
+  const killed = Object.assign(new Error("Command failed"), { killed: true });
+  assert.equal(await asked("StartTransientUnit", "Call failed: Connection timed out"), "unsure");
+  assert.equal(await asked("DefaultTasksMax", "Call failed: Connection timed out"), "unsure");
+  assert.equal(await asked("StartTransientUnit", "Unit load-lock-req_1.scope was already loaded or has a fragment file."), "unsure");
+  assert.equal(await asked("SetUnitProperties", "Call failed: Access denied", (s) => s.put(10, SCOPE)), "unsure", "it is in its scope already");
+  assert.equal(await asked("StartTransientUnit", "Call failed: Access denied"), false);
+  const s = plantedSystemd(t);
+  s.answers.set("StartTransientUnit", killed);
+  assert.equal(await s.scope.lower("req_1", [first]), "unsure");
+  s.answers.set("StartTransientUnit", () => rmSync(join(s.procRoot, "10"), { recursive: true }));
+  assert.equal(await s.scope.lower("req_1", [first, second]), "unsure", "the next try takes another process");
+  s.put(10, TERMINAL);
+  s.answers.set("StartTransientUnit", () => {});
+  assert.equal(await s.scope.lower("req_1", [first, second]), "unsure", "accepted, and not done in time");
+  s.set(SCOPE, { "cgroup.procs": "", "cpu.weight": "10" });
+  s.put(10, SCOPE);
+  assert.equal(s.scope.isLowered("req_1"), true);
+  assert.deepEqual(s.scope.keep("req_1", [first, second]), { changed: 1, beyond: [] }, "the rest follows once it is done");
 });
 
 test("the weight is given back to the scope as long as it exists", async (t) => {

@@ -53,6 +53,8 @@ export class Lowering {
   private lowered = new Map<string, Given>();
   /** What no way lowers, or that is as low already. */
   private left = new Set<string>();
+  /** What a way may still lower, after it did not say in time. */
+  private unsure = new Map<string, Way>();
   private timesBack = new Map<string, number>();
   private short: Lasting | undefined;
   private enough: Lasting | undefined;
@@ -71,6 +73,7 @@ export class Lowering {
       return false;
     }
     this.takeUp(seen.jobs);
+    this.settleUnsure();
     let changed = false;
     for (const { requestId } of seen.jobs) if (this.keep(requestId, seen)) changed = true;
     if (this.last && this.now() - this.last.at < MIN_SPAN_MS) return changed;
@@ -95,6 +98,7 @@ export class Lowering {
   /** Gives back what can be, what was lowered before this thread included. */
   async stop(jobs: FollowedJob[]): Promise<void> {
     this.takeUp(jobs);
+    this.settleUnsure();
     for (const requestId of this.lowered.keys()) await this.giveBack(requestId);
     this.missed();
   }
@@ -107,6 +111,14 @@ export class Lowering {
       const told = lowered && lowered.until === undefined ? lowered : undefined;
       const way = this.options.ways.find((way) => way.isLowered?.(requestId) ?? way.how === told?.how);
       if (way) this.record(requestId, way, told);
+    }
+  }
+
+  private settleUnsure(): void {
+    for (const [requestId, way] of this.unsure) {
+      if (!way.isLowered?.(requestId)) continue;
+      this.unsure.delete(requestId);
+      this.record(requestId, way);
     }
   }
 
@@ -124,6 +136,7 @@ export class Lowering {
       this.known.delete(requestId);
       this.lowered.delete(requestId);
       this.left.delete(requestId);
+      this.unsure.delete(requestId);
       this.timesBack.delete(requestId);
       for (const way of this.options.ways) way.forget(requestId);
     }
@@ -192,7 +205,12 @@ export class Lowering {
     let low = false;
     for (const way of this.options.ways) {
       const result = await way.lower(requestId, processes);
+      if (result === "unsure") {
+        this.unsure.set(requestId, way);
+        return false;
+      }
       if (result === true) {
+        this.unsure.delete(requestId);
         this.record(requestId, way);
         this.keep(requestId, seen);
         return true;

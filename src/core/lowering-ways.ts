@@ -10,8 +10,11 @@ import type { JobProcess } from "./process-readers.js";
 
 export interface Way {
   readonly how: LoweredHow;
-  /** False when the job cannot be lowered this way; `low` when it already gives way as much. */
-  lower(requestId: string, processes: JobProcess[]): Promise<boolean | "low">;
+  /**
+   * False when the job cannot be lowered this way; `low` when it already gives way as much; `unsure` when it may still
+   * get lowered, as isLowered() then tells, so that no other way is to be added.
+   */
+  lower(requestId: string, processes: JobProcess[]): Promise<boolean | "low" | "unsure">;
   /** Lowers the processes that came since: how many were, and those that this way does not reach. */
   keep(requestId: string, processes: JobProcess[]): { changed: number; beyond: JobProcess[] };
   /** Absent where the system refuses the way back. False when it did not work this time. */
@@ -104,13 +107,14 @@ export class OwnScope implements Way {
     this.manager = `/user.slice/user-${uid}.slice/user@${uid}.service`;
   }
 
-  async lower(requestId: string, processes: JobProcess[]): Promise<boolean | "low"> {
+  async lower(requestId: string, processes: JobProcess[]): Promise<boolean | "low" | "unsure"> {
     if (!/^[\w-]+$/.test(requestId)) return false;
     const [first] = processes.filter((process) => this.runs(process)).sort((a, b) => a.start - b.start);
     const home = first && this.groupOf(first.pid);
+    const scope = this.scopeOf(requestId);
     if (!home || !this.read(this.manager, "cgroup.controllers")?.split(" ").includes("cpu")) return false;
     try {
-      if (home === this.scopeOf(requestId)) await this.setWeight(requestId, LOW_WEIGHT);
+      if (home === scope) await this.setWeight(requestId, LOW_WEIGHT);
       else {
         if (!this.isPlainUnit(home)) return false;
         const weight = Number(this.read(home, "cpu.weight"));
@@ -125,12 +129,14 @@ export class OwnScope implements Way {
           ["CollectMode", "s", "inactive-or-failed"],
           ["Description", "s", "load-lock: a job that gives way while the machine is short of CPU"],
         ];
-        await this.busctl(["call", ...MANAGER, "StartTransientUnit", "ssa(sv)a(sa(sv))", unitOf(requestId), "fail", String(properties.length), ...properties.flat(), "0"]);
-        if (!(await this.arrives(first.pid, requestId))) return false;
         this.homes.set(requestId, home);
+        await this.busctl(["call", ...MANAGER, "StartTransientUnit", "ssa(sv)a(sa(sv))", unitOf(requestId), "fail", String(properties.length), ...properties.flat(), "0"]);
+        if (!(await this.arrives(first.pid, requestId))) return "unsure";
       }
-    } catch {
-      return false;
+    } catch (err) {
+      // systemd may do later what it did not answer in time, or have done it when it says that the unit exists.
+      const late = /timed out|already loaded|already exists/i.test(String(err)) || (err as { killed?: boolean }).killed === true;
+      return late || home === scope || !this.runs(first) ? "unsure" : false;
     }
     return true;
   }
