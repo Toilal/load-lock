@@ -1236,6 +1236,8 @@ export class Machine {
     let releasedDead = 0;
     let skipped = 0;
     const recreatedPools: string[] = [];
+    /** The jobs of the daemon before, those that ended since included. */
+    const running: Entry[] = [];
     const waitingEntries: Array<{ j: JournalEntry; at: number }> = [];
     for (const stored of journal) {
       const j = readJournalEntry(stored);
@@ -1260,6 +1262,7 @@ export class Machine {
         overlapped: j.overlapped,
         lastSeen: this.now(),
       };
+      if (e.startedAt !== undefined) running.push(e);
       const unobservable = e.phase === "running_tracked" && e.pid === undefined && e.pgid === undefined;
       if (unobservable || !KNOWN_PHASES.has(e.phase as string)) e.phase = "running_untracked";
       if (e.phase === "claimed") {
@@ -1290,6 +1293,7 @@ export class Machine {
       }
       kept++;
     }
+    if (running.length > 1) for (const e of running) e.overlapped = true;
     // Re-queue queued requests, oldest first, preserving FIFO fairness.
     waitingEntries.sort((a, b) => a.at - b.at);
     let queued = 0;

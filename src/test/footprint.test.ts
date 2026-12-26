@@ -482,6 +482,23 @@ test("a measure keeps the duration, the exit code, and whether another job ran a
   assert.equal(restored.stats().operations[0].footprint!.latest.alone, false, "known after a restart");
 });
 
+test("jobs that ran side by side under a daemon that did not note it are not alone after a restart", () => {
+  const aloneAfter = (started: number, claimed: number, dead: number[] = []) => {
+    const m = new Machine(Date.now, { ...defaultConfig(), pools: { heavy: { capacity: 9 } } });
+    const permits = Array.from({ length: started + claimed }, (_, i) => m.acquire({ agentId: "a", opKey: `op${i}`, reason: "r" }).entry!);
+    for (const [i, { permitToken }] of permits.slice(0, started).entries()) m.startJob(permitToken!, i + 1);
+    const restored = new Machine(Date.now, m.config);
+    restored.restore(m.journalEntries().map(({ overlapped: _, ...older }) => older), ({ pid }) => !dead.includes(pid!));
+    restored.recordFootprint(permits[0].requestId, { cores: 1, sampledMs: 1_000, memoryBytes: 1, memory: "pss" });
+    restored.release(permits[0].permitToken!);
+    return restored.stats().operations[0].footprint!.latest.alone;
+  };
+  assert.equal(aloneAfter(1, 0), true);
+  assert.equal(aloneAfter(1, 1), true, "a permit whose job has not started");
+  assert.equal(aloneAfter(2, 0), false);
+  assert.equal(aloneAfter(2, 0, [2]), false, "the other ended while the daemon was down");
+});
+
 test("a job keeps its permit and its exit code when its processes cannot be read", { skip: notSampled }, async (t) => {
   const dir = tempDir("ll-broken-", t);
   const broken = join(dir, "broken.mjs");
