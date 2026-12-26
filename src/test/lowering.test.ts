@@ -185,6 +185,15 @@ test("a job that ends lowered leaves nothing lowered behind", async () => {
   assert.equal(m.told.length, 1, "nobody is told of a job that has ended");
 });
 
+test("a job that ended with its nice value counts no more", async () => {
+  const m = machine({ refuses: ["cpu_weight"] });
+  m.set("short", { a: 5, b: 5 });
+  await m.pass(12);
+  m.set("short", { c: 5 }, 2);
+  await m.pass(14);
+  assert.deepEqual(m.done, ["nice b 200", "nice c 100"], "what else asks for CPU does not have to fill the machine");
+});
+
 test("AC-5: a job that holds the agent, or whose pid may be that of someone else, is never lowered", async () => {
   for (const more of [{ agentPids: [7, 201] }, { neverLower: true }]) {
     const m = machine();

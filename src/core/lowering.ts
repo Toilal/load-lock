@@ -122,6 +122,7 @@ export class Lowering {
       // Processes that outlive their permit are of no job any more.
       if (this.lowered.has(requestId)) await this.giveBack(requestId, false);
       this.known.delete(requestId);
+      this.lowered.delete(requestId);
       this.left.delete(requestId);
       this.timesBack.delete(requestId);
       for (const way of this.options.ways) way.forget(requestId);
