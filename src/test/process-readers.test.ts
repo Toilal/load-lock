@@ -149,9 +149,11 @@ test("PowerShell that ends at once is a failure, and is started again for the ne
 
 test("PowerShell that ends between two readings is started again for the next one", { skip: process.platform === "win32" && "a shell stands for PowerShell" }, async (t) => {
   const command = join(tempDir("ll-powershell-", t), "powershell");
-  writeFileSync(command, '#!/bin/sh\nread line\necho "$$ 1 10000 10000 1"\necho END\n', { mode: 0o755 });
+  writeFileSync(command, '#!/bin/sh\nread line\necho "$$ 1 10000 10000 1"\necho END\nread line\n', { mode: 0o755 });
   const reader = new PowerShellReader(command);
+  t.after(() => reader.close());
   const [{ pid }] = await reader.read();
+  process.kill(pid, "SIGKILL");
   await until("it has ended", () => !isRunning(pid));
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.notEqual((await reader.read())[0].pid, pid);
