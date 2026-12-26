@@ -357,6 +357,9 @@ export class PowerShellReader implements ProcessReader {
     const script = Buffer.from(LISTING, "utf16le").toString("base64");
     const shell = spawn(this.command, ["-NoProfile", "-NonInteractive", "-EncodedCommand", script], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
     shell.stdout!.setEncoding("utf8");
+    shell.once("exit", () => {
+      if (this.shell === shell) this.shell = undefined;
+    });
     // Without a listener, the failure to start and the write that follows it would end the thread.
     shell.on("error", () => {});
     shell.stdin!.on("error", () => {});

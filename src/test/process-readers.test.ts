@@ -1,9 +1,11 @@
 /** The readers of processes of each system (#192), on recorded output and on the system that runs the tests. */
-import { trackChild } from "./testutil.js";
+import { isRunning, tempDir, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { parsePs, parseWindowsList, PowerShellReader, processReader, ProcReader, PsReader, type JobProcess, type ProcessReader } from "../core/process-readers.js";
 import { FootprintSampler, monotonicEpochMs } from "../core/footprint.js";
 import type { Footprint } from "../shared/protocol.js";
@@ -136,4 +138,14 @@ test("a reader that cannot run fails, and says why", async (t) => {
 test("PowerShell that ends at once is a failure, and is started again for the next reading", { skip: process.platform === "win32" && "a shell stands for PowerShell" }, async () => {
   const reader = new PowerShellReader("/bin/false");
   for (let i = 0; i < 2; i++) await assert.rejects(reader.read(), /PowerShell ended/);
+});
+
+test("PowerShell that ends between two readings is started again for the next one", { skip: process.platform === "win32" && "a shell stands for PowerShell" }, async (t) => {
+  const command = join(tempDir("ll-powershell-", t), "powershell");
+  writeFileSync(command, '#!/bin/sh\nread line\necho "$$ 1 10000 10000 1"\necho END\n', { mode: 0o755 });
+  const reader = new PowerShellReader(command);
+  const [{ pid }] = await reader.read();
+  await until("it has ended", () => !isRunning(pid));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.notEqual((await reader.read())[0].pid, pid);
 });
