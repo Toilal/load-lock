@@ -7,7 +7,9 @@ import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, in
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Socket } from "node:net";
+import { mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { connectMcp } from "./surfaces.js";
 import { sessionIdentity } from "../shared/identity.js";
 
@@ -477,6 +479,109 @@ test("hooks: without a session id, offers are matched by cwd", async (t) => {
   assert.equal(here.code, 2);
   assert.match(here.stderr, /from this directory/);
   assert.equal(there.code, 0);
+});
+
+/** A workspace, its path with the links resolved, and a link to it. */
+function linkedWorkspace(t: CleanupScope) {
+  const base = realpathSync(tempDir("ll-hook-wt-", t));
+  const [real, link, other] = ["real", "link", "other"].map((name) => join(base, name));
+  for (const dir of [real, other]) mkdirSync(dir);
+  symlinkSync(real, link);
+  return { real, link, other };
+}
+
+test("hooks: a workspace opened through a link has the offers of the resolved one, and no others (#203)", async (t) => {
+  const { real, link, other } = linkedWorkspace(t);
+  for (const harness of ["codex", "cursor"]) {
+    const d = await startDaemon(t);
+    const stop = async (id: string | undefined, cwd: string) => (await runHook(d, [harness, "stop"], stopInput(harness, id, cwd))).stdout;
+    const offer = await outstandingOffer(d, real, processAgent);
+    for (const id of processAgent === "no-harness-process" ? [undefined] : ["s1", undefined]) {
+      assert.equal(await stop(id, other), "", `${harness}, session ${id}: another workspace`);
+      assert.ok((await stop(id, link)).includes(offer.offerToken), `${harness}, session ${id}: the link`);
+    }
+
+    const d2 = await startDaemon(t);
+    const recorded = await outstandingOffer(d2, link, processAgent);
+    const { stdout } = await runHook(d2, [harness, "stop"], stopInput(harness, undefined, link));
+    assert.ok(stdout.includes(recorded.offerToken), `${harness}: a request recorded through the link`);
+  }
+});
+
+test("hooks: the offer of another session in a workspace opened through a link is not told (#203)", async (t) => {
+  const { real, link } = linkedWorkspace(t);
+  for (const harness of ["claude-code", "codex", "cursor"]) {
+    const d = await startDaemon(t);
+    await outstandingOffer(d, real, "proc:1:1");
+    assert.equal((await runHook(d, [harness, "stop"], stopInput(harness, "s1", link))).stdout, "", harness);
+  }
+});
+
+test("await-offer: without a session id, the watcher of a link is woken by an offer of its workspace (#203)", async (t) => {
+  const { real, link, other } = linkedWorkspace(t);
+  const d = await startDaemon(t);
+  await outstandingOffer(d, real, "someone");
+  const watch = (cwd: string, ms: string) => runHook(d, ["claude-code", "await-offer"], { cwd }, { LOAD_LOCK_AWAIT_MS: ms });
+  const [here, there] = await Promise.all([watch(link, "8000"), watch(other, "2500")]);
+  assert.deepEqual([here.code, there.code], [2, 0]);
+  assert.match(here.stderr, /from this directory/);
+});
+
+test("hooks: of two offers recorded under two paths of a workspace, the first to expire is told (#203)", async (t) => {
+  const { real, link } = linkedWorkspace(t);
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const older = await outstandingOffer(d, real, "someone");
+  await delay(50);
+  const { config } = await c.request("get_config");
+  await c.request("acquire", { agentId: "another", opKey: "w2", reason: "waiting", cwd: link });
+  await c.request("configure", { expectedVersion: config.version, changes: { pools: { heavy: { capacity: 2 } } }, reason: "test", author: "test" });
+  const [newer] = (await c.request("offers_for_cwd", { cwd: link })).offers;
+  assert.ok(newer.offerExpiresAt > older.offerExpiresAt);
+  const { stdout } = await runHook(d, ["codex", "stop"], stopInput("codex", undefined, link));
+  assert.ok(stdout.includes(older.offerToken), stdout);
+});
+
+test("hooks: a workspace that is gone is compared as given (#203)", async (t) => {
+  const { real, link, other } = linkedWorkspace(t);
+  rmSync(real, { recursive: true });
+  for (const harness of ["codex", "cursor"]) {
+    const d = await startDaemon(t);
+    const offer = await outstandingOffer(d, real, processAgent);
+    for (const id of [undefined, "s1"]) {
+      const stop = (cwd: string) => runHook(d, [harness, "stop"], stopInput(harness, id, cwd));
+      for (const elsewhere of [link, other]) {
+        const { code, stdout } = await stop(elsewhere);
+        assert.deepEqual([code, stdout], [0, ""], `${harness}, session ${id}: ${elsewhere}`);
+      }
+      const { code, stdout } = await stop(real);
+      assert.equal(code, 0);
+      if (id === undefined || processAgent !== "no-harness-process") assert.ok(stdout.includes(offer.offerToken), `${harness}, session ${id}`);
+    }
+  }
+});
+
+test("hooks: one started in a directory that was removed ends normally (#203)", async (t) => {
+  const gone = join(tempDir("ll-hook-wt-", t), "gone");
+  const workspace = tempDir("ll-hook-wt-", t);
+  const d = await startDaemon(t);
+  const offer = await outstandingOffer(d, workspace, processAgent);
+  const run = (args: string[], input: object) => {
+    mkdirSync(gone);
+    const script = `process.chdir(${JSON.stringify(gone)}); fs.rmdirSync(${JSON.stringify(gone)}); import(${JSON.stringify(pathToFileURL(cliMainPath).href)});`;
+    return runNode(["-e", script, "--", cliMainPath, "hook", ...args], { env: { ...d.env, LOAD_LOCK_AWAIT_MS: "30000" }, input: JSON.stringify(input), timeoutMs: 10_000 });
+  };
+  const cursor = await run(["cursor", "stop"], { workspace_roots: [workspace], loop_count: 0 });
+  assert.equal(cursor.code, 0, cursor.stderr);
+  assert.ok(cursor.stdout.includes(offer.offerToken));
+  for (const args of [["claude-code", "stop"], ["codex", "stop"], ["cursor", "stop"], ["claude-code", "await-offer"], ["claude-code", "session-end"], ["hermes", "heavy-commands"]]) {
+    const { code, stdout, stderr } = await run(args, {});
+    assert.deepEqual([code, stdout, stderr], [0, "", ""], args.join(" "));
+  }
+  const start = await run(["codex", "session-start"], {});
+  assert.equal(start.code, 0, start.stderr);
+  assert.ok(start.stdout.startsWith(POLICY_MARK));
 });
 
 // ------------------------------------------------------------ dedupe (#54)
