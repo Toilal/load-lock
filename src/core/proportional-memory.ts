@@ -143,8 +143,8 @@ export class ProportionalMemory {
       const memory = proportional(rollup);
       // About to replace its program, it still runs in the memory of its parent itself, which is then given twice.
       const isParents = memory && rollup === read.find((other) => other.member.pid === member.ppid)?.rollup;
-      // One that the kernel does not tell of, as it protects it, keeps its estimate.
-      if (isParents || (!memory && !this.resident(member.pid))) member.part = 0;
+      // One that the kernel protects keeps what it has beyond the others: the rest may be in what was read of them.
+      if (isParents || (!memory && !(member.isBeyond && this.resident(member.pid)))) member.part = 0;
       if (!memory || isParents) continue;
       family.shared += Math.max(0, memory.whole - memory.ownPart);
       Object.assign(member, { own: memory.own, part: read.length === 1 ? memory.own : memory.ownPart, isBeyond: false });

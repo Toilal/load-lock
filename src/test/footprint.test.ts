@@ -410,6 +410,15 @@ test("sampler: a process that the kernel protects keeps its estimate among other
   assert.equal((await p.after(1)).r.memoryBytes, (10 + 4 * 200) * MIB);
 });
 
+test("sampler: a process that the kernel protects does not count again what is read of those forked from it", async (t) => {
+  const p = plantedProc(t);
+  p.put(10, { pgid: 10, ticks: IDLE, mib: 100, ownMib: 500, ownPartMib: 100 });
+  rmSync(join(p.procRoot, "10", "smaps_rollup"));
+  for (const pid of [11, 12, 13, 14]) p.put(pid, { ...FORKED, mib: 100, ownMib: 500, ownPartMib: 100 });
+  await p.after(0);
+  assert.equal((await p.after(1)).r.memoryBytes, 500 * MIB);
+});
+
 test("sampler: runs of a program that have the same address, as the system does not draw it, count each for its own", async (t) => {
   const p = plantedProc(t);
   for (const pid of [10, 11, 12]) p.put(pid, { pgid: 10, ticks: IDLE, mib: 100, program: 7 });
