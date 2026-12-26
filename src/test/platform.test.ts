@@ -176,7 +176,7 @@ test("killProcessGroup: POSIX path kills the whole group, not its leader alone",
 });
 
 test("killProcessGroup: win32 ends the tree with taskkill, forced for SIGKILL, and goes on without it", { skip: isWindows() && "plants a taskkill script" }, async (t) => {
-  const bin = tempDir("ll-taskkill-", t);
+  const [bin, empty] = [tempDir("ll-taskkill-", t), tempDir("ll-no-taskkill-", t)];
   const log = join(bin, "log");
   writeFileSync(join(bin, "taskkill"), `#!/bin/sh\necho "$@" >> '${log}'\n`, { mode: 0o755 });
   const { PATH } = process.env;
@@ -188,7 +188,7 @@ test("killProcessGroup: win32 ends the tree with taskkill, forced for SIGKILL, a
   await until("taskkill ran again", () => logged().split("\n").length === 3, 5_000, 20);
   assert.equal(logged(), `/PID ${DEAD[0]} /T\n/PID ${DEAD[0]} /T /F\n`);
 
-  process.env.PATH = tempDir("ll-no-taskkill-", t);
+  process.env.PATH = empty;
   killProcessGroup(DEAD[0], "SIGKILL", "win32");
   await delay(200); // an error that nothing handles would fail the test
 });

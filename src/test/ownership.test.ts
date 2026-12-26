@@ -31,7 +31,7 @@ function sandbox(t: CleanupScope, extra: Record<string, string> = {}) {
   return { home, env, run, ok, write, read };
 }
 
-/** Another copy of this build, where a global install would be. */
+/** Another copy of this build, where a global install would be: its path as the copy knows it, links resolved. */
 function otherCopy(home: string, dir = join("my prefix", "node_modules", "@aron98", "load-lock")): string {
   const root = join(home, dir);
   mkdirSync(root, { recursive: true });
@@ -39,7 +39,7 @@ function otherCopy(home: string, dir = join("my prefix", "node_modules", "@aron9
   cpSync(resolve(DIST, "..", "skills"), join(root, "skills"), { recursive: true });
   cpSync(resolve(DIST, "..", "package.json"), join(root, "package.json"));
   symlinkSync(resolve(DIST, "..", "node_modules"), join(root, "node_modules"));
-  return root;
+  return realpathSync(root);
 }
 
 const NPX = { command: "npx", args: ["-y", "@aron98/load-lock@1.7.4", "mcp"] };
@@ -738,7 +738,7 @@ const PROFILE = ".config/omac/sandbox-profiles/default.json";
 
 test("omac: the read grant of an earlier copy goes with uninstall, those of the user stay (#89)", async (t) => {
   const { home, ok, write, read } = sandbox(t);
-  const [first, second] = ["one", "two"].map((dir) => realpathSync(otherCopy(home, dir)));
+  const [first, second] = ["one", "two"].map((dir) => otherCopy(home, dir));
   const cli = (root: string) => join(root, "dist", "cli", "main.js");
   const reads = () => JSON.parse(read(PROFILE)).filesystem.read;
   write("tool/package.json", { name: "other-tool" });
@@ -772,7 +772,7 @@ test("omac: the read grant of an earlier copy goes with uninstall, those of the 
 
 test("omac: setup grants the running copy in place of a removed one, beside one that still exists, and plans nothing once it is granted (#117)", async (t) => {
   const { home, ok, write, read } = sandbox(t);
-  const [first, second] = ["one", "two"].map((dir) => realpathSync(otherCopy(home, join(dir, "node_modules", "@aron98", "load-lock"))));
+  const [first, second] = ["one", "two"].map((dir) => otherCopy(home, join(dir, "node_modules", "@aron98", "load-lock")));
   const cli = (root: string) => join(root, "dist", "cli", "main.js");
   const reads = () => JSON.parse(read(PROFILE)).filesystem.read;
   const setup = async (root: string) => {
@@ -829,7 +829,7 @@ test("omac: setup grants the running copy in place of a removed one, beside one 
 
 test("omac: setup from a cache copy asks for a global install only when no granted copy is left (#117)", async (t) => {
   const { home, ok, write, read } = sandbox(t, { npm_config_cache: "" });
-  const global = realpathSync(otherCopy(home));
+  const global = otherCopy(home);
   const cached = otherCopy(home, join(".npm", "_npx", "abc", "node_modules", "@aron98", "load-lock"));
   const cli = (root: string) => join(root, "dist", "cli", "main.js");
   const actions = async () =>
@@ -849,7 +849,7 @@ test("omac: setup from a cache copy asks for a global install only when no grant
 
 test("omac: install and uninstall keep the read grant of a git clone of load-lock (#117)", async (t) => {
   const { home, ok, write, read } = sandbox(t);
-  const [clone, worktree, global] = ["clone", "worktree", "global"].map((dir) => realpathSync(otherCopy(home, dir)));
+  const [clone, worktree, global] = ["clone", "worktree", "global"].map((dir) => otherCopy(home, dir));
   mkdirSync(join(clone, ".git"));
   writeFileSync(join(worktree, ".git"), "gitdir: elsewhere\n");
   const cli = (root: string) => join(root, "dist", "cli", "main.js");
@@ -871,7 +871,7 @@ test("omac: install and uninstall keep the read grant of a git clone of load-loc
 test("omac: a copy in a node_modules below a git clone is granted and planned by setup, a checkout is not (#153)", async (t) => {
   const { home, ok, write, read } = sandbox(t);
   const git = (...dir: string[]) => mkdirSync(join(home, ...dir, ".git"), { recursive: true });
-  const copy = (...dir: string[]) => realpathSync(otherCopy(home, join(...dir)));
+  const copy = (...dir: string[]) => otherCopy(home, join(...dir));
   const cli = (root: string) => join(root, "dist", "cli", "main.js");
   const reads = () => JSON.parse(read(PROFILE)).filesystem.read;
   const steps = async (root: string) =>
