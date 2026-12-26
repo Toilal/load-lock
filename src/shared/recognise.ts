@@ -131,7 +131,7 @@ function enterDirectory(pipelines: Pipeline[], cwd: string, ignored: Set<string>
     const { commands } = pipelines[at];
     const [program, target, ...others] = commands[0].words;
     if (commands.length > 1) break;
-    if (LIGHT_COMMANDS.has(program.text)) continue;
+    if (isLight(commands[0].words)) continue;
     if (program.text !== "cd" || !target || others.length || target.expands || /^-|^~[^/]/.test(target.text)) break;
     dir = resolve(dir, target.quoted ? target.text : fromHome(target.text));
     ignored.add(`cd ${MASKED}`);
@@ -206,7 +206,7 @@ const temporaryDirs = () => (temporary ??= [...new Set([tmpdir(), realpathOr(tmp
 // --------------------------------------------------------------- the commands
 
 function describe(pipelines: Pipeline[], place: Place, ignored: Set<string>): Work {
-  const heavy = pipelines.filter(({ commands }) => commands.length > 1 || !LIGHT_COMMANDS.has(commands[0].words[0].text));
+  const heavy = pipelines.filter(({ commands }) => commands.length > 1 || !isLight(commands[0].words));
   const kept = heavy.length ? heavy : pipelines;
   for (const pipeline of pipelines) if (!kept.includes(pipeline)) ignored.add(shown(pipeline.commands[0].words));
 
@@ -232,6 +232,9 @@ function describe(pipelines: Pipeline[], place: Place, ignored: Set<string>): Wo
     files: all.reduce((sum, { command }) => sum + command.files, 0),
   };
 }
+
+/** It weighs nothing beside a job: a light command, or variables set for what follows. */
+const isLight = (words: Word[]) => LIGHT_COMMANDS.has(words[0].text) || words.every(({ text }) => ASSIGNMENT.test(text));
 
 interface DescribedCommand {
   tool: string;
@@ -342,7 +345,7 @@ function scriptIndex(words: Word[]): number {
 /** A program that is installed goes by its name, one of the project by its path too. */
 function toolOf({ text }: Word, place: Place): { tool: string; toolName: string } {
   const name = programName(text);
-  const toolName = /^[\w.+@-]{1,60}$/.test(name) ? name : MASKED;
+  const toolName = /^[\w.+@-]{1,60}$/.test(name) && !ASSIGNMENT.test(text) ? name : MASKED;
   const installed = !text.includes("/") || /(?:^|\/)\.?s?bin\/[^/]*$/.test(text) || name in ALIASES || Object.values(ALIASES).includes(name);
   if (installed) return { tool: name, toolName };
   const path = fromHome(text);

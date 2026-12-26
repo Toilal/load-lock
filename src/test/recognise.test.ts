@@ -68,6 +68,8 @@ test("AC-2: wrappers, variables, filters and what goes beside the work leave the
     "source .venv/bin/activate && set -o pipefail && pytest -q -n 8",
     "bash -lc 'timeout 5 pytest -q -n 8 | cat'",
     "load-lock run --permit prm_1 --reason 'some tests' -- pytest -q -n 8",
+    "A=x/y; B=2 C=3; pytest -q -n 8",
+    "A=x/y\ncd . && pytest -q -n 8",
     "pytest \\\n  -q \\\n  -n 8 # everything",
   ];
   for (const command of same) assert.equal(common(command, "pytest -q -n 8", dir), "job", command);
@@ -192,6 +194,9 @@ test("no value that may be secret is in what is returned", (t) => {
   const commands: Command[] = [
     "TOKEN=hunter2 npm test",
     "env TOKEN=hunter2 npm test",
+    "TOKEN=a/hunter2; npm test",
+    "TOKEN=a/hunter2",
+    "npm test && TOKEN=a/hunter2 | cat",
     "export TOKEN=hunter2; npm test",
     "echo hunter2 | docker login -u x --password-stdin",
     "echo hunter2; npm test",
