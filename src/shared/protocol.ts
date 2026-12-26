@@ -335,8 +335,11 @@ export interface JournalEntry {
    * a job is never lowered with one of them in it.
    */
   agentPids?: number[];
-  /** Its pid may be that of a process of someone else: a sandbox gave it, or a caller that did not tell of its agent. */
-  neverLower?: boolean;
+  /**
+   * Its processes are known to be those of the job. Absent when a sandbox gave its pid, which may be that of another
+   * process here, when its caller did not tell of its agent, and from an older daemon, which did not tell them apart.
+   */
+  mayLower?: boolean;
   job?: JobIdentity;
 }
 

@@ -21,7 +21,7 @@ export interface FollowedJob {
   startedAt?: number;
   /** See JournalEntry. */
   agentPids?: number[];
-  neverLower?: boolean;
+  mayLower?: boolean;
   /** As the daemon was last told. */
   lowered?: Lowered;
 }

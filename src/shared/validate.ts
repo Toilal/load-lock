@@ -301,7 +301,7 @@ const JOURNAL_ENTRY = {
     untimed: flag,
     lowered,
     agentPids: positiveIntegers,
-    neverLower: flag,
+    mayLower: flag,
     job: jobIdentity,
   },
 };

@@ -173,7 +173,7 @@ export class Lowering {
   }
 
   private async lowerNext(seen: JobsSeen, figure: CpuFigure, uses: { ofJob: Map<string, number>; outside?: number }, at: number): Promise<boolean> {
-    const next = seen.jobs.findLast(({ requestId }) => !this.lowered.has(requestId) && !this.left.has(requestId) && mayLower(seen, requestId));
+    const next = seen.jobs.findLast(({ requestId }) => !this.lowered.has(requestId) && !this.left.has(requestId) && canLower(seen, requestId));
     const short =
       next !== undefined &&
       figure.state === "short" &&
@@ -231,7 +231,7 @@ export class Lowering {
 
 const asking = ({ cores }: CpuFigure) => Math.max(ASKING_LEAST, ASKING_PER_CORE * cores);
 
-const mayLower = ({ jobs, processesOf }: JobsSeen, requestId: string): boolean => {
-  const { agentPids = [], neverLower } = jobs.find((job) => job.requestId === requestId)!;
-  return !neverLower && !processesOf(requestId).some(({ pid }) => agentPids.includes(pid));
+const canLower = ({ jobs, processesOf }: JobsSeen, requestId: string): boolean => {
+  const { agentPids = [], mayLower } = jobs.find((job) => job.requestId === requestId)!;
+  return mayLower === true && !processesOf(requestId).some(({ pid }) => agentPids.includes(pid));
 };

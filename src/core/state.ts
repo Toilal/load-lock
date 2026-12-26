@@ -162,7 +162,7 @@ interface Entry {
   lowered?: Lowered;
   /** See JournalEntry. */
   agentPids?: number[];
-  neverLower?: boolean;
+  mayLower?: boolean;
   /** Another job ran at some time of this one. */
   overlapped?: boolean;
   /** Journal fields this version doesn't know (written by a newer daemon); written back as-is (issue #51). */
@@ -191,7 +191,7 @@ const JOURNAL_FIELDS: Record<keyof JournalEntry, true> = {
   reason: true, weight: true, permitToken: true, phase: true, pid: true, pgid: true, pidStartTime: true, claimedAt: true,
   startDeadline: true, startedAt: true, state: true, enqueuedAt: true, requestedAt: true,
   unnamed: true, job: true, overlapped: true, stopping: true, exitCode: true, untimed: true,
-  lowered: true, agentPids: true, neverLower: true,
+  lowered: true, agentPids: true, mayLower: true,
 };
 /**
  * Journal entry fields this version understands; everything else is carried through (issue #51).
@@ -667,7 +667,7 @@ export class Machine {
    * the start deadline. Callers that spawn the job first must kill it if this
    * call fails (see `load-lock run` / run_with_permit helpers).
    */
-  startJob(permitToken: string, pid: number, pgid?: number, pidStartTime?: string, job?: JobIdentity, lowering: Pick<JournalEntry, "agentPids" | "neverLower"> = {}): OwnerEntrySnapshot {
+  startJob(permitToken: string, pid: number, pgid?: number, pidStartTime?: string, job?: JobIdentity, lowering: Pick<JournalEntry, "agentPids" | "mayLower"> = {}): OwnerEntrySnapshot {
     const e = this.heldByPermit(permitToken);
     if (!e) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     if (e.phase !== "claimed") {
@@ -680,7 +680,7 @@ export class Machine {
     e.pgid = pgid;
     e.pidStartTime = pidStartTime;
     e.agentPids = lowering.agentPids;
-    e.neverLower = lowering.neverLower || undefined;
+    e.mayLower = lowering.mayLower || undefined;
     if (job) e.job = boundedJob(job);
     e.startedAt = this.now();
     this.noteOverlap();
@@ -1091,8 +1091,8 @@ export class Machine {
     return entries
       .filter((e) => e.state === "held" && e.phase === "running_tracked")
       .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0))
-      .flatMap(({ id, pid, pgid, permitToken, agentPids = [], neverLower, lowered }) =>
-        pid === undefined ? [] : [{ requestId: id, pid, pgid, mark: permitToken && jobMark(permitToken), agentPids: [...agentPids, ...harnesses], neverLower, lowered }],
+      .flatMap(({ id, pid, pgid, permitToken, agentPids = [], mayLower, lowered }) =>
+        pid === undefined ? [] : [{ requestId: id, pid, pgid, mark: permitToken && jobMark(permitToken), agentPids: [...agentPids, ...harnesses], mayLower, lowered }],
       );
   }
 
@@ -1304,7 +1304,7 @@ export class Machine {
         untimed: e.untimed,
         lowered: e.lowered,
         agentPids: e.agentPids,
-        neverLower: e.neverLower,
+        mayLower: e.mayLower,
       });
     }
     // In queue order: enqueue times can be equal.
@@ -1385,7 +1385,7 @@ export class Machine {
         untimed: j.untimed,
         lowered: j.lowered,
         agentPids: j.agentPids,
-        neverLower: j.neverLower,
+        mayLower: j.mayLower,
         lastSeen: this.now(),
       };
       if (e.startedAt !== undefined) running.push(e);

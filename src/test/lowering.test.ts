@@ -12,6 +12,8 @@ import { Lowering } from "../core/lowering.js";
 import { LOW_PRIORITY, LowPriority, OwnScope, type Way } from "../core/lowering-ways.js";
 import { type JobProcess, processReader } from "../core/process-readers.js";
 import { defaultConfig, Machine } from "../core/state.js";
+import { LLClient } from "../shared/client.js";
+import { sandboxSocketPath } from "../shared/transport.js";
 import type { Lowered, LoweredHow, StatusResult } from "../shared/protocol.js";
 
 const linuxOnly = process.platform === "linux" ? false : "Linux only";
@@ -53,7 +55,7 @@ function machine({ refuses = [] as LoweredHow[] } = {}) {
     set(figure: typeof state, ofJob: Record<string, number>, rest = 0) {
       state = figure;
       others = rest;
-      jobs = Object.keys(ofJob).map((requestId, i) => jobs.find((job) => job.requestId === requestId) ?? { requestId, pid: 100 * (i + 1) });
+      jobs = Object.keys(ofJob).map((requestId, i) => jobs.find((job) => job.requestId === requestId) ?? { requestId, pid: 100 * (i + 1), mayLower: true });
       cores.clear();
       for (const [id, n] of Object.entries(ofJob)) {
         cores.set(id, n);
@@ -195,7 +197,7 @@ test("a job that ended with its nice value counts no more", async () => {
 });
 
 test("AC-5: a job that holds the agent, or whose pid may be that of someone else, is never lowered", async () => {
-  for (const more of [{ agentPids: [7, 201] }, { neverLower: true }]) {
+  for (const more of [{ agentPids: [7, 201] }, { mayLower: undefined }]) {
     const m = machine();
     m.set("short", { a: 5, b: 5 });
     m.holds("b", 200, 201);
@@ -239,7 +241,7 @@ test("the processes of a job started in another one are left to it", async () =>
   m.set("short", { a: 5, b: 5 });
   m.holds("a", 100, 200, 201);
   m.holds("b", 200, 201);
-  m.job("b", { neverLower: true });
+  m.job("b", { mayLower: undefined });
   await m.pass(12);
   assert.deepEqual(m.done, ["cpu_weight a 100"]);
 });
@@ -537,11 +539,36 @@ test("AC-2, AC-6, AC-7, AC-10, AC-11: under a daemon, without systemd", { skip: 
 test("what makes a job lowered, or never so, is known after a restart", () => {
   const m = new Machine(Date.now, defaultConfig());
   const { requestId, permitToken } = m.acquire({ agentId: "a", opKey: "op", reason: "r", harness: "proc:55:123" }).entry!;
-  m.startJob(permitToken!, 10, 10, "1", undefined, { agentPids: [4], neverLower: true });
+  m.startJob(permitToken!, 10, 10, "1", undefined, { agentPids: [4], mayLower: true });
   m.recordLowered(requestId, { how: "cpu_weight", since: 5 });
   const restored = new Machine(Date.now, m.config);
   restored.restore(JSON.parse(JSON.stringify(m.journalEntries())), () => true);
   const [job] = restored.trackedJobs();
-  assert.deepEqual([job.agentPids, job.neverLower, job.lowered], [[4, 55], true, { how: "cpu_weight", since: 5 }]);
+  assert.deepEqual([job.agentPids, job.mayLower, job.lowered], [[4, 55], true, { how: "cpu_weight", since: 5 }]);
   assert.equal(restored.journalEntries()[0].untimed, true);
+
+  const older = new Machine(Date.now, m.config);
+  older.restore(m.journalEntries().map(({ mayLower: _, agentPids: __, ...entry }) => entry), () => true);
+  assert.equal(older.trackedJobs()[0].mayLower, undefined, "an older daemon did not tell a job whose pid is not to be trusted");
+});
+
+test("AC-5: only a job whose processes are known for its own may be lowered", async (t) => {
+  const d = await startDaemon(t);
+  const mayLower = async (how: string, sandbox: boolean, params: Record<string, unknown>) => {
+    const job = spawnSleep(60, t, true);
+    const c = sandbox ? new LLClient({ socket: sandboxSocketPath(d.dir), stateDir: d.dir, spawnDaemon: false }) : d.client();
+    t.after(() => c.close());
+    const { entry } = await c.request("acquire", { agentId: "a", opKey: `${how}${sandbox}`, reason: "r" });
+    await c.request(how, { permitToken: entry.permitToken, pid: job.pid, ...params });
+    const stored = JSON.parse(readFileSync(join(d.dir, "journal.json"), "utf8"));
+    const found = JSON.stringify(stored).includes('"mayLower":true');
+    await c.request("release", { permitToken: entry.permitToken });
+    return found;
+  };
+  assert.equal(await mayLower("start_job", false, {}), true);
+  assert.equal(await mayLower("attach_pid", false, { ignorePgids: [] }), true);
+  assert.equal(await mayLower("attach_pid", false, {}), false, "an older client");
+  if (process.platform === "win32") return;
+  assert.equal(await mayLower("start_job", true, {}), false);
+  assert.equal(await mayLower("attach_pid", true, { ignorePgids: [] }), false);
 });
