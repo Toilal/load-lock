@@ -762,7 +762,7 @@ export class Machine {
   private finish(e: Entry, eventType: EventType, cause: EndCause, says: Pick<MachineEvent, "outcome" | "detail">, { unused = false, exitCode, succeeded = false }: Pick<ReleaseParams, "unused" | "exitCode"> & { succeeded?: boolean } = {}): void {
     const pool = e.pool;
     if (!unused) {
-      const measure = e.footprint && this.measureOf(e, e.footprint, exitCode);
+      const measure = e.footprint && this.measureOf(e, e.footprint, cause === "released", exitCode);
       this.endedPermits.add({
         operation: operationOf(e),
         agentId: e.agentId,
@@ -781,10 +781,10 @@ export class Machine {
     this.admit(pool);
   }
 
-  private measureOf(e: Entry, footprint: Footprint, exitCode?: number): JobMeasure {
+  private measureOf(e: Entry, footprint: Footprint, seenAtOnce: boolean, exitCode?: number): JobMeasure {
     const durationMs = Math.max(0, this.now() - (e.startedAt ?? e.since));
     // Only the end of a command that load-lock ran comes at once: another is seen by the next sweep, or told by its agent.
-    const cpuMs = Math.round(footprint.cores * (exitCode === undefined ? footprint.sampledMs : durationMs));
+    const cpuMs = Math.round(footprint.cores * (seenAtOnce && exitCode !== undefined && !e.untimed ? durationMs : footprint.sampledMs));
     return { ...footprint, durationMs, cpuMs, exitCode, alone: !e.overlapped };
   }
 

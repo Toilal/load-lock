@@ -449,6 +449,22 @@ test("untimed runs count for the memory of a forecast, not for its confidence", 
   assert.deepEqual([confidence, runs, durationMs], ["low", 1, 60_000]);
 });
 
+test("the CPU time of a job whose end came late or whose machine slept is that of its samples", () => {
+  let now = 1_000_000;
+  const cpuMs = (end: (m: Machine, permit: string, requestId: string) => void) => {
+    const m = new Machine(() => now, defaultConfig());
+    const { permitToken, requestId } = m.acquire({ agentId: "a", opKey: "k", reason: "r", job: job() }).entry!;
+    m.startJob(permitToken!, 1);
+    m.recordFootprint(requestId, { cores: 2, sampledMs: 1_000, memoryBytes: 1, memory: "pss" });
+    now += 6_000;
+    end(m, permitToken!, requestId);
+    return m.stats().operations[0].footprint!.latest.cpuMs;
+  };
+  assert.equal(cpuMs((m, permit) => m.release(permit, { exitCode: 0 })), 12_000);
+  assert.equal(cpuMs((m, permit, id) => (m.commandExited(permit, 0), m.autoRelease(id, "gone"))), 2_000);
+  assert.equal(cpuMs((m, permit) => (m.clockJumped(), m.release(permit, { exitCode: 0 }))), 2_000);
+});
+
 test("the daemon sees that the machine slept from the gap in its clock", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
   const daemon = new Daemon({ stateDir: tempDir("ll-learnt-", t) }) as unknown as { machine: { clockJumped: () => void }; watchClock: () => void };
