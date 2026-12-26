@@ -169,6 +169,9 @@ test("AC-10: variants kept apart teach two forecasts, take their past runs with 
   assert.deepEqual(learnt.report().map(({ id, runs }) => [id, runs]), [["p-test", 3], ["vb", 2]]);
   assert.equal(learnt.forget({ job: b }), 1);
   assert.equal(learnt.forecast(b)!.memoryBytes, 110 * MIB, "with its job again");
+  teach(job("lone", { variant: "vc" }), run());
+  learnt.keepApart(job("lone", { variant: "vc" }));
+  assert.deepEqual(learnt.report().filter((each) => each.job.name === "lone").map(({ id }) => id), ["vc"], "no job without a run is left");
   assert.throws(() => learnt.keepApart(job("test")), /neither a file nor a variable/);
 });
 

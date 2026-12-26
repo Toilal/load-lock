@@ -72,7 +72,8 @@ export class LearntJobs {
     const own = together?.history.filter((run) => run.variant === variant) ?? [];
     if (together && own.length) {
       const history = together.history.filter((run) => run.variant !== variant);
-      this.jobs.set(idOf(together), { ...together, runs: Math.max(history.length, together.runs - own.length), history });
+      if (history.length) this.jobs.set(idOf(together), { ...together, runs: Math.max(history.length, together.runs - own.length), history });
+      else this.jobs.delete(idOf(together));
     }
     const apart = { ...identity, runs: own.length, lastAt: this.now(), history: own };
     this.put(apart);
