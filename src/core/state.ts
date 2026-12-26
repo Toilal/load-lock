@@ -64,6 +64,7 @@ import {
   HolderAhead,
   HolderDiag,
   JobIdentity,
+  Lowered,
   JournalEntry,
   MachineConfig,
   MachineEvent,
@@ -111,6 +112,7 @@ export function defaultConfig(): MachineConfig {
     startTimeoutMs: 120_000,
     untrackedLeaseMs: 15 * 60_000,
     sampleFootprint: true,
+    lowerPriority: true,
     guidance: {},
   };
 }
@@ -156,6 +158,11 @@ interface Entry {
   exitCode?: number;
   /** See JobRun.untimed. */
   untimed?: boolean;
+  /** See EntrySnapshot.lowered. */
+  lowered?: Lowered;
+  /** See JournalEntry. */
+  agentPids?: number[];
+  neverLower?: boolean;
   /** Another job ran at some time of this one. */
   overlapped?: boolean;
   /** Journal fields this version doesn't know (written by a newer daemon); written back as-is (issue #51). */
@@ -184,6 +191,7 @@ const JOURNAL_FIELDS: Record<keyof JournalEntry, true> = {
   reason: true, weight: true, permitToken: true, phase: true, pid: true, pgid: true, pidStartTime: true, claimedAt: true,
   startDeadline: true, startedAt: true, state: true, enqueuedAt: true, requestedAt: true,
   unnamed: true, job: true, overlapped: true, stopping: true, exitCode: true, untimed: true,
+  lowered: true, agentPids: true, neverLower: true,
 };
 /**
  * Journal entry fields this version understands; everything else is carried through (issue #51).
@@ -372,6 +380,7 @@ export class Machine {
       }
     }
     if (e.startedAt !== undefined) s.startedAt = e.startedAt;
+    if (e.lowered) s.lowered = e.lowered;
     if (e.endCause) s.endCause = e.endCause;
     return s;
   }
@@ -658,7 +667,7 @@ export class Machine {
    * the start deadline. Callers that spawn the job first must kill it if this
    * call fails (see `load-lock run` / run_with_permit helpers).
    */
-  startJob(permitToken: string, pid: number, pgid?: number, pidStartTime?: string, job?: JobIdentity): OwnerEntrySnapshot {
+  startJob(permitToken: string, pid: number, pgid?: number, pidStartTime?: string, job?: JobIdentity, lowering: Pick<JournalEntry, "agentPids" | "neverLower"> = {}): OwnerEntrySnapshot {
     const e = this.heldByPermit(permitToken);
     if (!e) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     if (e.phase !== "claimed") {
@@ -670,6 +679,8 @@ export class Machine {
     e.pid = pid;
     e.pgid = pgid;
     e.pidStartTime = pidStartTime;
+    e.agentPids = lowering.agentPids;
+    e.neverLower = lowering.neverLower || undefined;
     if (job) e.job = boundedJob(job);
     e.startedAt = this.now();
     this.noteOverlap();
@@ -710,6 +721,16 @@ export class Machine {
   /** The clock went on without the jobs that run, or back. */
   clockJumped(): void {
     for (const e of this.entries.values()) if (e.state === "held" && e.startedAt !== undefined) e.untimed = true;
+  }
+
+  /** The job was lowered, or given back what it had. */
+  recordLowered(requestId: string, lowered: Lowered): void {
+    const e = this.entries.get(requestId);
+    if (e?.state !== "held") return;
+    e.lowered = lowered;
+    e.untimed = true;
+    if (lowered.until === undefined) this.emit("lowered", e, { detail: "the machine is short of CPU" });
+    else this.emit("priority_restored", e, { detail: "the machine has enough CPU again" });
   }
 
   /** See CommandExitedParams. */
@@ -1063,11 +1084,16 @@ export class Machine {
     return out;
   }
 
-  /** The running jobs whose processes are known. */
+  /** The running jobs whose processes are known, from the first started to the last. */
   trackedJobs(): FollowedJob[] {
-    return [...this.entries.values()].flatMap(({ id, state, phase, pid, pgid, permitToken }) =>
-      state === "held" && phase === "running_tracked" && pid !== undefined ? [{ requestId: id, pid, pgid, mark: permitToken && jobMark(permitToken) }] : [],
-    );
+    const entries = [...this.entries.values()];
+    const harnesses = entries.flatMap(({ harness }) => /^proc:(\d+):/.exec(harness ?? "")?.[1] ?? []).map(Number);
+    return entries
+      .filter((e) => e.state === "held" && e.phase === "running_tracked")
+      .sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0))
+      .flatMap(({ id, pid, pgid, permitToken, agentPids = [], neverLower, lowered }) =>
+        pid === undefined ? [] : [{ requestId: id, pid, pgid, mark: permitToken && jobMark(permitToken), agentPids: [...agentPids, ...harnesses], neverLower, lowered }],
+      );
   }
 
   entryByPermit(permitToken: string): Entry | undefined {
@@ -1185,6 +1211,7 @@ export class Machine {
     if (c.startTimeoutMs !== undefined) next.startTimeoutMs = c.startTimeoutMs;
     if (c.untrackedLeaseMs !== undefined) next.untrackedLeaseMs = c.untrackedLeaseMs;
     if (c.sampleFootprint !== undefined) next.sampleFootprint = c.sampleFootprint;
+    if (c.lowerPriority !== undefined) next.lowerPriority = c.lowerPriority;
     next.guidance = next.guidance ?? {};
     if (c.guidance) {
       if (c.guidance.heavyWorkHeuristic !== undefined) next.guidance.heavyWorkHeuristic = c.guidance.heavyWorkHeuristic;
@@ -1275,6 +1302,9 @@ export class Machine {
         stopping: e.stopping,
         exitCode: e.exitCode,
         untimed: e.untimed,
+        lowered: e.lowered,
+        agentPids: e.agentPids,
+        neverLower: e.neverLower,
       });
     }
     // In queue order: enqueue times can be equal.
@@ -1353,6 +1383,9 @@ export class Machine {
         stopping: j.stopping,
         exitCode: j.exitCode,
         untimed: j.untimed,
+        lowered: j.lowered,
+        agentPids: j.agentPids,
+        neverLower: j.neverLower,
         lastSeen: this.now(),
       };
       if (e.startedAt !== undefined) running.push(e);

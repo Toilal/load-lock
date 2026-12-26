@@ -1,0 +1,509 @@
+import { delay, isRunning, runCli, spawnSleep, startDaemon, tempDir, trackChild, until, type CleanupScope } from "./testutil.js";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { type CpuFigure, LinuxCpu, macCpu, windowsCpu } from "../core/cpu-shortage.js";
+import type { FollowedJob } from "../core/footprint.js";
+import { Lowering } from "../core/lowering.js";
+import { LOW_PRIORITY, LowPriority, OwnScope, type Way } from "../core/lowering-ways.js";
+import { type JobProcess, processReader } from "../core/process-readers.js";
+import { defaultConfig, Machine } from "../core/state.js";
+import type { Lowered, LoweredHow, StatusResult } from "../shared/protocol.js";
+
+const linuxOnly = process.platform === "linux" ? false : "Linux only";
+
+// -------------------------------------------------------------------- policy
+
+const processOf = (pid: number): JobProcess => ({ pid, ppid: 1, start: pid, ownMs: 0, reapedMs: 0 });
+
+/** Jobs on a machine of 10 cores, looked at every second of a clock of their own. */
+function machine({ refuses = [] as LoweredHow[] } = {}) {
+  let ms = 0;
+  let jobs: FollowedJob[] = [];
+  let state: CpuFigure["state"] | undefined = "enough";
+  let others = 0;
+  const cores = new Map<string, number>();
+  const used = new Map<string, number>();
+  const processes = new Map<string, JobProcess[]>();
+  const done: string[] = [];
+  const told: [string, Lowered][] = [];
+  const refused: string[] = [];
+  const way = (how: LoweredHow, back: boolean): Way => ({
+    how,
+    lower: async (id, list) => !refuses.includes(how) && (done.push(`${how} ${id} ${list.map(({ pid }) => pid)}`), true),
+    keep: () => ({ changed: 0, beyond: [] }),
+    ...(back && { giveBack: async (id: string) => void done.push(`back ${id}`) }),
+    forget: () => {},
+  });
+  const cpu = {
+    read: () => state && { state, busyCores: Math.min(10, others + [...cores.values()].reduce((sum, n) => sum + n, 0)), cores: 10 },
+    reset: () => {},
+  };
+  const make = () => new Lowering({ cpu, ways: [way("cpu_weight", true), way("nice", false)], tell: (...lowered) => told.push(lowered), refused: (id) => refused.push(id), now: () => ms });
+  let lowering = make();
+  return {
+    done,
+    told,
+    refused,
+    /** `ofJob`: the cores each job uses. The rest of the machine uses `rest`. */
+    set(figure: typeof state, ofJob: Record<string, number>, rest = 0) {
+      state = figure;
+      others = rest;
+      jobs = Object.keys(ofJob).map((requestId, i) => jobs.find((job) => job.requestId === requestId) ?? { requestId, pid: 100 * (i + 1) });
+      cores.clear();
+      for (const [id, n] of Object.entries(ofJob)) {
+        cores.set(id, n);
+        if (!processes.has(id)) processes.set(id, [processOf(jobs.find((job) => job.requestId === id)!.pid)]);
+      }
+    },
+    job: (id: string, more: Partial<FollowedJob>) => (jobs = jobs.map((job) => (job.requestId === id ? { ...job, ...more } : job))),
+    holds: (id: string, ...pids: number[]) => processes.set(id, pids.map(processOf)),
+    restart: () => (lowering = make()),
+    stop: () => lowering.stop(jobs),
+    async pass(seconds: number) {
+      for (let i = 0; i < seconds; i++) {
+        ms += 1000;
+        for (const [id, n] of cores) used.set(id, (used.get(id) ?? 0) + n * 1000);
+        await lowering.look({ jobs, processesOf: (id) => processes.get(id) ?? [], usedMs: (id) => used.get(id) ?? 0 });
+      }
+    },
+  };
+}
+
+test("AC-1: a job that takes all the cores is left alone while nothing else asks for CPU", async () => {
+  const m = machine();
+  m.set("enough", { a: 10 });
+  await m.pass(60);
+  m.set("short", { a: 9.9 }, 0.1);
+  await m.pass(60);
+  assert.deepEqual([m.done, m.told], [[], []], "nor when its own processes wait for one another");
+});
+
+test("a job alone is lowered for the applications of the user", async () => {
+  const m = machine();
+  m.set("short", { a: 9 }, 1);
+  await m.pass(20);
+  assert.deepEqual(m.done, ["cpu_weight a 100"]);
+});
+
+test("AC-2: the last job started is lowered with all its processes, and the first is untouched", async () => {
+  const m = machine();
+  m.set("short", { a: 5, b: 5 });
+  m.holds("b", 200, 201, 202);
+  await m.pass(9);
+  assert.deepEqual(m.done, []);
+  await m.pass(5);
+  assert.deepEqual(m.done, ["cpu_weight b 200,201,202"]);
+  assert.deepEqual(m.told.map(([id, { how, until }]) => [id, how, until]), [["b", "cpu_weight", undefined]]);
+  m.set("short", { a: 7, b: 3 });
+  await m.pass(60);
+  assert.equal(m.done.length, 1, "the first one has the CPU it asks for: what waits is the lowered job");
+});
+
+test("the next job is lowered only when the shortage goes on without the first lowered one", async () => {
+  const m = machine();
+  m.set("short", { a: 5, b: 5 }, 1);
+  await m.pass(12);
+  m.set("short", { a: 6, b: 1 }, 3);
+  await m.pass(20);
+  assert.deepEqual(m.done, ["cpu_weight b 200", "cpu_weight a 100"]);
+});
+
+test("AC-3: a shortage shorter than the delay changes nothing, however often it comes", async () => {
+  const m = machine();
+  for (let i = 0; i < 10; i++) {
+    m.set("short", { a: 5, b: 5 });
+    await m.pass(9);
+    m.set("enough", { a: 2, b: 2 });
+    await m.pass(1);
+  }
+  assert.deepEqual(m.done, []);
+});
+
+test("a job that starts during a shortage is not lowered at its start", async () => {
+  const m = machine();
+  m.set("short", { a: 10 });
+  await m.pass(30);
+  m.set("short", { a: 5, b: 5 });
+  await m.pass(9);
+  assert.deepEqual(m.done, []);
+});
+
+test("AC-9: a job gets back what it had once the shortage has ended for long enough, later each time", async () => {
+  const m = machine();
+  const shortage = async () => {
+    m.set("short", { a: 5, b: 5 });
+    await m.pass(12);
+  };
+  await shortage();
+  m.set("enough", { a: 1, b: 1 });
+  await m.pass(29);
+  assert.deepEqual(m.done, ["cpu_weight b 200"]);
+  await m.pass(3);
+  assert.deepEqual(m.done.slice(1), ["back b"]);
+  assert.ok(m.told[1][1].until! >= m.told[1][1].since);
+  await shortage();
+  m.set("enough", { a: 1, b: 1 });
+  await m.pass(40);
+  assert.equal(m.done.length, 3);
+  await m.pass(25);
+  assert.deepEqual(m.done.slice(3), ["back b"]);
+});
+
+test("a lowered job that only waits for itself gets back what it had", async () => {
+  const m = machine();
+  m.set("short", { a: 5, b: 5 });
+  await m.pass(12);
+  m.set("short", { b: 10 });
+  await m.pass(32);
+  assert.deepEqual(m.done.slice(1), ["back b"]);
+});
+
+test("the first job started gets back first what it had, and the last one still gives way to it", async () => {
+  const m = machine();
+  m.set("short", { a: 3, b: 3 }, 4);
+  await m.pass(12);
+  m.set("short", { a: 1, b: 1 }, 8);
+  await m.pass(12);
+  assert.equal(m.done.length, 2);
+  m.set("short", { a: 5, b: 5 });
+  await m.pass(200);
+  assert.deepEqual(m.done.slice(2), ["back a"]);
+});
+
+test("a job that ends lowered leaves nothing lowered behind", async () => {
+  const m = machine();
+  m.set("short", { a: 5, b: 5 });
+  await m.pass(12);
+  m.set("short", { a: 10 });
+  await m.pass(1);
+  assert.deepEqual(m.done.slice(1), ["back b"]);
+  assert.equal(m.told.length, 1, "nobody is told of a job that has ended");
+});
+
+test("AC-5: a job that holds the agent, or whose pid may be that of someone else, is never lowered", async () => {
+  for (const more of [{ agentPids: [7, 201] }, { neverLower: true }]) {
+    const m = machine();
+    m.set("short", { a: 5, b: 5 });
+    m.holds("b", 200, 201);
+    m.job("b", more);
+    await m.pass(12);
+    assert.deepEqual(m.done, ["cpu_weight a 100"]);
+  }
+});
+
+test("the processes of a job started in another one are left to it", async () => {
+  const m = machine();
+  m.set("short", { a: 5, b: 5 });
+  m.holds("a", 100, 200, 201);
+  m.holds("b", 200, 201);
+  m.job("b", { neverLower: true });
+  await m.pass(12);
+  assert.deepEqual(m.done, ["cpu_weight a 100"]);
+});
+
+test("AC-7 and AC-10: no figure changes nothing, and a way refused leaves the next one", async () => {
+  const blind = machine();
+  blind.set(undefined, { a: 5, b: 5 });
+  await blind.pass(60);
+  assert.deepEqual(blind.done, []);
+
+  const noSystemd = machine({ refuses: ["cpu_weight"] });
+  noSystemd.set("short", { a: 5, b: 5 });
+  await noSystemd.pass(12);
+  assert.deepEqual(noSystemd.done, ["nice b 200"]);
+  noSystemd.set("enough", { a: 1, b: 1 });
+  await noSystemd.pass(100);
+  assert.equal(noSystemd.done.length, 1, "the nice value stays until the job ends");
+
+  const nothing = machine({ refuses: ["cpu_weight", "nice"] });
+  nothing.set("short", { a: 5 }, 5);
+  await nothing.pass(60);
+  assert.deepEqual([nothing.done, nothing.told, nothing.refused], [[], [], ["a"]]);
+});
+
+test("a job lowered before a restart is still followed, and gets back what it had", async () => {
+  const m = machine();
+  m.set("short", { a: 5, b: 5 });
+  await m.pass(12);
+  m.restart();
+  m.job("b", { lowered: m.told[0][1] });
+  m.set("enough", { a: 1, b: 1 });
+  await m.pass(35);
+  assert.deepEqual(m.done, ["cpu_weight b 200", "back b"]);
+});
+
+test("turned off, it gives back what it can", async () => {
+  const m = machine();
+  m.set("short", { a: 5, b: 5 });
+  await m.pass(12);
+  m.restart();
+  m.job("b", { lowered: m.told[0][1] });
+  await m.stop();
+  assert.deepEqual(m.done.slice(1), ["back b"], "even after a restart");
+});
+
+// ------------------------------------------------------------------- figures
+
+test("Linux: short when work waits while the processors that the daemon may use are busy", (t) => {
+  const dir = tempDir("ll-cpu-", t);
+  const [pressure, stat, status] = ["pressure", "stat", "status"].map((name) => join(dir, name));
+  let seconds = 0;
+  const cpu = new LinuxCpu({ pressure, stat, status, now: () => seconds * 1000 });
+  let [waited, busy, idle] = [0, 0, 0];
+  const read = (waiting: number, use: number) => {
+    seconds += 2;
+    waited += waiting * 2e6;
+    busy += use * 200;
+    idle += (1 - use) * 200;
+    writeFileSync(pressure, `some avg10=0.00 avg60=0.00 avg300=0.00 total=${waited}\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n`);
+    writeFileSync(stat, `cpu  1 1 1 1 1 1 1 1 0 0\ncpu0 ${busy} 0 0 ${idle} 0 0 0 0 0 0\ncpu1 0 0 ${busy} 0 ${idle} 0 0 0 0 0\ncpu2 0 0 0 ${seconds * 100} 0 0 0 0 0 0\n`);
+    return cpu.read();
+  };
+  writeFileSync(status, "Name: node\nCpus_allowed_list:\t0-1\n");
+  assert.equal(read(1, 1), undefined, "one reading tells nothing");
+  assert.deepEqual(read(0.8, 1), { state: "short", busyCores: 2, cores: 2 });
+  assert.equal(read(0.8, 0.5)!.state, "enough", "the threads of one program wait on an idle machine too");
+  assert.equal(read(0.01, 1)!.state, "enough");
+  assert.equal(read(0.07, 1)!.state, "between");
+  rmSync(pressure);
+  assert.equal(cpu.read(), undefined);
+});
+
+test("macOS and Windows: the load for each core, and the use of the processors", () => {
+  const system = { use: 0, load: 0, busy: 0, idle: 0 };
+  const fake = {
+    cpus: () => {
+      system.busy += system.use * 1000;
+      system.idle += (1 - system.use) * 1000;
+      return [1, 2].map(() => ({ model: "", speed: 0, times: { user: system.busy, nice: 0, sys: 0, idle: system.idle, irq: 0 } }));
+    },
+    loadavg: () => [system.load, 0, 0],
+  };
+  const states = (cpu: ReturnType<typeof macCpu>, cases: [use: number, load: number][]) => {
+    cpu.read();
+    return cases.map(([use, load]) => {
+      Object.assign(system, { use, load });
+      return cpu.read()!.state;
+    });
+  };
+  assert.deepEqual(states(macCpu(fake), [[1, 4], [1, 2], [1, 2.3], [0.5, 4]]), ["short", "enough", "between", "enough"]);
+  assert.deepEqual(states(windowsCpu(fake), [[1, 0], [0.9, 0], [0.5, 0]]), ["short", "between", "enough"]);
+});
+
+// ----------------------------------------------------------- scope of systemd
+
+const MANAGER = "/user.slice/user-7.slice/user@7.service";
+const TERMINAL = `${MANAGER}/app.slice/app-terminal-1.scope`;
+const SCOPE = `${MANAGER}/app.slice/load-lock-req_1.scope`;
+
+/** Planted processes, groups, and a systemd that makes the scope it is asked for. */
+function plantedSystemd(t: CleanupScope, { fails = false } = {}) {
+  const [procRoot, cgroupRoot] = [tempDir("ll-proc-", t), tempDir("ll-cgroup-", t)];
+  const calls: string[][] = [];
+  const set = (group: string, files: Record<string, string>) => {
+    mkdirSync(join(cgroupRoot, group), { recursive: true });
+    for (const [name, value] of Object.entries(files)) writeFileSync(join(cgroupRoot, group, name), value);
+  };
+  const put = (pid: number, group: string, start = pid) => {
+    mkdirSync(join(procRoot, String(pid)), { recursive: true });
+    writeFileSync(join(procRoot, String(pid), "stat"), `${pid} (a) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${start} 0 0 0 0 0 0 0`);
+    writeFileSync(join(procRoot, String(pid), "cgroup"), `0::${group}\n`);
+  };
+  const busctl = async (args: string[]) => {
+    calls.push(args);
+    if (fails) throw new Error("refused");
+    if (args.includes("DefaultTasksMax")) return "t 1000\n";
+    if (args.includes("StartTransientUnit")) {
+      set(SCOPE, { "cgroup.procs": "", "cpu.weight": "10" });
+      put(Number(args[args.indexOf("PIDs") + 3]), SCOPE);
+    }
+    return "";
+  };
+  set(MANAGER, { "cgroup.controllers": "cpu memory pids\n" });
+  set(TERMINAL, { "cgroup.procs": "9\n10\n11\n", "cpu.weight": "100\n", "memory.max": "max\n", "memory.min": "0\n", "cpu.max": "max 100000\n", "pids.max": "1000\n" });
+  for (const pid of [9, 10, 11]) put(pid, TERMINAL);
+  const scope = new OwnScope({ procRoot, cgroupRoot, uid: 7, busctl });
+  return { scope, calls, set, put, moved: () => readFileSync(join(cgroupRoot, SCOPE, "cgroup.procs"), "utf8").trim().split("\n").filter(Boolean).map(Number), cgroupRoot };
+}
+const [first, second] = [processOf(10), processOf(11)];
+
+test("AC-2 and AC-4: a scope is made for the job, all its processes are moved there, and those that were missed", async (t) => {
+  const s = plantedSystemd(t);
+  assert.equal(await s.scope.lower("req_1", [second, first]), true);
+  const start = s.calls.at(-1)!;
+  assert.deepEqual(start.slice(start.indexOf("StartTransientUnit") + 2, -1).slice(0, 10), ["load-lock-req_1.scope", "fail", "5", "PIDs", "au", "1", "10", "CPUWeight", "t", "10"]);
+  assert.deepEqual(s.scope.keep("req_1", [first, second]), { changed: 1, beyond: [] });
+  s.put(12, TERMINAL);
+  s.put(13, SCOPE);
+  s.put(14, `${MANAGER}/app.slice/container.scope`);
+  s.put(15, TERMINAL, 99);
+  const { changed, beyond } = s.scope.keep("req_1", [12, 13, 14, 15].map(processOf));
+  assert.deepEqual([changed, beyond.map(({ pid }) => pid)], [1, [14]], "one put elsewhere stays there");
+  assert.deepEqual(s.moved(), [11, 12], "nor is a pid that was given again");
+});
+
+test("the weight is given back to the scope as long as it exists", async (t) => {
+  const s = plantedSystemd(t);
+  await s.scope.lower("req_1", [first]);
+  assert.equal(s.scope.isLowered("req_1"), true);
+  await s.scope.giveBack("req_1");
+  assert.deepEqual(s.calls.at(-1)!.slice(-6), ["load-lock-req_1.scope", "true", "1", "CPUWeight", "t", "100"]);
+  rmSync(join(s.cgroupRoot, SCOPE), { recursive: true });
+  const before = s.calls.length;
+  await s.scope.giveBack("req_1");
+  assert.deepEqual([s.calls.length, s.scope.isLowered("req_1")], [before, false]);
+});
+
+test("a job is not taken out of a group that limits it, that it is alone in, or that is not a unit of the user", async (t) => {
+  const NESTED = `${MANAGER}/limited.slice/job.scope`;
+  const refused: [string, (s: ReturnType<typeof plantedSystemd>) => void][] = [
+    ["memory", (s) => s.set(TERMINAL, { "memory.max": "1000000\n" })],
+    ["tasks", (s) => s.set(TERMINAL, { "pids.max": "50\n" })],
+    ["quota", (s) => s.set(TERMINAL, { "cpu.max": "50000 100000\n" })],
+    ["protected memory", (s) => s.set(TERMINAL, { "memory.min": "4096\n" })],
+    ["a weight of its own", (s) => s.set(TERMINAL, { "cpu.weight": "50\n" })],
+    ["a limited slice", (s) => {
+      s.set(`${MANAGER}/limited.slice`, { "memory.max": "1000000\n" });
+      s.set(NESTED, { "cgroup.procs": "9\n10\n", "cpu.weight": "100\n" });
+      s.put(10, NESTED);
+    }],
+    ["alone in its unit", (s) => s.set(TERMINAL, { "cgroup.procs": "10\n11\n" })],
+    ["a group inside a unit", (s) => s.put(10, `${TERMINAL}/payload`)],
+    ["a container of the system", (s) => s.put(10, "/system.slice/docker-1.scope")],
+    ["a session that outlives the systemd of the user", (s) => s.put(10, "/user.slice/user-7.slice/session-2.scope")],
+    ["no cpu controller", (s) => s.set(MANAGER, { "cgroup.controllers": "memory pids\n" })],
+  ];
+  for (const [what, change] of refused) {
+    const s = plantedSystemd(t);
+    change(s);
+    assert.equal(await s.scope.lower("req_1", [first, second]), false, what);
+    assert.ok(!s.calls.flat().includes("StartTransientUnit"), what);
+  }
+  const low = plantedSystemd(t);
+  low.set(TERMINAL, { "cpu.weight": "5\n" });
+  assert.equal(await low.scope.lower("req_1", [first]), "low");
+  assert.equal(await plantedSystemd(t, { fails: true }).scope.lower("req_1", [first]), false);
+  const odd = plantedSystemd(t);
+  assert.equal(await odd.scope.lower("--x y", [first]), false);
+  assert.deepEqual(odd.calls, []);
+});
+
+// ------------------------------------------------------------------ priority
+
+const threadsOf = (pid: number) => readdirSync(`/proc/${pid}/task`).map(Number);
+const niceOf = (pid: number) => threadsOf(pid).map((thread) => os.getPriority(thread));
+const readProcess = async (pid: number) => (await processReader().read(() => true, true)).find((p) => p.pid === pid)!;
+
+test("AC-10: every thread of a running process is lowered, and what it starts then is born so", { skip: linuxOnly }, async (t) => {
+  const dir = tempDir("ll-nice-", t);
+  const code = `const { spawn } = require("node:child_process"); const { existsSync, writeFileSync } = require("node:fs");
+    const timer = setInterval(() => { if (existsSync("go")) { clearInterval(timer); writeFileSync("child", String(spawn("sleep", ["60"]).pid)); setInterval(() => {}, 1000); } }, 20);`;
+  const job = trackChild(spawn(process.execPath, ["-e", code], { cwd: dir, stdio: "ignore", detached: true }), t);
+  const other = spawnSleep(60, t);
+  await until("its threads run", () => threadsOf(job.pid!).length > 4, 5_000, 20);
+  await delay(200);
+  const way = new LowPriority();
+  assert.equal(await way.lower("r", [await readProcess(job.pid!)]), true);
+  assert.deepEqual([...new Set(niceOf(job.pid!))], [LOW_PRIORITY]);
+  assert.deepEqual(niceOf(other.pid!), [os.getPriority()]);
+  writeFileSync(join(dir, "go"), "");
+  await until("it starts another", () => existsSync(join(dir, "child")) && readFileSync(join(dir, "child"), "utf8") !== "", 5_000, 20);
+  const child = Number(readFileSync(join(dir, "child"), "utf8"));
+  t.after(() => process.kill(child, "SIGKILL"));
+  assert.deepEqual(niceOf(child), [LOW_PRIORITY]);
+  assert.equal(await way.lower("s", [await readProcess(job.pid!)]), "low", "nothing is left to change");
+  assert.equal(way.giveBack, undefined);
+});
+
+test("macOS and Windows: the priority of the process, given back on Windows only", async () => {
+  const run = async (platform: NodeJS.Platform) => {
+    const nice = new Map([[1, 0], [2, 10], [3, 0]]);
+    const way = new LowPriority({ platform, priorities: { getPriority: (pid) => nice.get(pid!)!, setPriority: (pid: number, priority?: number) => void nice.set(pid, priority!) } });
+    assert.equal(await way.lower("r", [1, 2].map(processOf)), true);
+    assert.equal(way.keep("r", [1, 2, 3].map(processOf)).changed, 1);
+    const low = [...nice.values()];
+    await way.giveBack?.("r", [1, 2, 3].map(processOf));
+    return [way.how, low, [...nice.values()]];
+  };
+  assert.deepEqual(await run("darwin"), ["nice", [10, 10, 10], [10, 10, 10]]);
+  assert.deepEqual(await run("win32"), ["priority_class", [10, 10, 10], [0, 10, 0]], "one that was low by itself stays so");
+});
+
+test("this system lowers a process", async (t) => {
+  const child = trackChild(spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }), t);
+  const way = new LowPriority();
+  const process_ = await readProcess(child.pid!);
+  assert.equal(await way.lower("r", [process_]), true);
+  assert.equal(os.getPriority(child.pid!), LOW_PRIORITY);
+  if (!way.giveBack) return;
+  await way.giveBack("r", [process_]);
+  assert.equal(os.getPriority(child.pid!), 0);
+});
+
+// -------------------------------------------------------------------- daemon
+
+const jobOf = (dir: string, name: string, seconds: number) => {
+  const code = `const { spawn } = require("node:child_process"); console.log("out of ${name}");
+    require("node:fs").writeFileSync(${JSON.stringify(dir)} + "/${name}", String(process.pid));
+    spawn(process.execPath, ["-e", "setTimeout(() => {}, ${seconds * 1000})"], { stdio: "ignore" }).unref();
+    setTimeout(() => { spawn("true"); process.exit(7); }, ${seconds * 1000})`;
+  return ["run", "--op-key", name, "--reason", name, "--", process.execPath, "-e", code];
+};
+
+test("AC-2, AC-6, AC-7, AC-10, AC-11: under a daemon, without systemd", { skip: linuxOnly }, async (t) => {
+  const dir = tempDir("ll-lower-", t);
+  const short = join(dir, "short");
+  const entry = join(dirname(fileURLToPath(import.meta.url)), "lowering-daemon.js");
+  const state = tempDir("ll-daemon-", t);
+  writeFileSync(join(state, "config.json"), JSON.stringify({ config: { pools: { heavy: { capacity: 2 } } } }));
+  const d = await startDaemon(t, state, entry, { LL_TEST_SHORT: short, LOAD_LOCK_LOWER_PRIORITY: "on" });
+  const pid = (name: string) => Number(readFileSync(join(dir, name), "utf8"));
+  const started = (name: string) => until(`${name} runs`, () => existsSync(join(dir, name)) && pid(name) > 0, 15_000, 50);
+  const a = runCli(d, jobOf(dir, "a", 60));
+  a.catch(() => {});
+  await started("a");
+  const b = runCli(d, jobOf(dir, "b", 7));
+  await started("b");
+  const holders = async () => (JSON.parse((await runCli(d, ["status", "--json"])).stdout) as StatusResult).pools[0].holders;
+
+  await delay(1_000);
+  assert.deepEqual((await holders()).map(({ lowered }) => lowered), [undefined, undefined], "no shortage");
+  writeFileSync(short, "");
+  await until("b is lowered", async () => (await holders()).some(({ reason, lowered }) => reason === "b" && lowered?.how === "nice"), 10_000, 100);
+  assert.deepEqual([...new Set(niceOf(pid("b")))], [LOW_PRIORITY]);
+  assert.match((await runCli(d, ["status"])).stdout, /priority lowered .* for the machine ran short of CPU: nice 10, until it ends/);
+  assert.deepEqual([(await holders()).find(({ reason }) => reason === "a")!.lowered, [...new Set(niceOf(pid("a")))]], [undefined, [os.getPriority()]]);
+
+  const ended = await b;
+  assert.deepEqual([ended.code, ended.stdout.includes("out of b")], [7, true]);
+  await until("its permit has ended", async () => (await holders()).length === 1, 10_000, 100);
+  const { events } = await d.client().request<{ events: { type: string; detail?: string }[] }>("events", { sinceId: 0 });
+  assert.deepEqual(events.filter(({ type }) => type === "lowered")[0].detail, "the machine is short of CPU");
+  const { jobs } = await d.client().request<{ jobs: { id: string }[] }>("stats", {});
+  const [{ last, forecast }] = jobs as unknown as { last: { untimed?: true }; forecast?: { durationMs?: number } }[];
+  assert.deepEqual([last.untimed, forecast?.durationMs], [true, undefined]);
+
+  await runCli(d, ["configure", "--lower-priority", "off", "--reason", "r"]);
+  const pidOfA = pid("a");
+  process.kill(-pidOfA, "SIGTERM");
+  assert.notEqual((await a).code, 0);
+  await until("a is gone", () => !isRunning(pidOfA), 5_000, 50);
+  await until("its permit has ended", async () => (await holders()).length === 0, 10_000, 100);
+});
+
+test("what makes a job lowered, or never so, is known after a restart", () => {
+  const m = new Machine(Date.now, defaultConfig());
+  const { requestId, permitToken } = m.acquire({ agentId: "a", opKey: "op", reason: "r", harness: "proc:55:123" }).entry!;
+  m.startJob(permitToken!, 10, 10, "1", undefined, { agentPids: [4], neverLower: true });
+  m.recordLowered(requestId, { how: "cpu_weight", since: 5 });
+  const restored = new Machine(Date.now, m.config);
+  restored.restore(JSON.parse(JSON.stringify(m.journalEntries())), () => true);
+  const [job] = restored.trackedJobs();
+  assert.deepEqual([job.agentPids, job.neverLower, job.lowered], [[4, 55], true, { how: "cpu_weight", since: 5 }]);
+  assert.equal(restored.journalEntries()[0].untimed, true);
+});

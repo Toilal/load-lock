@@ -215,6 +215,8 @@ for (const key of Object.keys(process.env)) {
   if (!ALLOWED_ENV.test(key) && !RUNNER_ENV.test(key)) delete process.env[key];
 }
 process.env.HOME = process.env.USERPROFILE = tempDir("ll-home-");
+// A real shortage must not lower the processes of a test, nor leave a unit in the systemd of the user.
+process.env.LOAD_LOCK_LOWER_PRIORITY = "off";
 
 /** PATH, each directory with a load-lock replaced by links to all else it holds: node is often beside it. */
 function pathWithoutLoadLock(): string {
@@ -235,7 +237,7 @@ process.env.PATH = pathWithoutLoadLock();
 export function testEnv(extra: Record<string, string> = {}): Record<string, string> {
   const { HOME: home, USERPROFILE: profile } = process.env;
   const allowed = Object.entries(process.env).filter(([key]) => ALLOWED_ENV.test(key));
-  return { ...Object.fromEntries(allowed), HOME: home, USERPROFILE: profile, ...extra } as Record<string, string>;
+  return { ...Object.fromEntries(allowed), HOME: home, USERPROFILE: profile, LOAD_LOCK_LOWER_PRIORITY: "off", ...extra } as Record<string, string>;
 }
 
 /** Child environment whose home is `home`, on every platform. */

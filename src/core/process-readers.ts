@@ -33,6 +33,8 @@ export interface ProcessReader {
   memory: MemoryKind;
   /** The share of the time that the samples may take, `memoryOfJob` left out. */
   share: number;
+  /** Whether each reading gives every process of the machine. */
+  listsAll?: boolean;
   /** May leave out a process that the last reading gave and that is not `inJob`, unless `afresh`. */
   read(inJob: (pid: number) => boolean, afresh: boolean): Promise<JobProcess[]>;
   /** One process, read again. */
@@ -173,6 +175,7 @@ const FULL_LISTING_SHARE = 0.05;
 export class PsReader implements ProcessReader {
   readonly memory = "rss";
   readonly share = FULL_LISTING_SHARE;
+  readonly listsAll = true;
 
   read(): Promise<JobProcess[]> {
     return new Promise((resolve, reject) => {
@@ -232,6 +235,7 @@ while ($null -ne [Console]::In.ReadLine()) {
 export class PowerShellReader implements ProcessReader {
   readonly memory = "private";
   readonly share = FULL_LISTING_SHARE;
+  readonly listsAll = true;
   private shell: ChildProcess | undefined;
   private spent = 0;
 

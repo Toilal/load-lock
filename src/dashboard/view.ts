@@ -36,6 +36,8 @@ export interface HolderCard {
   heldMs: number;
   /** What its job is expected to need, and uses. */
   running?: string;
+  /** That it was made to give way, how and why. */
+  lowered?: string;
   /** Only for phase "claimed": ms until the start deadline reclaims it. */
   startDeadlineInMs?: number;
   /** Only for phase "running_untracked": ms until the lease lapses. */
@@ -198,6 +200,19 @@ export function runningText({ name, project, directory, forecast, uses }: P.Runn
   return printable(parts.join(" · "));
 }
 
+const LOWERED_HOW: Record<string, string> = {
+  cpu_weight: "a CPU weight of 10, in a systemd scope of its own",
+  nice: "nice 10, until it ends",
+  priority_class: "priority class below normal",
+};
+
+/** That a job gives way to the rest of the machine, or did. */
+export function loweredText({ how, since, until }: P.Lowered, now: number): string {
+  const way = printable(LOWERED_HOW[how] ?? how);
+  if (until === undefined) return `priority lowered ${fmtDuration(now - since)} ago, for the machine ran short of CPU: ${way}`;
+  return `priority was lowered for ${fmtDuration(until - since)}, while the machine was short of CPU: ${way}`;
+}
+
 /** One-line label for a permit phase. */
 export function phaseLabel(p: P.PermitPhase): string {
   switch (p) {
@@ -247,6 +262,10 @@ function eventSentence(ev: P.MachineEvent): string {
       return `claimed${w} — permit held${reason}`;
     case "started":
       return `started${w}: ${ev.detail ?? "execution began"}`;
+    case "lowered":
+      return `priority lowered${w}${detail}${reason}`;
+    case "priority_restored":
+      return `priority given back${w}${detail}${reason}`;
     case "released":
       return `released ${ev.pool ?? ""}${w}${reason}${ev.outcome ? ` — ${ev.outcome}` : ""}${detail}`;
     case "auto_released":
@@ -304,6 +323,7 @@ function holderCard(e: P.EntrySnapshot, now: number): HolderCard {
     pgid: e.pgid,
     heldMs: now - e.since,
     running: e.running && runningText(e.running),
+    lowered: e.lowered && loweredText(e.lowered, now),
     startDeadlineInMs: e.startDeadline !== undefined ? e.startDeadline - now : undefined,
     leaseDeadlineInMs: e.leaseDeadline !== undefined ? e.leaseDeadline - now : undefined,
   };

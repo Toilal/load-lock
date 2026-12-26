@@ -27,7 +27,7 @@ import { type Outcome, installCommand, pinFrom, uninstallCommand } from "./insta
 import { ConfigFileError } from "./md-section.js";
 import { hookCommand } from "./hook.js";
 import { formatExplained, formatStats, shortId } from "./stats.js";
-import { runningText } from "../dashboard/view.js";
+import { loweredText, runningText } from "../dashboard/view.js";
 import { topCommand } from "./top.js";
 import { serviceRestart, serviceStart, serviceStatus, serviceStop, ServiceError } from "./service.js";
 import { updateCommand } from "./update.js";
@@ -214,6 +214,7 @@ async function main(): Promise<void> {
               `  held: ${holderText(h)} (${Math.round((h.heldFor ?? 0) / 1000)}s)${weightText(h)}${phase}${idText(h)}`,
             );
             if (h.running) lines.push(`    ${runningText(h.running)}`);
+            if (h.lowered) lines.push(`    ${loweredText(h.lowered, Date.now())}`);
           }
           for (const o of p.offers) lines.push(`  offer: ${holderText(o)} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)${weightText(o)}${idText(o)}`);
           p.queue.forEach((q: any, i: number) => {
@@ -279,7 +280,7 @@ async function main(): Promise<void> {
       if (B("remove") && !S("pool")) fail("configure: --remove needs the --pool to remove");
       if (B("remove") && (capacity !== undefined || B("create"))) fail("configure: --remove goes with neither --capacity nor --create");
       if (B("create") && !(S("pool") && capacity !== undefined)) fail("configure: --create needs the --pool to create and its --capacity");
-      if (!["", "on", "off"].includes(S("sample-footprint"))) fail("configure: --sample-footprint is on or off");
+      for (const name of ["sample-footprint", "lower-priority"] as const) if (!["", "on", "off"].includes(S(name))) fail(`configure: --${name} is on or off`);
       await withClient(async (c) => {
         let expected = N("expected-version") ?? -1;
         if (expected < 0) expected = ((await c.request("get_config", {})) as any).config.version;
@@ -294,10 +295,9 @@ async function main(): Promise<void> {
           untrackedLeaseMs: N("untracked-lease-ms"),
         };
         for (const [key, value] of Object.entries(settings)) if (value !== undefined) changes[key] = value;
-        const sample = S("sample-footprint");
-        if (sample) changes.sampleFootprint = sample === "on";
+        for (const [key, value] of Object.entries({ sampleFootprint: S("sample-footprint"), lowerPriority: S("lower-priority") })) if (value) changes[key] = value === "on";
         if (S("heavy-work-heuristic")) changes.guidance = { heavyWorkHeuristic: S("heavy-work-heuristic") };
-        if (!Object.keys(changes).length) fail("configure: no changes given (--capacity, --remove, --offer-timeout-ms, --max-wait-ms, --max-turn-wait-ms, --start-timeout-ms, --untracked-lease-ms, --sample-footprint, --heavy-work-heuristic)");
+        if (!Object.keys(changes).length) fail("configure: no changes given (--capacity, --remove, --offer-timeout-ms, --max-wait-ms, --max-turn-wait-ms, --start-timeout-ms, --untracked-lease-ms, --sample-footprint, --lower-priority, --heavy-work-heuristic)");
         out(await c.request("configure", { expectedVersion: expected, changes, reason, author }));
       });
       return;
