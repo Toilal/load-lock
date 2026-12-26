@@ -29,6 +29,7 @@ import { mkdirSync, rmSync, statSync, writeFileSync, readFileSync } from "node:f
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
+import { JOB_MARK_ENV } from "./job-mark.js";
 import { MAX_LINE_BYTES, MAX_WAIT_MS, ProtocolError, type AcquireResult, type ClaimResult, type EventsResult, type MachineEvent } from "./protocol.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { createStateDir, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./permissions.js";
@@ -676,7 +677,8 @@ export async function ensureDaemon(stateDir: string, sockPath: string, signal?: 
         const child = spawn(process.execPath, [daemonMainPath(), "--state-dir", stateDir, "--socket", sockPath], {
           detached: true,
           stdio: "ignore",
-          env: { ...process.env, LOAD_LOCK_DAEMON_SPAWNED: "1" },
+          // It outlives the job whose command may have started it, and is not of that job.
+          env: { ...process.env, LOAD_LOCK_DAEMON_SPAWNED: "1", [JOB_MARK_ENV]: undefined },
         });
         // Issue #39: an unreadable/vanished entry must surface as the
         // "did not come up" probe failure below, not crash the host process

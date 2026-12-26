@@ -524,6 +524,18 @@ test("a thread that dies, or cannot start, is reported once, and another one sta
   footprints.stop();
 });
 
+test("a daemon that the command of a job starts does not carry the mark of the job", { skip: notSampled }, async (t) => {
+  const d = await startDaemon(t);
+  await d.stop();
+  const run = await runCli({ ...d, env: { ...d.env, [JOB_MARK_ENV]: MARK } }, ["status", "--json"]);
+  assert.equal(run.code, 0, run.stderr);
+  const { pid } = JSON.parse(readFileSync(join(d.dir, "daemon.json"), "utf8"));
+  assert.notEqual(pid, d.child.pid);
+  const environment = readFileSync(`/proc/${pid}/environ`, "utf8");
+  assert.match(environment, /LOAD_LOCK_DAEMON_SPAWNED=1/);
+  assert.ok(!environment.includes(JOB_MARK_ENV));
+});
+
 test("the mark of a job does not give its permit token", () => {
   assert.match(jobMark("permit_123"), /^[0-9a-f]{32}$/);
   assert.notEqual(jobMark("permit_123"), jobMark("permit_124"));
