@@ -119,8 +119,9 @@ const ago = (at: number, now: number) => `${fmtDuration(Math.max(0, now - at))} 
 const FROM: Record<Forecast["from"], string> = { job: "of this job", family: "of other jobs of its family", project: "of other jobs of its project" };
 const confidenceText = ({ confidence, runs, from }: Forecast) => `${confidence}, from ${plural(runs, "run")} ${FROM[from]}`;
 
-const NOT_LEARNT: Record<string, string> = { stopped: "stopped", reclaimed: "its permit was taken back", failed_early: "failed much sooner than usual" };
-const notLearntText = ({ notLearnt }: JobRun) => (notLearnt ? `nothing learnt: ${NOT_LEARNT[notLearnt] ?? "of no use to a forecast"}` : "");
+const NOT_LEARNT: Record<string, string> = { stopped: "stopped", reclaimed: "its permit was taken back", ended_early: "ended much sooner than usual, without a known success" };
+const notLearntText = ({ notLearnt, untimed }: JobRun) =>
+  notLearnt ? `nothing learnt: ${NOT_LEARNT[notLearnt] ?? "of no use to a forecast"}` : untimed ? "only its memory learnt: the machine slept, or its clock changed" : "";
 
 const gap = (used?: number, expected?: number) => {
   if (used === undefined || !expected) return "";
@@ -164,7 +165,7 @@ function learntJobs(jobs: LearntJob[], now: number, width: number): string {
         trunc(title, width),
         `    ${plural(runs, "run")}, the last ${last ? ago(last.at, now) : "not known"}; confidence: ${forecast ? confidenceText(forecast) : "none"}`,
         `    ${figures[at]}`,
-        ...(last ? [`    ${figures[at + 1]}${last.notLearnt ? `  ${notLearntText(last)}` : ""}`] : []),
+        ...(last ? [`    ${figures[at + 1]}${notLearntText(last) && `  ${notLearntText(last)}`}`] : []),
       );
     }
   }

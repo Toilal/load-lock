@@ -152,6 +152,10 @@ interface Entry {
   use?: JobUse;
   /** See JobStoppingParams. */
   stopping?: boolean;
+  /** See CommandExitedParams. */
+  exitCode?: number;
+  /** See JobRun.untimed. */
+  untimed?: boolean;
   /** Another job ran at some time of this one. */
   overlapped?: boolean;
   /** Journal fields this version doesn't know (written by a newer daemon); written back as-is (issue #51). */
@@ -179,7 +183,7 @@ const JOURNAL_FIELDS: Record<keyof JournalEntry, true> = {
   formatVersion: true, requestId: true, pool: true, agentId: true, harness: true, agentLabel: true, cwd: true, opKey: true,
   reason: true, weight: true, permitToken: true, phase: true, pid: true, pgid: true, pidStartTime: true, claimedAt: true,
   startDeadline: true, startedAt: true, state: true, enqueuedAt: true, requestedAt: true,
-  unnamed: true, job: true, overlapped: true,
+  unnamed: true, job: true, overlapped: true, stopping: true, exitCode: true, untimed: true,
 };
 /**
  * Journal entry fields this version understands; everything else is carried through (issue #51).
@@ -703,6 +707,17 @@ export class Machine {
     if (e) e.stopping = true;
   }
 
+  /** The clock went on without the jobs that run, or back. */
+  clockJumped(): void {
+    for (const e of this.entries.values()) if (e.state === "held" && e.startedAt !== undefined) e.untimed = true;
+  }
+
+  /** See CommandExitedParams. */
+  commandExited(permitToken: string, exitCode: number): void {
+    const e = this.heldByPermit(permitToken);
+    if (e) e.exitCode = exitCode;
+  }
+
   /** Adapter heartbeat: extends untracked leases and records agent liveness. */
   heartbeat(agentId: string, harness?: string): void {
     const now = this.now();
@@ -729,7 +744,7 @@ export class Machine {
     this.finish(e, "released", "released", {
       outcome: boundedText(outcome.trim(), MAX_OUTCOME).trim() || undefined,
       detail: boundedText(reason.trim(), MAX_REASON).trim() || undefined,
-    }, { unused, exitCode, failed: exitCode === undefined ? outcome.trim() === "failure" : exitCode !== 0 });
+    }, { unused, exitCode, succeeded: exitCode === undefined ? outcome.trim() !== "failure" : exitCode === 0 });
     return { entry: this.snapshot(e), releasedNow: true };
   }
 
@@ -741,10 +756,10 @@ export class Machine {
   autoRelease(entryId: string, cause: string): void {
     const e = this.entries.get(entryId);
     if (!e || e.state !== "held") return;
-    this.finish(e, "auto_released", "job_ended", { detail: cause });
+    this.finish(e, "auto_released", "job_ended", { detail: cause }, { exitCode: e.exitCode, succeeded: e.exitCode === 0 });
   }
 
-  private finish(e: Entry, eventType: EventType, cause: EndCause, says: Pick<MachineEvent, "outcome" | "detail">, { unused = false, exitCode, failed = false }: Pick<ReleaseParams, "unused" | "exitCode"> & { failed?: boolean } = {}): void {
+  private finish(e: Entry, eventType: EventType, cause: EndCause, says: Pick<MachineEvent, "outcome" | "detail">, { unused = false, exitCode, succeeded = false }: Pick<ReleaseParams, "unused" | "exitCode"> & { succeeded?: boolean } = {}): void {
     const pool = e.pool;
     if (!unused) {
       const measure = e.footprint && this.measureOf(e, e.footprint, exitCode);
@@ -756,7 +771,7 @@ export class Machine {
         reclaimed: RECLAIMED[cause],
         footprint: measure,
       });
-      if (e.job && e.startedAt !== undefined) this.learnt.add(e.job, { ...this.runOf(e, cause, measure, exitCode), failed });
+      if (e.job && e.startedAt !== undefined) this.learnt.add(e.job, { ...this.runOf(e, cause, measure, exitCode), succeeded });
     }
     e.state = "released";
     e.endCause = cause;
@@ -773,14 +788,15 @@ export class Machine {
     return { ...footprint, durationMs, cpuMs, exitCode, alone: !e.overlapped };
   }
 
-  private runOf(e: Entry, cause: EndCause, measure?: JobMeasure, exitCode?: number): Omit<EndedRun, "failed"> {
+  private runOf(e: Entry, cause: EndCause, measure?: JobMeasure, exitCode?: number): Omit<EndedRun, "succeeded"> {
     const durationMs = Math.max(0, this.now() - e.startedAt!);
     const stopped = e.stopping || (exitCode !== undefined && (exitCode === TIMED_OUT || endedBySignal(exitCode)));
-    const partial = measure && measure.sampledMs < durationMs / 2;
+    const partial = measure && !e.untimed && measure.sampledMs < durationMs / 2;
     return {
       durationMs,
       exitCode,
       alone: !e.overlapped,
+      ...(e.untimed && { untimed: true as const }),
       ...(measure && { memoryBytes: measure.memoryBytes, memory: measure.memory, ...(partial ? { partial } : { cores: measure.cores }) }),
       ...(RECLAIMED[cause] ? { notLearnt: "reclaimed" } : stopped ? { notLearnt: "stopped" } : {}),
     };
@@ -1256,6 +1272,9 @@ export class Machine {
         startDeadline: e.startDeadline,
         startedAt: e.startedAt,
         overlapped: e.overlapped,
+        stopping: e.stopping,
+        exitCode: e.exitCode,
+        untimed: e.untimed,
       });
     }
     // In queue order: enqueue times can be equal.
@@ -1331,6 +1350,9 @@ export class Machine {
         pidStartTime: j.pidStartTime,
         startedAt: j.startedAt,
         overlapped: j.overlapped,
+        stopping: j.stopping,
+        exitCode: j.exitCode,
+        untimed: j.untimed,
         lastSeen: this.now(),
       };
       if (e.startedAt !== undefined) running.push(e);

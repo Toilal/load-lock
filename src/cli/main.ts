@@ -428,6 +428,12 @@ async function main(): Promise<void> {
       return;
     }
 
+    case "mark-stopping": {
+      const token = requirePermit();
+      out(await withClient((c) => c.request("job_stopping", { permitToken: token }), { spawnDaemon: false }));
+      return;
+    }
+
     case "attach-pid": {
       const token = requirePermit();
       const pid = N("pid") || fail("attach-pid: --pid required");

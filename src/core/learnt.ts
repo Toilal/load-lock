@@ -18,12 +18,12 @@ const CROWDED = 0.3;
 /** The highest memory counts in full for so many lighter runs, then less with each one. */
 const [HELD_RUNS, DECAY] = [2, 0.9];
 const GOOD_RUNS = 3;
-/** A failure ends a run early below this part of its usual duration, or below this duration when none is known. */
+/** A run that is not known to have succeeded ended early below this part of its usual duration, or below this duration when none is known. */
 const EARLY_PART = 0.5;
 const EARLY_MS = 10_000;
 
 /** What `forecastOf` works on: a run, and what is learnt from it. */
-export type EndedRun = Omit<JobRun, "at" | "variant" | "expected"> & { failed: boolean };
+export type EndedRun = Omit<JobRun, "at" | "variant" | "expected"> & { succeeded: boolean };
 
 export class LearntJobs {
   /** Whether something differs from what was last written. */
@@ -44,17 +44,17 @@ export class LearntJobs {
     return [...this.jobs.values()];
   }
 
-  add(identity: JobIdentity, { failed, ...ended }: EndedRun): void {
+  add(identity: JobIdentity, { succeeded, ...ended }: EndedRun): void {
     const { variant } = identity;
     const known = this.of(identity);
     const expected = this.forecast(identity);
     const usualMs = known && forecastOf(known.history)?.durationMs;
-    const early = failed && ended.durationMs < (usualMs === undefined ? EARLY_MS : usualMs * EARLY_PART);
+    const early = !succeeded && !ended.untimed && ended.durationMs < (usualMs === undefined ? EARLY_MS : usualMs * EARLY_PART);
     const run: JobRun = {
       ...ended,
       at: this.now(),
       ...(variant ? { variant } : {}),
-      ...(early && !ended.notLearnt ? { notLearnt: "failed_early" } : {}),
+      ...(early && !ended.notLearnt ? { notLearnt: "ended_early" } : {}),
       ...(expected ? { expected } : {}),
     };
     // The names of what ran last, under the id it is known by.
@@ -160,14 +160,14 @@ function keptRuns(history: JobRun[]): JobRun[] {
 /** Of a job, from its runs, the oldest first; undefined when nothing is learnt from any. */
 export function forecastOf(history: JobRun[]): Forecast | undefined {
   const runs = history.filter((run) => !run.notLearnt);
-  const durationMs = usual(runs, (run) => run.durationMs);
+  const durationMs = usual(runs, (run) => (run.untimed ? undefined : run.durationMs));
   if (durationMs === undefined) return undefined;
   return {
     from: "job",
     confidence: runs.length >= GOOD_RUNS ? "good" : "low",
     runs: runs.length,
     durationMs: Math.round(durationMs),
-    cores: usual(runs, (run) => (run.partial ? undefined : run.cores)),
+    cores: usual(runs, (run) => (run.partial || run.untimed ? undefined : run.cores)),
     ...highMemory(runs),
   };
 }

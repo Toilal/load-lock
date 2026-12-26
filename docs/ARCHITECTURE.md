@@ -198,9 +198,12 @@ one is asked for.
   as the latest one count.
 - **Duration and cores** follow the runs, by half of the gap up and a fifth of it down, and
   less for a run that had another job beside it.
+- **A sleep of the machine**, or a change of its clock, shows as a gap between two sweeps of the
+  daemon: the jobs that ran then teach their memory only (`untimed`).
 - **Nothing is learnt** from a run that was stopped (by `job_stop`, a signal or `timeout`),
-  whose permit was taken back, or that failed in under half of its usual duration
-  (10 s when none is known). It is kept with its reason (`notLearnt`), for `explain`.
+  whose permit was taken back, or that ended in under half of its usual duration
+  (10 s when none is known) without being known to have succeeded: it failed, or the daemon saw
+  the processes of `attach_pid` end, whose exit code nobody tells. It is kept with its reason (`notLearnt`), for `explain`.
 - **A job that never ran** takes the forecast of the jobs of its family, else of its project:
   their middle duration and cores, their highest memory, and `guess` for its confidence.
 - **Bounds:** 500 jobs, those that ran the longest ago going first, and 90 days without a run.

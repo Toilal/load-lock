@@ -290,6 +290,7 @@ async function settlePermit(client: LLClient, job: PermitJob): Promise<void> {
   if (await outlivesShell(job.pid)) {
     job.heldByBackground = true;
     finishWithGroup(job);
+    if (job.exitCode !== null) await client.request("command_exited", { permitToken: job.permitToken, exitCode: job.exitCode }, { spawnDaemon: false, timeoutMs: 2_000 }).catch(() => {});
     return;
   }
   job.output?.finish();

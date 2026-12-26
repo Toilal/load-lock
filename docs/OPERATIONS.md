@@ -1111,7 +1111,8 @@ load-lock recover force-release --id <request-id>
 and its memory (a high value), what its last run used with the gap to the forecast it had then, and
 the confidence: `good` from three runs, `low` below, `guess` when it comes from other
 jobs of its family or its project. `status` and `top` show the same for each job that runs, with what it uses now.
-How a forecast is made is in [ARCHITECTURE.md](ARCHITECTURE.md). No permit depends on it.
+Before you stop a job that `load-lock run` or `run_with_permit` does not run any more, `load-lock mark-stopping`
+with its permit has nothing learnt of that run. How a forecast is made is in [ARCHITECTURE.md](ARCHITECTURE.md). No permit depends on it.
 
 `explain` takes a command between quotes, from the directory it would run in (or `--cwd`), or the
 id of a job. It says the job and family the command is taken for, what of it was ignored, and

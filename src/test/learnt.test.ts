@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatExplained, formatStats } from "../cli/stats.js";
+import { Daemon } from "../core/daemon.js";
 import { type EndedRun, forecastOf, JOBS_KEPT, KEPT_FOR_MS, LearntJobs, RUNS_KEPT, UNLEARNT_KEPT } from "../core/learnt.js";
 import { loadLearnt, saveLearnt } from "../core/persist.js";
 import { footprintSupported } from "../core/process-readers.js";
@@ -31,7 +32,7 @@ const job = (name = "build", { project = "p", family = name.split(" ")[0], varia
   ignored: [],
 });
 
-const run = (more: Partial<EndedRun> = {}): EndedRun => ({ durationMs: 60_000, cores: 2, memoryBytes: 100 * MIB, memory: "pss", alone: true, failed: false, ...more });
+const run = (more: Partial<EndedRun> = {}): EndedRun => ({ durationMs: 60_000, cores: 2, memoryBytes: 100 * MIB, memory: "pss", alone: true, succeeded: true, ...more });
 const mib = (count: number) => run({ memoryBytes: count * MIB });
 
 function learner() {
@@ -71,12 +72,12 @@ test("AC-4: a run stopped, taken back, or that failed much sooner than usual tea
   teach(job(), run(), run(), run());
   const before = learnt.forecast(job());
   const heavy = { memoryBytes: 900 * MIB, cores: 9 };
-  teach(job(), run({ ...heavy, notLearnt: "stopped" }), run({ ...heavy, notLearnt: "reclaimed" }), run({ ...heavy, failed: true, exitCode: 1, durationMs: 29_000 }));
+  teach(job(), run({ ...heavy, notLearnt: "stopped" }), run({ ...heavy, notLearnt: "reclaimed" }), run({ ...heavy, succeeded: false, exitCode: 1, durationMs: 29_000 }));
   assert.deepEqual(learnt.forecast(job()), before);
-  assert.deepEqual(learnt.explain({ job: job() }).history.slice(0, 3).map((each) => each.notLearnt), ["failed_early", "reclaimed", "stopped"]);
-  teach(job(), run({ failed: true, exitCode: 1, durationMs: 55_000 }));
+  assert.deepEqual(learnt.explain({ job: job() }).history.slice(0, 3).map((each) => each.notLearnt), ["ended_early", "reclaimed", "stopped"]);
+  teach(job(), run({ succeeded: false, exitCode: 1, durationMs: 55_000 }));
   assert.equal(learnt.forecast(job())!.runs, 4, "one that failed at its end did its work");
-  teach(job("new"), run({ failed: true, durationMs: 500 }));
+  teach(job("new"), run({ succeeded: false, durationMs: 500 }));
   assert.equal(learnt.forecast(job("new"))!.from, "project");
 });
 
@@ -273,7 +274,7 @@ test("AC-4: a command that is stopped, or stops at once on an error, changes no 
   stopped.kill("SIGTERM");
   await until("the three runs are known", async () => (await explain()).history.length === 3);
   const after = await explain();
-  assert.deepEqual(after.history.map((each) => each.notLearnt), ["stopped", "failed_early", undefined]);
+  assert.deepEqual(after.history.map((each) => each.notLearnt), ["stopped", "ended_early", undefined]);
   assert.deepEqual(after.forecast, forecast);
 });
 
@@ -390,6 +391,92 @@ test("a permit under which nothing started teaches nothing; one marked as starte
   assert.deepEqual([m.learnt.forecast(job())!.durationMs, m.learnt.forecast(job())!.memoryBytes], [30_000, undefined]);
   for (const exitCode of [124, 130, 143]) hold(true, { exitCode });
   assert.deepEqual(m.learnt.explain({ job: job() }).history.map((each) => each.notLearnt), ["stopped", "stopped", "stopped", undefined]);
+});
+
+test("a job whose end the daemon sees itself teaches what its exit code allows, and nothing when it is unknown and early", () => {
+  let now = 1_000_000;
+  const m = new Machine(() => now, defaultConfig());
+  const auto = (seconds: number, exitCode?: number) => {
+    const { permitToken, requestId } = m.acquire({ agentId: "a", opKey: "k", reason: "r", job: job() }).entry!;
+    m.startJob(permitToken!, 1);
+    if (exitCode !== undefined) m.commandExited(permitToken!, exitCode);
+    now += seconds * 1_000;
+    m.autoRelease(requestId, "gone");
+    return m.learnt.explain({ job: job() }).history[0].notLearnt;
+  };
+  assert.equal(auto(2), "ended_early", "a first run");
+  assert.equal(auto(600), undefined);
+  assert.equal(auto(2), "ended_early");
+  assert.equal(auto(2, 1), "ended_early");
+  assert.equal(auto(400, 137), "stopped");
+  assert.equal(auto(500), undefined, "long enough");
+  assert.equal(auto(2, 0), undefined, "known to have succeeded");
+});
+
+test("a run during which the machine slept, or its clock went back, teaches its memory only", async () => {
+  let now = 1_700_000_000_000;
+  const m = new Machine(() => now, defaultConfig());
+  const hold = (ms: number, jumped: boolean, bytes: number) => {
+    const { permitToken, requestId } = m.acquire({ agentId: "a", opKey: "k", reason: "r", job: job() }).entry!;
+    m.startJob(permitToken!, 1);
+    m.recordFootprint(requestId, { cores: 1, sampledMs: 60_000, memoryBytes: bytes, memory: "pss" });
+    if (jumped) m.clockJumped();
+    now += ms;
+    m.release(permitToken!, { exitCode: 0 });
+    return m.learnt.forecast(job())!;
+  };
+  hold(60_000, false, 10);
+  const slept = hold(8 * 3_600_000, true, 50);
+  assert.deepEqual([slept.durationMs, slept.cores, slept.memoryBytes], [60_000, 1, 50]);
+  assert.equal(hold(-3_600_000, true, 5).durationMs, 60_000);
+  assert.ok(hold(120_000, false, 5).durationMs > 60_000, "the next job is timed again");
+});
+
+test("the daemon sees that the machine slept from the gap in its clock", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_700_000_000_000 });
+  const daemon = new Daemon({ stateDir: tempDir("ll-learnt-", t) }) as unknown as { machine: { clockJumped: () => void }; watchClock: () => void };
+  let jumps = 0;
+  daemon.machine = { clockJumped: () => void jumps++ };
+  const after = (ms: number) => {
+    t.mock.timers.setTime(Date.now() + ms);
+    daemon.watchClock();
+    return jumps;
+  };
+  assert.deepEqual([after(5_000), after(30_000), after(-500), after(3_600_000), after(5_000), after(-60_000)], [0, 0, 0, 1, 1, 2]);
+});
+
+test("a restart keeps what makes a run teach less, or nothing", () => {
+  let now = 1_000_000;
+  const learntAfter = (note: (m: Machine, permit: string) => void) => {
+    const m = new Machine(() => now, defaultConfig());
+    const { permitToken } = m.acquire({ agentId: "a", opKey: "k", reason: "r", job: job() }).entry!;
+    m.startJob(permitToken!, 1);
+    note(m, permitToken!);
+    const next = new Machine(() => now, defaultConfig());
+    next.restore(JSON.parse(JSON.stringify(m.journalEntries())), () => true);
+    now += 60_000;
+    next.autoRelease(next.heldEntries()[0].requestId, "gone");
+    return next.learnt.explain({ job: job() }).history[0];
+  };
+  assert.equal(learntAfter((m, permit) => m.jobStopping(permit)).notLearnt, "stopped");
+  assert.equal(learntAfter((m, permit) => m.commandExited(permit, 3)).exitCode, 3);
+  assert.equal(learntAfter((m) => m.clockJumped()).untimed, true);
+});
+
+test("the exit code of a command that leaves processes behind is what its run is judged by", async (t) => {
+  const d = await startDaemon(t);
+  const cwd = tempDir("ll-learnt-", t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const go = async (code: number, nth: number) => {
+    const command = `sleep 2 & exit ${code}`;
+    assert.equal((await runCli(d, ["run", "--cwd", cwd, "--", command])).code, code);
+    let history: JobRun[] = [];
+    await until("the permit is released", async () => (history = (await c.request<ExplainJobResult>("explain_job", { job: recogniseJob(command, cwd) })).history).length === nth);
+    return [history[0].exitCode, history[0].notLearnt];
+  };
+  assert.deepEqual(await go(1, 1), [1, "ended_early"]);
+  assert.deepEqual(await go(0, 2), [0, undefined]);
 });
 
 test("stats and explain say that a run taught nothing, and compare no two kinds of memory", () => {

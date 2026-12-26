@@ -41,7 +41,7 @@ test("load-lock help prints a grouped one-screen usage", async () => {
   const [commands = "", exitCodes = ""] = r.stdout.split("exit codes:\n");
   const described = [...commands.matchAll(/^  (\S+)(?: \((.+?)\))? +\S/gm)].map(([, name, alias]) => (alias ? `${name} (${alias})` : name));
   assert.deepEqual(described, [
-    "acquire", "claim", "release", "cancel", "decline", "rejoin", "mark-started", "attach-pid", "heartbeat",
+    "acquire", "claim", "release", "cancel", "decline", "rejoin", "mark-started", "mark-stopping", "attach-pid", "heartbeat",
     "wait", "run",
     "status", "pending", "stats", "explain", "events", "inspect (machine)", "config (get-config)", "dashboard (top)", "version",
     "configure",

@@ -80,6 +80,7 @@ export const RPC_PARAMS: { [M in RpcMethod]: SpecOf<RpcParams<M>> } = {
   mark_started: { required: { permitToken: nonEmptyText } },
   attach_pid: { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { ignorePgids: positiveIntegers, job: jobIdentity } },
   job_stopping: { required: { permitToken: nonEmptyText } },
+  command_exited: { required: { permitToken: nonEmptyText, exitCode: integer } },
   heartbeat: { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } },
   pending: { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } },
   status: { optional: { pool: text, jobs: flag } },
@@ -291,6 +292,9 @@ const JOURNAL_ENTRY = {
     requestedAt: finite,
     unnamed: flag,
     overlapped: flag,
+    stopping: flag,
+    exitCode: integer,
+    untimed: flag,
     job: jobIdentity,
   },
 };
@@ -319,7 +323,7 @@ const LEARNT_JOB = {
 };
 const JOB_RUN = {
   required: { at: finite, durationMs: nonNegative, alone: flag },
-  optional: { cores: nonNegative, memoryBytes: nonNegative, memory: nonEmptyText, partial: flag, exitCode: integer, variant: nonEmptyText, notLearnt: nonEmptyText, expected: object },
+  optional: { cores: nonNegative, memoryBytes: nonNegative, memory: nonEmptyText, partial: flag, exitCode: integer, untimed: flag, variant: nonEmptyText, notLearnt: nonEmptyText, expected: object },
 };
 
 /** A stored job fit to forecast from, without its malformed runs, or null. What a newer version wrote beside is kept. */

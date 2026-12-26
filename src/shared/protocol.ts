@@ -305,6 +305,10 @@ export interface JournalEntry {
   unnamed?: boolean;
   /** Held permits only: another job ran at some time of this one. */
   overlapped?: boolean;
+  /** The same: what makes its run teach less, or nothing. See JobStoppingParams, CommandExitedParams and JobRun. */
+  stopping?: boolean;
+  exitCode?: number;
+  untimed?: boolean;
   job?: JobIdentity;
 }
 
@@ -655,6 +659,12 @@ export interface JobStoppingParams {
   permitToken: string;
 }
 
+/** The command of this permit has exited, and processes that it left hold the permit. Daemons up to 1.7.4 do not have it. */
+export interface CommandExitedParams {
+  permitToken: string;
+  exitCode: number;
+}
+
 export interface HeartbeatParams {
   agentId: string;
   /** See PendingParams.harness. */
@@ -699,7 +709,7 @@ export interface Forecast {
 }
 
 /** Why a run says nothing of what the next one needs. */
-export type NotLearnt = "stopped" | "reclaimed" | "failed_early";
+export type NotLearnt = "stopped" | "reclaimed" | "ended_early";
 
 export interface JobRun {
   /** When it ended, epoch ms. */
@@ -711,6 +721,8 @@ export interface JobRun {
   /** Its samples cover less than half of it: its memory may have been higher, and its cores are left out. */
   partial?: true;
   exitCode?: number;
+  /** Its duration, and so its cores, say nothing: the machine slept, or its clock was changed. */
+  untimed?: true;
   /** No other job ran at any time of it. */
   alone: boolean;
   /** See JobIdentity.variant. */
@@ -1084,6 +1096,7 @@ export interface RpcMethods {
   mark_started: { params: MarkStartedParams; result: StartedResult };
   attach_pid: { params: AttachPidParams; result: AttachPidResult };
   job_stopping: { params: JobStoppingParams; result: DoneResult };
+  command_exited: { params: CommandExitedParams; result: DoneResult };
   heartbeat: { params: HeartbeatParams; result: DoneResult };
   pending: { params: PendingParams; result: PendingResult };
   status: { params: StatusParams; result: StatusResult };

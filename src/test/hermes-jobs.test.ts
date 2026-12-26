@@ -1,6 +1,6 @@
 import { type DaemonHandle, delay, onCleanup, startDaemon, tempDir, until } from "./testutil.js";
 import { hermesTools, noPython, processAlive } from "./hermes-tools.js";
-import type { EntrySnapshot } from "../shared/protocol.js";
+import type { EntrySnapshot, StatsResult } from "../shared/protocol.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
@@ -70,6 +70,8 @@ test("hermes plugin: job results say what became of the command and its permit",
   assert.ok(refused.note.includes(`process group ${holder.pgid}`), refused.note);
   assert.equal((await call("h_job_stop", { job_id: bg.job_id })).stopping, true);
   await until("the background processes are gone", async () => (await holders()).length === 0);
+  const { jobs } = await c.request<StatsResult>("stats");
+  assert.deepEqual([jobs![0].last!.notLearnt, jobs![0].last!.exitCode], ["stopped", 0], "nothing is learnt of a job that is stopped");
   for (const [tool, input] of [["h_wait_for_completion", { job_id: bg.job_id }], ["h_job_stop", { job_id: bg.job_id }]] as const) {
     assert.equal((await call(tool, input)).permit_released, true, `${tool} asks again`);
   }

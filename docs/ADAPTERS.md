@@ -212,6 +212,7 @@ normally touches:
 | `attach_pid {permitToken, pid, ignorePgids?, job?}` | same for a process that already runs; the daemon resolves its process group. Send the groups that outlive the job (the harness's, your server's) in `ignorePgids`: a pid in one of them, in the group of a shell still open that started it, or sent without the field, is tracked alone. Returns `{entry, tracks: "process_group"\|"pid", note?}`; daemons that return no `tracks` track the pid alone |
 | `mark_started {permitToken}` | untracked lease fallback |
 | `job_stopping {permitToken}` | the job of the permit is about to be stopped: its run then teaches nothing of what the job needs. Unknown to daemons up to 1.7.4, which learn nothing |
+| `command_exited {permitToken, exitCode}` | the command has exited, and processes that it left still hold the permit, which the daemon will release: what it learns of the run then rests on this exit code. Unknown to daemons up to 1.7.4 |
 | `heartbeat {agentId, harness?}` | keep untracked leases alive |
 | `wait_for_completion {requestId, timeoutMs?}` | held until the tracked job ends or `timeoutMs` (0, the default: answers at once): `{state, cause?, permitReleased?, durationMs?, waitedMs, nextAction, detail?}`. On `cause: "daemon_stopping"`, ask the next daemon |
 | `watch {agentId?}` / `events {sinceEventId?, epoch?, agentId?, limit?}` | push/pull event streams (see below), of one agent or, without `agentId`, of all |

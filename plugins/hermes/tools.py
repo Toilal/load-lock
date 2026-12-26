@@ -513,6 +513,15 @@ def _ask(args: List[str]) -> Dict[str, Any]:
     return answer
 
 
+def _tell_stopping(permit_token: str) -> None:
+    """Have the daemon learn nothing from a run that is about to be stopped; a CLI without the command is not asked."""
+    try:
+        if runtime.reads_permit_env("mark-stopping"):
+            runtime.call_with_permit("mark-stopping", permit_token, timeout_s=10.0)
+    except Exception:
+        pass  # the stop goes on
+
+
 class JobManager:
     """Jobs are Popen of ``load-lock run -- <command>``, the permit in LOAD_LOCK_PERMIT.
 
@@ -699,6 +708,7 @@ class JobManager:
                 return False, f"{_NOT_ASKED} ({exc}); call load_lock_job_stop again"
             if group is None:
                 return False, ""
+            _tell_stopping(job.permit_token)
             _signal_group(group, signal.SIGTERM)
         threading.Thread(
             target=self._escalate, args=(job,), daemon=True,

@@ -84,6 +84,11 @@ interface Client {
 /** A result, and the agent whose `pending` goes with it unless the request names one. */
 type Answer<M extends RpcMethod> = [result: RpcResult<M>, agentId?: string];
 
+/** A gap that a loaded machine does not make. */
+const CLOCK_JUMP_MS = 60_000;
+/** What setting the clock right by a little takes back. */
+const CLOCK_BACK_MS = 1_000;
+
 type Handlers = { [M in RpcMethod]: (params: RpcParams<M>, client: Client) => Answer<M> | Promise<Answer<M>> };
 
 const DONE: DoneResult = { ok: true };
@@ -188,6 +193,7 @@ export class Daemon {
   private expiryTimer: NodeJS.Timeout | null = null;
   private restartTimer: NodeJS.Timeout | null = null;
   private stopped = false;
+  private clockSeenAt = Date.now();
   private info: DaemonInfo | null = null;
   private log: (message: string) => void;
   /** Problems met while restoring the state, for as long as this daemon runs. */
@@ -776,6 +782,7 @@ export class Daemon {
 
   private answer<M extends RpcMethod>(method: M, params: unknown, client: Client): Answer<M> | Promise<Answer<M>> {
     checkRpcParams(method, params);
+    this.watchClock();
     return this.handlers[method](params, client);
   }
 
@@ -873,6 +880,11 @@ export class Daemon {
 
     job_stopping: ({ permitToken }) => {
       this.machine.jobStopping(permitToken);
+      return [DONE];
+    },
+
+    command_exited: ({ permitToken, exitCode }) => {
+      this.machine.commandExited(permitToken, exitCode);
       return [DONE];
     },
 
@@ -1273,7 +1285,15 @@ export class Daemon {
    * Untracked permits are never released on duration alone — only when their
    * lease lapses, which requires the owner's adapter to be gone.
    */
+  /** A sleep of the machine, or a change of its clock, shows as a gap between two looks at it: a sweep comes every few seconds. */
+  private watchClock(): void {
+    const now = Date.now();
+    if (now - this.clockSeenAt > CLOCK_JUMP_MS + this.sweepMs || now < this.clockSeenAt - CLOCK_BACK_MS) this.machine.clockJumped();
+    this.clockSeenAt = now;
+  }
+
   private sweep(): void {
+    this.watchClock();
     if (!this.mayWrite()) return;
     this.cpuUse.sample();
     void this.reopenSockets();
