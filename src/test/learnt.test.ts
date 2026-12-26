@@ -58,11 +58,11 @@ test("AC-3: a run above the forecast raises it at once, and it comes down slowly
 
 test("the usual duration and cores follow the runs, faster up than down, and less beside other jobs", () => {
   const usual = (...runs: Partial<EndedRun>[]) => forecastOf(runs.map((each) => run(each) as unknown as JobRun))!;
-  const up = usual({ durationMs: 100 }, { durationMs: 200 }).durationMs - 100;
-  const down = 200 - usual({ durationMs: 200 }, { durationMs: 100 }).durationMs;
+  const up = usual({ durationMs: 100 }, { durationMs: 200 }).durationMs! - 100;
+  const down = 200 - usual({ durationMs: 200 }, { durationMs: 100 }).durationMs!;
   assert.ok(up > down && down > 0, `${up} up, ${down} down`);
   const crowded = usual({ durationMs: 100, cores: 4 }, { durationMs: 200, cores: 1, alone: false });
-  assert.ok(crowded.durationMs - 100 < up);
+  assert.ok(crowded.durationMs! - 100 < up);
   assert.equal(usual({ durationMs: 900, alone: false }, { durationMs: 100 }).durationMs, 100, "the first run alone replaces those beside others");
   assert.equal(usual({ memoryBytes: 1 }, { memoryBytes: 9, alone: false }).memoryBytes, 9, "the memory counts whole");
 });
@@ -433,7 +433,7 @@ test("a run during which the machine slept, or its clock went back, teaches its 
   const slept = hold(8 * 3_600_000, true, 50);
   assert.deepEqual([slept.durationMs, slept.cores, slept.memoryBytes], [60_000, 1, 50]);
   assert.equal(hold(-3_600_000, true, 5).durationMs, 60_000);
-  assert.ok(hold(120_000, false, 5).durationMs > 60_000, "the next job is timed again");
+  assert.ok(hold(120_000, false, 5).durationMs! > 60_000, "the next job is timed again");
 });
 
 test("untimed runs count for the memory of a forecast, not for its confidence", () => {
