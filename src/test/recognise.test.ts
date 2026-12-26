@@ -90,6 +90,9 @@ test("AC-3: the options and the number of files make jobs of one family, another
   assert.equal(common("node --test dist/*.test.js", "node --test dist/a.test.js", dir), "family", "a pattern is a value");
   assert.equal(common("tsc -p tsconfig.json", "tsc -p tsconfig.test.json", dir), "family", "a configuration is a value");
   assert.equal(common("npm run build", "npm test", dir), "tool");
+  assert.equal(common("npm run test.unit", "npm run build.prod", dir), "tool");
+  assert.equal(common("make test.unit", "make build.prod", dir), "tool");
+  assert.equal(recognised("npm test a.test.js src/b.test.js", dir).job.name, "npm test (2 files)");
   assert.equal(common("docker compose build", "docker compose up", dir), "tool");
   assert.equal(common("make -j$(nproc) test", "make test", dir), "family");
   assert.equal(common("node build.js", "node bench.js", dir), "project", "a script is what it runs");

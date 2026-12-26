@@ -267,11 +267,11 @@ function describeCommand(given: Word[], place: Place, ignored: Set<string>): Des
       option = text.includes("=") || FLAGS.has(text) || /^-[A-Za-z][\d$]/.test(text) ? undefined : text;
       continue;
     }
-    if (isFile(word) && !(option && FILE_OPTIONS.has(option))) {
+    const says = !option && !word.expands && subcommands.length < subcommandsOf(toolName, subcommands) && /^:?[A-Za-z][\w:.-]{0,39}$/.test(text);
+    if (!says && isFile(word) && !(option && FILE_OPTIONS.has(option))) {
       files++;
     } else {
       args.push(place.clean(text).replace(/^\.\/(?=.)/, "").replace(/(?<=.)\/$/, ""));
-      const says = !option && !word.expands && subcommands.length < subcommandsOf(toolName, subcommands) && /^:?[A-Za-z][\w:.-]{0,39}$/.test(text);
       if (says) subcommands.push(text);
       names.push(says ? text : shownArg(text, option));
     }
