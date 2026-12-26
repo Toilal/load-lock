@@ -195,14 +195,16 @@ descendants of its command, the processes of its group, those that an earlier sa
 there (by pid and start time), and on Linux those whose environment carries
 `LOAD_LOCK_JOB`, a digest of the permit token that `run-job.ts` sets. `process-readers.ts`
 holds a reader per system: `/proc`, `ps`, and one PowerShell that lives as long as the
-jobs. On Linux `cutime` and `cstime` carry the CPU time of a process that ended to the
+jobs. None counts the daemon itself, which the command of a job may have started. On Linux `cutime` and `cstime` carry the CPU time of a process that ended to the
 one that waited for it, so that of short processes is counted.
 
 A sample comes 250 ms after the one before for a young job, and up to 2 s for an old one,
-later when the samples would take more than their share of the time: 0.4% of a core on
-Linux, plus 0.2% for the proportional memory (`smaps_rollup`, milliseconds for a large
-process), which is read less often than the memory a process shares with nobody. Each job lets
-0.16 s be spent ahead. Only the stats read these figures: admission does not.
+later when the samples would take more than their share of the time: 0.3% of a core on
+Linux, plus 0.1% for the proportional memory (`smaps_rollup`, milliseconds for a large
+process), which is read less often than the memory backed by no file (`statm`). Processes forked from one
+another that still run the same program show the memory they share as their own: those are
+read together (`proportional-memory.ts`), and count for at least what they have beyond their
+parent until they are. Each job lets 0.13 s be spent ahead. Only the stats read these figures: admission does not.
 
 **Ownership.** A request belongs to the agent id that acquired it, and to the
 session of the harness process it was acquired from. `claim`, `cancel` and
