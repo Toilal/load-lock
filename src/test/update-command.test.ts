@@ -286,6 +286,10 @@ test("detectCliDrift: newer npx-cache copy vs older PATH CLI -> notice names the
   assert.equal(d!.ownSource, "npx-cache");
   assert.ok(d!.message.includes("npx"), `notice names the npx copy: ${d!.message}`);
   assert.ok(d!.message.includes("load-lock update"), "notice names the exact command");
+  mkdirSync(ownPath, { recursive: true });
+  symlinkSync(cache, join(base, "linked-cache"));
+  const linked = detectCliDrift("9.9.9", { PATH: binDir, npm_config_cache: join(base, "linked-cache") }, "linux", realpathSync(ownPath));
+  assert.equal(linked!.ownSource, "npx-cache", "a cache behind a link (#200)");
   // The same skew from a non-npx copy keeps the adapter wording.
   const other = detectCliDrift("9.9.9", { PATH: binDir, npm_config_cache: cache }, "linux", join(base, "elsewhere"));
   assert.equal(other!.ownSource, "adapter");

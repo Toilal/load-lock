@@ -1,7 +1,7 @@
 /** The load-lock copy an installer wires a harness to, and the commands that run it. */
 import fs from "node:fs";
 import path from "node:path";
-import { realpathOr, within } from "../../shared/paths.js";
+import { isUnder } from "../../shared/paths.js";
 import { npxCacheRoot, opencodeCacheDir } from "../../shared/pkginfo.js";
 import { packageRoot } from "../../shared/version.js";
 
@@ -78,6 +78,5 @@ export function hookLine(pkg: Package, harness: string, sub: string, platform: N
  */
 export function inPrunableCache(root: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): boolean {
   const caches = [npxCacheRoot(platform, env), opencodeCacheDir(platform, env)].filter((c): c is string => !!c);
-  const real = realpathOr(root);
-  return caches.some((c) => within(root, c) || within(real, c));
+  return caches.some((c) => isUnder(root, c));
 }
