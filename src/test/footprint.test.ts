@@ -473,6 +473,7 @@ test("the samples follow the age of the job, and are spaced out to stay within t
   assert.ok(pace.delayMs(now, 40, 0) > 1_000);
   pace.jobStarted();
   assert.equal(pace.delayMs(now, 40, 0), 250, "a new job is followed from its start");
+  assert.equal(new Pace(0.001).delayMs(0, 100, 0), 250, "however small the share");
 });
 
 // --------------------------------------------------------------------- stats

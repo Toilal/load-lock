@@ -68,7 +68,7 @@ const READERS: Partial<Record<NodeJS.Platform, () => ProcessReader>> = {
 /** `/proc` counts the CPU time in ticks of 10 ms, whatever the kernel's own. */
 const MS_PER_TICK = 10;
 /** With that of proportional-memory.ts, under 1% of a core, the messages to the daemon included. */
-const LISTING_SHARE = 0.003;
+const LISTING_SHARE = 0.002;
 
 /** Where `/proc` is read, for tests to plant processes. */
 export interface ProcSources {

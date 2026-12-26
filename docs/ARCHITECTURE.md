@@ -199,13 +199,13 @@ jobs. None counts the daemon itself, which the command of a job may have started
 one that waited for it, so that of short processes is counted.
 
 A sample comes 250 ms after the one before for a young job, and up to 2 s for an old one,
-later when the samples would take more than their share of the time: 0.3% of a core on
+later when the samples would take more than their share of the time: 0.2% of a core on
 Linux, plus 0.1% for the proportional memory (`smaps_rollup`, milliseconds for a large
 process), which is read less often than the memory backed by no file (`statm`). Processes forked from one
 another show what they share as their own: `proportional-memory.ts` takes together those that
 have the same stack address, which the kernel draws for each program run and a fork keeps.
 Between two readings each counts for its part in the last one and what it gained since, and one
-that came for what it has beyond the process it was forked from. Each job lets 0.13 s be spent ahead. Only the stats read these figures: admission does not.
+that came for what it has beyond the process it was forked from. Each job lets 0.16 s be spent ahead. Only the stats read these figures: admission does not.
 
 **Ownership.** A request belongs to the agent id that acquired it, and to the
 session of the harness process it was acquired from. `claim`, `cancel` and

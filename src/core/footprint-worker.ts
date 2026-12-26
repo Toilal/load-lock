@@ -14,8 +14,9 @@ export interface Sampled {
 const AGE_PART = 8;
 const [SHORTEST_MS, LONGEST_MS] = [250, 2_000];
 const AFTER_FAILURE_MS = 10_000;
-/** The first readings of a job cost more than the next ones: each job lets this much of the share be spent ahead. */
+/** The first readings of a job cost more than the next ones: each job lets this much of the share be spent ahead, and at least so much CPU time. */
 const AHEAD_MS = 30_000;
+const LEAST_AHEAD_MS = 120;
 
 /** Spaces the samples out, so that they take no more than `share` of the time. */
 export class Pace {
@@ -23,16 +24,20 @@ export class Pace {
   private at = 0;
 
   constructor(private readonly share: number) {
-    this.creditMs = share * AHEAD_MS;
+    this.creditMs = this.aheadMs();
+  }
+
+  private aheadMs(): number {
+    return Math.max(LEAST_AHEAD_MS, this.share * AHEAD_MS);
   }
 
   jobStarted(): void {
-    this.creditMs = this.share * AHEAD_MS;
+    this.creditMs = this.aheadMs();
   }
 
   /** How long to wait after a sample that ended at `now` and took `tookMs`, for a youngest job of `ageMs`. */
   delayMs(now: number, tookMs: number, ageMs: number): number {
-    this.creditMs = Math.min(this.share * AHEAD_MS, this.creditMs + (now - this.at) * this.share) - tookMs;
+    this.creditMs = Math.min(this.aheadMs(), this.creditMs + (now - this.at) * this.share) - tookMs;
     this.at = now;
     return Math.max(Math.min(Math.max(ageMs / AGE_PART, SHORTEST_MS), LONGEST_MS), -this.creditMs / this.share);
   }
