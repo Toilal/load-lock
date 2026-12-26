@@ -527,6 +527,22 @@ test("await-offer: without a session id, the watcher of a link is woken by an of
   assert.match(here.stderr, /from this directory/);
 });
 
+test("hooks: of two offers recorded under two paths of a workspace, the first to expire is told (#203)", async (t) => {
+  const { real, link } = linkedWorkspace(t);
+  const d = await startDaemon(t);
+  const c = d.client();
+  onCleanup(t, () => c.close());
+  const older = await outstandingOffer(d, real, "someone");
+  await delay(50);
+  const { config } = await c.request("get_config");
+  await c.request("acquire", { agentId: "another", opKey: "w2", reason: "waiting", cwd: link });
+  await c.request("configure", { expectedVersion: config.version, changes: { pools: { heavy: { capacity: 2 } } }, reason: "test", author: "test" });
+  const [newer] = (await c.request("offers_for_cwd", { cwd: link })).offers;
+  assert.ok(newer.offerExpiresAt > older.offerExpiresAt);
+  const { stdout } = await runHook(d, ["codex", "stop"], stopInput("codex", undefined, link));
+  assert.ok(stdout.includes(older.offerToken), stdout);
+});
+
 test("hooks: a workspace that is gone is compared as given (#203)", async (t) => {
   const { real, link, other } = linkedWorkspace(t);
   rmSync(real, { recursive: true });

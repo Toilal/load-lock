@@ -133,7 +133,8 @@ async function sessionWait(c: LLClient, harness: string, sessionId: string | und
   const agentId = sessionId && sessionIdentity({ env, fallback: "" }).id;
   if (!agentId) {
     const found = await Promise.all(spellings(cwd).map((dir) => c.request("offers_for_cwd", { cwd: dir })));
-    return { offers: found.flatMap(({ offers }) => offers), waiting: cwd !== "", claimed: false };
+    const offers = found.flatMap((r) => r.offers).sort((a, b) => (a.offerExpiresAt ?? 0) - (b.offerExpiresAt ?? 0));
+    return { offers, waiting: cwd !== "", claimed: false };
   }
   const { offers, queue, held } = (await c.request("pending", { agentId, harness: harnessProcess()?.id })) as PendingResult;
   return {
