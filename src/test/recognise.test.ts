@@ -182,15 +182,18 @@ test("the project of a directory whose git files are odd is still told", { timeo
   named(/^repository:/, plant(withConfig((path) => writeFileSync(path, '[remote "origin"]\nurl = .\n'))));
   named(/^remote:h.test\/a\/b$/, plant(withConfig((path) => writeFileSync(path, '[core]\n url = no\n[Remote "origin"] url = "https://h.test/a/b" ; kept\n'))));
 
-  for (const [value, key] of [['"https://h.test/a/b"', "remote:h.test/a/b"], ["https://h.test/a/b # kept", "remote:h.test/a/b"], ["https://h.test/a/b?x=1", "remote:h.test/a/b"]]) {
+  for (const [value, key] of [["https://h.test/a=1/b", "remote:h.test/a=1/b"], ['"https://h.test/a/b"', "remote:h.test/a/b"], ["https://h.test/a/b # kept", "remote:h.test/a/b"], ["https://h.test/a/b?x=1", "remote:h.test/a/b"]]) {
     assert.equal(plant(withConfig((path) => writeFileSync(path, `[remote "origin"]\n\tURL = ${value}\n`))).key, key);
   }
-  const blanks = " ".repeat(500_000);
-  const lines = [`url = a${blanks}b`, `url${blanks}`, `${blanks}url = x`, `[${blanks}remote`, `url = ${blanks}`, ...Array(200).fill(`url = a${" ".repeat(4_000)}b`)];
-  const start = performance.now();
-  plant(withConfig((path) => writeFileSync(path, ['[remote "origin"]', ...lines.slice(0, 1), ...lines.slice(5)].join("\n"))));
-  for (const line of lines.slice(1, 5)) plant(withConfig((path) => writeFileSync(path, `[remote "origin"]\n${line}\n`)));
-  assert.ok(performance.now() - start < 2_000, "read in a time that follows its size");
+  const blanks = " ".repeat(100_000);
+  const short = " ".repeat(4_000);
+  const many = (line: string) => Array.from({ length: 200 }, (_, i) => `[remote "r${i}"]\n${line}`);
+  for (const lines of [[`url = a${blanks}b`], [`url${blanks}`], [`${blanks}url = x`], [`[${blanks}remote`], [`url = h.test:a${"/".repeat(100_000)}b`], many(`url = a${short}b`), many(`url = "a${short}`), many(`url = h.test:a${"/".repeat(4_000)}b`)]) {
+    const start = performance.now();
+    const planted = plant(withConfig((path) => writeFileSync(path, ['[remote "x"]', ...lines, '[remote "origin"]', "url = https://h.test/a/b"].join("\n"))));
+    assert.equal(planted.key, "remote:h.test/a/b", "the whole file is read");
+    assert.ok(performance.now() - start < 1_000, `read in a time that follows its size: ${lines[0].slice(0, 20)}`);
+  }
 
   const [a, b] = [repository(t), repository(t)];
   git(a, "remote", "add", "origin", b);

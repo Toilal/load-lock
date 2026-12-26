@@ -113,7 +113,7 @@ function remoteAt(url: string, home: string): { address: string } | { path: stri
 }
 
 function addressOf(host: string, path: string): { address: string } | undefined {
-  const repository = withoutGit(path.replace(/^\/+|\/+$/g, ""));
+  const repository = withoutGit(path.split("/").filter(Boolean).join("/"));
   return repository ? { address: `${host}/${repository}`.toLowerCase() } : undefined;
 }
 
