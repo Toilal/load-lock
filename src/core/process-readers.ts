@@ -177,8 +177,8 @@ export class PsReader implements ProcessReader {
     return new Promise((resolve, reject) => {
       const env = { ...process.env, LC_ALL: "C", TZ: "UTC" };
       const args = ["-A", "-o", "pid=,ppid=,pgid=,rss=,time=,lstart="];
-      execFile("ps", args, { env, timeout: READ_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
-        const processes = err ? [] : parsePs(stdout);
+      const ps = execFile("ps", args, { env, timeout: READ_TIMEOUT_MS, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024 }, (err, stdout) => {
+        const processes = err ? [] : parsePs(stdout).filter(({ pid }) => pid !== ps.pid);
         if (processes.length) resolve(processes);
         else reject(new Error(`ps gave no process${err ? `: ${err.message.split("\n")[0]}` : ""}`));
       });

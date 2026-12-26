@@ -78,8 +78,8 @@ export class FootprintSampler {
   private async readGroups(jobs: FollowedJob[]): Promise<Map<string, Group>> {
     const inJob = (pid: number) => [...this.tracks.values()].some(({ group }) => group.has(pid));
     const afresh = jobs.some(({ requestId }) => !this.tracks.has(requestId));
-    // A command of a job may have started this daemon, which is of no job, nor is what it starts.
-    const read = (await this.reader.read(inJob, afresh)).filter(({ pid, ppid }) => pid !== process.pid && ppid !== process.pid);
+    // A command of a job may have started this daemon, which is of no job.
+    const read = (await this.reader.read(inJob, afresh)).filter(({ pid }) => pid !== process.pid);
     const marks = this.marksOf(afresh ? read : read.filter(({ pid }) => !inJob(pid)), jobs);
     const children = new Map<number, JobProcess[]>();
     for (const process of read) {

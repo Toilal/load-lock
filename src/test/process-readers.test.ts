@@ -83,8 +83,10 @@ for (const [name, make, here] of READERS) {
     const reader = make();
     t.after(() => reader.close?.());
     const started = performance.now();
-    const found = (await reader.read(() => false, true)).find(({ pid }) => pid === child.pid);
+    const read = await reader.read(() => false, true);
+    const found = read.find(({ pid }) => pid === child.pid);
     assert.ok(found, "the process is listed");
+    if (reader instanceof PsReader) assert.deepEqual(read.filter(({ ppid }) => ppid === process.pid), [found], "ps leaves itself out");
     const memory = reader.memoryOf?.([found]) ?? found.memory!;
     t.diagnostic(`${JSON.stringify(found)}, ${Math.round(memory / MIB)} MiB ${reader.memory}, for ${user / 1000} + ${system / 1000} ms, read in ${Math.round(performance.now() - started)} ms`);
     assert.equal(found.ppid, process.pid);

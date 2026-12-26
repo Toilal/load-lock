@@ -315,16 +315,17 @@ test("sampler: forked processes that cannot be read count for what they have bey
   assert.equal((await p.after(1)).r.memoryBytes, 130 * MIB);
 });
 
-test("sampler: the daemon is of no job, nor is what it starts, even when the command of a job started it", async (t) => {
+test("sampler: the daemon is of no job, even when the command of a job started it", async (t) => {
   const p = plantedProc(t);
   p.put(10, { pgid: 10, ticks: IDLE, mib: 1 });
   const daemon = (ppid: number, ticks = IDLE) => p.put(process.pid, { pgid: 10, ppid, startTime: 20, mark: MARK, ticks, mib: 500 });
   daemon(10);
-  p.put(process.pid + 1, { pgid: 10, ppid: process.pid, startTime: 21, ticks: IDLE, mib: 500 });
+  p.put(process.pid + 1, { pgid: 77, ppid: process.pid, startTime: 21, ticks: IDLE, mib: 500 });
   p.put(process.pid + 2, { pgid: 78, ppid: 10, startTime: 21, ticks: IDLE, mib: 2 });
+  p.put(process.pid + 3, { pgid: 10, ppid: process.pid, startTime: 21, ticks: IDLE, mib: 4 });
   await p.after(0, [{ ...MARKED, pgid: 10 }]);
   daemon(1, [900, 0, 0, 0]);
-  assert.deepEqual(await p.after(1, [{ ...MARKED, pgid: 10 }]), { r: figures(0, 1000, 3) });
+  assert.deepEqual(await p.after(1, [{ ...MARKED, pgid: 10 }]), { r: figures(0, 1000, 7) }, "an orphan of the job that the daemon adopted is of the job");
 });
 
 test("sampler: the pages shared with processes that came since are not counted twice", async (t) => {
