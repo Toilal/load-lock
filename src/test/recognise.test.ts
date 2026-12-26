@@ -126,6 +126,9 @@ test("AC-3: the options and the number of files make jobs of one family, another
     assert.equal(common(`${run} ./bench${other}`, `${run} ./build${other}`, dir), "project", run);
     assert.equal(recognised(`${run} ./bench${other}`, dir).tool.name, `bench${other}`, run);
   }
+  assert.equal(common("./services/api/bin/test", "./services/web/bin/test", dir), "project");
+  assert.equal(common("bin/test", `${dir}/bin/test`, dir), "job");
+  for (const path of ["/usr/bin/pytest", "~/.local/bin/pytest", ".venv/bin/pytest", `${dir}/.venv/bin/pytest`, "../env/bin/pytest", "node_modules/.bin/pytest", "vendor/bin/pytest"]) assert.equal(common(path, "pytest", dir), "job", path);
   assert.equal(common("php artisan test", "php artisan migrate", dir), "tool");
   assert.equal(recognised("php artisan test", dir).family.name, "artisan test");
   assert.equal(common("python manage.py test a", "python manage.py test b", dir), "family");

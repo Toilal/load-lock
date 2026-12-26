@@ -179,8 +179,12 @@ class Place {
     return whole.replace(/(^|[\s=:,@"'(<>])(~?\/(?!\/)[^\s"'`:,;()<>|&]*)/g, (_, before: string, path: string) => before + this.cleanPath(fromHome(path), path));
   }
 
+  isOutside(path: string): boolean {
+    return isAbsolute(path) && this.inCheckout(path) === undefined;
+  }
+
   isTemporary(path: string): boolean {
-    return isAbsolute(path) && this.inCheckout(path) === undefined && temporaryDirs().some((dir) => within(path, dir) && path !== dir);
+    return this.isOutside(path) && temporaryDirs().some((dir) => within(path, dir) && path !== dir);
   }
 
   private cleanPath(path: string, written: string): string {
@@ -361,9 +365,9 @@ function scriptIndex(words: Word[]): number {
 function toolOf({ text }: Word, place: Place): { tool: string; toolName: string } {
   const name = programName(text);
   const toolName = /^[\w.+@-]{1,60}$/.test(name) && !ASSIGNMENT.test(text) ? name : MASKED;
-  const installed = !text.includes("/") || /(?:^|\/)\.?s?bin\/[^/]*$/.test(text) || name in ALIASES || Object.values(ALIASES).includes(name);
-  if (installed) return { tool: name, toolName };
   const path = fromHome(text);
+  const installed = place.isOutside(path) ? /\/s?bin\/[^/]*$/ : /(?:^|\/)(?:\.bin|(?:\.?venv|env|node_modules|vendor|\.tox\/[^/]+)\/bin|\.?venv\/Scripts)\/[^/]*$/;
+  if (!text.includes("/") || installed.test(path) || Object.values(ALIASES).includes(name)) return { tool: name, toolName };
   return { tool: place.isTemporary(path) ? `${TEMPORARY}/${name}` : place.cleanWord(text).replace(/^(?:\.\/)+/, ""), toolName };
 }
 
