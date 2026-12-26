@@ -726,7 +726,6 @@ export class Machine {
     const e = this.entries.get(requestId);
     if (e?.state !== "held") return;
     e.lowered = lowered;
-    e.untimed = true;
     if (lowered.until === undefined) this.emit("lowered", e, { detail: "the machine is short of CPU" });
     else this.emit("priority_restored", e, { detail: "the machine has enough CPU again" });
   }
@@ -815,7 +814,7 @@ export class Machine {
       durationMs,
       exitCode,
       alone: !e.overlapped,
-      ...(e.untimed && { untimed: true as const }),
+      ...(e.untimed ? { untimed: true as const } : e.lowered && { untimed: true as const, slowed: true as const }),
       ...(measure && { memoryBytes: measure.memoryBytes, memory: measure.memory, ...(partial ? { partial } : { cores: measure.cores }) }),
       ...(RECLAIMED[cause] ? { notLearnt: "reclaimed" } : stopped ? { notLearnt: "stopped" } : {}),
     };

@@ -683,6 +683,29 @@ test("what makes a job lowered, or never so, is known after a restart", () => {
   assert.equal(older.trackedJobs()[0].mayLower, undefined, "an older daemon did not tell a job whose pid is not to be trusted");
 });
 
+test("AC-6: a job that was lowered teaches no duration, and nothing when it ended early", () => {
+  let now = 1_000_000;
+  const job = { rules: 1, job: { id: "j", name: "job" }, family: { id: "f", name: "family" }, project: { id: "p", name: "project" }, tool: { id: "t", name: "tool" }, ignored: [] };
+  const run = (seconds: number, { lowered = true, jumped = false } = {}) => {
+    const m = new Machine(() => now, defaultConfig());
+    const { requestId, permitToken } = m.acquire({ agentId: "a", opKey: "op", reason: "r", job } as never).entry!;
+    m.startJob(permitToken!, 10);
+    if (lowered) m.recordLowered(requestId, { how: "nice", since: now });
+    if (jumped) m.clockJumped();
+    const next = new Machine(() => now, m.config);
+    next.restore(JSON.parse(JSON.stringify(m.journalEntries())), () => true);
+    now += seconds * 1000;
+    next.autoRelease(requestId, "gone");
+    const [last] = next.learnt.explain({ job } as never).history;
+    assert.ok(!("slowed" in last));
+    return [last.untimed, last.notLearnt];
+  };
+  assert.deepEqual(run(2), [true, "ended_early"]);
+  assert.deepEqual(run(600), [true, undefined]);
+  assert.deepEqual(run(2, { jumped: true }), [true, undefined], "its clock says nothing");
+  assert.deepEqual(run(600, { lowered: false }), [undefined, undefined]);
+});
+
 test("a process holds its caller when the caller runs under it, whichever process leads their group", { skip: process.platform === "win32" }, (t) => {
   assert.deepEqual([holdsCaller(process.pid), holdsCaller(process.ppid), holdsCaller(spawnSleep(60, t).pid!)], [true, true, false]);
   const unreadable = { stat: () => null, argv: () => [] };
