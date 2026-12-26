@@ -7,7 +7,7 @@ import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import { join } from "node:path";
@@ -115,7 +115,10 @@ test("LOAD_LOCK_SOCKET_MODE=0660 lets the group reach the sandbox socket, not th
   const home = tempDir("ll-perm-", t);
   const state = join(home, ".local", "state", "load-lock");
   mkdirSync(state, { recursive: true });
+  // The bit is refused for a group the user is not in, such as the one macOS gives to what is made under /tmp.
+  chownSync(state, process.getuid!(), process.getgid!());
   chmodSync(state, 0o2755);
+  assert.equal(modeOf(state), "02755");
   const { dir } = await startAtHome(t, home, "077", { LOAD_LOCK_SOCKET_MODE: "0660" });
   assert.equal(modeOf(dir), "02710", "the setgid bit, which gives what is in it its group, is kept");
   const { sandbox, "daemon.sock": main, "sandbox/daemon.sock": sandboxed, ...files } = modesIn(dir);

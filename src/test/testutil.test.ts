@@ -8,7 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mainSocketPath, maxSocketPathBytes, sandboxSocketPath } from "../shared/transport.js";
@@ -18,12 +18,14 @@ const SOURCES = resolve(HERE, "..", "..", "src", "test");
 const moduleUrl = (rel: string) => JSON.stringify(new URL(rel, import.meta.url).href);
 
 const PRELUDE = `
+import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { writeFileSync } from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as util from ${moduleUrl("./testutil.js")};
 import { LLClient } from ${moduleUrl("../shared/client.js")};
+import { pathBinCandidates } from ${moduleUrl("../shared/installs.js")};
 `;
 
 /**
@@ -77,6 +79,23 @@ test("ambient variables and the real home reach neither the test process nor its
     assert.ok(env.PATH);
   }
   assert.equal(seen.home, seen.own.HOME);
+});
+
+test("a load-lock on PATH reaches neither the test process nor its children, what is beside it does", { skip: process.platform === "win32" }, async (t) => {
+  const dir = tempDir("ll-harness-", t);
+  const report = join(dir, "path.json");
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "load-lock"), "#!/bin/sh\n", { mode: 0o755 });
+  symlinkSync(process.execPath, join(bin, "node"));
+  const file = writeFixture(dir, `
+    const env = util.testEnv();
+    const node = spawnSync("node", ["-p", "1 + 1"], { env, encoding: "utf8" }).stdout;
+    writeFileSync(${JSON.stringify(report)}, JSON.stringify({ own: pathBinCandidates(), child: pathBinCandidates(process.platform, env), node }));
+  `);
+  const r = await runNode([file], { env: testEnv({ LL_TEST_TMP: dir, PATH: `${bin}/:${bin}` }) });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(report, "utf8")), { own: [], child: [], node: "2\n" });
 });
 
 test("a failed assertion leaves no process and no directory", async (t) => {

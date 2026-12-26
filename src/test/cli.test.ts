@@ -624,7 +624,8 @@ test("doctor says first that the daemon is unreachable, and exits 69", async (t)
   assert.ok(!("procs" in report));
   const human = await runCli({ env }, ["doctor"]);
   assert.equal(human.code, 0);
-  assert.match(human.stdout, new RegExp(`^daemon +pid ${report.hello.pid}, v[\\d.]+$`, "m"));
+  const daemonLine = human.stdout.split("\n").find((line) => line.startsWith("daemon "));
+  assert.equal(daemonLine?.replace(/ +/, " "), `daemon pid ${report.hello.pid}, v${packageVersion()}`);
 });
 
 test("service start tells a start from a daemon found; stop says how many requests wait", async (t) => {

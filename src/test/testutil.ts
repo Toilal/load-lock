@@ -3,7 +3,8 @@
  *
  * Import this module first in a test file: loading it cuts process.env down to
  * an allow-list and points HOME / USERPROFILE at a temp directory, so neither
- * the code under test nor its children see the developer's environment.
+ * the code under test nor its children see the developer's environment. A
+ * load-lock installed on PATH is hidden from them too.
  *
  * Everything a test starts or creates belongs to a CleanupScope (its test
  * context, or the whole file by default) and is gone when the scope ends, pass
@@ -13,11 +14,12 @@ import { after } from "node:test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { cpSync, mkdtempSync, rmSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { connect, createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { LLClient } from "../shared/client.js";
 import { hasExited, procStat } from "../shared/proc-stat.js";
+import { pathBinCandidates } from "../shared/installs.js";
 import { packageRoot } from "../shared/version.js";
 
 const DIST = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -123,7 +125,8 @@ function listProcesses(): [number, string][] {
       .filter((name) => /^\d+$/.test(name))
       .map((pid) => [Number(pid), readProcFile(pid, "cmdline").replaceAll("\0", " ")]);
   }
-  const ps = spawnSync("ps", ["-A", "-ww", "-o", "pid=,args="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  // By its path: a cleanup may run while a test has changed PATH.
+  const ps = spawnSync("/bin/ps", ["-A", "-ww", "-o", "pid=,args="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   if (ps.status !== 0) throw new Error(`cannot list processes: ${ps.error ?? ps.stderr}`);
   return ps.stdout.split("\n").map((line) => [parseInt(line, 10), line]);
 }
@@ -212,6 +215,21 @@ for (const key of Object.keys(process.env)) {
   if (!ALLOWED_ENV.test(key) && !RUNNER_ENV.test(key)) delete process.env[key];
 }
 process.env.HOME = process.env.USERPROFILE = tempDir("ll-home-");
+
+/** PATH, each directory with a load-lock replaced by links to all else it holds: node is often beside it. */
+function pathWithoutLoadLock(): string {
+  const dirs = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
+  return dirs.map((dir) => (pathBinCandidates(process.platform, { PATH: dir }).length > 0 ? linksToOthers(dir) : dir)).join(delimiter);
+}
+
+function linksToOthers(dir: string): string {
+  const links = tempDir("ll-path-");
+  for (const name of readdirSync(dir)) {
+    if (!/^load-lock(\.|$)/.test(name)) symlinkSync(resolve(dir, name), join(links, name));
+  }
+  return links;
+}
+process.env.PATH = pathWithoutLoadLock();
 
 /** Environment for a child process: the allow-list, a temp home, then `extra`. */
 export function testEnv(extra: Record<string, string> = {}): Record<string, string> {

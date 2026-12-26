@@ -242,19 +242,19 @@ test("load-lock stats: reports what has ended, and starts empty after a restart,
 
   const c = d.client();
   for (const agentId of ["a", "b"]) {
-    const { entry } = await c.request("acquire", { agentId, opKey: "build", reason: "why" });
+    const { entry } = await c.request("acquire", { agentId, opKey: "stats-op", reason: "why" });
     await c.request("release", { permitToken: entry.permitToken });
   }
   const { operations, agents } = await statsOf(d);
-  assert.deepEqual([operations.length, operations[0].operation, operations[0].completed.count, agents.length], [1, "build", 2, 2]);
-  assert.match((await runCli(d, ["stats"])).stdout, /\nbuild +2 /);
+  assert.deepEqual([operations.length, operations[0].operation, operations[0].completed.count, agents.length], [1, "stats-op", 2, 2]);
+  assert.match((await runCli(d, ["stats"])).stdout, /\nstats-op +2 /);
 
   c.close();
   await d.stop();
   assert.ok(existsSync(join(d.dir, "journal.json")));
   for (const file of readdirSync(d.dir, { withFileTypes: true }).filter((f) => f.isFile())) {
     assert.doesNotMatch(file.name, /stat/);
-    if (file.name.endsWith(".json")) assert.doesNotMatch(readFileSync(join(d.dir, file.name), "utf8"), /build/, file.name);
+    if (file.name.endsWith(".json")) assert.doesNotMatch(readFileSync(join(d.dir, file.name), "utf8"), /stats-op/, file.name);
   }
   await d.respawn();
   assert.deepEqual((await statsOf(d)).operations, []);

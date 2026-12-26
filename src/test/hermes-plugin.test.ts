@@ -3,7 +3,7 @@ import { DRIVER, hermesTools, noPython, pluginDir, processAlive } from "./hermes
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -342,7 +342,7 @@ test("hermes plugin: text that is not ASCII reaches the daemon and the command a
   const c = d.client();
   onCleanup(t, () => c.close());
   const call = hermesTools({ ...d, env: { ...d.env, LC_ALL: "C", PYTHONUTF8: "0", PYTHONCOERCECLOCALE: "0", PYTHONIOENCODING: "utf-8" } }, t);
-  const cwd = join(d.dir, "été");
+  const cwd = join(realpathSync(d.dir), "été");
   mkdirSync(cwd);
   const { permit_token } = await call("h_acquire", { reason: "pôle 🔒", op_key: "clé", agent_id: "élan" });
   const [holder] = (await c.request("status")).pools[0].holders;
