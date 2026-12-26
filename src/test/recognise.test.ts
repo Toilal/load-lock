@@ -193,6 +193,7 @@ test("names show the tool, its options, its numbers and a count of files, and wh
   assert.deepEqual(ignored.sort(), ["2>&1", "> …", "cd …", "the names of 2 files", "timeout 900", "uv run", "| tail -5"].sort());
   assert.equal(recognised("npm run build && npm test", dir).family.name, "npm run build && npm test");
   assert.equal(recognised("npm test", dir).project.name, basename(dir));
+  assert.deepEqual(recognised("A=1 env -u B C=2 npm test; export D=3", dir).ignored, ["export D=…", "A=…", "env -u …", "C=…"]);
   assert.deepEqual(recognised(`pytest --rootdir=${dir} --basetemp /tmp/x`, dir).ignored, ["the path of the checkout", "a temporary path"]);
 });
 
@@ -220,6 +221,10 @@ test("no value that may be secret is in what is returned", (t) => {
     "curl https://hunter2@example.com/x.zip -H 'Authorization: hunter2'",
     "pytest tests/hunter2.py --junitxml=/tmp/hunter2",
     "npm test > hunter2 | grep hunter2",
+    "npm test | grep hunter2==",
+    "echo hunter2==; npm test",
+    "A=1 printf hunter2=x; npm test",
+    "time -f hunter2== npm test",
     "npm test 2>/dev/null >hunter2",
     "load-lock run --permit hunter2 -- npm test",
     "for x in hunter2; do echo $x; done",

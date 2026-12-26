@@ -377,11 +377,13 @@ function shownArg(text: string, option = ""): string {
 /** What was left out of a command: its program, then its options. */
 function shown(words: Word[]): string {
   const wrapper = WRAPPERS.find((w) => w.words.every((name, i) => words[i]?.text === name));
+  const program = words.findIndex(({ text }) => !ASSIGNMENT.test(text));
+  const setsVariables = program < 0 || ["env", "export"].includes(words[program].text);
   let option: string | undefined;
   return bounded(
     spaced(
       words.map(({ text }, i) => {
-        if (ASSIGNMENT.test(text)) return `${text.slice(0, text.indexOf("="))}=${MASKED}`;
+        if (ASSIGNMENT.test(text) && (setsVariables || i < program)) return `${text.slice(0, text.indexOf("="))}=${MASKED}`;
         if (i < (wrapper?.words.length ?? 0)) return text;
         const before = option;
         option = isOption(text) && !text.includes("=") ? text : undefined;
