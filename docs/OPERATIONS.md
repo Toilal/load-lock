@@ -1124,7 +1124,7 @@ exit code, and whether it was alone. Nothing else uses these figures;
 | | Read with | CPU time of processes that ended between two samples | Memory (`footprint.latest.memory`) | Verified |
 | --- | --- | --- | --- | --- |
 | Linux | `/proc` | counted once their parent waited for them | `pss`: shared pages are divided among the processes | against a cgroup, on the same runs |
-| macOS | `ps` | missed | `rss`: shared pages are counted for each process | **not verified** on a Mac |
+| macOS | `ps` | missed | `rss`: shared pages are counted for each process | the reader alone, on one process of a Mac; the figures of a whole job are **not verified** |
 | Windows | PowerShell (WMI) | missed | `private`: shared pages are left out | the reader alone, on Windows Server; the daemon is not |
 
 On Linux the sampling costs under 1% of one core, measured on 16 busy cores with 600 processes: 0.5 to 0.6 s of CPU

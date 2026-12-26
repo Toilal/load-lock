@@ -137,8 +137,10 @@ test("a reader that cannot run fails, and says why", async (t) => {
   await assert.rejects(new PsReader().read(), /ps gave no process/);
 });
 
-test("PowerShell that ends at once is a failure, and is started again for the next reading", { skip: process.platform === "win32" && "a shell stands for PowerShell" }, async () => {
-  const reader = new PowerShellReader("/bin/false");
+test("PowerShell that ends at once is a failure, and is started again for the next reading", { skip: process.platform === "win32" && "a shell stands for PowerShell" }, async (t) => {
+  const command = join(tempDir("ll-powershell-", t), "powershell");
+  writeFileSync(command, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const reader = new PowerShellReader(command);
   for (let i = 0; i < 2; i++) await assert.rejects(reader.read(), /PowerShell ended/);
 });
 
