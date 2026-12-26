@@ -168,10 +168,10 @@ export class ProcReader implements ProcessReader {
     const present = all.filter((p) => !isFork(p)).map(({ pid, start, own }) => ({ pid, own, known: this.knownOf(pid, start, at) }));
     const due = present.filter(({ known: { readAt } }) => readAt === undefined || at - readAt >= PROPORTIONAL_FOR_MS);
     due.sort((a, b) => (a.known.readAt ?? -1) - (b.known.readAt ?? -1) || b.own - a.own);
-    for (const { pid, own, known } of due) {
+    for (const { pid, known } of due) {
       if (this.memoryCreditMs <= 0) break;
-      const bytes = this.proportionalBytes(pid);
-      if (bytes !== undefined) Object.assign(known, { sharedBytes: Math.max(0, bytes - own), readAt: at });
+      const sharedBytes = this.sharedBytes(pid);
+      if (sharedBytes !== undefined) Object.assign(known, { sharedBytes, readAt: at });
     }
     const lastCame = Math.max(...present.map(({ known }) => known.firstSeen));
     let [sharedBefore, sharedSince] = [0, 0];
@@ -208,13 +208,15 @@ export class ProcReader implements ProcessReader {
     return resident >= shared ? (resident - shared) * this.pageBytes : 0;
   }
 
-  private proportionalBytes(pid: number): number | undefined {
+  /** Its part of the pages it shares: its proportional memory without its own, both of one moment as it may be growing. */
+  private sharedBytes(pid: number): number | undefined {
     const before = this.threadMs() ?? performance.now();
-    const kib = /^Pss:\s*(\d+) kB$/m.exec(this.file(pid, "smaps_rollup") ?? "") ?? /^VmRSS:\s*(\d+) kB$/m.exec(this.file(pid, "status") ?? "");
+    const rollup = this.file(pid, "smaps_rollup");
+    const shared = rollup === undefined ? kibIn(this.file(pid, "status"), "VmRSS", "RssAnon") : kibIn(rollup, "Pss", "Anonymous");
     const spent = (this.threadMs() ?? performance.now()) - before;
     this.memoryCreditMs -= spent;
     this.memorySpentMs += spent;
-    return kib ? Number(kib[1]) * 1024 : undefined;
+    return shared === undefined ? undefined : Math.max(0, shared) * 1024;
   }
 
   /** Undefined when the process is gone, or is another user's. */
@@ -225,6 +227,13 @@ export class ProcReader implements ProcessReader {
       return undefined;
     }
   }
+}
+
+/** The amount named `whole` without the one named `part`. */
+function kibIn(text: string | undefined, whole: string, part: string): number | undefined {
+  const amount = (name: string) => Number(new RegExp(`^${name}:\\s*(\\d+) kB$`, "m").exec(text ?? "")?.[1]);
+  const kib = amount(whole) - amount(part);
+  return Number.isNaN(kib) ? undefined : kib;
 }
 
 /** From the auxiliary vector of a process, pairs of 64-bit words, where 6 is the key of the page size. */

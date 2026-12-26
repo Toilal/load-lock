@@ -56,7 +56,7 @@ function plantedProc(t: CleanupScope) {
       writeFileSync(join(dir, "stat"), `${pid} (a) b) R ${ppid} ${pgid} ${pgid} 0 -1 ${0x400000 + (forked ? 0x40 : 0)} 1 2 3 4 ${ticks.join(" ")} 20 0 1 0 ${startTime} 1000 10`);
       writeFileSync(join(dir, "environ"), `A=b\0${mark ? `${JOB_MARK_ENV}=${mark}\0` : ""}`);
       if (mib === undefined || ownMib === undefined) return;
-      writeFileSync(join(dir, "smaps_rollup"), `Rss: 9 kB\nPss: ${mib * 1024} kB\nPss_Anon: 1 kB\n`);
+      writeFileSync(join(dir, "smaps_rollup"), `Rss: 9 kB\nPss: ${mib * 1024} kB\nPss_Anon: 1 kB\nAnonymous: ${ownMib * 1024} kB\n`);
       writeFileSync(join(dir, "statm"), `9999 ${ownMib * 256 + 100} 100 1 0 1 0`);
     },
     end: (pid: number) => rmSync(join(procRoot, String(pid)), { recursive: true }),
@@ -293,6 +293,15 @@ test("sampler: the pages shared with processes that came since are not counted t
   await p.after(0);
   for (const pid of [11, 12]) p.put(pid, { pgid: 10, ppid: 10, ticks: IDLE, mib: 15, ownMib: 5 });
   assert.equal((await p.after(1)).r.memoryBytes, (20 + 5 + 5 + 30) * MIB);
+});
+
+test("sampler: what a process gains while it is read is counted once", async (t) => {
+  const p = plantedProc(t);
+  p.put(10, { pgid: 10, ticks: IDLE, mib: 50, ownMib: 45 });
+  writeFileSync(join(p.procRoot, "10", "statm"), `9999 ${5 * 256 + 100} 100 1 0 1 0`);
+  await p.after(0);
+  p.put(10, { pgid: 10, ticks: IDLE, mib: 50, ownMib: 45 });
+  assert.equal((await p.after(1)).r.memoryBytes, 50 * MIB);
 });
 
 test("the samples follow the age of the job, and are spaced out to stay within their share", () => {
