@@ -287,6 +287,9 @@ test("no value that may be secret is in what is returned", (t) => {
 
 test("what is returned is bounded, whatever the command", (t) => {
   const dir = repository(t);
+  const start = performance.now();
+  for (const word of ["a", "a.", ":1", "::", "/", "a/", "-", "1", ".a", "a=", "@", "~/"]) recogniseJob(`tool ${word.repeat(Math.floor(60_000 / word.length))}`, dir);
+  assert.ok(performance.now() - start < 2_000, "a long word takes no longer than others");
   const long = recognised(`${Array.from({ length: 60 }, (_, i) => `V${i}=1`).join(" ")} tool ${"--option-of-the-tool x".repeat(1_000)} ${Array.from({ length: 200 }, (_, i) => `--o${i}`).join(" ")}`, dir);
   assert.ok(JSON.stringify(long).length < 5_000);
   for (const odd of ["(", "$(", '"$(', "`", "\\\n", "a ", "env ", "bash -c ", "{", "-", "$((", "<", "''"]) recogniseJob(odd.repeat(Math.floor(60_000 / odd.length)), dir);

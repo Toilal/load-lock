@@ -35,6 +35,8 @@ const HASH_LENGTH = 16;
 const MAX_COMMAND = 64 * 1024;
 const MAX_NAME = 120;
 const MAX_IGNORED = 20;
+/** A longer word is no path. */
+const MAX_PATH = 4096;
 const MAX_SHELLS = 5;
 const MASKED = "…";
 const TEMPORARY = "<tmp>";
@@ -200,6 +202,7 @@ class Place {
 
   /** `path` from the root of its checkout, when that is one of this project. */
   private inCheckout(path: string): string | undefined {
+    if (path.length > MAX_PATH) return undefined;
     const checkout = existsSync(join(path, ".git")) ? this.ownCheckout(path) : this.checkoutAbove(dirname(path));
     if (checkout !== undefined) return relative(checkout, path);
     return within(path, this.dir) ? join(this.directory, relative(this.dir, path)) : undefined;
@@ -336,7 +339,12 @@ function ownWords(wrapper: Wrapper, words: Word[]): number | undefined {
 
 const isOption = (text: string) => /^-./s.test(text);
 /** A name with an extension, or a test in one: `test_a.py::test_one`. */
-const isFile = ({ text, expands }: Word) => !expands && !/[\s=]|:\/\//.test(text) && /[^./][^/]*\.[A-Za-z][A-Za-z0-9]{0,9}$|^\.[A-Za-z][\w.-]*$/.test(text.replace(/:(?::.*|\d+(?::\d+)?)$/, "").replace(/^.*\//, ""));
+function isFile({ text, expands }: Word): boolean {
+  if (expands || text.length > MAX_PATH || /[\s=]|:\/\//.test(text)) return false;
+  const name = text.replace(/::.*$|:\d+(?::\d+)?$/, "").split("/").at(-1)!;
+  const dot = name.lastIndexOf(".");
+  return dot === 0 ? /^\.[A-Za-z][\w-]*$/.test(name) : dot > 0 && name !== ".." && /^\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(name.slice(dot));
+}
 
 /** The name of a program, whatever the directory it is installed in and its version. */
 function programName(text: string): string {
