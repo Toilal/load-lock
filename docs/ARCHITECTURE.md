@@ -345,8 +345,10 @@ recognised by its command and its project instead (`src/shared/recognise.ts`), a
 the `job` of its request: what `acquire` was given, then what was started by
 `run`, `run_with_permit` or `attach_pid`. Nothing depends on it yet.
 
-- **The client does it**, and sends the result: the command never reaches the
-  daemon, its journal, its log nor its events. The paths mean something where the
+- **The client does it**, and sends the result: the `job` holds no command, nor
+  does anything else that `command` serves for. A `load-lock run` without
+  `--op-key` or `--reason` still names its request after its command, which other
+  agents then see: give it both when the command holds a secret. The paths mean something where the
   client runs, which may be a container. Copies of different versions may
   recognise a job differently, which then counts as two.
 - **The project** is the address of the remote `origin` (or of the only remote)
