@@ -26,7 +26,7 @@ function repository(t: CleanupScope, origin?: string, name = "app"): string {
 
 function worktree(repo: string, name: string): string {
   const dir = join(repo, ".claude", "worktrees", name);
-  git(repo, "worktree", "add", "-q", dir);
+  git(repo, "worktree", "add", "-q", "-b", basename(dir).replace(/\W/g, "-"), dir);
   return dir;
 }
 
@@ -47,19 +47,32 @@ test("AC-1: a command is one job in two worktrees and in a clone of a repository
   const clone = join(tempDir("ll-job-", t), "clone");
   git(repo, "clone", "-q", repo, clone);
   const command = (dir: string) => `timeout 900 uv run pytest -q --rootdir=${dir} ${dir}/tests/test_a.py tests/test_b.py | tail -5`;
+  const lists = (dir: string) => [`java -cp ${dir}/lib:${dir}/classes Main`, `tool --opt=${dir}/a,${dir}/b --paths=${dir}/a:/opt/x:${dir}`, `tool '${dir}/a;${dir}/b' ${dir}`, `gcc -I${dir}/include file://${dir}/a`, `grep -E '${dir}/a|${dir}/b&${dir}/c\\${dir}/d' x`, `(ls \`${dir}/x\` \${X:-${dir}/y})`, `(cd ${dir} && make)`, `(ls ${dir}; make -C ${dir}/x)`];
   for (const dir of [one, two, clone]) {
+    for (const [i, list] of lists(dir).entries()) {
+      assert.equal(common(list, lists(repo)[i], dir, repo), "job", list);
+      assert.equal(common(list, lists(repo)[i], repo), "job", `${list}, from another checkout`);
+    }
+    assert.equal(common(`tool ${dir}/a:/opt/x`, "tool a:/opt/x", dir), "job");
+    assert.equal(common(`tool ${dir}/../shared`, "tool shared", dir), "family", "a path that leaves the checkout");
+    assert.equal(common(`tool ${dir}/../shared`, "tool ../shared", dir), "job");
+    assert.equal(common(`tool ${dir}-2/a`, "tool a", dir), "family", "a directory whose name starts alike");
     assert.deepEqual(recognised(command(dir), dir), recognised(command(repo), repo));
     assert.deepEqual(ids(recognised(`cd ${dir} && ${command(dir)}`, repo)), ids(recognised(command(repo), repo)), "entered from another checkout");
     assert.deepEqual(ids(recognised(command(dir), repo)), ids(recognised(command(repo), repo)), "its paths given from another checkout");
   }
+  mkdirSync(join(one, "tests", "deep"), { recursive: true });
+  const link = join(tempDir("ll-job-", t), "link");
+  symlinkSync(join(one, "tests"), link);
+  assert.equal(common(`tool ${link}/x ${one}/y`, "tool x ../y", link), "job", "a directory reached by a link");
   git(two, "switch", "-q", "-c", "other-branch");
   assert.equal(common("npm test", "npm test", one, two), "job", "whatever the branch");
 });
 
 test("AC-1: the characters of the path of a checkout change nothing", (t) => {
   const repo = repository(t, undefined, "My, Projects (new): it's");
-  const [one, two] = [worktree(repo, "agent-1"), worktree(repo, "agent-2")];
-  const commands = (dir: string) => [`pytest --rootdir="${dir}" "${dir}/tests/unit"`, `"${dir}/scripts/run" x`, `ROOT="${dir}" cmake --build "${dir}/build dir"`, `(cd "${dir}/x" && make)`];
+  const [one, two] = [worktree(repo, "a b c d e f g h i j k l m n, 1"), worktree(repo, "a b c d e f g h i j k l m n, 2")];
+  const commands = (dir: string) => [`pytest --rootdir="${dir}" "${dir}/tests/unit"`, `"${dir}/scripts/run" x`, `ROOT="${dir}" cmake --build "${dir}/build dir"`, `(cd "${dir}/x" && make)`, `(cd "${dir}" && make)`, `x ${"$"}(y "${dir}")`, `java -cp "${dir}/lib:${dir}/classes" Main`, `tool --opt="${dir}/a,${dir}/b dir,${dir}"`, `tool "${dir}"`, `gcc "-I${dir}/include" "file://${dir}/a"`, `tool "${dir}/a|${dir}/b"`, `(cd ${dir.replace(/[ ,():']/g, "\\$&")} && make)`, `(ls ${"$"}{X:-${dir}/x})`];
   for (const [i, command] of commands(one).entries()) assert.equal(common(command, commands(two)[i], one, two), "job", command);
   assert.equal(common(commands(one)[0], "pytest --rootdir=. tests/unit", one), "job");
   for (const dir of [one, two]) mkdirSync(join(dir, "a", "b"), { recursive: true });
@@ -85,6 +98,8 @@ test("AC-2: wrappers, variables, filters and what goes beside the work leave the
     "bash -lc 'timeout 5 pytest -q -n 8 | cat'",
     "bash -c 'pytest -q -n 8' | tail -5",
     "timeout 5 bash -c 'cd . && pytest -q -n 8 2>&1 | cat' 2>&1 | tee x | tail -5",
+    "bash -euo pipefail -c 'pytest -q -n 8'",
+    "bash -O extglob --norc -ce 'pytest -q -n 8'",
     "echo go | cat; bash -c 'bash -c \"pytest -q -n 8\" | cat' | cat",
     "load-lock run --permit prm_1 --reason 'some tests' -- pytest -q -n 8",
     "A=x/y; B=2 C=3; pytest -q -n 8",
@@ -122,13 +137,15 @@ test("AC-3: the options and the number of files make jobs of one family, another
   assert.equal(common("docker compose build", "docker compose up", dir), "tool");
   assert.equal(common("make -j$(nproc) test", "make test", dir), "family");
   assert.equal(common("node build.js", "node bench.js", dir), "project", "a script is what it runs");
-  for (const [run, other] of [["bash -e", ".sh"], ["bash -euo pipefail", ".sh"], ["bash -x -o pipefail", ""], ["python3 -u", ".py"], ["perl -w", ".pl"], ["php -d a=b", ".php"], ["node --import tsx", ".ts"], ["node --enable-source-maps", ".js"]]) {
+  for (const [run, other] of [["bash -e", ".sh"], ["bash -euo pipefail", ".sh"], ["bash -x -o pipefail", ""], ["python3 -u", ".py"], ["perl -w", ".pl"], ["php -d a=b", ".php"], ["python -O", ".py"], ["python -d -W error", ".py"], ["ruby -d", ".rb"], ["ruby -I lib", ".rb"], ["perl -d", ".pl"], ["perl -I lib", ".pl"], ["bash -O extglob +O nullglob", ".sh"], ["sh -eu", ""], ["node -r ./a.js", ".js"], ["ts-node -P a.json", ".ts"], ["lua -l a", ".lua"], ["bash +x", ".sh"], ["bash -oe pipefail", ".sh"], ["bash --login", ""], ["ruby -Isource -rdate", ".rb"], ["perl -Mlocale", ".pl"], ["ruby3.2 -wI lib", ".rb"], ["python -uW error", ".py"], ["php8.3 --php-ini a.ini", ".php"], ["node --env-file-if-exists .env", ".js"], ["node --title x", ".js"], ["node --watch", ""], ["tsx watch", ".ts"], ["node inspect", ".js"], ["ts-node -C ttypescript", ".ts"], ["fish", ".fish"], ["node --import tsx", ".ts"], ["node --enable-source-maps", ".js"]]) {
     assert.equal(common(`${run} ./bench${other}`, `${run} ./build${other}`, dir), "project", run);
     assert.equal(recognised(`${run} ./bench${other}`, dir).tool.name, `bench${other}`, run);
   }
   assert.equal(common("./services/api/bin/test", "./services/web/bin/test", dir), "project");
   assert.equal(common("bin/test", `${dir}/bin/test`, dir), "job");
   for (const path of ["/usr/bin/pytest", "~/.local/bin/pytest", ".venv/bin/pytest", `${dir}/.venv/bin/pytest`, "../env/bin/pytest", "node_modules/.bin/pytest", "vendor/bin/pytest"]) assert.equal(common(path, "pytest", dir), "job", path);
+  for (const run of ["node --unknown x", "python --unknown x", "lua -e x=1", "go run", "deno run -A", "bun run", "pwsh -File"]) assert.notEqual(common(`${run} bench.ts`, `${run} build.ts`, dir), "job", `${run}: what may be the script is no file among others`);
+  assert.equal(common("python -W error manage.py test", "python -d manage.py migrate", dir), "tool");
   assert.equal(common("php artisan test", "php artisan migrate", dir), "tool");
   assert.equal(recognised("php artisan test", dir).family.name, "artisan test");
   assert.equal(common("python manage.py test a", "python manage.py test b", dir), "family");
@@ -281,6 +298,8 @@ test("no value that may be secret is in what is returned", (t) => {
     ...["bash -lc", "bash -ec", "sh -xc", "python -c", "python -uc", "perl -ne", "perl -pi -e", "ruby -e", "node -e", "node -pe", "node --eval", "php -r", "lua -e"].flatMap((run) => [`${run} 'x -d y https://h.test/hunter2' | tail -5`, ...(/sh /.test(run) ? [] : [`${run} y/hunter2 | wc`])]),
     "node --unknown x/hunter2 server.js",
     "bash -s x/hunter2",
+    "bash -se y/hunter2",
+    "php --run y/hunter2.sh",
     "python 'print(1) / a/hunter2'",
     ["tool", "hunter2", "--key", "hunter2"],
   ];
@@ -291,7 +310,7 @@ test("no value that may be secret is in what is returned", (t) => {
 test("what is returned is bounded, whatever the command", (t) => {
   const dir = repository(t);
   const start = performance.now();
-  for (const word of ["a", "a.", ":1", "::", "/", "a/", "-", "1", ".a", "a=", "@", "~/"]) recogniseJob(`tool ${word.repeat(Math.floor(60_000 / word.length))}`, dir);
+  for (const word of ["a", "a.", ":1", "::", "/", "a/", "-", "1", ".a", "a=", "@", "~/", "/a ", "/.", "/ "]) recogniseJob(`tool ${word.repeat(Math.floor(60_000 / word.length))}`, dir);
   assert.ok(performance.now() - start < 2_000, "a long word takes no longer than others");
   const long = recognised(`${Array.from({ length: 60 }, (_, i) => `V${i}=1`).join(" ")} tool ${"--option-of-the-tool x".repeat(1_000)} ${Array.from({ length: 200 }, (_, i) => `--o${i}`).join(" ")}`, dir);
   assert.ok(JSON.stringify(long).length < 5_000);

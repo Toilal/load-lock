@@ -10,12 +10,11 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   ALIASES,
   FILE_OPTIONS,
   hasSubcommands,
-  INTERPRETER_VALUES,
   INTERPRETERS,
   isFlag,
   LIGHT_COMMANDS,
@@ -36,7 +35,7 @@ const MAX_COMMAND = 64 * 1024;
 const MAX_NAME = 120;
 const MAX_IGNORED = 20;
 /** A longer word is no path. */
-const MAX_PATH = 4096;
+const MAX_PATH = 1024;
 const MAX_SHELLS = 5;
 const MASKED = "…";
 const TEMPORARY = "<tmp>";
@@ -96,7 +95,7 @@ const safeName = (name: string) => name.replace(/[^\p{L}\p{N} ._+@-]/gu, "?");
 const asWord = (text: string): Word => ({ text, quoted: true });
 
 function wholeCommand(text: string, place: Place): Work {
-  const cleaned = place.clean(text.trim());
+  const cleaned = place.clean(text.trim().replace(/\\([\s"'`:,;()<>|&])/g, "$1"));
   const name = `shell command #${hash(cleaned).slice(0, 6)}`;
   return { key: ["whole", cleaned], name, family: ["whole", cleaned], familyName: name, tools: ["shell"], toolName: "shell command", files: 0 };
 }
@@ -124,11 +123,21 @@ function openShells(pipelines: Pipeline[], ignored: Set<string>, depth = 0): Pip
   return opened;
 }
 
+/** The command line that a shell is given as its only argument. */
 function shellScript(given: Word[]): string | undefined {
   const words = unwrap(given).words;
-  if (!SHELLS.has(programName(words[0].text))) return undefined;
-  const at = words.findIndex(({ text }, i) => i > 0 && !/^-[a-z]+$|^--(?:login|noprofile|norc)$/.test(text));
-  return at > 1 && at === words.length - 1 && /^-[a-z]*c$/.test(words[at - 1].text) ? words[at].text : undefined;
+  const name = programName(words[0].text);
+  if (!SHELLS.has(name)) return undefined;
+  const { flags, values } = INTERPRETERS[name];
+  let code = false;
+  let at = 1;
+  for (; at < words.length && isInterpreterOption(words[at].text); at++) {
+    const { text } = words[at];
+    if (/^-[a-zA-Z]*c/.test(text)) code = true;
+    if (values?.test(text)) at++;
+    else if (text.startsWith("--") && !flags?.test(text)) return undefined;
+  }
+  return code && at === words.length - 1 ? words[at].text : undefined;
 }
 
 /** Follows the `cd` that a command starts with. */
@@ -158,7 +167,8 @@ class Place {
   /** Of the command within its checkout, with "/" between its parts; "" at the root. */
   readonly directory: string;
   private readonly dir: string;
-  private readonly checkouts = new Map<string, string | undefined>();
+  private readonly roots = new Map<string, boolean>();
+  private readonly present = new Map<string, boolean>();
 
   constructor(dir: string, private readonly ignored: Set<string>) {
     this.dir = dir;
@@ -166,59 +176,109 @@ class Place {
     this.directory = slashes(relative(this.project.root, realpathOr(dir)));
   }
 
-  /** The same for one word, which is or ends with a path whatever its characters. */
-  cleanWord(text: string): string {
-    const [, before = "", path] = /^((?:-[^=/]*|\w+)=)?(~?\/(?!\/).*)$/s.exec(text) ?? [];
-    if (path && this.inCheckout(fromHome(path)) !== undefined) return before + this.cleanPath(fromHome(path), path);
-    return this.clean(text);
-  }
-
-  /** `text` with the paths of the checkout made relative to the directory of the command, and the temporary ones left out. */
+  /** `text` with each path of the checkout made relative to the directory of the command, and the temporary ones left out. */
   clean(text: string): string {
-    const { root } = this.project;
-    // The pattern below ends a path at such a character.
-    const whole = /[\s"'`:,;()<>|&]/.test(root) ? text.split(root).join(relative(join(sep, this.directory), sep) || ".") : text;
-    return whole.replace(/(^|[\s=:,@"'(<>])(~?\/(?!\/)[^\s"'`:,;()<>|&]*)/g, (_, before: string, path: string) => before + this.cleanPath(fromHome(path), path));
+    const slash = /~?\//g;
+    let cleaned = "";
+    let at = 0;
+    for (let found = slash.exec(text); found; found = slash.exec(text)) {
+      const rest = text.slice(found.index, found.index + MAX_PATH);
+      const path = fromHome(rest);
+      const { checkout, known } = this.checkoutAt(path);
+      const starts = found.index === 0 || PATH_END.test(text[found.index - 1]) || /[=@{[]/.test(text[found.index - 1]);
+      if (!checkout && !starts) {
+        slash.lastIndex = Math.max(slash.lastIndex, found.index + known);
+        continue;
+      }
+      const inside = checkout ? checkout.length - (path.length - rest.length) : 0;
+      const end = this.beforeCheckout(rest, inside + 1, inside + rest.slice(inside).search(PATH_END_OR_LAST));
+      cleaned += text.slice(at, found.index) + (checkout ? this.insidePath(checkout.directory + rest.slice(inside, end)) : this.outsidePath(rest.slice(0, end)));
+      at = found.index + end;
+      slash.lastIndex = Math.max(at, found.index + 1);
+    }
+    return cleaned + text.slice(at);
   }
 
   isOutside(path: string): boolean {
-    return isAbsolute(path) && this.inCheckout(path) === undefined;
+    return isAbsolute(path) && this.checkoutAt(path).checkout === undefined;
   }
 
   isTemporary(path: string): boolean {
     return this.isOutside(path) && temporaryDirs().some((dir) => within(path, dir) && path !== dir);
   }
 
-  private cleanPath(path: string, written: string): string {
-    const inCheckout = this.inCheckout(path);
-    if (inCheckout !== undefined) {
-      this.ignored.add("the path of the checkout");
-      return slashes(relative(join(sep, this.directory), join(sep, inCheckout))) || ".";
+  /** Where the path of a checkout starts in `text` between two indexes, else the last one. */
+  private beforeCheckout(text: string, from: number, to: number): number {
+    for (let at = text.indexOf("/", from); at !== -1 && at < to; ) {
+      const { checkout, known } = this.checkoutAt(text.slice(at));
+      if (checkout) return at;
+      at = text.indexOf("/", at + Math.max(1, known));
     }
-    if (!this.isTemporary(path)) return written;
+    return to;
+  }
+
+  private insidePath(path: string): string {
+    this.ignored.add("the path of the checkout");
+    return slashes(relative(join(ABOVE, this.directory), join(ABOVE, path))) || ".";
+  }
+
+  private outsidePath(written: string): string {
+    if (!this.isTemporary(fromHome(written))) return written;
     this.ignored.add("a temporary path");
     return TEMPORARY;
   }
 
-  /** `path` from the root of its checkout, when that is one of this project. */
-  private inCheckout(path: string): string | undefined {
-    if (path.length > MAX_PATH) return undefined;
-    const checkout = existsSync(join(path, ".git")) ? this.ownCheckout(path) : this.checkoutAbove(dirname(path));
-    if (checkout !== undefined) return relative(checkout, path);
-    return within(path, this.dir) ? join(this.directory, relative(this.dir, path)) : undefined;
-  }
-
-  private checkoutAbove(dir: string): string | undefined {
-    if (!this.checkouts.has(dir)) {
-      const root = gitRoot(dir);
-      this.checkouts.set(dir, root === null ? undefined : this.ownCheckout(root));
+  /**
+   * How much of `text` is the path of a checkout of this project, the innermost one, and which directory of it that is.
+   * It is read from the directories that exist, as any character may be in their names and anything may follow the path.
+   * `known` is the length of what exists.
+   */
+  private checkoutAt(text: string): { checkout?: { length: number; directory: string }; known: number } {
+    let checkout: { length: number; directory: string } | undefined;
+    let known = 0;
+    for (let from = 0; from >= 0 && from < MAX_PATH; ) {
+      const next = text.indexOf("/", from + 1);
+      const name = text.slice(from, next === -1 ? undefined : next);
+      const before = text.slice(0, from);
+      const whole = this.exists(before + name);
+      const found = whole ? name : this.shorterName(before, name);
+      const directory = found && this.directoryAt(before + found);
+      if (directory !== undefined) checkout = { length: before.length + found!.length, directory };
+      if (!whole) break;
+      known = before.length + name.length;
+      from = next;
     }
-    return this.checkouts.get(dir);
+    return { checkout, known };
   }
 
-  private ownCheckout(root: string): string | undefined {
-    return projectOf(root).key === this.project.key ? root : undefined;
+  /** The longest start of `name` that exists in `dir` and is followed by what may end a path. */
+  private shorterName(dir: string, name: string): string | undefined {
+    const ends = [...name.slice(0, MAX_FILE_NAME + 2).matchAll(/[^\p{L}\p{N}\p{M}_.+@~=%-]/gu)].reverse();
+    return ends.map(({ index }) => name.slice(0, index)).find((shorter) => shorter.length > 1 && this.exists(dir + shorter));
   }
+
+  private exists(path: string): boolean {
+    return memo(this.present, path, () => existsSync(path));
+  }
+
+  /** Of a checkout of this project: "" for its root, and for the directory of the command, under the name it was given, its own. */
+  private directoryAt(path: string): string | undefined {
+    if (path === this.dir) return this.directory;
+    if (path === this.project.root) return "";
+    const isRoot = this.exists(join(path, ".git")) && memo(this.roots, resolve(path), () => projectOf(path).key === this.project.key);
+    return isRoot ? "" : undefined;
+  }
+}
+
+const PATH_END = /[\s"'`:,;()<>|&]/;
+const PATH_END_OR_LAST = /[\s"'`:,;()<>|&]|$/;
+const MAX_FILE_NAME = 255;
+/** Stands for the directories above a checkout, for a path that leaves it by "..". */
+const ABOVE = join(sep, ...Array(32).fill("above"));
+
+function memo<T>(known: Map<string, T>, key: string, get: () => T): T {
+  if (!known.has(key)) known.set(key, get());
+  return known.get(key)!;
 }
 
 const slashes = (path: string) => path.split(sep).join("/");
@@ -271,25 +331,26 @@ function describeCommand(given: Word[], place: Place, ignored: Set<string>): Des
   const program = words[script];
   const { tool, toolName } = toolOf(program, place);
 
-  const args = words.slice(1, script).map(({ text }) => place.cleanWord(text));
+  const args = words.slice(1, script).map(({ text }) => place.clean(text));
   const names = words.slice(1, script).map(({ text }) => shownArg(text));
   const subcommands: string[] = [];
+  const counts = countsFiles(words, script, toolName);
   let files = 0;
   let option: string | undefined;
   for (const word of words.slice(script + 1)) {
     const { text } = word;
     if (text === "--") continue;
     if (isOption(text) && !(option && SECRET.test(option))) {
-      args.push(place.cleanWord(text));
+      args.push(place.clean(text));
       names.push(shownArg(text));
       option = text.includes("=") || isFlag(toolName, text) || /^-[A-Za-z][\d$]/.test(text) ? undefined : text;
       continue;
     }
     const says = !option && !word.expands && subcommands.length < subcommandsOf(toolName, subcommands) && /^:?[A-Za-z][\w:.-]{0,39}$/.test(text);
-    if (!says && isFile(word) && !(option && FILE_OPTIONS.has(option))) {
+    if (!says && counts && isFile(word) && !(option && FILE_OPTIONS.has(option))) {
       files++;
     } else {
-      args.push(place.cleanWord(text).replace(/^\.\/(?=.)/, "").replace(/(?<=.)\/$/, ""));
+      args.push(place.clean(text).replace(/^\.\/(?=.)/, "").replace(/(?<=.)\/$/, ""));
       if (says) subcommands.push(text);
       names.push(says ? text : shownArg(text, option));
     }
@@ -349,24 +410,35 @@ function isFile({ text, expands }: Word): boolean {
 /** The name of a program, whatever the directory it is installed in and its version. */
 function programName(text: string): string {
   const name = text.replace(/^.*[/\\]/, "").replace(/\.(?:exe|cmd|bat)$/i, "");
-  if (/^python[\d.]+$/.test(name)) return "python";
+  const interpreter = name.replace(/[\d.]+$/, "");
+  if (interpreter !== name && Object.hasOwn(INTERPRETERS, interpreter)) return interpreter;
   return Object.hasOwn(ALIASES, name) ? ALIASES[name] : name;
 }
+
+/** An option of an interpreter, which a shell may have with a "+". */
+const isInterpreterOption = (text: string) => /^[-+]./s.test(text);
 
 /** The word that says what is run: the script of an interpreter, else the program. */
 function scriptIndex(words: Word[]): number {
   const name = programName(words[0].text);
-  const code = Object.hasOwn(INTERPRETERS, name) ? INTERPRETERS[name] : undefined;
-  if (!code) return 0;
+  if (!Object.hasOwn(INTERPRETERS, name)) return 0;
+  const { code, values, flags, words: before } = INTERPRETERS[name];
   let unknown = false;
   for (let at = 1; at < words.length; at++) {
     const { text } = words[at];
     if (code.test(text) || (isOption(text) && SECRET.test(text))) return 0;
-    if (INTERPRETER_VALUES.has(text) || (SHELLS.has(name) && /^[-+][a-zA-Z]*o$/.test(text))) at++;
-    else if (isOption(text)) unknown = text.startsWith("--") && !text.includes("=");
+    if (values?.test(text)) at++;
+    else if (isInterpreterOption(text)) unknown = text.startsWith("--") && !text.includes("=") && !flags?.test(text);
+    else if (at === 1 && before?.test(text)) continue;
     else return isFile(words[at]) || hasSubcommands(text) || (!unknown && /^[^\s]*\/[^\s]*$/.test(text)) ? at : 0;
   }
   return 0;
+}
+
+/** Whether the files given to a command are those that it works on: without its script found, one of them may be what it runs. */
+function countsFiles(words: Word[], script: number, tool: string): boolean {
+  if (script === 0 && Object.hasOwn(INTERPRETERS, tool)) return words.some(({ text }) => text === "--test");
+  return !["go", "deno"].includes(tool) || words[1]?.text !== "run";
 }
 
 /** A program that is installed goes by its name, one of the project by its path too. */
@@ -376,7 +448,7 @@ function toolOf({ text }: Word, place: Place): { tool: string; toolName: string 
   const path = fromHome(text);
   const installed = place.isOutside(path) ? /\/s?bin\/[^/]*$/ : /(?:^|\/)(?:\.bin|(?:\.?venv|env|node_modules|vendor|\.tox\/[^/]+)\/bin|\.?venv\/Scripts)\/[^/]*$/;
   if (!text.includes("/") || installed.test(path) || Object.values(ALIASES).includes(name)) return { tool: name, toolName };
-  return { tool: place.isTemporary(path) ? `${TEMPORARY}/${name}` : place.cleanWord(text).replace(/^(?:\.\/)+/, ""), toolName };
+  return { tool: place.isTemporary(path) ? `${TEMPORARY}/${name}` : place.clean(text).replace(/^(?:\.\/)+/, ""), toolName };
 }
 
 // ---------------------------------------------------------------- what is shown

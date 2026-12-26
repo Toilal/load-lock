@@ -44,29 +44,49 @@ export const WRAPPERS: Wrapper[] = [
   { words: ["python"], flags: /^-[uBEsIOb]+$/, values: ["-W", "-X"], ends: ["-m"], needsEnd: true },
 ];
 
-/** The interpreters, whose first word is the script that they run, with their options that leave none. */
-const SHELL_CODE = /^-[a-zA-Z]*[cs]$|^-$/;
-const NODE_CODE = /^-(?:[pe]+)?$|^--(?:eval|print|test)$/;
-export const INTERPRETERS: Record<string, RegExp> = {
-  bash: SHELL_CODE,
-  sh: SHELL_CODE,
-  zsh: SHELL_CODE,
-  dash: SHELL_CODE,
-  ksh: SHELL_CODE,
-  python: /^-[a-zA-Z]*[cm]$|^-$/,
-  node: NODE_CODE,
-  tsx: NODE_CODE,
-  "ts-node": NODE_CODE,
-  ruby: /^-[a-zA-Z]*e$|^-$/,
-  perl: /^-[a-zA-Z0-9]*[eE]$|^-$/,
-  php: /^-[rBRE]?$/,
-  Rscript: /^-e?$/,
-  lua: /^-e?$/,
+/** A program whose first word is the script that it runs. */
+interface Interpreter {
+  /** The options that leave no script to run. */
+  code: RegExp;
+  /** Those before the script whose value is the next word. */
+  values?: RegExp;
+  /** Long ones that take no value. One that is not known may, so only what looks like a file is a script behind it. */
+  flags?: RegExp;
+  /** What may come before the script. */
+  words?: RegExp;
+}
+
+const SHELL: Interpreter = {
+  code: /^-[a-zA-Z]*[cs][a-zA-Z]*$|^-$/,
+  values: /^[-+][a-bd-zA-Z]*[oO][a-bd-zA-Z]*$|^--(?:rcfile|init-file)$/,
+  flags: /^--(?:login|posix|noprofile|norc|restricted|verbose)$/,
+};
+const NODE: Interpreter = {
+  code: /^-(?:[pe]+)?$|^--(?:eval|print|test)$/,
+  values:
+    /^-[rC]$|^--(?:require|conditions|import|loader|experimental-loader|env-file|env-file-if-exists|tsconfig|disable-warning|unhandled-rejections|watch-path|title|dns-result-order|input-type|cpu-prof-dir|stack-trace-limit|icu-data-dir)$/,
+  flags: /^--(?:watch|enable-source-maps|expose-gc|cpu-prof|inspect|inspect-brk|no-[a-z-]+|trace-[a-z-]+)$/,
+  words: /^(?:watch|inspect)$/,
+};
+
+export const INTERPRETERS: Record<string, Interpreter> = {
+  bash: SHELL,
+  sh: SHELL,
+  zsh: SHELL,
+  dash: SHELL,
+  ksh: SHELL,
+  fish: { code: /^-[a-zA-Z]*c$|^-$/, values: /^-[Cdo]$/ },
+  python: { code: /^-[a-zA-Z]*[cm]$|^-$/, values: /^-[a-zA-Z]*[WX]$|^--check-hash-based-pycs$/ },
+  node: NODE,
+  tsx: NODE,
+  "ts-node": { code: NODE.code, values: /^-[rPOCID]$|^--(?:require|project|compiler-options|compiler|cwd|ignore|ignore-diagnostics)$/ },
+  ruby: { code: /^-[anlpswvSUW\d]*e$|^-$/, values: /^-(?:[a-z]*I|[rCE])$|^--(?:encoding|external-encoding|internal-encoding)$/ },
+  perl: { code: /^-[anlpswtTuUcSXi\d]*[eE]$|^-$/, values: /^-[a-z]*I$/ },
+  php: { code: /^-[rBRE]?$|^--(?:run|process-code|process-begin|process-end)$/, values: /^-[dczS]$|^--(?:define|php-ini|server)$/ },
+  Rscript: { code: /^-e?$/ },
+  lua: { code: /^-e?$/, values: /^-l$/ },
 };
 export const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
-
-/** Their options whose value is the next word, before the script. */
-export const INTERPRETER_VALUES = new Set(["-W", "-X", "-r", "--require", "-C", "--conditions", "--import", "--loader", "--experimental-loader", "--env-file", "--tsconfig", "-d", "-O", "+O", "--rcfile", "--init-file"]);
 
 export const ALIASES: Record<string, string> = { gradlew: "gradle", mvnw: "mvn", nodejs: "node" };
 
@@ -131,7 +151,7 @@ export function isFlag(tool: string, option: string): boolean {
 }
 
 /** Options whose value is a file that says what is run, as a configuration does, rather than one of the files it runs on. */
-export const FILE_OPTIONS = new Set(["-f", "-c", "-p", "-b", "-jar", "--file", "--config", "--config-file", "--configFile", "--project", "--build", "--manifest-path", "--settings", "--tsconfig"]);
+export const FILE_OPTIONS = new Set(["-f", "-c", "-p", "-b", "-jar", "-File", "--file", "--config", "--config-file", "--configFile", "--project", "--build", "--manifest-path", "--settings", "--tsconfig"]);
 /** Options written with a single dash and several letters. */
 export const LONG_OPTIONS = new Set(["-race", "-run", "-bench", "-count", "-short", "-cover", "-tags", "-timeout", "-parallel", "-jar", "-scheme"]);
 
