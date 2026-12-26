@@ -375,6 +375,50 @@ test("sampler: workers that live through one sample only count whole, long after
   assert.equal((await p.after(2)).r.memoryBytes, (300 + 4 * 150) * MIB);
 });
 
+test("sampler: workers first seen with their parent count for what they have beyond it, read or not", async (t) => {
+  for (const program of [10, 0]) {
+    const p = plantedProc(t);
+    p.put(10, { pgid: 10, ticks: IDLE, mib: 310, program });
+    for (const pid of [11, 12, 13, 14]) p.put(pid, { ...FORKED, mib: 330, program });
+    p.put(15, { ...FORKED, ppid: 14, mib: 370, program });
+    for (const pid of [10, 11, 12, 13, 14, 15]) rmSync(join(p.procRoot, String(pid), "smaps_rollup"));
+    await p.after(0);
+    assert.equal((await p.after(1)).r.memoryBytes, (310 + 4 * 20 + 40 + FILE_MIB) * MIB, program ? "not read" : "of another user");
+  }
+});
+
+test("sampler: workers that replace others while no reading is allowed add to all that their parent holds", async (t) => {
+  const p = plantedProc(t);
+  const workers = (pids: number[], own: number, part: number) => pids.forEach((pid) => p.put(pid, { ...FORKED, mib: part, ownMib: own, ownPartMib: part }));
+  p.put(10, { pgid: 10, ticks: IDLE, mib: 100, ownMib: 500, ownPartMib: 100 });
+  workers([11, 12, 13, 14], 505, 105);
+  await p.after(0);
+  [11, 12, 13, 14].forEach(p.end);
+  workers([21, 22, 23, 24], 560, 160);
+  for (const pid of [10, 21, 22, 23, 24]) rmSync(join(p.procRoot, String(pid), "smaps_rollup"));
+  assert.equal((await p.after(1)).r.memoryBytes, (500 + 4 * 60 + FILE_MIB) * MIB);
+});
+
+test("sampler: a process that the kernel protects keeps its estimate among others that are read", async (t) => {
+  const p = plantedProc(t);
+  p.put(10, { pgid: 10, ticks: IDLE, mib: 2, ownMib: 10, ownPartMib: 2 });
+  for (const pid of [11, 12, 13, 14]) {
+    p.put(pid, { ...FORKED, mib: 210 });
+    rmSync(join(p.procRoot, String(pid), "smaps_rollup"));
+  }
+  await p.after(0);
+  assert.equal((await p.after(1)).r.memoryBytes, (10 + 4 * 200) * MIB);
+});
+
+test("sampler: runs of a program that have the same address, as the system does not draw it, count each for its own", async (t) => {
+  const p = plantedProc(t);
+  for (const pid of [10, 11, 12]) p.put(pid, { pgid: 10, ticks: IDLE, mib: 100, program: 7 });
+  p.put(13, { ...FORKED, ppid: 12, mib: 100, program: 7 });
+  for (const pid of [10, 11, 12, 13]) rmSync(join(p.procRoot, String(pid), "smaps_rollup"));
+  await p.after(0);
+  assert.equal((await p.after(1)).r.memoryBytes, (300 + FILE_MIB) * MIB);
+});
+
 test("sampler: a process alone is read again when its files change, else rarely", async (t) => {
   const p = plantedProc(t);
   const put = (mib: number, filePages: number) => {
@@ -403,8 +447,8 @@ test("sampler: a process alone is read again once others came, as they may share
 
 test("the memory of processes that come is read, however long the others were read again", () => {
   const PROCESS: JobProcess = { pid: 10, ppid: 1, start: 1, ownMs: 0, reapedMs: 0, program: "a" };
-  const pair = [PROCESS, { ...PROCESS, pid: 11 }];
-  const others = [20, 21, 22].map((pid) => ({ ...PROCESS, pid, program: "b" }));
+  const pair = [PROCESS, { ...PROCESS, pid: 11, forked: true }];
+  const others = [20, 21, 22].map((pid) => ({ ...PROCESS, pid, program: "b", forked: pid > 20 }));
   for (let samples = 20; samples < 30; samples++) {
     let [now, spent] = [0, 0];
     const file = (pid: number, name: string) => {

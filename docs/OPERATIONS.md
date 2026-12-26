@@ -1132,8 +1132,10 @@ time for a job of a minute, 0.1 to 0.3 s for one of a few seconds. On macOS and 
 where each sample lists every process, it may take 5% of the time. What the figures do not tell:
 
 - A job shorter than a second has no figure, or than 3 s on Windows, where PowerShell starts first; a peak of memory between two samples, 2 s apart at most
-  for an old job on a machine that is not overloaded, is missed. On Linux, that of many forked
-  processes that come and go may be told lower than it was. The CPU time used after the last
+  for an old job on a machine that is not overloaded, is missed. On Linux, the memory that forked
+  processes share is read when the time allowed lets it be, and estimated until then from what each
+  has beyond its parent: too low when both allocated since, too high when the parent freed what they
+  share. For the processes of another user, or that the system protects, it stays an estimate. The CPU time used after the last
   sample, as to free a large memory, is estimated from the average.
 - What another program runs for the job is missed: the containers of `docker run` and
   `docker build`, a build server that ran before. A permit without a process has no figure.

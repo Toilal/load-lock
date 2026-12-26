@@ -33,11 +33,13 @@ interface Member {
   file: number;
   /** Its part of what the family holds: what the kernel gave it, and what it gained since. */
   part: number;
+  /** It came since the family was read: its part is what it has beyond all that the others hold. */
+  isBeyond: boolean;
 }
 
 /**
  * The processes forked from one another that still run the same program: each shows as its own the memory they share.
- * They hold together at least the sum of their parts, and at least what one of them has.
+ * They hold together at least the sum of their parts, or what one of them has, and what those that came since have beyond.
  */
 interface Family {
   members: Map<string, Member>;
@@ -90,14 +92,16 @@ export class ProportionalMemory {
       const member = known?.members.get(id);
       if (!member) family.lastCame = at;
       const part = member ? Math.max(0, member.part + resident.own - member.own) : 0;
-      family.members.set(id, { pid: process.pid, ppid: process.ppid, ...resident, part });
+      family.members.set(id, { pid: process.pid, ppid: process.ppid, ...resident, part, isBeyond: member?.isBeyond ?? true });
     }
     for (const [program, { members }] of families) {
-      const earlier = [...(before.get(program)?.members.values() ?? [])];
-      for (const [id, member] of members) {
-        if (members.size === 1) member.part = member.own;
-        else if (earlier.length && !before.get(program)!.members.has(id)) member.part = Math.max(0, member.own - highestAtFork(member, earlier, [...members.values()]));
-      }
+      const known = before.get(program)?.members;
+      const came = [...members].flatMap(([id, member]) => (known?.has(id) ? [] : [member]));
+      for (const member of came) member.part = Math.max(0, member.own - highestAtFork(member, [...(known?.values() ?? [])], [...members.values()]));
+      if (known && members.size > 1) continue;
+      const pids = new Set([...members.values()].map(({ pid }) => pid));
+      const first = [...members.values()].filter(({ ppid }) => !pids.has(ppid)).reduce<Member | undefined>((most, member) => (most && most.own >= member.own ? most : member), undefined);
+      if (first) Object.assign(first, { part: first.own, isBeyond: false });
     }
     return families;
   }
@@ -138,13 +142,12 @@ export class ProportionalMemory {
     for (const { member, rollup } of read) {
       const memory = proportional(rollup);
       // About to replace its program, it still runs in the memory of its parent itself, which is then given twice.
-      const isParents = rollup === read.find((other) => other.member.pid === member.ppid)?.rollup;
-      if (!memory || isParents) {
-        member.part = 0;
-        continue;
-      }
+      const isParents = memory && rollup === read.find((other) => other.member.pid === member.ppid)?.rollup;
+      // One that the kernel does not tell of, as it protects it, keeps its estimate.
+      if (isParents || (!memory && !this.resident(member.pid))) member.part = 0;
+      if (!memory || isParents) continue;
       family.shared += Math.max(0, memory.whole - memory.ownPart);
-      Object.assign(member, { own: memory.own, part: read.length === 1 ? memory.own : memory.ownPart });
+      Object.assign(member, { own: memory.own, part: read.length === 1 ? memory.own : memory.ownPart, isBeyond: false });
     }
   }
 
@@ -172,34 +175,46 @@ function freshForMs(family: Family, lastCame: number): number {
   return family.members.size === 1 && isSame && family.readAt >= lastCame ? ALONE_FRESH_FOR_MS : FRESH_FOR_MS;
 }
 
-/** The most that the process it was forked from can have had: all that a process shares with others of its family was there. */
+/**
+ * The most that the process it was forked from can have had: all that a process shares with others of its family was
+ * there. Without a trace of that one, what any other had; without any, nothing tells what it does not share.
+ */
 function highestAtFork({ ppid }: Member, earlier: Member[], members: Member[]): number {
-  const parent = earlier.filter(({ pid }) => pid === ppid);
-  const now = parent.length ? members.filter(({ pid }) => pid === ppid) : [];
-  return Math.max(...(parent.length ? parent : earlier).concat(now).map(({ own }) => own));
+  const isParent = ({ pid }: Member) => pid === ppid;
+  const parent = [...earlier, ...members].filter(isParent);
+  const from = parent.length ? parent : earlier;
+  return from.length ? Math.max(...from.map(({ own }) => own)) : Infinity;
 }
 
 function heldBy({ members }: Family): number {
-  let [parts, most] = [0, 0];
-  for (const { own, part } of members.values()) {
-    parts += part;
-    most = Math.max(most, own);
+  let [parts, most, beyond] = [0, 0, 0];
+  for (const { own, part, isBeyond } of members.values()) {
+    if (isBeyond) beyond += part;
+    else {
+      parts += part;
+      most = Math.max(most, own);
+    }
   }
-  return Math.max(parts, most);
+  return Math.max(Math.max(parts, most) + beyond, ...[...members.values()].map(({ own }) => own));
 }
 
 /**
  * The run of a program that each process is of. The kernel does not tell it of another user's processes: a forked one
- * is then of that of its parent, and those whose parent is gone are of one together.
+ * is then of that of its parent, and those whose parent is gone are of one together. So are those of a program that
+ * several unforked processes have, each being the first of its run: the system does not draw the addresses.
  */
 function programsOf(processes: JobProcess[]): (process: JobProcess) => string {
   const byPid = new Map(processes.map((process) => [process.pid, process]));
+  const firsts = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const { forked, program } of processes) if (!forked && program !== undefined) (firsts.has(program) ? ambiguous : firsts).add(program);
+  const isTold = ({ program }: JobProcess) => program !== undefined && !ambiguous.has(program);
   return (process) => {
     let first = process;
-    for (let parent; first.program === undefined && first.forked; first = parent) {
+    for (let parent; !isTold(first) && first.forked; first = parent) {
       parent = byPid.get(first.ppid);
       if (!parent || parent === first || parent.start > first.start) return "orphans";
     }
-    return first.program ?? `${first.pid}:${first.start}`;
+    return isTold(first) ? first.program! : `${first.pid}:${first.start}`;
   };
 }
