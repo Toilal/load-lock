@@ -48,7 +48,9 @@ export function recogniseJob(command: Command, cwd: string): JobIdentity | undef
   if (!text.trim()) return undefined;
   const ignored = new Set<string>();
   const pipelines = text.length > MAX_COMMAND ? undefined : typeof command === "string" ? parseShell(command) : [{ commands: [{ words: command.map(asWord), redirections: [] }] }];
-  const opened = pipelines && openShells(pipelines);
+  const leftOut = new Set<string>();
+  const opened = pipelines && openShells(pipelines, leftOut);
+  if (opened) for (const part of leftOut) ignored.add(part);
   const from = opened ? enterDirectory(opened, resolve(cwd), ignored) : { dir: resolve(cwd), pipelines: undefined };
   const place = new Place(from.dir, ignored);
   const work = from.pipelines ? describe(from.pipelines, place, ignored) : wholeCommand(text, place);
@@ -99,19 +101,23 @@ function wholeCommand(text: string, place: Place): Work {
 
 // ------------------------------------------------------------------ the shell
 
-/** Puts the commands of `bash -c "…"` in its place; undefined when they cannot be parsed. */
-function openShells(pipelines: Pipeline[], depth = 0): Pipeline[] | undefined {
+/** Puts the commands of `bash -c "…"` in its place, and leaves out what filters the output; undefined when they cannot be parsed. */
+function openShells(pipelines: Pipeline[], ignored: Set<string>, depth = 0): Pipeline[] | undefined {
   const opened: Pipeline[] = [];
-  for (const pipeline of pipelines) {
-    const script = pipeline.commands.length === 1 ? shellScript(pipeline.commands[0].words) : undefined;
+  for (const { after, commands } of pipelines) {
+    let count = commands.length;
+    while (count > 1 && OUTPUT_FILTERS.has(programName(commands[count - 1].words[0].text))) ignored.add(`| ${shown(commands[--count].words)}`);
+    for (const { redirections } of commands) for (const redirection of redirections) ignored.add(shownRedirection(redirection));
+    const script = count === 1 ? shellScript(commands[0].words) : undefined;
     if (script === undefined) {
-      opened.push(pipeline);
+      opened.push({ after, commands: commands.slice(0, count) });
       continue;
     }
     const parsed = depth < MAX_SHELLS ? parseShell(script) : undefined;
-    const inner = parsed && openShells(parsed, depth + 1);
+    const inner = parsed && openShells(parsed, ignored, depth + 1);
     if (!inner) return undefined;
-    opened.push({ ...inner[0], after: pipeline.after }, ...inner.slice(1));
+    for (const wrapper of unwrap(commands[0].words).wrappers) ignored.add(wrapper);
+    opened.push({ ...inner[0], after }, ...inner.slice(1));
   }
   return opened;
 }
@@ -222,12 +228,7 @@ function describe(pipelines: Pipeline[], place: Place, ignored: Set<string>): Wo
 
   const all: { operator: string; command: DescribedCommand }[] = [];
   for (const { after = ";", commands } of kept) {
-    let count = commands.length;
-    while (count > 1 && OUTPUT_FILTERS.has(programName(commands[count - 1].words[0].text))) ignored.add(`| ${shown(commands[--count].words)}`);
-    commands.forEach(({ words, redirections }, i) => {
-      for (const redirection of redirections) ignored.add(shownRedirection(redirection));
-      if (i < count) all.push({ operator: i ? "|" : after, command: describeCommand(words, place, ignored) });
-    });
+    commands.forEach(({ words }, i) => all.push({ operator: i ? "|" : after, command: describeCommand(words, place, ignored) }));
   }
   all[0].operator = "";
   const joined = (name: (command: DescribedCommand) => string) => all.map(({ operator, command }) => (operator ? ` ${operator} ` : "") + name(command)).join("");

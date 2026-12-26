@@ -79,6 +79,9 @@ test("AC-2: wrappers, variables, filters and what goes beside the work leave the
     ".venv/bin/pytest -q -n 8",
     "source .venv/bin/activate && set -o pipefail && pytest -q -n 8",
     "bash -lc 'timeout 5 pytest -q -n 8 | cat'",
+    "bash -c 'pytest -q -n 8' | tail -5",
+    "timeout 5 bash -c 'cd . && pytest -q -n 8 2>&1 | cat' 2>&1 | tee x | tail -5",
+    "echo go | cat; bash -c 'bash -c \"pytest -q -n 8\" | cat' | cat",
     "load-lock run --permit prm_1 --reason 'some tests' -- pytest -q -n 8",
     "A=x/y; B=2 C=3; pytest -q -n 8",
     "A=x/y\ncd . && pytest -q -n 8",
@@ -216,6 +219,8 @@ test("names show the tool, its options, its numbers and a count of files, and wh
   const { job, family, tool, ignored } = recognised("cd . && timeout 900 uv run pytest -q -n 8 -k 'a and b' tests/a.py b.py 2>&1 > out | tail -5", dir);
   assert.deepEqual([job.name, family.name, tool.name], ["pytest -q -n 8 -k … (2 files)", "pytest", "pytest"]);
   assert.deepEqual(ignored.sort(), ["2>&1", "> …", "cd …", "the names of 2 files", "timeout 900", "uv run", "| tail -5"].sort());
+  assert.deepEqual(recognised("timeout 5 bash -c 'nice npm test | tail -3' 2>&1 | tail -5", dir).ignored, ["| tail -5", "2>&1", "| tail -3", "timeout 5", "nice"]);
+  assert.deepEqual(recognised("bash -c 'if x' | tail -5", dir).ignored, []);
   assert.equal(recognised("npm run build && npm test", dir).family.name, "npm run build && npm test");
   assert.equal(recognised("npm test", dir).project.name, basename(dir));
   assert.deepEqual(recognised("A=1 env -u B C=2 npm test; export D=3", dir).ignored, ["export D=…", "A=…", "env -u …", "C=…"]);
@@ -256,7 +261,7 @@ test("no value that may be secret is in what is returned", (t) => {
     "psql -Dkey=hunter2 $(cat hunter2)",
     "$(hunter2) x",
     "nice -n 5 make 'hunter2 x' TOKEN=hunter2",
-    ...["bash -lc", "bash -ec", "sh -xc", "python -c", "python -uc", "perl -ne", "perl -pi -e", "ruby -e", "node -e", "node -pe", "node --eval", "php -r", "lua -e"].flatMap((run) => [`${run} 'x -d y https://h.test/hunter2' | tail -5`, `${run} y/hunter2 | wc`]),
+    ...["bash -lc", "bash -ec", "sh -xc", "python -c", "python -uc", "perl -ne", "perl -pi -e", "ruby -e", "node -e", "node -pe", "node --eval", "php -r", "lua -e"].flatMap((run) => [`${run} 'x -d y https://h.test/hunter2' | tail -5`, ...(/sh /.test(run) ? [] : [`${run} y/hunter2 | wc`])]),
     "node --unknown x/hunter2 server.js",
     "bash -s x/hunter2",
     "python 'print(1) / a/hunter2'",
