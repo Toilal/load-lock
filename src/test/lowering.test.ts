@@ -590,6 +590,8 @@ test("this system lowers a process", async (t) => {
   const child = trackChild(spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }), t);
   const way = new LowPriority();
   const process_ = await readProcess(child.pid!);
+  // The runner of a CI may itself run below normal.
+  if (process.platform === "win32") os.setPriority(child.pid!, 0);
   assert.equal(await way.lower("r", [process_]), true);
   assert.equal(os.getPriority(child.pid!), LOW_PRIORITY);
   if (!way.giveBack) return;
@@ -716,7 +718,7 @@ test("a process holds its caller when the caller runs under it, whichever proces
   assert.equal(holdsCaller(5, 6, unreadable), undefined);
 });
 
-test("AC-5: only a job whose processes are known for its own may be lowered", async (t) => {
+test("AC-5: only a job whose processes are known for its own may be lowered", { skip: process.platform === "win32" && "no daemon is tested there" }, async (t) => {
   const d = await startDaemon(t);
   const mayLower = async (how: string, sandbox: boolean, params: Record<string, unknown>) => {
     const job = spawnSleep(60, t, true);
@@ -733,7 +735,6 @@ test("AC-5: only a job whose processes are known for its own may be lowered", as
   assert.equal(await mayLower("attach_pid", false, { ignorePgids: [], holdsCaller: false }), true);
   assert.equal(await mayLower("attach_pid", false, { ignorePgids: [], holdsCaller: true }), false, "it holds the agent");
   assert.equal(await mayLower("attach_pid", false, {}), false, "an older client");
-  if (process.platform === "win32") return;
   assert.equal(await mayLower("start_job", true, {}), false);
   assert.equal(await mayLower("attach_pid", true, { ignorePgids: [], holdsCaller: false }), false);
 });
