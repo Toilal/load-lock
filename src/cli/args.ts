@@ -93,7 +93,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
       { names: ["decline"], desc: "decline an offered permit (capacity passes to the next waiter)", required: ["offer"] },
       { names: ["rejoin"], desc: "rejoin the queue after your offer expired or you declined", required: ["id"], optional: ["agent"] },
       { names: ["mark-started"], desc: "mark a permit, given by --permit or LOAD_LOCK_PERMIT, as started when no pid can be attached", optional: ["permit"] },
-      { names: ["attach-pid"], desc: "tie a running process and its process group to a permit, given by --permit or LOAD_LOCK_PERMIT (auto-release on exit); --command is that of the process, when it is not the one given to acquire", required: ["pid"], optional: ["permit", "command"] },
+      { names: ["attach-pid"], desc: "tie a running process and its process group to a permit, given by --permit or LOAD_LOCK_PERMIT (auto-release on exit); --command is that of the process, when it is not the one given to acquire, run in the current directory unless it starts with cd <dir> &&", required: ["pid"], optional: ["permit", "command"] },
       { names: ["heartbeat"], desc: "renew the untracked-permit lease of an agent (adapters call this periodically)", optional: ["agent"] },
     ],
   },

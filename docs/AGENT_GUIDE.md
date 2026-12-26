@@ -143,9 +143,11 @@ Notes on the details:
   with `mark_started`, check it yourself and release the permit once it is over.
 - `command` is the exact command you will run (`--command` on the CLI), so that
   the job is recognised from one run to the next, whatever its `op_key` and its
-  worktree. It is never run from there, and neither kept nor shown to other
-  agents: the daemon gets hashes and a name where any value but a number is
-  masked, as in `pytest -q -k … (3 files)`. Work started through
+  worktree. Start it with `cd <dir> &&` when it runs elsewhere than in the
+  directory of your session, or than `--cwd` for `load-lock acquire`. This does
+  not run it, and it is neither kept nor shown to other agents: the daemon gets
+  hashes and a name where any value but a number is masked, as in
+  `pytest -q -k … (3 files)`. Work started through
   `run_with_permit` or `load-lock run` gives its own; give it to `attach_pid`
   when the process runs another command than the one given to `acquire`.
 - `wait_ms` makes `acquire` wait for capacity: default 0, capped at the

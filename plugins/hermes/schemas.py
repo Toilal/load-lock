@@ -93,7 +93,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
             "properties": {
                 "reason": _str_param("Why you need the machine (shown to other agents, e.g. 'cargo test --all in worktree feat-x')"),
                 "op_key": _str_param("Stable key for the pending operation (idempotency; e.g. 'wt-feat-x/cargo-test')"),
-                "command": _str_param("The exact command you will run, to recognise the job whatever its op_key; it is neither run nor shown to other agents, and not kept: only a masked name and hashes are"),
+                "command": _str_param("The exact command you will run, to recognise the job whatever its op_key; it is neither run nor shown to other agents, and not kept: only a masked name and hashes are. Start it with cd <dir> && when it runs elsewhere than in the directory of your session"),
                 "agent_id": _str_param("Override agent identity (rarely needed); give the same one to load_lock_claim, load_lock_cancel, load_lock_rejoin, load_lock_pending and load_lock_wait_for_turn"),
                 "label_prefix": _str_param("Prefix prepended to your holder label so sandboxed clients are identifiable"),
                 "wait_ms": _int_param("Bounded blocking wait for capacity, clamped by config (default 0)"),
@@ -257,7 +257,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
             "properties": {
                 "permit_token": _str_param("Token from acquire/claim"),
                 "pid": _int_param("Process id to attach (must be positive)"),
-                "command": _str_param("The command of the process, when it is not the one given to load_lock_acquire"),
+                "command": _str_param("The command of the process, when it is not the one given to load_lock_acquire, with the same cd <dir> && when needed"),
             },
             "required": ["permit_token", "pid"],
         },

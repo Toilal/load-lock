@@ -333,6 +333,7 @@ test("AC-1, AC-5: a request has the job of its command, kept over a restart, wit
 
 test("the command that is started is the one that counts, on every surface", { skip: process.platform === "win32" && "POSIX process groups" }, async (t) => {
   const d = await startDaemon(t);
+  const elsewhere = repository(t);
   const mcp = await connectMcp(t, d);
   const surfaces: Record<string, (name: string, input: Record<string, unknown>) => Promise<any>> = {
     mcp: async (name, input) => JSON.parse(((await mcp.callTool({ name, arguments: input })).content as { text: string }[])[0].text),
@@ -349,10 +350,11 @@ test("the command that is started is the one that counts, on every surface", { s
     await call("job_stop", { job_id: job.job_id });
     await until("the permit is free", async () => (await call("status", {})).pools[0].used === 0);
 
-    for (const [op_key, command, name] of [["attach", "make -j4", "make -j4"], ["attach-2", undefined, "npm test"]] as const) {
+    for (const [op_key, command, name] of [["attach", `cd ${elsewhere} && make -j4`, "make -j4"], ["attach-2", undefined, "npm test"]] as const) {
       const child = spawnSleep(30, t);
       await call("attach_pid", { permit_token: await start(op_key, "npm test"), pid: child.pid, command });
       assert.equal((await entryOf(d, agent_id, op_key)).job?.job.name, name, agent_id);
+      if (command) assert.deepEqual((await entryOf(d, agent_id, op_key)).job?.project, recognised("make", elsewhere).project, "of the directory it enters");
       child.kill();
       await until("the permit is free", async () => (await call("status", {})).pools[0].used === 0);
     }

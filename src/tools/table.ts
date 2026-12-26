@@ -27,7 +27,7 @@ const flag = (description: string) => ({ type: "boolean", description }) as cons
 const ACT_AS = text("The agent_id given to acquire, if any");
 const SHOW_OFFERS_OF = text("The agent_id given to acquire, if any: the result shows the offers of that agent");
 const PERMIT_TOKEN = requiredText("Permit token from acquire/claim");
-const COMMAND = text("The exact command you will run, to recognise the job whatever its op_key; it is neither run nor shown to other agents, and not kept: only a masked name and hashes are");
+const COMMAND = text("The exact command you will run, to recognise the job whatever its op_key; it is neither run nor shown to other agents, and not kept: only a masked name and hashes are. Start it with cd <dir> && when it runs elsewhere than in the directory of your session");
 const JOB_ID = requiredText("A job_id from run_with_permit");
 
 interface MaybeAs {
@@ -347,7 +347,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     title: "Attach pid to permit",
     description:
       "Associate a process you already started (e.g. a harness background task's shell) with your claimed permit. Atomic: fails if the permit was reclaimed. The permit is then released automatically once every process of its process group has exited, background children included. The result's `tracks` says what is watched: `pid` when only that process is, because its group also holds the harness or the shell that started it (no job control), no group is found, or on Windows; the permit is then released when it exits, even if its children still run. A reused pid is told apart by its start time on Linux and macOS. Prefer run_with_permit for full lifecycle ownership.",
-    params: { permit_token: PERMIT_TOKEN, pid: { type: "integer", minimum: 1, description: "Process id to attach" }, command: text("The command of the process, when it is not the one given to acquire"), agent_id: SHOW_OFFERS_OF },
+    params: { permit_token: PERMIT_TOKEN, pid: { type: "integer", minimum: 1, description: "Process id to attach" }, command: text("The command of the process, when it is not the one given to acquire, with the same cd <dir> && when needed"), agent_id: SHOW_OFFERS_OF },
     required: ["permit_token", "pid"],
     async run(input, host) {
       const client = { request: (method: string, params: Record<string, unknown>) => request(input, host, method, params) };
