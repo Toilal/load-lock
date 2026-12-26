@@ -41,6 +41,8 @@ class Seen {
 
 export const LOW_WEIGHT = 10;
 const FULL_WEIGHT = 100;
+/** How systemd writes "infinity". */
+const NO_LIMIT = String(2n ** 64n - 1n);
 /** What a call to systemd may take before it is given up. */
 const CALL_TIMEOUT_MS = 5_000;
 /** How long systemd may take to move the first process once it accepted to. */
@@ -117,6 +119,7 @@ export class OwnScope implements Way {
         const properties = [
           ["PIDs", "au", "1", String(first.pid)],
           ["CPUWeight", "t", String(LOW_WEIGHT)],
+          ["TasksMax", "t", this.tasksOf(home)],
           // Lets the daemon move the rest of the job itself, and leaves its other processes alone when one runs out of memory.
           ["Delegate", "b", "true"],
           ["CollectMode", "s", "inactive-or-failed"],
@@ -194,6 +197,12 @@ export class OwnScope implements Way {
       });
       return !limited && Number(weight) === FULL_WEIGHT && (tasks === "max" || Number(tasks) >= mostTasks);
     });
+  }
+
+  /** The most tasks a group may have, as systemd writes it. */
+  private tasksOf(group: string): string {
+    const most = this.read(group, "pids.max") ?? "max";
+    return most === "max" ? NO_LIMIT : most;
   }
 
   private async arrives(pid: number, requestId: string): Promise<boolean> {

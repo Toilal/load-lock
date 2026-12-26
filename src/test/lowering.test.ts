@@ -377,7 +377,7 @@ test("AC-2 and AC-4: a scope is made for the job, all its processes are moved th
   const s = plantedSystemd(t);
   assert.equal(await s.scope.lower("req_1", [second, first]), true);
   const start = s.calls.at(-1)!;
-  assert.deepEqual(start.slice(start.indexOf("StartTransientUnit") + 2, -1).slice(0, 10), ["load-lock-req_1.scope", "fail", "5", "PIDs", "au", "1", "10", "CPUWeight", "t", "10"]);
+  assert.deepEqual(start.slice(start.indexOf("StartTransientUnit") + 2, -1).slice(0, 13), ["load-lock-req_1.scope", "fail", "6", "PIDs", "au", "1", "10", "CPUWeight", "t", "10", "TasksMax", "t", "1000"]);
   assert.deepEqual(s.scope.keep("req_1", [first, second]), { changed: 1, beyond: [] });
   s.put(12, TERMINAL);
   s.put(13, SCOPE);
@@ -386,6 +386,16 @@ test("AC-2 and AC-4: a scope is made for the job, all its processes are moved th
   const { changed, beyond } = s.scope.keep("req_1", [12, 13, 14, 15].map(processOf));
   assert.deepEqual([changed, beyond.map(({ pid }) => pid)], [1, [14]], "one put elsewhere stays there");
   assert.deepEqual(s.moved(), [11, 12], "nor is a pid that was given again");
+});
+
+test("the scope of a job may have as many tasks as the unit it leaves", async (t) => {
+  for (const [most, asked] of [["5000\n", "5000"], ["max\n", "18446744073709551615"]]) {
+    const s = plantedSystemd(t);
+    s.set(TERMINAL, { "pids.max": most });
+    assert.equal(await s.scope.lower("req_1", [first]), true);
+    const start = s.calls.at(-1)!;
+    assert.equal(start[start.indexOf("TasksMax") + 2], asked);
+  }
 });
 
 test("the weight is given back to the scope as long as it exists", async (t) => {
