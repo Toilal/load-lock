@@ -44,14 +44,29 @@ export const WRAPPERS: Wrapper[] = [
   { words: ["python"], flags: /^-[uBEsIOb]+$/, values: ["-W", "-X"], ends: ["-m"], needsEnd: true },
 ];
 
+/** The interpreters, whose first word is the script that they run, with their options that leave none. */
+const SHELL_CODE = /^-[a-zA-Z]*[cs]$|^-$/;
+const NODE_CODE = /^-(?:[pe]+)?$|^--(?:eval|print|test)$/;
+export const INTERPRETERS: Record<string, RegExp> = {
+  bash: SHELL_CODE,
+  sh: SHELL_CODE,
+  zsh: SHELL_CODE,
+  dash: SHELL_CODE,
+  ksh: SHELL_CODE,
+  python: /^-[a-zA-Z]*[cm]$|^-$/,
+  node: NODE_CODE,
+  tsx: NODE_CODE,
+  "ts-node": NODE_CODE,
+  ruby: /^-[a-zA-Z]*e$|^-$/,
+  perl: /^-[a-zA-Z0-9]*[eE]$|^-$/,
+  php: /^-[rBRE]?$/,
+  Rscript: /^-e?$/,
+  lua: /^-e?$/,
+};
 export const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 
-/** Programs whose first word is the script that they run. */
-export const INTERPRETERS = new Set([...SHELLS, "python", "node", "tsx", "ts-node", "ruby", "perl", "php", "Rscript", "lua"]);
 /** Their options whose value is the next word, before the script. */
-export const INTERPRETER_VALUES = new Set(["-W", "-X", "-r", "--require", "-C", "--conditions", "--import", "--loader", "--experimental-loader", "--env-file", "--tsconfig"]);
-/** Those that leave no script to run. */
-export const WITHOUT_SCRIPT = new Set(["-c", "-e", "-p", "-m", "-pe", "--eval", "--print", "--test", "-s", "-"]);
+export const INTERPRETER_VALUES = new Set(["-W", "-X", "-r", "--require", "-C", "--conditions", "--import", "--loader", "--experimental-loader", "--env-file", "--tsconfig", "-d", "-O", "+O", "--rcfile", "--init-file"]);
 
 export const ALIASES: Record<string, string> = { gradlew: "gradle", mvnw: "mvn", nodejs: "node" };
 
@@ -81,6 +96,8 @@ const NESTED: Record<string, string[]> = {
   podman: ["compose", "container", "image"],
   uv: ["pip", "tool"],
 };
+
+export const hasSubcommands = (tool: string) => Object.hasOwn(SUBCOMMANDS, tool);
 
 /** How many words say what `tool` does, once those in `known` were read. */
 export function subcommandsOf(tool: string, known: string[]): number {

@@ -93,6 +93,13 @@ test("AC-3: the options and the number of files make jobs of one family, another
   assert.equal(common("docker compose build", "docker compose up", dir), "tool");
   assert.equal(common("make -j$(nproc) test", "make test", dir), "family");
   assert.equal(common("node build.js", "node bench.js", dir), "project", "a script is what it runs");
+  for (const [run, other] of [["bash -e", ".sh"], ["bash -euo pipefail", ".sh"], ["bash -x -o pipefail", ""], ["python3 -u", ".py"], ["perl -w", ".pl"], ["php -d a=b", ".php"], ["node --import tsx", ".ts"], ["node --enable-source-maps", ".js"]]) {
+    assert.equal(common(`${run} ./bench${other}`, `${run} ./build${other}`, dir), "project", run);
+    assert.equal(recognised(`${run} ./bench${other}`, dir).tool.name, `bench${other}`, run);
+  }
+  assert.equal(common("php artisan test", "php artisan migrate", dir), "tool");
+  assert.equal(recognised("php artisan test", dir).family.name, "artisan test");
+  assert.equal(common("python manage.py test a", "python manage.py test b", dir), "family");
   assert.equal(common("cargo build && cargo test", "cargo test", dir), "tool");
   assert.equal(common("cargo build", "npm test", dir), "project");
 });
@@ -219,6 +226,10 @@ test("no value that may be secret is in what is returned", (t) => {
     "psql -Dkey=hunter2 $(cat hunter2)",
     "$(hunter2) x",
     "nice -n 5 make 'hunter2 x' TOKEN=hunter2",
+    ...["bash -lc", "bash -ec", "sh -xc", "python -c", "python -uc", "perl -ne", "perl -pi -e", "ruby -e", "node -e", "node -pe", "node --eval", "php -r", "lua -e"].flatMap((run) => [`${run} 'x -d y https://h.test/hunter2' | tail -5`, `${run} y/hunter2 | wc`]),
+    "node --unknown x/hunter2 server.js",
+    "bash -s x/hunter2",
+    "python 'print(1) / a/hunter2'",
     ["tool", "hunter2", "--key", "hunter2"],
   ];
   for (const command of commands) assert.doesNotMatch(JSON.stringify(recognised(command, dir)), /hunter2/, String(command));

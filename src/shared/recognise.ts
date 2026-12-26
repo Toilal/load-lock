@@ -15,6 +15,7 @@ import {
   ALIASES,
   FILE_OPTIONS,
   FLAGS,
+  hasSubcommands,
   INTERPRETER_VALUES,
   INTERPRETERS,
   LIGHT_COMMANDS,
@@ -22,7 +23,6 @@ import {
   OUTPUT_FILTERS,
   SHELLS,
   subcommandsOf,
-  WITHOUT_SCRIPT,
   type Wrapper,
   WRAPPERS,
 } from "./command-tools.js";
@@ -332,12 +332,16 @@ function programName(text: string): string {
 
 /** The word that says what is run: the script of an interpreter, else the program. */
 function scriptIndex(words: Word[]): number {
-  if (!INTERPRETERS.has(programName(words[0].text))) return 0;
+  const name = programName(words[0].text);
+  const code = Object.hasOwn(INTERPRETERS, name) ? INTERPRETERS[name] : undefined;
+  if (!code) return 0;
+  let unknown = false;
   for (let at = 1; at < words.length; at++) {
     const { text } = words[at];
-    if (WITHOUT_SCRIPT.has(text) || (isOption(text) && SECRET.test(text))) return 0;
-    if (INTERPRETER_VALUES.has(text)) at++;
-    else if (!isOption(text)) return isFile(words[at]) || text.includes("/") ? at : 0;
+    if (code.test(text) || (isOption(text) && SECRET.test(text))) return 0;
+    if (INTERPRETER_VALUES.has(text) || (SHELLS.has(name) && /^[-+][a-zA-Z]*o$/.test(text))) at++;
+    else if (isOption(text)) unknown = text.startsWith("--") && !text.includes("=");
+    else return isFile(words[at]) || hasSubcommands(text) || (!unknown && /^[^\s]*\/[^\s]*$/.test(text)) ? at : 0;
   }
   return 0;
 }
