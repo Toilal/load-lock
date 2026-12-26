@@ -30,8 +30,10 @@ interface Planted {
   ticks: [number, number, number, number];
   /** Proportional memory. */
   mib?: number;
-  /** Memory shared with nobody: the same unless told. */
+  /** Memory backed by no file: the same unless told. */
   ownMib?: number;
+  /** Its proportional part of that: all of it unless told. */
+  ownPartMib?: number;
   mark?: string;
   /** Still running the program of its parent. */
   forked?: boolean;
@@ -50,13 +52,13 @@ function plantedProc(t: CleanupScope) {
   return {
     sampler,
     procRoot,
-    put(pid: number, { pgid, ppid = 1, startTime = pid, ticks, mib, ownMib = mib, mark, forked }: Planted) {
+    put(pid: number, { pgid, ppid = 1, startTime = pid, ticks, mib, ownMib = mib, ownPartMib = ownMib, mark, forked }: Planted) {
       const dir = join(procRoot, String(pid));
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "stat"), `${pid} (a) b) R ${ppid} ${pgid} ${pgid} 0 -1 ${0x400000 + (forked ? 0x40 : 0)} 1 2 3 4 ${ticks.join(" ")} 20 0 1 0 ${startTime} 1000 10`);
       writeFileSync(join(dir, "environ"), `A=b\0${mark ? `${JOB_MARK_ENV}=${mark}\0` : ""}`);
-      if (mib === undefined || ownMib === undefined) return;
-      writeFileSync(join(dir, "smaps_rollup"), `Rss: 9 kB\nPss: ${mib * 1024} kB\nPss_Anon: 1 kB\nAnonymous: ${ownMib * 1024} kB\n`);
+      if (mib === undefined || ownMib === undefined || ownPartMib === undefined) return;
+      writeFileSync(join(dir, "smaps_rollup"), `Rss: 9 kB\nPss: ${mib * 1024} kB\nPss_Anon: ${ownPartMib * 1024} kB\nAnonymous: ${ownMib * 1024} kB\n`);
       writeFileSync(join(dir, "statm"), `9999 ${ownMib * 256 + 100} 100 1 0 1 0`);
     },
     end: (pid: number) => rmSync(join(procRoot, String(pid)), { recursive: true }),
@@ -278,12 +280,38 @@ test("sampler: a job that is gone gives nothing more, and a /proc that cannot be
   await assert.rejects(p.after(5), /cannot be read/);
 });
 
-test("sampler: a forked process counts for the memory it has beyond its parent", async (t) => {
+test("sampler: what forked processes share counts once, and what each allocated since counts whole", async (t) => {
   const p = plantedProc(t);
   p.put(10, { pgid: 10, ticks: IDLE, mib: 100 });
   await p.after(0);
-  for (const pid of [11, 12]) p.put(pid, { pgid: 10, ppid: 10, ticks: IDLE, mib: 40, ownMib: 95, forked: true });
-  p.put(13, { pgid: 10, ppid: 10, ticks: IDLE, mib: 40, ownMib: 130, forked: true });
+  const forked = { pgid: 10, ppid: 10, ticks: IDLE, forked: true };
+  const share = (own: number, since: number) => ({ mib: own / 4 + since, ownMib: own + since, ownPartMib: own / 4 + since });
+  p.put(10, { pgid: 10, ticks: IDLE, ...share(100, 0) });
+  for (const pid of [11, 12, 13]) p.put(pid, { ...forked, ...share(100, 0) });
+  assert.equal((await p.after(1)).r.memoryBytes, 100 * MIB, "nothing allocated since");
+
+  p.put(10, { pgid: 10, ticks: IDLE, ...share(100, 300) });
+  for (const pid of [11, 12, 13]) p.put(pid, { ...forked, ...share(100, 150) });
+  assert.equal((await p.after(0.5)).r.memoryBytes, (100 + 300 + 3 * 150) * MIB, "before they are read again");
+  assert.equal((await p.after(10)).r.memoryBytes, (100 + 300 + 3 * 150) * MIB, "once they are");
+});
+
+test("sampler: a process that runs in the memory of its parent itself counts once", async (t) => {
+  const p = plantedProc(t);
+  p.put(10, { pgid: 10, ticks: IDLE, mib: 110, ownMib: 100 });
+  p.put(11, { pgid: 10, ppid: 10, ticks: IDLE, mib: 110, ownMib: 100, forked: true });
+  await p.after(0);
+  assert.equal((await p.after(1)).r.memoryBytes, 110 * MIB);
+});
+
+test("sampler: forked processes that cannot be read count for what they have beyond their parent", async (t) => {
+  const p = plantedProc(t);
+  p.put(10, { pgid: 10, ticks: IDLE, mib: 100 });
+  for (const [pid, ownMib] of [[11, 95], [12, 130]]) {
+    p.put(pid, { pgid: 10, ppid: 10, ticks: IDLE, mib: 40, ownMib, forked: true });
+    rmSync(join(p.procRoot, String(pid), "smaps_rollup"));
+  }
+  await p.after(0);
   assert.equal((await p.after(1)).r.memoryBytes, 130 * MIB);
 });
 
