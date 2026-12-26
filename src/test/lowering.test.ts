@@ -205,6 +205,35 @@ test("AC-5: a job that holds the agent, or whose pid may be that of someone else
   }
 });
 
+test("AC-1: a job started in another one does not count as something else that asks for CPU", async () => {
+  const nested = (ofA: number, ofB: number, rest: number) => {
+    const m = machine();
+    m.set("short", { a: ofA, b: ofB }, rest);
+    m.holds("a", 100, 200, 201);
+    m.holds("b", 200, 201);
+    return m;
+  };
+  const waiting = nested(10, 10, 0);
+  await waiting.pass(60);
+  assert.deepEqual(waiting.done, [], "the outer job only waits for it");
+  const both = nested(10, 5, 0);
+  await both.pass(12);
+  assert.deepEqual(both.done, ["cpu_weight b 200,201"], "the outer job has work of its own");
+  both.set("short", { a: 9.9, b: 9.9 }, 0.1);
+  await both.pass(33);
+  assert.deepEqual(both.done.slice(1), ["back b"]);
+  const other = nested(9, 9, 1);
+  await other.pass(12);
+  assert.deepEqual(other.done, ["cpu_weight b 200,201"], "another program asks for CPU");
+  const deeper = machine();
+  deeper.set("short", { a: 10, b: 10, c: 10 });
+  deeper.holds("a", 100, 200, 300);
+  deeper.holds("b", 200, 300);
+  deeper.holds("c", 300);
+  await deeper.pass(60);
+  assert.deepEqual(deeper.done, []);
+});
+
 test("the processes of a job started in another one are left to it", async () => {
   const m = machine();
   m.set("short", { a: 5, b: 5 });

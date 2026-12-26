@@ -145,15 +145,22 @@ export class Lowering {
     return processesOf(requestId).filter(({ pid }) => !others.has(pid));
   }
 
-  /** The CPU time that each job used since the last look, and the rest of the machine where it is known. */
-  private usesOf({ jobs, usedMs, outsideMs }: JobsSeen): { ofJob: Map<string, number>; outside?: number } | undefined {
+  /** The cores that each job used since the last look, without those of the jobs started in it, and the rest of the machine where it is known. */
+  private usesOf({ jobs, processesOf, usedMs, outsideMs }: JobsSeen): { ofJob: Map<string, number>; outside?: number } | undefined {
     const at = this.now();
     const before = this.last;
     this.last = { at, usedMs: new Map(jobs.map(({ requestId }) => [requestId, usedMs(requestId)])), outsideMs };
     if (!before || at <= before.at) return undefined;
     const cores = (from: number, to: number) => Math.max(0, to - from) / (at - before.at);
+    const ofJob = new Map<string, number>();
+    const pids = new Map(jobs.map(({ requestId }) => [requestId, new Set(processesOf(requestId).map(({ pid }) => pid))]));
+    for (const { requestId } of [...jobs].reverse()) {
+      const inside = [...ofJob].filter(([id]) => [...pids.get(id)!].some((pid) => pids.get(requestId)!.has(pid)));
+      const all = cores(before.usedMs.get(requestId) ?? 0, this.last.usedMs.get(requestId)!);
+      ofJob.set(requestId, Math.max(0, all - inside.reduce((sum, [, used]) => sum + used, 0)));
+    }
     return {
-      ofJob: new Map([...this.last.usedMs].map(([id, used]) => [id, cores(before.usedMs.get(id) ?? 0, used)])),
+      ofJob,
       ...(outsideMs !== undefined && { outside: cores(before.outsideMs ?? outsideMs, outsideMs) }),
     };
   }
