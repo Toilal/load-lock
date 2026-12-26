@@ -114,6 +114,7 @@ export class Lowering {
       const told = lowered && lowered.until === undefined ? lowered : undefined;
       const way = this.options.ways.find((way) => way.isLowered?.(requestId) ?? way.how === told?.how);
       if (way) this.record(requestId, way, told);
+      else if (told) this.options.tell(requestId, { ...told, until: Date.now() });
     }
   }
 

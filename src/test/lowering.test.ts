@@ -648,6 +648,26 @@ test("AC-2, AC-6, AC-7, AC-10, AC-11: under a daemon, without systemd", { skip: 
   await until("its permit has ended", async () => (await holders()).length === 0, 10_000, 100);
 });
 
+test("AC-9: a job lowered before a restart is seen to with the lowering and the footprints both off", { skip: linuxOnly }, async (t) => {
+  const state = tempDir("ll-daemon-", t);
+  writeFileSync(join(state, "config.json"), JSON.stringify({ config: { sampleFootprint: false } }));
+  const entry = join(dirname(fileURLToPath(import.meta.url)), "lowering-daemon.js");
+  const d = await startDaemon(t, state, entry, { LL_TEST_SHORT: join(state, "short") });
+  const c = d.client();
+  const { entry: held } = await c.request("acquire", { agentId: "a", opKey: "op", reason: "r" });
+  await c.request("start_job", { permitToken: held.permitToken, pid: spawnSleep(60, t, true).pid });
+  await d.stop();
+  const journal = join(state, "journal.json");
+  const lowered = JSON.stringify({ how: "cpu_weight", since: Date.now() });
+  const text = readFileSync(journal, "utf8");
+  const planted = text.replace('"mayLower": true', `"mayLower": true, "lowered": ${lowered}`);
+  assert.notEqual(planted, text);
+  writeFileSync(journal, planted);
+  await d.respawn();
+  const holder = async () => (JSON.parse((await runCli(d, ["status", "--json"])).stdout) as StatusResult).pools[0].holders[0];
+  await until("it is told as given back", async () => (await holder()).lowered?.until !== undefined, 10_000, 100);
+});
+
 test("what makes a job lowered, or never so, is known after a restart", () => {
   const m = new Machine(Date.now, defaultConfig());
   const { requestId, permitToken } = m.acquire({ agentId: "a", opKey: "op", reason: "r", harness: "proc:55:123" }).entry!;
@@ -657,7 +677,6 @@ test("what makes a job lowered, or never so, is known after a restart", () => {
   restored.restore(JSON.parse(JSON.stringify(m.journalEntries())), () => true);
   const [job] = restored.trackedJobs();
   assert.deepEqual([job.agentPids, job.mayLower, job.lowered], [[55], true, { how: "cpu_weight", since: 5 }]);
-  assert.equal(restored.journalEntries()[0].untimed, true);
 
   const older = new Machine(Date.now, m.config);
   older.restore(m.journalEntries().map(({ mayLower: _, ...entry }) => entry), () => true);

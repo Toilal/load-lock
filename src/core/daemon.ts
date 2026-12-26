@@ -1331,7 +1331,9 @@ export class Daemon {
   private sampleFootprints(justStarted?: string): void {
     const m = this.machine;
     const lower = m.config.lowerPriority === true && process.env[LOWER_PRIORITY_ENV] !== "off";
-    const jobs = (lower || m.config.sampleFootprint) && footprintSupported() ? m.trackedJobs() : [];
+    const tracked = footprintSupported() ? m.trackedJobs() : [];
+    // One lowered before the lowering was turned off is followed until it is given back what it had.
+    const jobs = lower || m.config.sampleFootprint ? tracked : tracked.filter(({ lowered }) => lowered && lowered.until === undefined && lowered.how !== "nice");
     this.footprints.follow({ jobs, lower }, justStarted);
   }
 }
