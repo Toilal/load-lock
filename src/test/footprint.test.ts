@@ -9,7 +9,8 @@ import { formatStats } from "../cli/stats.js";
 import { FootprintSampler, type FollowedJob } from "../core/footprint.js";
 import { Pace } from "../core/footprint-worker.js";
 import { Footprints } from "../core/footprints.js";
-import { ProcReader, footprintSupported } from "../core/process-readers.js";
+import { type JobProcess, ProcReader, footprintSupported } from "../core/process-readers.js";
+import { ProportionalMemory } from "../core/proportional-memory.js";
 import { jobMark, JOB_MARK_ENV } from "../shared/job-mark.js";
 import { processIds, procStat } from "../shared/proc-stat.js";
 import { loadState } from "../core/persist.js";
@@ -37,6 +38,10 @@ interface Planted {
   mark?: string;
   /** Still running the program of its parent. */
   forked?: boolean;
+  /** Still running in the memory of this other process itself. */
+  twinOf?: number;
+  /** What tells the run of its program; 0 for a process of another user. */
+  program?: number;
 }
 
 const JOB: FollowedJob = { requestId: "r", pid: 10, pgid: 10 };
@@ -52,13 +57,13 @@ function plantedProc(t: CleanupScope) {
   return {
     sampler,
     procRoot,
-    put(pid: number, { pgid, ppid = 1, startTime = pid, ticks, mib, ownMib = mib, ownPartMib = ownMib, mark, forked }: Planted) {
+    put(pid: number, { pgid, ppid = 1, startTime = pid, ticks, mib, ownMib = mib, ownPartMib = ownMib, mark, forked, twinOf = pid, program = forked ? ppid : pid }: Planted) {
       const dir = join(procRoot, String(pid));
       mkdirSync(dir, { recursive: true });
-      writeFileSync(join(dir, "stat"), `${pid} (a) b) R ${ppid} ${pgid} ${pgid} 0 -1 ${0x400000 + (forked ? 0x40 : 0)} 1 2 3 4 ${ticks.join(" ")} 20 0 1 0 ${startTime} 1000 10`);
+      writeFileSync(join(dir, "stat"), `${pid} (a) b) R ${ppid} ${pgid} ${pgid} 0 -1 ${0x400000 + (forked ? 0x40 : 0)} 1 2 3 4 ${ticks.join(" ")} 20 0 1 0 ${startTime} 1000 10 0 1 1 ${program} 0`);
       writeFileSync(join(dir, "environ"), `A=b\0${mark ? `${JOB_MARK_ENV}=${mark}\0` : ""}`);
       if (mib === undefined || ownMib === undefined || ownPartMib === undefined) return;
-      writeFileSync(join(dir, "smaps_rollup"), `Rss: 9 kB\nPss: ${mib * 1024} kB\nPss_Anon: ${ownPartMib * 1024} kB\nAnonymous: ${ownMib * 1024} kB\n`);
+      writeFileSync(join(dir, "smaps_rollup"), `Rss: ${twinOf} kB\nPss: ${mib * 1024} kB\nPss_Anon: ${ownPartMib * 1024} kB\nAnonymous: ${ownMib * 1024} kB\n`);
       writeFileSync(join(dir, "statm"), `9999 ${ownMib * 256 + 100} 100 1 0 1 0`);
     },
     end: (pid: number) => rmSync(join(procRoot, String(pid)), { recursive: true }),
@@ -174,14 +179,12 @@ test("sampler: a job in another is in both", async (t) => {
   assert.deepEqual([r.memoryBytes, inner.memoryBytes], [3 * MIB, 6 * MIB]);
 });
 
-test("sampler: between two readings of the shared memory, a process counts for what it gained, a new one for its own", async (t) => {
+test("sampler: between two readings of the shared memory, a process counts for what it gained", async (t) => {
   const p = plantedProc(t);
   p.put(10, { pgid: 10, ticks: IDLE, mib: 50, ownMib: 20 });
   await p.after(0);
   p.put(10, { pgid: 10, ticks: IDLE, mib: 9999, ownMib: 30 });
   assert.equal((await p.after(1)).r.memoryBytes, 60 * MIB, "not read again so soon");
-  p.put(10, { pgid: 10, ticks: IDLE, mib: 70, ownMib: 30 });
-  assert.equal((await p.after(2)).r.memoryBytes, 70 * MIB);
 });
 
 /** The CPU seconds counted in each of `steps`, 10 s apart: the processes there, as their pid, parent, own seconds and those of their reaped children. */
@@ -296,23 +299,135 @@ test("sampler: what forked processes share counts once, and what each allocated 
   assert.equal((await p.after(10)).r.memoryBytes, (100 + 300 + 3 * 150) * MIB, "once they are");
 });
 
-test("sampler: a process that runs in the memory of its parent itself counts once", async (t) => {
-  const p = plantedProc(t);
-  p.put(10, { pgid: 10, ticks: IDLE, mib: 110, ownMib: 100 });
-  p.put(11, { pgid: 10, ppid: 10, ticks: IDLE, mib: 110, ownMib: 100, forked: true });
-  await p.after(0);
-  assert.equal((await p.after(1)).r.memoryBytes, 110 * MIB);
+const FORKED = { pgid: 10, ppid: 10, ticks: IDLE, forked: true };
+/** What `statm` tells of the pages of files of a planted process. */
+const FILE_MIB = 100 / 256;
+
+test("sampler: a process that still runs in the memory of its parent itself counts once", async (t) => {
+  for (const workers of [0, 1]) {
+    const p = plantedProc(t);
+    const memory = { mib: 110 - 50 * workers, ownMib: 100, ownPartMib: 100 - 50 * workers };
+    p.put(10, { pgid: 10, ticks: IDLE, ...memory });
+    if (workers) p.put(11, { ...FORKED, mib: 50, ownMib: 100, ownPartMib: 50 });
+    let highest = 0;
+    for (const pid of [20, 21, 22, 23]) {
+      p.put(pid, { ...FORKED, ...memory, twinOf: 10 });
+      highest = (await p.after(5)).r?.memoryBytes ?? 0;
+      p.end(pid);
+    }
+    assert.equal(highest, 110 * MIB, `${workers} workers`);
+  }
 });
 
-test("sampler: forked processes that cannot be read count for what they have beyond their parent", async (t) => {
+test("sampler: a forked process that ended and was not waited for does not keep the others from being read", async (t) => {
   const p = plantedProc(t);
-  p.put(10, { pgid: 10, ticks: IDLE, mib: 100 });
-  for (const [pid, ownMib] of [[11, 95], [12, 130]]) {
-    p.put(pid, { pgid: 10, ppid: 10, ticks: IDLE, mib: 40, ownMib, forked: true });
-    rmSync(join(p.procRoot, String(pid), "smaps_rollup"));
-  }
+  p.put(10, { pgid: 10, ticks: IDLE, mib: 250, ownMib: 300, ownPartMib: 250 });
+  p.put(11, { ...FORKED, mib: 150, ownMib: 200, ownPartMib: 150 });
+  p.put(12, FORKED);
+  writeFileSync(join(p.procRoot, "12", "statm"), "0 0 0 0 0 0 0");
+  writeFileSync(join(p.procRoot, "12", "smaps_rollup"), "");
   await p.after(0);
-  assert.equal((await p.after(1)).r.memoryBytes, 130 * MIB);
+  assert.equal((await p.after(1)).r.memoryBytes, 400 * MIB);
+});
+
+test("sampler: forked processes count together, wherever their parent went and whatever it still holds", async (t) => {
+  for (const [name, parent] of [
+    ["its parent ended", { mib: 40, ownMib: 100, ownPartMib: 40 }],
+    ["it freed what they have", { mib: 1, ownMib: 1 }],
+    ["it runs another program", { mib: 1, ownMib: 1, program: 99 }],
+  ] as const) {
+    const p = plantedProc(t);
+    p.put(10, { pgid: 10, ticks: IDLE, ...parent });
+    for (const pid of [11, 12]) p.put(pid, { ...FORKED, ppid: name === "its parent ended" ? 1 : 10, mib: 40, ownMib: 100, ownPartMib: 40, program: 10 });
+    await p.after(0);
+    const inAll = name === "its parent ended" ? 120 : 81;
+    assert.equal((await p.after(1)).r.memoryBytes, Math.max(100 + (name === "it runs another program" ? 1 : 0), inAll) * MIB, name);
+  }
+});
+
+test("sampler: what is not read yet is never made up, and never lost", async (t) => {
+  const p = plantedProc(t);
+  const put = (pid: number, ownMib: number) => {
+    p.put(pid, { ...FORKED, ppid: 1, program: 10, mib: ownMib, ownMib });
+    rmSync(join(p.procRoot, String(pid), "smaps_rollup"));
+  };
+  put(10, 300);
+  await p.after(0);
+  put(10, 1);
+  for (let pid = 11; pid < 16; pid++) {
+    put(pid, 300);
+    await p.after(1);
+  }
+  assert.equal((await p.after(1)).r.memoryBytes, (300 + FILE_MIB) * MIB, "all have the same 300 MiB");
+  for (let pid = 11; pid < 16; pid++) put(pid, 400);
+  assert.equal((await p.after(1)).r.memoryBytes, (1 + 5 * 100 + FILE_MIB) * MIB, "what each gained is its own");
+  for (let pid = 11; pid < 16; pid++) p.end(pid);
+  for (let pid = 21; pid < 26; pid++) put(pid, 520);
+  assert.equal((await p.after(1)).r.memoryBytes, (1 + 5 * 120 + FILE_MIB) * MIB, "and what each has beyond all that came before");
+});
+
+test("sampler: workers that live through one sample only count whole, long after the start of the job too", async (t) => {
+  const p = plantedProc(t);
+  p.put(10, { pgid: 10, ticks: IDLE, mib: 300 });
+  for (let i = 0; i < 20; i++) await p.after(2);
+  p.put(10, { pgid: 10, ticks: IDLE, mib: 60, ownMib: 300, ownPartMib: 60 });
+  for (const pid of [11, 12, 13, 14]) p.put(pid, { ...FORKED, mib: 210, ownMib: 450, ownPartMib: 210 });
+  assert.equal((await p.after(2)).r.memoryBytes, (300 + 4 * 150) * MIB);
+});
+
+test("sampler: a process alone is read again when its files change, else rarely", async (t) => {
+  const p = plantedProc(t);
+  const put = (mib: number, filePages: number) => {
+    p.put(10, { pgid: 10, ticks: IDLE, mib, ownMib: 10 });
+    writeFileSync(join(p.procRoot, "10", "statm"), `9999 ${10 * 256 + filePages} ${filePages} 1 0 1 0`);
+  };
+  put(15, 5 * 256);
+  await p.after(0);
+  put(16, 5 * 256);
+  assert.equal((await p.after(3)).r.memoryBytes, 15 * MIB);
+  put(16, 6 * 256);
+  assert.equal((await p.after(0.1)).r.memoryBytes, 16 * MIB, "its files changed");
+  put(17, 6 * 256);
+  assert.equal((await p.after(21)).r.memoryBytes, 17 * MIB);
+});
+
+test("sampler: a process alone is read again once others came, as they may share its files", async (t) => {
+  const p = plantedProc(t);
+  p.put(10, { pgid: 10, ticks: IDLE, mib: 50, ownMib: 10 });
+  await p.after(0);
+  p.put(10, { pgid: 10, ticks: IDLE, mib: 40, ownMib: 10 });
+  p.put(11, { pgid: 10, ppid: 10, ticks: IDLE, mib: 30, ownMib: 10 });
+  await p.after(1);
+  assert.equal((await p.after(2)).r.memoryBytes, (10 + 30 + 10 + 20) * MIB);
+});
+
+test("the memory of processes that come is read, however long the others were read again", () => {
+  const PROCESS: JobProcess = { pid: 10, ppid: 1, start: 1, ownMs: 0, reapedMs: 0, program: "a" };
+  const pair = [PROCESS, { ...PROCESS, pid: 11 }];
+  const others = [20, 21, 22].map((pid) => ({ ...PROCESS, pid, program: "b" }));
+  for (let samples = 20; samples < 30; samples++) {
+    let [now, spent] = [0, 0];
+    const file = (pid: number, name: string) => {
+      if (name === "statm") return "9999 25700 100";
+      spent += 7;
+      return `Rss: ${pid} kB\nPss: 51200 kB\nAnonymous: 102400 kB\nPss_Anon: 51200 kB\n`;
+    };
+    const memoryOf = new ProportionalMemory({ file, now: () => now, threadMs: () => spent, pageBytes: 4096 }).ofJob();
+    for (; now < samples * 2_000; now += 2_000) memoryOf(pair);
+    assert.equal(memoryOf([...pair, ...others]), 250 * MIB, `after ${samples} samples`);
+  }
+});
+
+test("sampler: what the kernel does not tell of the processes of another user is counted once", async (t) => {
+  const p = plantedProc(t);
+  const others = { mib: 100, program: 0 };
+  p.put(10, { pgid: 10, ticks: IDLE, ...others });
+  for (const pid of [11, 12]) p.put(pid, { ...FORKED, ...others });
+  for (const pid of [13, 14]) p.put(pid, { ...FORKED, ppid: 1, ...others, mib: 50 });
+  p.put(15, { ...FORKED, forked: false, ...others, mib: 7 });
+  for (const pid of [10, 11, 12, 13, 14, 15]) rmSync(join(p.procRoot, String(pid), "smaps_rollup"));
+  await p.after(0);
+  assert.equal((await p.after(1)).r.memoryBytes, (100 + 50 + 7 + FILE_MIB) * MIB);
 });
 
 test("sampler: the daemon is of no job, even when the command of a job started it", async (t) => {

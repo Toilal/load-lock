@@ -23,21 +23,23 @@ export interface JobProcess {
   reapedMs: number;
   /** Forked, and still running the program of its parent, where the reader tells. */
   forked?: boolean;
-  /** In bytes; absent from a reader that has a `memoryOf`. */
+  /** What the processes forked from one another that still run the same program have in common, where the reader tells. */
+  program?: string;
+  /** In bytes; absent from a reader that has a `memoryOfJob`. */
   memory?: number;
 }
 
 export interface ProcessReader {
   memory: MemoryKind;
-  /** The share of the time that the samples may take, `memoryOf` left out. */
+  /** The share of the time that the samples may take, `memoryOfJob` left out. */
   share: number;
   /** May leave out a process that the last reading gave and that is not `inJob`, unless `afresh`. */
   read(inJob: (pid: number) => boolean, afresh: boolean): Promise<JobProcess[]>;
   /** One process, read again. */
   again?(pid: number): JobProcess | null;
   markOf?(pid: number): string | undefined;
-  /** The memory of the processes of one job together, in bytes; without it, that of each is added up. */
-  memoryOf?(processes: JobProcess[]): number;
+  /** For a job to be followed, what gives the memory of its processes together, in bytes; without it, that of each is added up. */
+  memoryOfJob?(): (processes: JobProcess[]) => number;
   /** What the readings took so far, to be held to `share`; without it, or undefined, the time that a sample takes. */
   spentMs?(): number | undefined;
   /** Frees what is kept from one reading to the next. */
@@ -96,7 +98,6 @@ export class ProcReader implements ProcessReader {
     if (!pids) throw new Error(`${this.procRoot} cannot be read`);
     const others = afresh ? new Set<string>() : this.listed;
     this.listed = new Set(pids);
-    this.proportional.keepOnly((pid) => this.listed.has(String(pid)));
     if (afresh) this.proportional.jobStarted();
     return pids.flatMap((name) => (others.has(name) && !inJob(Number(name)) ? [] : (this.again(Number(name)) ?? [])));
   }
@@ -112,6 +113,7 @@ export class ProcReader implements ProcessReader {
         ownMs: stat.ownTicks * MS_PER_TICK,
         reapedMs: stat.reapedTicks * MS_PER_TICK,
         forked: stat.forked,
+        program: stat.program,
       }
     );
   }
@@ -132,13 +134,12 @@ export class ProcReader implements ProcessReader {
     return spent === undefined ? undefined : spent - this.proportional.spentMs;
   }
 
-  memoryOf(processes: JobProcess[]): number {
-    return this.proportional.of(processes);
+  memoryOfJob(): (processes: JobProcess[]) => number {
+    return this.proportional.ofJob();
   }
 
   close(): void {
     this.listed.clear();
-    this.proportional.keepOnly(() => false);
   }
 
   /** Undefined from a kernel that does not count it. */

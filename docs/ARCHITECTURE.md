@@ -202,9 +202,10 @@ A sample comes 250 ms after the one before for a young job, and up to 2 s for an
 later when the samples would take more than their share of the time: 0.3% of a core on
 Linux, plus 0.1% for the proportional memory (`smaps_rollup`, milliseconds for a large
 process), which is read less often than the memory backed by no file (`statm`). Processes forked from one
-another that still run the same program show the memory they share as their own: those are
-read together (`proportional-memory.ts`), and count for at least what they have beyond their
-parent until they are. Each job lets 0.13 s be spent ahead. Only the stats read these figures: admission does not.
+another show what they share as their own: `proportional-memory.ts` takes together those that
+have the same stack address, which the kernel draws for each program run and a fork keeps.
+Between two readings each counts for its part in the last one and what it gained since, and one
+that came for what it has beyond the process it was forked from. Each job lets 0.13 s be spent ahead. Only the stats read these figures: admission does not.
 
 **Ownership.** A request belongs to the agent id that acquired it, and to the
 session of the harness process it was acquired from. `claim`, `cancel` and

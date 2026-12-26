@@ -31,7 +31,10 @@ interface Track {
   group: Group;
   cpu: GroupCpu;
   memoryBytes: number;
+  memoryOf: (processes: JobProcess[]) => number;
 }
+
+const addedUp = (processes: JobProcess[]) => processes.reduce((total, { memory = 0 }) => total + memory, 0);
 
 export class FootprintSampler {
   private tracks = new Map<string, Track>();
@@ -56,23 +59,19 @@ export class FootprintSampler {
       let track = this.tracks.get(requestId);
       if (group.size === 0 && !track) continue;
       if (!track) {
-        track = { since: startedAt ?? at, group, cpu: new GroupCpu(startedAt === undefined ? group : new Map()), memoryBytes: 0 };
+        track = { since: startedAt ?? at, group, cpu: new GroupCpu(startedAt === undefined ? group : new Map()), memoryBytes: 0, memoryOf: this.reader.memoryOfJob?.() ?? addedUp };
         this.tracks.set(requestId, track);
       }
       if (group.size === 0) continue;
       track.rootStart ??= group.get(pid)?.start;
       track.cpu.update(group);
       track.group = group;
-      track.memoryBytes = Math.max(track.memoryBytes, this.memoryOf([...group.values()]));
+      track.memoryBytes = Math.max(track.memoryBytes, track.memoryOf([...group.values()]));
       const sampledMs = at - track.since;
       if (sampledMs < MIN_SPAN_MS) continue;
       footprints.set(requestId, { cores: track.cpu.usedMs / sampledMs, sampledMs: Math.round(sampledMs), memoryBytes: track.memoryBytes, memory: this.reader.memory });
     }
     return footprints;
-  }
-
-  private memoryOf(processes: JobProcess[]): number {
-    return this.reader.memoryOf?.(processes) ?? processes.reduce((total, { memory = 0 }) => total + memory, 0);
   }
 
   private async readGroups(jobs: FollowedJob[]): Promise<Map<string, Group>> {

@@ -1127,13 +1127,14 @@ exit code, and whether it was alone. Nothing else uses these figures;
 | macOS | `ps` | missed | `rss`: shared pages are counted for each process | **not verified** on a Mac |
 | Windows | PowerShell (WMI) | missed | `private`: shared pages are left out | the reader alone, on Windows Server; the daemon is not |
 
-On Linux the sampling costs under 1% of one core, measured on 16 busy cores with 600 processes: 0.6 s of CPU
+On Linux the sampling costs under 1% of one core, measured on 16 busy cores with 600 processes: 0.5 to 0.6 s of CPU
 time for a job of a minute, 0.1 to 0.3 s for one of a few seconds. On macOS and Windows,
 where each sample lists every process, it may take 5% of the time. What the figures do not tell:
 
 - A job shorter than a second has no figure, or than 3 s on Windows, where PowerShell starts first; a peak of memory between two samples, 2 s apart at most
   for an old job on a machine that is not overloaded, is missed. On Linux, that of many forked
-  processes that come and go may be told lower than it was.
+  processes that come and go may be told lower than it was. The CPU time used after the last
+  sample, as to free a large memory, is estimated from the average.
 - What another program runs for the job is missed: the containers of `docker run` and
   `docker build`, a build server that ran before. A permit without a process has no figure.
 - The page cache is not counted: a job that reads large files uses more than its figure.
