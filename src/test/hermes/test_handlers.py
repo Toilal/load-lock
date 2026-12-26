@@ -193,6 +193,11 @@ class Requests(FakeCli):
         self.assertEqual(flags(), [["--command=npm test"], ["--command=--odd"], []])
 
         (self.dir / "calls").unlink()
+        for command in ("x" * 70_000, "é" * 40_000, "a\0b"):
+            tools.h_attach_pid({"permit_token": "p", "pid": 1, "command": command}, session_id="s1")
+        self.assertEqual(flags(), [[], [], []])
+
+        (self.dir / "calls").unlink()
         refused = {"exit": 64, "stderr": "load-lock: acquire: unknown flag --command (it takes --help)"}
         self.answers(acquire=refused)
         tools.h_acquire({"reason": "r", "op_key": "k", "command": "npm test"}, session_id="s1")

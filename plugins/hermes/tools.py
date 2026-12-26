@@ -853,10 +853,15 @@ def _request_envelope(cli: List[str], args: Dict[str, Any], kwargs: Dict[str, An
     return envelope
 
 
+# An argument of more than 128 KiB starts no process on Linux.
+_MAX_COMMAND_BYTES = 64 * 1024
+
+
 def _with_command(cli: List[str], args: Dict[str, Any], call: Callable[[List[str]], Dict[str, Any]]) -> Dict[str, Any]:
-    """The call with the command of the job, or without it for a CLI that refuses the flag and then does nothing."""
+    """The call with the command of the job, or without it when it cannot be an argument, or for a CLI that refuses the
+    flag and then does nothing."""
     command = _as_str(args.get("command"))
-    if not command:
+    if not command or "\0" in command or len(command.encode("utf-8", "replace")) > _MAX_COMMAND_BYTES:
         return call(cli)
     envelope = call([*cli, flag("command", command)])
     refused = envelope.get("exit_code") == runtime.EXIT_USAGE and "unknown flag --command" in str(envelope.get("stderr"))
