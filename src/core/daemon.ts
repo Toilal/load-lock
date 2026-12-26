@@ -25,7 +25,7 @@ import { StringDecoder } from "node:string_decoder";
 import { Machine, type FoundRequest } from "./state.js";
 import { DaemonLock } from "./daemon-lock.js";
 import { openLog } from "./log.js";
-import { copyJournalAside, journalPath, loadState, saveState, loadJournal, loadLearnt, removeLearntCopies, saveJournal, saveLearnt } from "./persist.js";
+import { copyAside, journalPath, loadState, saveState, loadJournal, loadLearnt, removeLearntCopies, saveJournal, saveLearnt } from "./persist.js";
 import { Footprints } from "./footprints.js";
 import type { LearntJobs } from "./learnt.js";
 import { footprintSupported } from "./process-readers.js";
@@ -250,7 +250,7 @@ export class Daemon {
     this.recreatedPools = recreatedPools;
     this.reportRecovery(this.poolWarnings(), []);
     if (lost.length > 0) {
-      this.reportRecovery([`${journalPath(this.stateDirPath)}: ${lost.join(", ")}; ${copyJournalAside(this.stateDirPath)}`]);
+      this.reportRecovery([`${journalPath(this.stateDirPath)}: ${lost.join(", ")}; ${copyAside(journalPath(this.stateDirPath))}`]);
     }
   }
 

@@ -174,10 +174,10 @@ export function loadJournal(dir: string): StoredJournal {
 }
 
 /** Keeps journal.json as it is before entries that cannot be restored are written out of it. */
-export function copyJournalAside(dir: string): string {
-  const aside = `${journalPath(dir)}.corrupt`;
+export function copyAside(path: string): string {
+  const aside = `${path}.corrupt`;
   try {
-    copyFileSync(journalPath(dir), aside);
+    copyFileSync(path, aside);
     return `the file as it was is kept as ${aside}`;
   } catch (err) {
     return `the file could not be kept as ${aside} (${(err as NodeJS.ErrnoException).code})`;
@@ -211,10 +211,12 @@ function readLearnt(dir: string): StoredLearnt {
   return { jobs, extra, problems: lost ? [`${path}: ${lost} malformed job${lost === 1 ? " is" : "s are"} left out`] : [] };
 }
 
-/** Never throws: a damaged learnt.json is set aside. */
+/** Never throws: a damaged learnt.json is set aside, and one with malformed jobs copied. */
 export function loadLearnt(dir: string): StoredLearnt {
   try {
-    return readLearnt(dir);
+    const learnt = readLearnt(dir);
+    if (learnt.problems.length) learnt.problems.push(copyAside(join(dir, LEARNT)));
+    return { ...learnt, problems: learnt.problems.length ? [learnt.problems.join("; ")] : [] };
   } catch (err) {
     return { jobs: [], extra: {}, problems: [`${(err as Error).message}; ${setAside(join(dir, LEARNT))}, the jobs are learnt again`] };
   }

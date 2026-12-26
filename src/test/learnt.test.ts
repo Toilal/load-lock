@@ -200,6 +200,7 @@ test("learnt.json: a damaged file is set aside, a malformed job or run left out,
   writeFileSync(path, JSON.stringify({ formatVersion: 9, newer: "kept", jobs: [good, { ...good, history: undefined }, { ...good, job: "x" }, null] }));
   const { jobs, extra, problems } = loadLearnt(dir);
   assert.match(problems.join(), /3 malformed jobs are left out/);
+  assert.equal(JSON.parse(readFileSync(`${path}.corrupt`, "utf8")).jobs.length, 4, "the file as it was is kept");
   assert.deepEqual([jobs.length, jobs[0].history], [1, [{ at: 1, durationMs: 5, alone: true, newer: 1 }]]);
   saveLearnt(dir, jobs, extra);
   const { newer, jobs: [written] } = JSON.parse(readFileSync(path, "utf8"));
