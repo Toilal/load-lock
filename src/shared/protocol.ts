@@ -102,6 +102,8 @@ export interface MachineConfig {
   untrackedLeaseMs: number;
   /** Whether the CPU and the memory of tracked jobs are sampled for `stats`. Absent from an older daemon. */
   sampleFootprint?: boolean;
+  /** Whether a tracked job is made to give way while the machine is short of CPU. Absent from an older daemon. */
+  lowerPriority?: boolean;
   /**
    * Free-form heavy-vs-light guidance text agents can publish for humans
    * and other agents (e.g. "cargo build+test count as heavy; prefer 2 test threads").
@@ -131,6 +133,7 @@ export interface ConfigChange {
   startTimeoutMs?: number;
   untrackedLeaseMs?: number;
   sampleFootprint?: boolean;
+  lowerPriority?: boolean;
   guidance?: {
     heavyWorkHeuristic?: string;
     notes?: string;
@@ -173,6 +176,21 @@ export type EntryState =
  *                      heartbeat-renewed lease applies (documented tradeoff)
  */
 export type PermitPhase = "claimed" | "running_tracked" | "running_untracked";
+
+/**
+ * How a job gives way to the rest of the machine: a systemd scope of its own with a low CPU weight, the nice value of
+ * its threads, or the priority class of its processes (Windows).
+ */
+export type LoweredHow = "cpu_weight" | "nice" | "priority_class";
+
+/** That a job was lowered, for the machine ran short of CPU. */
+export interface Lowered {
+  how: LoweredHow;
+  /** Epoch ms. */
+  since: number;
+  /** When it was given back what it had; absent while it is lowered. */
+  until?: number;
+}
 
 /** How a permit ended. */
 export type EndCause =
@@ -246,6 +264,8 @@ export interface EntrySnapshot {
   heldFor?: number;
   /** When execution started (start_job / mark_started), epoch ms. Absent before that. */
   startedAt?: number;
+  /** The last time it was. Daemons up to 1.7.4 never send it. */
+  lowered?: Lowered;
   /** Set once the permit has ended. Daemons up to 1.7.4 never send it. */
   endCause?: EndCause;
   /** Of a holder whose work has started, in a `status` asked with `jobs`. */
@@ -309,6 +329,12 @@ export interface JournalEntry {
   stopping?: boolean;
   exitCode?: number;
   untimed?: boolean;
+  lowered?: Lowered;
+  /**
+   * Its processes are known to be those of the job. Absent when a sandbox gave its pid, which may be that of another
+   * process here, when it may hold the agent that gave it, and from an older daemon, which did not tell them apart.
+   */
+  mayLower?: boolean;
   job?: JobIdentity;
 }
 
@@ -429,6 +455,8 @@ export type EventType =
   | "offered" // queue -> offer; capacity reserved; claim window started
   | "claimed" // offer -> permit (phase: claimed; start deadline ticking)
   | "started" // claimed -> running_tracked or running_untracked
+  | "lowered" // the machine is short of CPU: a running job gives way to the rest
+  | "priority_restored" // the shortage has ended
   | "released" // normal release (or confirmed job end)
   | "auto_released" // tracked process observed dead -> automatic release
   | "reclaimed" // start deadline exceeded, untracked lease expired, or admin force-release
@@ -625,6 +653,8 @@ export interface AttachPidParams {
    * tracked alone too.
    */
   ignorePgids?: number[];
+  /** Whether the caller is that process or runs under it, as its agent then does. Daemons up to 1.7.4 ignore it. */
+  holdsCaller?: boolean;
   /** See StartJobParams.job. */
   job?: JobIdentity;
 }
@@ -722,7 +752,7 @@ export interface JobRun {
   /** Its samples cover less than half of it: its memory may have been higher, and its cores are left out. */
   partial?: true;
   exitCode?: number;
-  /** Its duration, and so its cores, say nothing: the machine slept, or its clock was changed. */
+  /** Its duration, and so its cores, say nothing: the machine slept, its clock was changed, or the job was lowered. */
   untimed?: true;
   /** No other job ran at any time of it. */
   alone: boolean;

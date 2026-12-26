@@ -231,6 +231,22 @@ export function parentPid(pid: number): number | undefined {
   return processReader()?.stat(pid)?.ppid;
 }
 
+/**
+ * Whether this process is `pid` or runs under it, as the agent and its terminal do: undefined on Windows, or when it
+ * cannot be read.
+ */
+export function holdsCaller(pid: number, startPid = process.pid, reader = processReader()): boolean | undefined {
+  let current = startPid;
+  for (let depth = 0; depth < 64; depth++) {
+    if (current === pid) return true;
+    if (current <= 1) return false;
+    const parent = reader?.stat(current)?.ppid;
+    if (parent === undefined) return undefined;
+    current = parent;
+  }
+  return undefined;
+}
+
 /** Process group of a pid; undefined on Windows, or when it cannot be read or lies outside this pid namespace. */
 export function processGroup(pid: number, platform: NodeJS.Platform = process.platform, ps: PsRunner = runPs): number | undefined {
   if (platform === "win32") return undefined;

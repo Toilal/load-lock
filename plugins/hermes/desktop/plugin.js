@@ -214,7 +214,9 @@ const EVENT_TONE = {
   state_recovered: 'hermes-ll-tone-warn',
   daemon_started: 'hermes-ll-tone-info',
   daemon_recovered: 'hermes-ll-tone-info',
-  config_changed: 'hermes-ll-tone-info'
+  config_changed: 'hermes-ll-tone-info',
+  lowered: 'hermes-ll-tone-warn',
+  priority_restored: 'hermes-ll-tone-info'
 }
 
 /* ------------------------------------------------------------------ *
@@ -270,6 +272,12 @@ function useNow() {
 const weightBadge = e =>
   e.weight > 1 ? h('span', { className: 'hermes-ll-badge hermes-ll-tone-muted' }, 'weight ' + e.weight) : null
 
+/** Only while the job gives way to the rest of the machine. */
+const loweredBadge = e =>
+  e.lowered && e.lowered.until == null
+    ? h('span', { className: 'hermes-ll-badge hermes-ll-tone-warn' }, 'priority lowered')
+    : null
+
 function HolderRow({ entry: e, now }) {
   const phase = PHASE_LABEL[e.phase] ? e.phase : 'claimed'
   const running = phase !== 'claimed'
@@ -288,6 +296,7 @@ function HolderRow({ entry: e, now }) {
       h('span', { className: 'hermes-ll-agent' }, agentName(e)),
       h('span', { className: 'hermes-ll-reason' }, e.reason || e.opKey || ''),
       weightBadge(e),
+      loweredBadge(e),
       h('span', { className: 'hermes-ll-badge hermes-ll-tone-' + (running ? 'good' : 'warn') }, PHASE_LABEL[phase]),
       h('span', { className: 'hermes-ll-age' }, fmtAge(e.heldFor != null ? e.heldFor : now - (e.since || now)))
     ]

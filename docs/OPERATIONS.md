@@ -467,6 +467,7 @@ counting it as an active plugin.
   `LOAD_LOCK_NO_SPAWN` to any non-empty value except `0` to forbid
   spawning (client-only mode for sandboxes — see
   [Sandboxes](#sandboxes)).
+- `LOAD_LOCK_LOWER_PRIORITY=off`: the daemon lowers no job (see "When the CPU runs short").
 - `LOAD_LOCK_SWEEP_MS`: interval of the liveness sweep in whole milliseconds,
   50 to 60000 (default 5000; any other value means the default). Meant for
   tests.
@@ -842,7 +843,9 @@ Semantics of changes:
   the entry of an agent; the 50 most recently updated are kept.
 - **Footprints** (`--sample-footprint on|off`, `sample_footprint` in the tools; on by
   default) — samples the CPU and the memory of tracked jobs for `load-lock stats` and the forecasts (see
-  "Diagnostics & recovery"). An older daemon refuses it.
+  "Diagnostics & recovery"). An older daemon refuses it. Off, the processes are still looked at as long as `lower_priority` is on.
+- **Priority** (`--lower-priority on|off`, `lower_priority` in the tools; on by default) — makes the last
+  job started give way while the machine is short of CPU (see "When the CPU runs short"). An older daemon refuses it.
 
 ```sh
 load-lock configure --pool gpu --capacity 1 --create --reason "one GPU" --author ops
@@ -1138,8 +1141,9 @@ the average number of cores in use, and `memory`, the most memory met in a sampl
 processes of each tracked job: the descendants of its command, those of its process group,
 and on Linux those that left both, when `load-lock run` or `run_with_permit` started
 the job. In `--json`, `footprint.latest` gives the last job: its CPU time, its duration, its
-exit code, and whether it was alone. Only the forecasts use these figures;
-`load-lock configure --sample-footprint off --reason "..."` turns the sampling off.
+exit code, and whether it was alone. Only the forecasts use these figures, which
+`load-lock configure --sample-footprint off --reason "..."` turns off. The processes are still looked at to lower
+a job (see "When the CPU runs short"): add `--lower-priority off` for no sampling at all.
 
 | | Read with | CPU time of processes that ended between two samples | Memory (`footprint.latest.memory`) | Verified |
 | --- | --- | --- | --- | --- |
@@ -1166,6 +1170,63 @@ where each sample lists every process, it may take 5% of the time. What the figu
   running is measured from then on. Turned off before a job ends, it gives no figure for it.
 
 When the processes cannot be read, `stats` says why, and so does the log of the daemon.
+
+### When the CPU runs short
+
+Nothing is changed while there is enough CPU, whatever a job uses. When the machine has been short of it for 10 s in a
+row, the daemon makes the tracked job that started last give way to the rest: the other jobs, and the applications of
+the user. The next job follows after another 10 s, only when all that is not lowered still takes 80% of the processors. A look comes
+with each sample of the processes, usually 1 to 5 s apart. `load-lock status`, `load-lock top` and the events
+`lowered` and `priority_restored` tell it, and what the job lasts is not learnt.
+`load-lock configure --lower-priority off --reason "..."` turns it off, and `LOAD_LOCK_LOWER_PRIORITY=off` in the
+environment of the daemon does, whatever the configuration.
+
+| | Short of CPU | How a job gives way | Given back |
+| --- | --- | --- | --- |
+| Linux desktop: systemd of the user, cgroup v2 with its `cpu` controller | some work waits for a processor at least 10% of the time (`/proc/pressure/cpu`), and the processors that the daemon may use are 90% busy | its processes go to a systemd scope of their own, `load-lock-<request id>.scope`, with a CPU weight of 10 instead of 100 | yes |
+| Linux without it, or when the job cannot be moved | the same | nice 10, on each thread | no: Linux refuses it without privileges, so the job stays lowered until it ends |
+| macOS | a load of 1.25 for each core, and processors 90% busy | nice 10 | no, for the same reason |
+| Windows | processors 95% busy | priority class "below normal" | yes |
+
+In each case something else than the job must use some CPU too: 3% of the processors, and at least a tenth of one. The weight, or the
+class, comes back once the CPU has been enough for 30 s, or once nothing else asks for it; twice as long after each time, so that a job does not go back
+and forth. A system that gives no figure, such as Linux without pressure figures (`psi=0`), changes nothing.
+
+The thresholds come from these measures, on two processors of a Linux desktop:
+
+| | Work waits | Processors used |
+| --- | --- | --- |
+| One process for each processor | 0 to 3% | all |
+| The same, and a program that wants a fifth of a processor, and gets half of it | 11% | all |
+| `tsc` alone: its own threads wait for one another | 26 to 37% | 60% |
+| Two `tsc` | 58 to 74% | 93% |
+| Two busy processes for each processor | 100% | all |
+
+What a lowered job gets, with two busy processes in each of two terminals, on the same two processors
+(`node scripts/check-lowering.mjs`, systemd 259, kernel 7.0):
+
+| | Job | Other program |
+| --- | --- | --- |
+| Same weight | 50% | 50% |
+| Job lowered | 9% | 90% |
+| Job lowered, the other program ended | 100% | - |
+
+The last figure was 90 and 97% in other runs, with no processor left idle: other programs of the machine had the rest.
+
+What to know:
+
+- The nice value alone does nothing between two terminals of such a desktop: the kernel shares the CPU evenly
+  between their groups. It works inside one group, and where there are none. The kernel may also group processes by session (`sched_autogroup`), with the same effect.
+- A job is moved only when it loses nothing by it. It keeps its place, and gets nice 10, when its group or a slice above has a
+  limit, a weight or protected memory of its own, when it is alone in its unit (`systemd-run`), when it is in a group made
+  inside a unit (a container), or in the session of a login without a desktop (SSH), which may outlive the systemd of the user.
+- Once moved, the job is counted apart from its terminal: its new memory, its number of tasks, and what `systemd-oomd` may stop.
+  Stopping the unit of the terminal does not stop it any more. Its parent, process group, output and exit code are the same.
+- The scope lives as long as the processes of the job, and goes with the last one. When a job still runs as the daemon stops, the next daemon takes over.
+- Never lowered: a permit without a process, one taken from a sandbox, one given with `attach_pid` to a process that holds the
+  agent, or by a caller that does not tell whether it does, as an older client and any on Windows, and a job that was running
+  when the daemon was updated from a version without this.
+- The containers of `docker run` are not processes of the job: they keep their share.
 
 `doctor` starts the daemon when none runs. It exits 69 when it cannot reach one,
 and 0 with warnings only. A `capacity` line gives the capacity of the pool `heavy`

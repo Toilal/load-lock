@@ -67,6 +67,8 @@ const DAEMON_VERSION = packageVersion();
  * even if the code turns out to report an older one.
  */
 const RESTARTED_FOR_ENV = "LOAD_LOCK_RESTARTED_FOR";
+/** Set to `off`, this daemon lowers no job, whatever its configuration. */
+const LOWER_PRIORITY_ENV = "LOAD_LOCK_LOWER_PRIORITY";
 /** Re-persist a known copy's lastSeen at most this often (issue #52). */
 const RUNTIME_TOUCH_MS = 60_000;
 /** How long a refused client has to read the error before its connection is cut. */
@@ -186,10 +188,7 @@ export class Daemon {
   private sweepTimer: NodeJS.Timeout | null = null;
   private sweepMs: number;
   private readonly cpuUse = new CpuUse();
-  private readonly footprints = new Footprints({
-    onFootprint: (requestId, footprint, use) => this.machine.recordFootprint(requestId, footprint, use),
-    onFailure: (failure) => this.log(`the jobs have no CPU nor memory figure: ${failure}`),
-  });
+  private readonly footprints: Footprints;
   private expiryTimer: NodeJS.Timeout | null = null;
   private restartTimer: NodeJS.Timeout | null = null;
   private stopped = false;
@@ -210,7 +209,8 @@ export class Daemon {
   /** clientRoot hints already resolved this run: raw hint -> real path (null = invalid). */
   private runtimeHints = new Map<string, string | null>();
 
-  constructor(opts: { stateDir?: string; socket?: string; machine?: Machine; recover?: boolean; sweepMs?: number } = {}) {
+  constructor(opts: { stateDir?: string; socket?: string; machine?: Machine; recover?: boolean; sweepMs?: number; footprintWorker?: URL } = {}) {
+    this.footprints = this.followJobs(opts.footprintWorker);
     this.sweepMs = opts.sweepMs ?? sweepIntervalMs(process.env.LOAD_LOCK_SWEEP_MS);
     this.stateDirPath = defaultStateDir(opts.stateDir);
     this.log = openLog(this.stateDirPath);
@@ -867,8 +867,8 @@ export class Daemon {
     permit_info: ({ permitToken }) => [this.machine.permitInfo(permitToken)],
 
     // The start time is read here (/proc on Linux, ps on macOS), to tell a reused pid apart.
-    start_job: ({ permitToken, pid, pgid, job }) => {
-      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid), job);
+    start_job: ({ permitToken, pid, pgid, job }, { trusted }) => {
+      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid), job, trusted);
       this.sampleFootprints(entry.requestId);
       return [{ entry }, entry.agentId];
     },
@@ -888,9 +888,9 @@ export class Daemon {
       return [DONE];
     },
 
-    attach_pid: ({ permitToken, pid, ignorePgids, job }) => {
+    attach_pid: ({ permitToken, pid, ignorePgids, holdsCaller, job }, { trusted }) => {
       const { pgid, note } = groupToTrack(pid, ignorePgids);
-      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid), job);
+      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid), job, trusted && holdsCaller === false);
       this.sampleFootprints();
       return [{ entry, tracks: pgid === undefined ? "pid" : "process_group", note }, entry.agentId];
     },
@@ -1314,11 +1314,27 @@ export class Daemon {
     if (this.writeFailures.has("daemon.json")) this.persistInfo();
   }
 
+  private followJobs(worker?: URL): Footprints {
+    return new Footprints({
+      worker,
+      onFootprint: (requestId, footprint, use) => this.machine.recordFootprint(requestId, footprint, use),
+      onLowered: (requestId, lowered) => {
+        this.machine.recordLowered(requestId, lowered);
+        this.afterOp();
+      },
+      onRefused: (requestId) => this.log(`the system refused to lower the priority of ${requestId}`),
+      onFailure: (failure) => this.log(`the jobs have no CPU nor memory figure: ${failure}`),
+    });
+  }
+
   /** At the start of a job and in each sweep. `justStarted` was started for its permit. */
   private sampleFootprints(justStarted?: string): void {
     const m = this.machine;
-    const jobs = m.config.sampleFootprint && footprintSupported() ? m.trackedJobs() : [];
-    this.footprints.follow(jobs, justStarted);
+    const lower = m.config.lowerPriority === true && process.env[LOWER_PRIORITY_ENV] !== "off";
+    const tracked = footprintSupported() ? m.trackedJobs() : [];
+    // One lowered before the lowering was turned off is followed until it is given back what it had.
+    const jobs = lower || m.config.sampleFootprint ? tracked : tracked.filter(({ lowered }) => lowered && lowered.until === undefined && lowered.how !== "nice");
+    this.footprints.follow({ jobs, lower }, justStarted);
   }
 }
 

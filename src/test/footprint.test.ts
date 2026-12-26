@@ -19,6 +19,7 @@ import { EndedPermits, type EndedPermit } from "../core/stats.js";
 import type { Footprint, JobMeasure, StatsResult } from "../shared/protocol.js";
 
 const MIB = 1024 ** 2;
+const UNUSED = { onLowered: () => assert.fail("lowered"), onRefused: () => assert.fail("refused") };
 const notSampled = process.platform === "linux" ? false : "checked on Linux";
 
 // ------------------------------------------------------------------- sampler
@@ -112,16 +113,16 @@ test("sampler: the average of a job runs from its start, however late its first 
 test("a job keeps its start in all that the thread is told of it, and another process has none", async (t) => {
   const file = join(tempDir("ll-told-", t), "told");
   const code = `import { parentPort } from "node:worker_threads"; import { appendFileSync } from "node:fs"; parentPort.on("message", (jobs) => appendFileSync(${JSON.stringify(file)}, JSON.stringify(jobs) + "\\n"));`;
-  const footprints = new Footprints({ onFootprint: () => {}, onFailure: (failure) => assert.fail(failure), worker: new URL(`data:text/javascript,${encodeURIComponent(code)}`) });
+  const footprints = new Footprints({ ...UNUSED, onFootprint: () => {}, onFailure: (failure) => assert.fail(failure), worker: new URL(`data:text/javascript,${encodeURIComponent(code)}`) });
   t.after(() => footprints.stop());
   const [a, b, attached] = ["a", "b", "attached"].map((requestId) => ({ ...JOB, requestId }));
   const before = Date.now();
-  footprints.follow([a], "a");
-  footprints.follow([a, b], "b");
-  footprints.follow([a, b, attached]);
-  footprints.follow([attached]);
-  footprints.follow([attached, a]);
-  const told = () => readFileSync(file, "utf8").trim().split("\n").map((line): FollowedJob[] => JSON.parse(line));
+  footprints.follow({ jobs: [a], lower: false }, "a");
+  footprints.follow({ jobs: [a, b], lower: false }, "b");
+  footprints.follow({ jobs: [a, b, attached], lower: false });
+  footprints.follow({ jobs: [attached], lower: false });
+  footprints.follow({ jobs: [attached, a], lower: false });
+  const told = () => readFileSync(file, "utf8").trim().split("\n").map((line): FollowedJob[] => JSON.parse(line).jobs);
   await until("all is told", () => existsSync(file) && told().length === 5);
   const [first, second, third, , last] = told();
   assert.ok(Math.abs(first[0].startedAt! - before) < 5_000);
@@ -734,11 +735,11 @@ test("a job keeps its permit and its exit code when its processes cannot be read
 test("a thread that dies, or cannot start, is reported once, and another one starts with the next job", async () => {
   const failures: string[] = [];
   const thread = (code: string) => new URL(`data:text/javascript,${encodeURIComponent(code)}`);
-  const footprints = new Footprints({ onFootprint: () => assert.fail("a figure"), onFailure: (failure) => failures.push(failure), worker: thread('throw new Error("broken")') });
-  footprints.follow([JOB]);
+  const footprints = new Footprints({ ...UNUSED, onFootprint: () => assert.fail("a figure"), onFailure: (failure) => failures.push(failure), worker: thread('throw new Error("broken")') });
+  footprints.follow({ jobs: [JOB], lower: false });
   await until("the failure is told", () => failures.length === 1);
   assert.equal(footprints.failure, "broken");
-  footprints.follow([JOB, { ...JOB, requestId: "s" }]);
+  footprints.follow({ jobs: [JOB, { ...JOB, requestId: "s" }], lower: false });
   await new Promise((resolve) => setTimeout(resolve, 500));
   assert.deepEqual(failures, ["broken"]);
   footprints.stop();

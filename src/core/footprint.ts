@@ -2,7 +2,7 @@
  * The CPU and the memory that each tracked job uses, from samples of its processes: those that descend from its
  * command, those of its process group, and those that carry its mark. For the stats and the forecasts.
  */
-import type { Footprint, JobUse } from "../shared/protocol.js";
+import type { Footprint, JobUse, Lowered } from "../shared/protocol.js";
 import type { JobProcess, ProcessReader } from "./process-readers.js";
 
 /** The CPU times are counted by 10 ms at best: a shorter time says little. */
@@ -19,6 +19,12 @@ export interface FollowedJob {
   mark?: string;
   /** When load-lock started its command, epoch ms: what it used before its first sample counts. Absent for a process that ran before. */
   startedAt?: number;
+  /** The agents known: a job that holds one of them is never lowered. */
+  agentPids?: number[];
+  /** See JournalEntry. */
+  mayLower?: boolean;
+  /** As the daemon was last told. */
+  lowered?: Lowered;
 }
 
 /** The processes of a job in one sample, by pid. */
@@ -40,7 +46,10 @@ const addedUp = (processes: JobProcess[]) => processes.reduce((total, { memory =
 export class FootprintSampler {
   /** What each job used at its last sample. */
   readonly uses = new Map<string, JobUse>();
+  /** The CPU time of the processes of no job since the first sample; undefined when the reader does not list them all. */
+  outsideMs: number | undefined;
   private tracks = new Map<string, Track>();
+  private listed = new Map<number, JobProcess>();
 
   constructor(
     private readonly reader: ProcessReader,
@@ -57,6 +66,7 @@ export class FootprintSampler {
     }
     if (jobs.length === 0) {
       this.reader.close?.();
+      this.listed.clear();
       return footprints;
     }
     const groups = await this.readGroups(jobs);
@@ -85,6 +95,24 @@ export class FootprintSampler {
     return footprints;
   }
 
+  /** Of a job, at the last sample. */
+  processesOf(requestId: string): JobProcess[] {
+    return [...(this.tracks.get(requestId)?.group.values() ?? [])];
+  }
+
+  /** The CPU time of a job since it is followed. */
+  usedMs(requestId: string): number {
+    return this.tracks.get(requestId)?.cpu.usedMs ?? 0;
+  }
+
+  private countOutside(read: JobProcess[], groups: Map<string, Group>): void {
+    if (!this.reader.listsAll) return;
+    const inJobs = new Set([...groups.values()].flatMap((group) => [...group.keys()]));
+    this.outsideMs ??= 0;
+    for (const process of read) if (!inJobs.has(process.pid) && isIn(this.listed, process)) this.outsideMs += process.ownMs - this.listed.get(process.pid)!.ownMs;
+    this.listed = new Map(read.map((process) => [process.pid, process]));
+  }
+
   private async readGroups(jobs: FollowedJob[]): Promise<Map<string, Group>> {
     const inJob = (pid: number) => [...this.tracks.values()].some(({ group }) => group.has(pid));
     const afresh = jobs.some(({ requestId }) => !this.tracks.has(requestId));
@@ -110,6 +138,7 @@ export class FootprintSampler {
       read.filter((process) => this.isOf(job, process, marks)).forEach(add);
       groups.set(job.requestId, this.reader.again ? this.readAgain(group) : group);
     }
+    this.countOutside(read, groups);
     return groups;
   }
 

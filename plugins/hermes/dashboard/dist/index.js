@@ -156,7 +156,9 @@
     state_recovered: "ll-tone-warn",
     daemon_started: "ll-tone-info",
     daemon_recovered: "ll-tone-info",
-    config_changed: "ll-tone-info"
+    config_changed: "ll-tone-info",
+    lowered: "ll-tone-warn",
+    priority_restored: "ll-tone-info"
   };
 
   function eventText(ev) {
@@ -191,6 +193,11 @@
     return e.weight > 1 ? h("span", { className: "ll-badge ll-tone-muted" }, "weight " + e.weight) : null;
   }
 
+  /** Only while the job gives way to the rest of the machine. */
+  function loweredBadge(e) {
+    return e.lowered && e.lowered.until == null ? h("span", { className: "ll-badge ll-tone-warn" }, "priority lowered") : null;
+  }
+
   function HolderRow(props) {
     var e = props.entry;
     var now = props.now;
@@ -206,6 +213,7 @@
       h("span", { className: "ll-agent" }, agentName(e)),
       h("span", { className: "ll-reason" }, e.reason || e.opKey || ""),
       weightBadge(e),
+      loweredBadge(e),
       h("span", { className: "ll-badge " + (running ? "ll-tone-good" : "ll-tone-warn") }, PHASE_LABEL[phase]),
       h("span", { className: "ll-age" }, fmtAge(e.heldFor != null ? e.heldFor : now - (e.since || now)))
     );

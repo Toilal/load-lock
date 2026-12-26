@@ -1,19 +1,36 @@
-/** Samples the jobs that the daemon names, in a thread of its own: a reading may take long, and never holds the daemon. */
+/** Samples the jobs that the daemon names, and lowers them when the CPU runs short, in a thread of its own: neither ever holds the daemon. */
 import { parentPort } from "node:worker_threads";
-import type { Footprint, JobUse } from "../shared/protocol.js";
+import type { Footprint, JobUse, Lowered } from "../shared/protocol.js";
 import { FootprintSampler, type FollowedJob } from "./footprint.js";
+import { cpuReader } from "./cpu-shortage.js";
+import { Lowering, type LoweringOptions } from "./lowering.js";
+import { waysOf } from "./lowering-ways.js";
 import { processReader, type ProcessReader } from "./process-readers.js";
 
 export interface Sampled {
   footprints: [requestId: string, Footprint, JobUse?][];
   /** Why this sample gives no figure. */
   failure?: string;
+  /** Jobs that were lowered, or given back what they had. */
+  lowered?: [requestId: string, Lowered][];
+  /** Jobs that the system refused to lower. */
+  refused?: string[];
+}
+
+/** What the daemon asks of this thread. */
+export interface Followed {
+  /** From the first started to the last. */
+  jobs: FollowedJob[];
+  /** Whether they may be lowered. */
+  lower: boolean;
 }
 
 /** Between two samples, an eighth of the age of the youngest job: its last sample then covers most of it. */
 const AGE_PART = 8;
 const [SHORTEST_MS, LONGEST_MS] = [250, 2_000];
 const AFTER_FAILURE_MS = 10_000;
+/** How many samples in a row come at once, after a job was lowered or while it starts processes that were missed. */
+const MOST_AT_ONCE = 5;
 /** The first readings of a job cost more than the next ones: each job lets this much of the share be spent ahead, and at least so much CPU time. */
 const AHEAD_MS = 30_000;
 const LEAST_AHEAD_MS = 120;
@@ -43,8 +60,17 @@ export class Pace {
   }
 }
 
-export function followJobs(reader: ProcessReader, send: (sampled: Sampled) => void): (jobs: FollowedJob[]) => void {
+export function followJobs(reader: ProcessReader, send: (sampled: Sampled) => void, { cpu, ways, now }: Pick<LoweringOptions, "cpu" | "ways" | "now"> = { cpu: cpuReader(), ways: waysOf() }): (followed: Followed) => void {
   const sampler = new FootprintSampler(reader);
+  const lowering = new Lowering({
+    cpu,
+    ways,
+    now,
+    tell: (...lowered) => send({ footprints: [], lowered: [lowered] }),
+    refused: (requestId) => send({ footprints: [], refused: [requestId] }),
+  });
+  let lower = false;
+  let atOnce = 0;
   const pace = new Pace(reader.share);
   const since = new Map<string, number>();
   let jobs: FollowedJob[] = [];
@@ -66,7 +92,13 @@ export function followJobs(reader: ProcessReader, send: (sampled: Sampled) => vo
       delay = pace.delayMs(end, total === undefined ? end - start : total - spent, end - Math.max(...sampled.map(({ requestId }) => since.get(requestId)!)));
       spent = total ?? 0;
       if (sampled.length) send({ footprints });
+      const processesOf = (id: string) => sampler.processesOf(id);
+      if (!lower) await lowering.stop({ jobs: sampled, processesOf });
+      const again = lower && (await lowering.look({ jobs: sampled, processesOf, usedMs: (id) => sampler.usedMs(id), outsideMs: sampler.outsideMs }));
+      atOnce = again && atOnce < MOST_AT_ONCE ? atOnce + 1 : 0;
+      if (atOnce) delay = 0;
     } catch (err) {
+      lowering.missed();
       send({ footprints: [], failure: (err as Error).message });
     }
     sampling = false;
@@ -74,7 +106,8 @@ export function followJobs(reader: ProcessReader, send: (sampled: Sampled) => vo
     else if (jobs.length) timer = setTimeout(() => void sample(), delay);
   };
 
-  return (next) => {
+  return ({ jobs: next, lower: mayLower }) => {
+    lower = mayLower;
     const now = performance.now();
     for (const { requestId } of next) {
       if (since.has(requestId)) continue;

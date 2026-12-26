@@ -121,7 +121,7 @@ const confidenceText = ({ confidence, runs, from }: Forecast) => `${confidence},
 
 const NOT_LEARNT: Record<string, string> = { stopped: "stopped", reclaimed: "its permit was taken back", ended_early: "ended much sooner than usual, without a known success" };
 const notLearntText = ({ notLearnt, untimed }: JobRun) =>
-  notLearnt ? `nothing learnt: ${NOT_LEARNT[notLearnt] ?? "of no use to a forecast"}` : untimed ? "only its memory learnt: the machine slept, or its clock changed" : "";
+  notLearnt ? `nothing learnt: ${NOT_LEARNT[notLearnt] ?? "of no use to a forecast"}` : untimed ? "only its memory learnt: the machine slept, its clock changed, or the job was lowered for want of CPU" : "";
 
 const gap = (used?: number, expected?: number) => {
   if (used === undefined || !expected) return "";

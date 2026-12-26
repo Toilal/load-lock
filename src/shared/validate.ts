@@ -78,7 +78,7 @@ export const RPC_PARAMS: { [M in RpcMethod]: SpecOf<RpcParams<M>> } = {
   permit_info: { required: { permitToken: nonEmptyText } },
   start_job: { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { pgid: positiveInteger, job: jobIdentity } },
   mark_started: { required: { permitToken: nonEmptyText } },
-  attach_pid: { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { ignorePgids: positiveIntegers, job: jobIdentity } },
+  attach_pid: { required: { permitToken: nonEmptyText, pid: positiveInteger }, optional: { ignorePgids: positiveIntegers, holdsCaller: flag, job: jobIdentity } },
   job_stopping: { required: { permitToken: nonEmptyText } },
   command_exited: { required: { permitToken: nonEmptyText, exitCode: integer } },
   heartbeat: { required: { agentId: nonEmptyText }, optional: { harness: nonEmptyText } },
@@ -142,14 +142,16 @@ const CONFIGURE_RANGES = { ...DURATION_RANGES, untrackedLeaseMs: [60_000, 24 * 3
 
 const DURATIONS = Object.keys(DURATION_RANGES) as (keyof typeof DURATION_RANGES)[];
 
-const CHANGE_KEYS = ["pools", ...DURATIONS, "sampleFootprint", "guidance"];
+const FLAGS = ["sampleFootprint", "lowerPriority"] as const;
+
+const CHANGE_KEYS = ["pools", ...DURATIONS, ...FLAGS, "guidance"];
 
 /** Throws unless `changes` is made of known keys with valid values and changes something. */
 export function checkConfigChanges(changes: unknown): asserts changes is ConfigChange {
   const c = strictObject("changes", changes, CHANGE_KEYS);
   if (c.pools !== undefined) checkPools(c.pools);
   for (const name of DURATIONS) if (c[name] !== undefined) checkDuration(name, c[name], CONFIGURE_RANGES);
-  if (c.sampleFootprint !== undefined) expectKind("sampleFootprint", c.sampleFootprint, flag);
+  for (const name of FLAGS) if (c[name] !== undefined) expectKind(name, c[name], flag);
   if (c.guidance !== undefined) checkGuidance(c.guidance);
 }
 
@@ -225,12 +227,12 @@ export function checkStoredConfig(stored: JsonObject, defaults: MachineConfig): 
   };
 
   const config: JsonObject = { ...defaults, ...stored };
-  const useDefaultUnless = (name: "version" | "sampleFootprint" | keyof typeof DURATION_RANGES, check: () => void) => {
+  const useDefaultUnless = (name: "version" | (typeof FLAGS)[number] | keyof typeof DURATION_RANGES, check: () => void) => {
     if (!accepts(check, `using the default, ${defaults[name]}`)) config[name] = defaults[name];
   };
   useDefaultUnless("version", () => expectKind("version", config.version, positiveInteger));
   for (const name of DURATIONS) useDefaultUnless(name, () => checkDuration(name, config[name], DURATION_RANGES));
-  useDefaultUnless("sampleFootprint", () => expectKind("sampleFootprint", config.sampleFootprint, flag));
+  for (const name of FLAGS) useDefaultUnless(name, () => expectKind(name, config[name], flag));
 
   const pools = accepts(() => expectKind("pools", config.pools, object), "it is ignored")
     ? Object.entries(config.pools as JsonObject)
@@ -277,6 +279,8 @@ function checkStoredGuidance(stored: JsonObject, accepts: (check: () => void, fa
   return guidance;
 }
 
+const lowered: Kind = { accepts: (v) => isJsonObject(v) && fits(v, LOWERED), expected: "when and how a job was lowered" };
+
 const JOURNAL_ENTRY = {
   required: { requestId: nonEmptyText, pool: text, agentId: nonEmptyText, opKey: nonEmptyText, weight: positiveInteger, claimedAt: finite },
   optional: {
@@ -295,6 +299,8 @@ const JOURNAL_ENTRY = {
     stopping: flag,
     exitCode: integer,
     untimed: flag,
+    lowered,
+    mayLower: flag,
     job: jobIdentity,
   },
 };
@@ -318,6 +324,7 @@ export function readJournalEntry(value: unknown): JournalEntry | null {
   return boundedRequestText(entry as unknown as JournalEntry, MAX_PREFIXED_LABEL);
 }
 
+const LOWERED = { required: { how: nonEmptyText, since: finite }, optional: { until: finite } };
 const LEARNT_JOB = {
   required: { runs: nonNegative, lastAt: finite, history: { accepts: Array.isArray, expected: "a list" } },
 };

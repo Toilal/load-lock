@@ -46,6 +46,9 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   pass or fail. Never signal a pid the test did not start; `deadPids()` gives
   ids of exited processes.
 - Test daemons sweep every 250 ms (`LOAD_LOCK_SWEEP_MS`), 5 s in production.
+- Test daemons lower no job (`LOAD_LOCK_LOWER_PRIORITY=off` in `testEnv()`): a test that wants one gives it
+  a planted systemd and a planted shortage (`src/test/lowering-worker.ts`). `scripts/check-lowering.mjs`
+  checks the real systemd, by hand.
 - `npm test` bounds the tests to 120 s with `--test-timeout`, which needs Node
   20.11 or later: each test on Node 24, each test file on Node 20 and 22.
 - `src/test/testutil.ts` is a helper, not a test file (excluded by the
@@ -104,8 +107,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
 - `ace/` — the MCP and OpenCode artifacts that ACE lists, pointers to the
   published package.
 - `docker/` — live verification of the harnesses in containers, run by hand
-  (`run-*.sh` on the host, `verify-*.sh` inside), and `scripts/`, the pin check
-  and the shrinkwrap.
+  (`run-*.sh` on the host, `verify-*.sh` inside), and `scripts/`, the pin check,
+  the shrinkwrap and the check of the lowering on a real systemd.
 - `src/test/`, `demo/` (3-worktree repro script), `skills/load-lock/SKILL.md`
   (packaged skill), `docs/` (ARCHITECTURE / OPERATIONS / COMPATIBILITY /
   AGENT_GUIDE / ADAPTERS — authoritative for design decisions).

@@ -223,6 +223,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                         "start_timeout_ms": _int_param("Start deadline after claim"),
                         "untracked_lease_ms": _int_param("Heartbeat lease for mark_started permits"),
                         "sample_footprint": {"type": "boolean", "description": "Sample the CPU and memory of the processes of each job, for `load-lock stats`; on by default"},
+                        "lower_priority": {"type": "boolean", "description": "Make the last job started give way to the rest of the machine while it is short of CPU; on by default"},
                         "guidance": {
                             "type": "object",
                             "description": "Heavy-work guidance shown to agents",

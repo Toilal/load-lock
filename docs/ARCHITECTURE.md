@@ -199,7 +199,7 @@ one is asked for.
 - **Duration and cores** follow the runs, by half of the gap up and a fifth of it down, and
   less for a run that had another job beside it.
 - **A sleep of the machine**, or a change of its clock, shows as a gap between two sweeps of the
-  daemon: the jobs that ran then teach their memory only (`untimed`).
+  daemon: the jobs that ran then teach their memory only (`untimed`), as those that were lowered.
 - **Nothing is learnt** from a run that was stopped (by `job_stop`, a signal or `timeout`),
   whose permit was taken back, or that ended in under half of its usual duration
   (10 s when none is known) without being known to have succeeded: it failed, or the daemon saw
@@ -233,7 +233,16 @@ process), which is read less often than the memory backed by no file (`statm`). 
 another show what they share as their own: `proportional-memory.ts` takes together those that
 have the same stack address, which the kernel draws for each program run and a fork keeps.
 Between two readings each counts for its part in the last one and what it gained since, and one
-that came for what it has beyond the process it was forked from. Each job lets 0.16 s be spent ahead. Only the stats and the forecasts read these figures: admission does not.
+that came for what it has beyond the process it was forked from. Each job lets 0.16 s be spent ahead. Only the stats, the forecasts and the lowering read these figures: admission does not.
+
+**Lowering (issue #196).** The same thread makes a job give way while the machine is short of CPU, so that what
+talks to systemd never delays the daemon nor a permit. `cpu-shortage.ts` tells whether the CPU runs short, `lowering.ts` decides which
+job and when, and `lowering-ways.ts` holds the two ways: `OwnScope`, a scope asked of the systemd of the user through `busctl`
+(5 s at most, with numbers and names made by load-lock for its only arguments), and `LowPriority`, `os.setPriority()`. The first process of a job
+is moved by systemd, which makes the scope with `Delegate`; the thread then writes the others in its `cgroup.procs`, parents first, and samples again at
+once, up to five times, to find those forked meanwhile. Before each move, the start time of the process and its group are read again. The daemon
+journals that a job is lowered, and the thread finds the scope again by its name. `docs/OPERATIONS.md` ("When the CPU runs short") has
+the thresholds and their measures. The tests turn it off for their daemons (`testutil.ts`) and give it a planted systemd; `scripts/check-lowering.mjs` checks the real one, by hand.
 
 **Ownership.** A request belongs to the agent id that acquired it, and to the
 session of the harness process it was acquired from. `claim`, `cancel` and

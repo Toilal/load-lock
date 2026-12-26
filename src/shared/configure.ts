@@ -14,6 +14,7 @@ const CHANGE_NAMES = new Map([
   ["start_timeout_ms", "startTimeoutMs"],
   ["untracked_lease_ms", "untrackedLeaseMs"],
   ["sample_footprint", "sampleFootprint"],
+  ["lower_priority", "lowerPriority"],
 ]);
 const GUIDANCE_NAMES = new Map([["heavy_work_heuristic", "heavyWorkHeuristic"]]);
 
@@ -36,6 +37,7 @@ export const CONFIGURE_CHANGES_SCHEMA = {
     start_timeout_ms: { type: "integer" },
     untracked_lease_ms: { type: "integer" },
     sample_footprint: { type: "boolean", description: "Sample the CPU and memory of the processes of each job, for `load-lock stats`; on by default" },
+    lower_priority: { type: "boolean", description: "Make the last job started give way to the rest of the machine while it is short of CPU; on by default" },
     guidance: {
       type: "object",
       properties: {
