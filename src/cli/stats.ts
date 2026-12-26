@@ -95,6 +95,7 @@ export function formatStats({ since, operations, agents, kept, footprints }: Sta
       ? [
           "cores, memory: samples of the processes of each job; what another program runs for it, as a container, is missed",
           `cores: the average of a job; memory: the most in one sample, ${SHARED_PAGES[measured[0].footprint!.latest.memory]}`,
+          ...(unmeasured ?? []),
         ]
       : (unmeasured ?? ["cores, memory: sampled, no job measured yet"])),
     `figures: the last ${kept.permitsPerOperation} permits of each of the last ${kept.operations} operations`,

@@ -340,6 +340,7 @@ test("stats text: the footprint table comes with the sampling, and says what it 
   assert.match(on, /shared pages divided among the processes/);
   assert.match(formatStats(report(ON, used(1, 1, { memory: "rss" })), NOW, 120), /shared pages counted for each process/);
   assert.match(formatStats(report(ON, used(1, 1, { memory: "private" })), NOW, 120), /shared pages left out/);
+  assert.match(formatStats(report({ ...ON, failure: "ps gave no process" }, used(1, 1)), NOW, 120), /most in one sample.*\ncores, memory: the last sample failed: ps gave no process\n/);
   assert.match(formatStats(report({ ...ON, failure: "ps gave no process" }, {}), NOW, 120), /\ncores, memory: the last sample failed: ps gave no process\n/);
   assert.match(formatStats(report(ON, {}), NOW, 120), /\ncores, memory: sampled, no job measured yet\n/);
   for (const width of [120, 80, 40, 30]) {
