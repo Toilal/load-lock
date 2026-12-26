@@ -361,7 +361,8 @@ the `job` of its request: what `acquire` was given, then what was started by
 - **Three levels**, each with an `id` and a `name`: `job`, the same command with the
   same options on as many files; `family`, the same tool and subcommand with any
   options, in the same directory of the project; `tool`, the same tool in the project.
-  A directory or a pattern given to a command is a value, kept as the options are.
+  A directory or a pattern given to a command is a value, kept as the options are, and so
+  is a file that may be the script to run, behind an option that is not known.
 - **A line that cannot be parsed**, with a loop, a subshell or a here-document, is
   taken as a whole. So is a script or a `make` target: what it does is not looked at.
 - **Names hold no value** but the subcommands of known tools and numbers of 6 digits
