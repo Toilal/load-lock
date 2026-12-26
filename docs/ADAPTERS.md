@@ -216,7 +216,7 @@ normally touches:
 | `heartbeat {agentId, harness?}` | keep untracked leases alive |
 | `wait_for_completion {requestId, timeoutMs?}` | held until the tracked job ends or `timeoutMs` (0, the default: answers at once): `{state, cause?, permitReleased?, durationMs?, waitedMs, nextAction, detail?}`. On `cause: "daemon_stopping"`, ask the next daemon |
 | `watch {agentId?}` / `events {sinceEventId?, epoch?, agentId?, limit?}` | push/pull event streams (see below), of one agent or, without `agentId`, of all |
-| `offers_for_cwd {cwd}` | the offers of any agent whose request has this cwd, for hook scripts without session identity |
+| `offers_for_cwd {cwd}` | the offers of any agent whose request has this cwd, for hook scripts without session identity; compared as written, so ask for the path with its links resolved too |
 | `hook_once {harness, sessionId, event, occurrence?, ttlMs?, hold?}` | hook dedupe: `{first}` is true only for the first caller per key; keys expire (TTL, default 60s) or, with `hold`, live as long as the connection; in-memory only |
 
 An `acquire` that its caller gave up (timeout, or the `signal` option of

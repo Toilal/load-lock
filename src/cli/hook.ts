@@ -31,7 +31,7 @@ import { LLClient, unreachableBrief } from "../shared/client.js";
 import { GIVE_BACK_POLL_MS, GiveBackWindow } from "../shared/give-back.js";
 import { heavyCommandsBrief } from "../shared/heavy-commands.js";
 import { HARNESS_SESSION_ENV, harnessArgv, harnessProcess, sessionIdentity } from "../shared/identity.js";
-import { within } from "../shared/paths.js";
+import { realpathOr, within } from "../shared/paths.js";
 import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { MAX_CWD, boundedText } from "../shared/text.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
@@ -132,12 +132,13 @@ async function sessionWait(c: LLClient, harness: string, sessionId: string | und
   const env = exported && sessionId ? { ...process.env, [exported.env]: sessionId } : process.env;
   const agentId = sessionId && sessionIdentity({ env, fallback: "" }).id;
   if (!agentId) {
-    const { offers } = (await c.request("offers_for_cwd", { cwd })) as Pick<PendingResult, "offers">;
-    return { offers, waiting: true, claimed: false };
+    const found = await Promise.all(spellings(cwd).map((dir) => c.request("offers_for_cwd", { cwd: dir })));
+    const offers = found.flatMap((r) => r.offers).sort((a, b) => (a.offerExpiresAt ?? 0) - (b.offerExpiresAt ?? 0));
+    return { offers, waiting: cwd !== "", claimed: false };
   }
   const { offers, queue, held } = (await c.request("pending", { agentId, harness: harnessProcess()?.id })) as PendingResult;
   return {
-    offers: exported?.oneSessionPerProcess ? offers : offers.filter((o) => !o.cwd || sameWorkspace(o.cwd, cwd)),
+    offers: exported?.oneSessionPerProcess ? offers : offers.filter((o) => !o.cwd || spellings(cwd).some((dir) => sameWorkspace(o.cwd!, dir))),
     waiting: offers.length + queue.length > 0,
     claimed: held.some((e) => e.phase === "claimed"),
   };
@@ -161,6 +162,24 @@ async function endSession(sessionId: string): Promise<void> {
   } finally {
     clearTimeout(late);
     c.close();
+  }
+}
+
+/**
+ * The directory of a hook as its harness gives it, and with its links resolved
+ * as most requests record theirs. The one of a request is never resolved: it
+ * may be on a mount that no longer answers.
+ */
+function spellings(dir: string): string[] {
+  return dir ? [...new Set([dir, realpathOr(dir)])] : [];
+}
+
+/** The current directory, "" once it was removed. */
+function currentDir(): string {
+  try {
+    return process.cwd();
+  } catch {
+    return "";
   }
 }
 
@@ -322,7 +341,7 @@ export async function hookCommand(rest: string[]): Promise<void> {
     process.exit(0); // never break the harness on invocation mistakes
   }
   const input = await readStdin();
-  const cwd = input.cwd || process.cwd();
+  const cwd = input.cwd || input.workspace_roots?.[0] || currentDir();
 
   switch (`${harness}/${event}`) {
     // ------------------------------------------------------- session starts
@@ -334,7 +353,7 @@ export async function hookCommand(rest: string[]): Promise<void> {
       // What the repository declares has a key of its own: a session that goes
       // on in another repository gets the list of that one, and the policy keeps
       // the key it has in every version.
-      const declared = heavyCommandsBrief(cwd);
+      const declared = cwd && heavyCommandsBrief(cwd);
       const occurrence = input.source ?? input.agent_id;
       const digest = createHash("sha256").update(declared).digest("hex");
       const c = new LLClient({ spawnDaemon: false });
@@ -359,7 +378,7 @@ export async function hookCommand(rest: string[]): Promise<void> {
     // The Hermes plugin asks for this part of its brief alone. Copies up to
     // 1.7.4 answer nothing, as to any event they do not know.
     case "hermes/heavy-commands": {
-      const declared = heavyCommandsBrief(cwd);
+      const declared = cwd && heavyCommandsBrief(cwd);
       if (declared) process.stdout.write(declared + "\n");
       return;
     }
@@ -379,7 +398,7 @@ export async function hookCommand(rest: string[]): Promise<void> {
       return deliverOffer(
         harness,
         input.conversation_id ?? input.session_id,
-        input.workspace_roots?.[0] || process.cwd(),
+        cwd,
         (followup_message) => ({ followup_message }),
       );
 
