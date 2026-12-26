@@ -41,7 +41,7 @@ const colored = ({ text, role }: Segment): string => (SGR[role] ? `\x1b[${SGR[ro
 export async function topCommand(opts: TopOptions = {}): Promise<void> {
   const once = opts.once || !process.stdout.isTTY;
   const client = new LLClient();
-  const feed = new DashboardFeed(client);
+  const feed = new DashboardFeed(client, { jobs: true });
   try {
     if (once) {
       await feed.start();

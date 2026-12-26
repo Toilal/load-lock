@@ -39,7 +39,9 @@ export interface FeedOptions {
   eventHistory?: number;
   /** Slow safety refresh while live (default 15_000 ms; 0 disables). */
   slowRefreshMs?: number;
-  /** The same while a holder has a job whose use is shown (default 2_000 ms; 0 disables). */
+  /** Ask for the job of each holder (default false). */
+  jobs?: boolean;
+  /** The refresh while a holder has a job, when they are asked for (default 2_000 ms; 0 disables). */
   jobRefreshMs?: number;
   /** Debounce window for post-event status pulls (default 40 ms). */
   refreshDebounceMs?: number;
@@ -65,6 +67,7 @@ export interface FeedOptions {
 const DEFAULTS = {
   eventHistory: 60,
   slowRefreshMs: 15_000,
+  jobs: false,
   jobRefreshMs: 2_000,
   refreshDebounceMs: 40,
   inspectEveryMs: 60_000,
@@ -167,7 +170,7 @@ export class DashboardFeed {
         : null;
     this.slowTimer?.unref?.();
     this.jobTimer =
-      this.opts.jobRefreshMs > 0
+      this.opts.jobs && this.opts.jobRefreshMs > 0
         ? setInterval(() => {
             if (this.state === "live" && this.status?.pools.some(({ holders }) => holders.some((h) => h.running))) void this.refresh().catch(() => {});
           }, this.opts.jobRefreshMs)
@@ -253,7 +256,7 @@ export class DashboardFeed {
     let pulled: NewEvents;
     try {
       [status, pulled] = await Promise.all([
-        this.ask<P.StatusResult>("status", { jobs: true }),
+        this.ask<P.StatusResult>("status", { jobs: this.opts.jobs }),
         pullNewEvents({ request: this.ask }, this.cursor),
       ]);
       const startedAt = status.daemon?.startedAt;
@@ -299,7 +302,7 @@ export class DashboardFeed {
   async refresh(): Promise<void> {
     if (this.stopped) return;
     try {
-      this.setStatus(await this.ask<P.StatusResult>("status", { jobs: true }));
+      this.setStatus(await this.ask<P.StatusResult>("status", { jobs: this.opts.jobs }));
     } catch (e) {
       if ((e as P.ProtocolError)?.code === "unavailable") {
         void this.handleDisconnect();
