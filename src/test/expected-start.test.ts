@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { expectedStarts, type Work } from "../core/expected-start.js";
 import { defaultConfig, Machine } from "../core/state.js";
-import { renderFrame } from "../dashboard/frame.js";
+import { lineText, renderFrame } from "../dashboard/frame.js";
 import { buildDashboardView } from "../dashboard/view.js";
 import { startText, waitEstimate } from "../shared/next-action.js";
 import type { EntrySnapshot, ExpectedStart, StatusResult } from "../shared/protocol.js";
@@ -109,10 +109,17 @@ test("AC-16, AC-17: the dashboards show the start on the line of the queue, and 
     config: { version: 1 },
     pools: [{ pool: "heavy", capacity: 1, used: 1, holders: [], offers: [], queue: [entry("q1", start(6)), entry("q2")], paused: [] }],
   } as unknown as StatusResult;
-  const view = buildDashboardView({ status, inspect: null, events: [], state: "live", lastSyncAt: T, now: T } as unknown as Parameters<typeof buildDashboardView>[0]);
-  const lines = JSON.stringify(renderFrame(view, 200));
-  assert.match(lines, /why \(waiting 3m 00s, starts in ~6m\)/);
-  assert.match(lines, /why \(waiting 3m 00s\)/);
+  const inputs = { status, inspect: null, events: [], state: "live", lastSyncAt: T, now: T } as unknown as Parameters<typeof buildDashboardView>[0];
+  const view = buildDashboardView(inputs);
+  const lines = renderFrame(view, 200).map(lineText);
+  assert.ok(lines.includes("  QUEUE  #1  starts in ~6m · q1 — why (waiting 3m 00s)"), lines.join("\n"));
+  assert.ok(lines.includes("  QUEUE  #2  q2 — why (waiting 3m 00s)"), lines.join("\n"));
+
+  const long = { agentLabel: "a label of some length ".repeat(5), reason: "a reason of some length ".repeat(20), weight: 2, position: 12 };
+  for (const [expected, text] of [[start(6), "starts in ~6m"], [start(65, { confidence: "low" }), "starts in ~1h 05m?"], [start(0, { atLeast: true, overdue: true }), "may start any moment"]] as const) {
+    status.pools[0].queue = [{ ...entry("q1", expected), ...long }];
+    for (const width of [40, 100]) assert.ok(renderFrame(buildDashboardView(inputs), width).map(lineText).some((l) => l.startsWith(`  QUEUE  #12  ${text}`)), `${text}, ${width} columns`);
+  }
 });
 
 const TOLD = /^This request: (may start any moment|not before ~10s)\. It is an estimate, from little that is known of the work ahead: /;
