@@ -55,6 +55,13 @@ test("AC-13: a request heavier than the capacity has no start, nor those behind 
 test("AC-14: the confidence is the lowest of the durations the start rests on", () => {
   const of = (ahead: Work[], queue: Work[]) => expectedStarts(1, ahead, queue).map((start) => start?.known.confidence);
   assert.deepEqual(of([known(5)], [known(1, 1, "low"), known(1, 1, "guess"), known(1)]), ["good", "low", "guess"]);
+
+  const beside = (capacity: number, ahead: Work[], queue: Work[]) => expectedStarts(capacity, ahead, queue).at(-1)?.known.confidence;
+  assert.equal(beside(2, [known(5), known(6, 1, "guess")], [known(1)]), "guess", "the one still running might have ended first");
+  assert.equal(beside(3, [known(5, 2), known(6, 1, "guess")], [known(1, 2)]), "good", "whatever the other lasts");
+  assert.equal(beside(2, [known(5), known(3, 1, "low")], [known(1, 2)]), "low");
+  assert.equal(beside(1, [{ weight: 1, confidence: "low", overdue: true }], [known(1)]), "low");
+  assert.equal(beside(1, [known(5), unknown()], [known(1)]), "good", "a lower bound");
 });
 
 const T = 1_000_000_000;
