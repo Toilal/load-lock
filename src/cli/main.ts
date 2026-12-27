@@ -34,7 +34,7 @@ import { updateCommand } from "./update.js";
 import { applyPlan, formatInventory, formatPlan, inventory, planConverge, selfCopy } from "./setup.js";
 import { agentGuidePath, agentGuideText } from "../shared/agent-guide.js";
 import { attachPid } from "../shared/attach-pid.js";
-import { releaseNote, waitEstimate } from "../shared/next-action.js";
+import { releaseNote, startText, waitEstimate } from "../shared/next-action.js";
 import { harnessGroup, sessionIdentity, type SessionIdentity } from "../shared/identity.js";
 
 // ---------------------------------------------------------------- arg parsing
@@ -219,7 +219,7 @@ async function main(): Promise<void> {
           for (const o of p.offers) lines.push(`  offer: ${holderText(o)} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)${weightText(o)}${idText(o)}`);
           p.queue.forEach((q: any, i: number) => {
             const tooHeavy = q.weight > Math.max(1, p.capacity) ? ` (weight ${q.weight}: not admitted before the capacity is raised)` : weightText(q);
-            lines.push(`  queued #${i + 1}: ${holderText(q)}${tooHeavy}${idText(q)}`);
+            lines.push(`  queued #${i + 1}: ${holderText(q)}${q.expectedStart ? ` (${startText(q.expectedStart, Date.now())})` : ""}${tooHeavy}${idText(q)}`);
           });
           for (const w of p.paused) lines.push(`  paused: ${holderText(w)} (offer missed or declined; rejoin or cancel it)${weightText(w)}${idText(w)}`);
         }
@@ -418,7 +418,7 @@ async function main(): Promise<void> {
     case "rejoin": {
       const id = S("id") || fail("rejoin: --id <request-id> required");
       const r = await withClient((c) => c.request<RejoinResult>("rejoin", { requestId: id, ...caller(), session: callingSession() }));
-      out({ ...r, estimate: waitEstimate(r.ahead) });
+      out({ ...r, estimate: waitEstimate(r) });
       return;
     }
 
@@ -683,7 +683,7 @@ async function main(): Promise<void> {
 
 // ------------------------------------------------------------------ run helper
 
-const estimateOf = (r: AcquireResult): string | undefined => (r.state === "queued" ? waitEstimate(r.ahead) : undefined);
+const estimateOf = (r: AcquireResult): string | undefined => (r.state === "queued" ? waitEstimate(r) : undefined);
 
 /** The command as others see it and the daemon writes it, without a value that may be secret: one that has some is told from the others by an id. */
 const describeCommand = (job: JobIdentity | undefined): string => (job ? job.job.name + (job.job.name.includes("…") ? ` #${job.job.id.slice(0, 6)}` : "") : "a command");

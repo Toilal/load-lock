@@ -124,7 +124,7 @@ Pass a short reason, the command you will run and a stable op_key identifying th
         start_deadline: e.startDeadline,
         reason: e.reason,
         next_action: acquireNextAction(res),
-        estimate: waitEstimate(ahead),
+        estimate: res.state === "queued" ? waitEstimate(res) : undefined,
         ahead: aheadAnswer(ahead),
         entry: res.entry,
         pending: res.pending,
@@ -228,7 +228,7 @@ Pass a short reason, the command you will run and a stable op_key identifying th
             res.state === "offered"
               ? "Capacity was free: you have a new offer — claim(offer_token) now."
               : `Queued at position ${res.entry?.position ?? "?"}; continue light work.`,
-          estimate: waitEstimate(res.ahead),
+          estimate: waitEstimate(res),
           ahead: aheadAnswer(res.ahead),
           entry: res.entry,
         },

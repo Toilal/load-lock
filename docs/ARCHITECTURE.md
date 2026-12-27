@@ -200,6 +200,10 @@ one is asked for.
   less for a run that had another job beside it.
 - **A sleep of the machine**, or a change of its clock, shows as a gap between two sweeps of the
   daemon: the jobs that ran then teach their memory only (`untimed`), as those that were lowered.
+- **The expected start of a queued request** (`src/core/expected-start.ts`) plays the queue forward by its strict
+  FIFO, each permit held for its usual duration. Work of unknown duration, or past its usual one, is taken as
+  ending now, then never: when both give the same start it is the expected one, else the first is the earliest
+  one. It is worked out when asked, and no permit depends on it.
 - **Nothing is learnt** from a run that was stopped (by `job_stop`, a signal or `timeout`),
   whose permit was taken back, or that ended in under half of its usual duration
   (10 s when none is known) without being known to have succeeded: it failed, or the daemon saw

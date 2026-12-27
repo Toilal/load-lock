@@ -61,6 +61,7 @@ import {
   JobMeasure,
   JobUse,
   GetConfigResult,
+  ExpectedStart,
   HolderAhead,
   HolderDiag,
   JobIdentity,
@@ -85,6 +86,7 @@ import {
 import { withoutAdapterCopies } from "../shared/configure.js";
 import { boundedJob, boundedRequestText, boundedText, MAX_LABEL, MAX_OUTCOME, MAX_REASON } from "../shared/text.js";
 import { checkConfigChanges, checkNewPoolName, readJournalEntry } from "../shared/validate.js";
+import { expectedStarts, type UsualHold, type Work } from "./expected-start.js";
 import type { FollowedJob } from "./footprint.js";
 import { jobMark } from "../shared/job-mark.js";
 import { EndedPermits } from "./stats.js";
@@ -390,6 +392,7 @@ export class Machine {
     if (e.state === "held" && e.permitToken) s.permitToken = e.permitToken;
     if (e.harness) s.harness = e.harness;
     if (e.job) s.job = e.job;
+    if (e.state === "queued") s.expectedStart = this.expectedStarts(e.pool).get(e.id);
     return s;
   }
 
@@ -991,7 +994,8 @@ export class Machine {
       if (!Object.hasOwn(this.config.pools, name)) throw this.unknownPool(name);
       const holders: EntrySnapshot[] = [];
       const offers: EntrySnapshot[] = [];
-      const queue = (this.queues.get(name) ?? []).map((id) => this.snapshot(this.entries.get(id)!));
+      const starts = this.expectedStarts(name);
+      const queue = (this.queues.get(name) ?? []).map((id) => ({ ...this.snapshot(this.entries.get(id)!), expectedStart: starts.get(id) }));
       const paused: EntrySnapshot[] = [];
       for (const e of this.entries.values()) {
         if (e.pool !== name) continue;
@@ -1050,11 +1054,33 @@ export class Machine {
    * How long the permit is usually held: by the forecast of its job, else as those of the operation were, else by the
    * forecast of the family of its job. That of its project says too little.
    */
-  private usualHoldMs(e: Entry): number | undefined {
+  private usualHold(e: Entry): UsualHold | undefined {
     const forecast = e.job && this.learnt.forecast(e.job);
     const ofOperation = this.endedPermits.usualHoldMs(operationOf(e));
-    if (forecast?.durationMs === undefined || forecast.from === "project" || (forecast.from === "family" && ofOperation !== undefined)) return ofOperation;
-    return forecast.durationMs + (e.startedAt === undefined ? 0 : Math.max(0, e.startedAt - e.since));
+    if (forecast?.durationMs === undefined || forecast.from === "project" || (forecast.from === "family" && ofOperation !== undefined)) {
+      return ofOperation === undefined ? undefined : { ms: ofOperation, confidence: "low" };
+    }
+    return { ms: forecast.durationMs + (e.startedAt === undefined ? 0 : Math.max(0, e.startedAt - e.since)), confidence: forecast.confidence };
+  }
+
+  /** By request id, when each queued request of the pool should start; those of which nothing is known are left out. */
+  private expectedStarts(pool: string): Map<string, ExpectedStart> {
+    const now = this.now();
+    const ahead: Work[] = [];
+    for (const e of this.entries.values()) {
+      if (e.pool !== pool || (e.state !== "held" && e.state !== "offered")) continue;
+      const usual = this.usualHold(e);
+      const leftMs = usual && usual.ms - (e.state === "held" ? now - e.since : 0);
+      ahead.push({ weight: e.weight, confidence: usual?.confidence, ...(leftMs !== undefined && leftMs <= 0 ? { overdue: true } : { leftMs }) });
+    }
+    const ids = this.queues.get(pool) ?? [];
+    const queue = ids.map((id): Work => {
+      const e = this.entries.get(id)!;
+      const usual = this.usualHold(e);
+      return { weight: e.weight, leftMs: usual?.ms, confidence: usual?.confidence };
+    });
+    const starts = expectedStarts(this.capacity(pool), ahead, queue);
+    return new Map(starts.flatMap((start, i) => (start ? [[ids[i], { at: now + start.inMs, ...start.known }]] : [])));
   }
 
   /** Undefined when nothing tells it for the holders of the pool. A holder past its usual time may never end: it comes last. */
@@ -1066,7 +1092,7 @@ export class Machine {
     };
     for (const e of this.entries.values()) {
       if (e.pool !== pool || e.state !== "held") continue;
-      const usualHoldMs = this.usualHoldMs(e);
+      const usualHoldMs = this.usualHold(e)?.ms;
       if (usualHoldMs === undefined) continue;
       const holder = { usualHoldMs, heldForMs: Math.max(0, this.now() - e.since) };
       if (!first || sooner(holder, first)) first = holder;

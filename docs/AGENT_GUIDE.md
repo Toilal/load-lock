@@ -100,10 +100,11 @@ Rules, in order of importance:
 1. **Acquire immediately before** the heavy work — not at the start of a
    long task.
 2. **While queued, continue useful light work** — read code, write plans,
-   make edits. Do not sleep or spin; offers are delivered to you. The answer may
-   have an `estimate`: how long the work of the holder expected to end first
-   usually takes, and how long it has held its permit. Others may be before you in the
-   queue.
+   make edits. Do not sleep or spin; offers are delivered to you.
+   Tell your user that the work is queued, and when it is expected to start if
+   the answer says it. Its `estimate` comes from how long the work before yours
+   in the queue usually takes, or, when that is not known, tells of one holder
+   only. It authorizes nothing.
 3. **Claim before starting.** Heavy work starts only after `acquire` returned
    granted (or `claim` succeeded). A notification alone never authorizes work.
    Claim an offer promptly with `claim`: it expires (default 30s), then

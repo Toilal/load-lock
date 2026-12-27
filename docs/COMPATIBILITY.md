@@ -247,6 +247,11 @@ tarball contains no devDependencies.
   [Session identity](#session-identity-per-harness)), the hook continues the
   session with a claim instruction (decision block). A hook that gets no
   session id matches the cwd of the request instead. Honors `stop_hook_active` to avoid loops; silent otherwise.
+- **tell-queued** (Claude Code, `PostToolUse` of `acquire` and `rejoin`) → when
+  the answer is `queued`, a `systemMessage` that Claude Code shows to the user, not
+  to the model: `load-lock: queued #2, starts in ~6m`. It reads the answer alone,
+  without the daemon, and is that of the moment of queueing. A request queued with
+  the CLI has none: the policy asks the agent to tell it.
 - **await-offer** (Claude Code, `async: true, asyncRewake: true`) → watches
   daemon events; on such an offer exits 2 with a message that wakes an
   idle Claude. The token is deliberately NOT in that message (stderr may be

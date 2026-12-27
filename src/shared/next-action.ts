@@ -1,5 +1,5 @@
-import type { AcquireResult, EndCause, HolderAhead, OwnerEntrySnapshot, ReleaseResult } from "./protocol.js";
-import { fmtDuration } from "./text.js";
+import type { AcquireResult, EndCause, ExpectedStart, HolderAhead, OwnerEntrySnapshot, ReleaseResult } from "./protocol.js";
+import { fmtDuration, roughDuration } from "./text.js";
 
 /** What to do with a permit just obtained. */
 export const START_WORK =
@@ -23,8 +23,25 @@ export function acquireNextAction({ state, entry }: Pick<AcquireResult, "state" 
   return state === "granted" ? heldNextAction(entry) : ACQUIRE[state];
 }
 
-/** What is known of the holder expected to end first. It names nobody: the free text of another agent is not quoted. */
-export function waitEstimate(ahead: HolderAhead | undefined): string | undefined {
+/** "starts in ~6m". */
+function startWords({ at, atLeast, overdue }: ExpectedStart, now: number): string {
+  if (overdue || at <= now) return "may start any moment";
+  return `${atLeast ? "not before" : "starts in"} ~${roughDuration(at - now)}`;
+}
+
+/** The same, for a line of the queue: a "?" marks a start that little is known of. */
+export function startText(start: ExpectedStart, now: number): string {
+  const sure = start.confidence === "good" || start.atLeast || start.at <= now;
+  return startWords(start, now) + (sure ? "" : "?");
+}
+
+/** What a queued agent is told of its wait: when it should start, else what is known of the holder expected to end first. It names nobody: the free text of another agent is not quoted. */
+export function waitEstimate({ entry, ahead }: { entry: Pick<OwnerEntrySnapshot, "expectedStart"> | null; ahead?: HolderAhead }, now = Date.now()): string | undefined {
+  const start = entry?.expectedStart;
+  if (start) {
+    const doubt = start.confidence === "good" ? "" : ", from little that is known of the work ahead";
+    return `This request: ${startWords(start, now)}. It is an estimate${doubt}: tell it to your user, but start nothing before you hold the permit.`;
+  }
   return ahead && `Estimate for one holder, not for your whole wait: its work usually takes ~${fmtDuration(ahead.usualHoldMs)}, and it has held its permit for ${fmtDuration(ahead.heldForMs)}.`;
 }
 
