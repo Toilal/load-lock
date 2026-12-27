@@ -91,3 +91,11 @@ export function fmtDuration(ms: number): string {
   else out = `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
   return neg ? `-${out}` : out;
 }
+
+/** Of an estimate, no more precise than it is: "20s", "6m", "1h 05m". */
+export function roughDuration(ms: number): string {
+  const seconds = Math.max(10, Math.round(ms / 10_000) * 10);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.round(ms / 60_000) || 1;
+  return minutes < 60 ? `${minutes}m` : fmtDuration(Math.round(minutes / 5) * 5 * 60_000);
+}

@@ -103,6 +103,8 @@ and its current pressure.
    build, such as a full test suite; never more than the capacity of the pool:
    with a capacity of 1, everything weighs 1.
 2. While queued: **continue useful light work**. Do not idle-poll.
+   Tell your user that the work is queued, and when it is expected to start if
+   the answer says it.
    Out of light work? `load_lock_wait_for_turn(request_id?, timeout_ms?)` — a
    bounded blocking sleep until your turn that auto-claims the offer and
    wakes you with the permit_token (holds no capacity; cancellation leaves

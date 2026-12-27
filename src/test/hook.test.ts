@@ -392,7 +392,7 @@ test("hooks: claude-code session-end without a session id or a daemon does nothi
   assert.equal(await probe(d.sock), false);
 });
 
-const HOOKS = ["claude-code session-start", "codex session-start", "codex subagent-start", "claude-code stop", "codex stop", "cursor stop", "claude-code session-end", "claude-code await-offer"];
+const HOOKS = ["claude-code session-start", "codex session-start", "codex subagent-start", "claude-code stop", "codex stop", "cursor stop", "claude-code session-end", "claude-code await-offer", "claude-code tell-queued"];
 
 test("hooks: with no daemon to reach, and whatever is on stdin, each exits 0 and says what the session needs, or nothing", async (t) => {
   const dir = tempDir("ll-hook-down-", t);

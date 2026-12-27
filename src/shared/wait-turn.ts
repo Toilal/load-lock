@@ -28,7 +28,7 @@ import {
   WaitForTurnState,
 } from "./protocol.js";
 import { LLClient } from "./client.js";
-import { heldNextAction, START_WORK } from "./next-action.js";
+import { heldNextAction, START_WORK, startText } from "./next-action.js";
 import { GIVE_BACK_POLL_MS, GiveBackWindow } from "./give-back.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { printableJson } from "./text.js";
@@ -289,7 +289,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
   }
   return outcome(
     "still_queued",
-    `Still queued at position ${entry.position ?? "?"} of ${queueLength ?? "?"} — call wait_for_turn again to keep sleeping, or cancel to give up. This wait held no capacity.`,
+    `Still queued at position ${entry.position ?? "?"} of ${queueLength ?? "?"}${entry.expectedStart ? ` (${startText(entry.expectedStart, Date.now())})` : ""} — call wait_for_turn again to keep sleeping, or cancel to give up. This wait held no capacity.`,
     { entry, queuePosition: entry.position, queueLength, holders },
   );
 }

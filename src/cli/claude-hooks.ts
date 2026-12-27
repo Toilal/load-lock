@@ -18,7 +18,10 @@ const HOOKS: Record<string, [sub: string, options: Record<string, unknown>, matc
     ["session-start", { timeout: 30 }],
     ["await-offer", WATCHER],
   ],
-  PostToolUse: [["await-offer", WATCHER, QUEUEING_TOOLS]],
+  PostToolUse: [
+    ["await-offer", WATCHER, QUEUEING_TOOLS],
+    ["tell-queued", { timeout: 10 }, QUEUEING_TOOLS],
+  ],
   Stop: [
     ["stop", { timeout: 30 }],
     ["await-offer", WATCHER],
