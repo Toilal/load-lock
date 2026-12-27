@@ -103,6 +103,8 @@ test("AC-8: the start is the end of the usual duration of the holder, whatever t
   assert.deepEqual(queued.expectedStart, expected);
   now += 3 * MIN;
   assert.deepEqual(m.pending("b").queue[0].expectedStart, { at: now, confidence: "low", atLeast: true, overdue: true });
+  now = heldAt - 60 * MIN;
+  assert.equal(m.pending("b").queue[0].expectedStart!.at, now + 5 * MIN, "the clock went back");
   m.release(holder.permitToken!);
   assert.equal(m.pending("b").offers[0].expectedStart, undefined);
   assert.equal(ask("c").expectedStart, undefined, "the one ahead was never seen");

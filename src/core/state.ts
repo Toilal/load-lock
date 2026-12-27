@@ -1070,7 +1070,7 @@ export class Machine {
     for (const e of this.entries.values()) {
       if (e.pool !== pool || (e.state !== "held" && e.state !== "offered")) continue;
       const usual = this.usualHold(e);
-      const leftMs = usual && usual.ms - (e.state === "held" ? now - e.since : 0);
+      const leftMs = usual && usual.ms - (e.state === "held" ? Math.max(0, now - e.since) : 0);
       ahead.push({ weight: e.weight, confidence: usual?.confidence, ...(leftMs !== undefined && leftMs <= 0 ? { overdue: true } : { leftMs }) });
     }
     const ids = this.queues.get(pool) ?? [];
