@@ -1,5 +1,5 @@
 {
-  "description": "load-lock: policy brief at session start and after compaction, offer wakeups on Stop and while idle, waiting requests cancelled at session end",
+  "description": "load-lock: policy brief at session start and after compaction, offer wakeups on Stop and while idle, queued requests shown to the user, waiting requests cancelled at session end",
   "hooks": {
     "SessionStart": [
       {
@@ -33,6 +33,16 @@
             "async": true,
             "asyncRewake": true,
             "timeout": 14460
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__(plugin_load-lock-plugin_)?load-lock__(acquire|rejoin)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/load-lock.mjs\" hook claude-code tell-queued",
+            "timeout": 10
           }
         ]
       }

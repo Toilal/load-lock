@@ -250,6 +250,8 @@ export interface EntrySnapshot {
   since: number; // when the request entered its current state (epoch ms)
   /** 1-based FIFO position, only for queued entries. */
   position?: number;
+  /** Of a queued entry, in `status` and the answers to its owner, when something is known of the work ahead. */
+  expectedStart?: ExpectedStart;
   /** pid, pgid and pidStartTime: only in phase running_tracked. */
   pid?: number;
   pgid?: number;
@@ -270,6 +272,18 @@ export interface EntrySnapshot {
   endCause?: EndCause;
   /** Of a holder whose work has started, in a `status` asked with `jobs`. */
   running?: RunningJob;
+}
+
+/** When a queued request should start. An estimate: no permit depends on it. Daemons up to 1.7.4 never send it. */
+export interface ExpectedStart {
+  /** Epoch ms. */
+  at: number;
+  /** The lowest of the durations it rests on. */
+  confidence: Forecast["confidence"];
+  /** It starts then at the earliest: some work ahead may last longer than is known. */
+  atLeast?: true;
+  /** What it waits for has passed its usual duration, and may end any moment. */
+  overdue?: true;
 }
 
 /** Snapshot with tokens: for the owner, and for hooks that match offers by cwd. */

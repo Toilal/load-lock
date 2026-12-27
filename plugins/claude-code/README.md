@@ -17,6 +17,8 @@ It provides:
   after compaction;
 - a `Stop` hook and an async `await-offer` watcher (`asyncRewake`, for up
   to 4 hours) that wake the session when capacity is offered to it;
+- a `PostToolUse` hook that shows you, when a request is queued, its place and
+  when it should start: `load-lock: queued #2, starts in ~6m`;
 - a `SessionEnd` hook that cancels the requests the session still waits for;
   permits it holds are kept.
 

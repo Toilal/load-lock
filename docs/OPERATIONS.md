@@ -172,7 +172,7 @@ to a node that path no longer exists for, re-run `load-lock install`.
   `plugin` key and was not checked.
 - **claude-code** — adds `mcpServers.load-lock` to `~/.claude.json`; hooks
   (`SessionStart`, `Stop`, `SessionEnd`, and the async `await-offer` on the first
-  two and on `PostToolUse`) to `~/.claude/settings.json`;
+  two and on `PostToolUse`, where `tell-queued` also shows the user a request that is queued) to `~/.claude/settings.json`;
   a marked section to `~/.claude/CLAUDE.md`; copies the skill to
   `~/.claude/skills/load-lock/`. A skill dir it didn't write (an ACE
   install with an `.ace.json` stamp, or a symlink) is left alone by both
@@ -352,7 +352,8 @@ in `plugins/claude-code/`:
   included: `SessionStart` (policy + machine summary), `Stop` (offer
   continuation), `SessionEnd` (cancels what the session still waits for) and, on
   the first two and after `acquire` and `rejoin` (`PostToolUse`), the `async` +
-  `asyncRewake` `await-offer` watcher ([its lifetime](#claude-code-idle-wakeup)).
+  `asyncRewake` `await-offer` watcher ([its lifetime](#claude-code-idle-wakeup)). After `acquire` and `rejoin`,
+  `tell-queued` shows the user a request that was queued.
   Each runs in shell
   form, one command string `node "${CLAUDE_PLUGIN_ROOT}/scripts/load-lock.mjs"
   hook claude-code <event>` with the root quoted (#63). Shell form is the

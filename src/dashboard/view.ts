@@ -9,6 +9,7 @@
  * "now" is always an explicit parameter, which makes countdowns testable.
  */
 import type * as P from "../shared/protocol.js";
+import { startText } from "../shared/next-action.js";
 import { fmtDuration, printable } from "../shared/text.js";
 import { packageVersion, compareVersions } from "../shared/version.js";
 import type { InstallDrift } from "../shared/installs.js";
@@ -66,6 +67,8 @@ export interface QueueCard {
   position: number;
   /** How long the request has been queued. */
   waitMs: number;
+  /** When it should start, if something tells it. */
+  start?: string;
 }
 
 export interface PausedCard {
@@ -375,6 +378,7 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
         weight: q.weight,
         position: q.position ?? i + 1,
         waitMs: now - q.since,
+        start: q.expectedStart && startText(q.expectedStart, now),
       })),
       paused: p.paused.map((q) => ({
         requestId: q.requestId,

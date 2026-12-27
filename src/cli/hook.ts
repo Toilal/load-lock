@@ -15,6 +15,8 @@
  *    the hooks of the event share 1.5 s by default, and their output is ignored.
  *  - Claude Code async hooks (async + asyncRewake): exit code 2 + stderr
  *    wakes Claude with a system reminder — used by await-offer.
+ *  - Claude Code PostToolUse: {"systemMessage":...} is shown to the user, not to
+ *    the model — used by tell-queued.
  *  - Codex SessionStart/SubagentStart: plain stdout = additionalContext.
  *  - Codex Stop: {"decision":"block","reason":...} continues; async hooks
  *    cannot wake an idle Codex session (documented limitation).
@@ -33,6 +35,7 @@ import { heavyCommandsBrief } from "../shared/heavy-commands.js";
 import { HARNESS_SESSION_ENV, harnessArgv, harnessProcess, sessionIdentity } from "../shared/identity.js";
 import { realpathOr, within } from "../shared/paths.js";
 import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
+import { startText } from "../shared/next-action.js";
 import { MAX_CWD, boundedText } from "../shared/text.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 import { poolsBrief } from "../shared/pool-names.js";
@@ -46,6 +49,7 @@ interface HookInput {
   agent_type?: string;
   stop_hook_active?: boolean;
   hook_event_name?: string;
+  tool_response?: unknown;
   // Cursor stop-hook fields (hooks v1)
   conversation_id?: string;
   workspace_roots?: string[];
@@ -334,6 +338,30 @@ async function awaitOffer(harness: string, event: string, input: HookInput, cwd:
   return woken;
 }
 
+/** The JSON object a tool of load-lock answered, however Claude Code hands it: text, or the content blocks of MCP. */
+function toolAnswer(response: unknown): Record<string, any> | undefined {
+  const { content } = (response ?? {}) as { content?: unknown };
+  const blocks = Array.isArray(response) ? response : Array.isArray(content) ? content : [{ text: response }];
+  for (const block of blocks) {
+    try {
+      const answer = JSON.parse(block.text);
+      if (typeof answer?.state === "string") return answer;
+    } catch {
+      /* another block, or a failed call */
+    }
+  }
+  return undefined;
+}
+
+/** For the person: no free text of a request. */
+function queuedMessage(response: unknown): string | undefined {
+  const answer = toolAnswer(response);
+  if (answer?.state !== "queued") return undefined;
+  const position = Number.isInteger(answer.queue_position) ? ` #${answer.queue_position}` : "";
+  const start = answer.entry?.expectedStart;
+  return `load-lock: queued${position}${Number.isFinite(start?.at) ? `, ${startText(start, Date.now())}` : ""}`;
+}
+
 export async function hookCommand(rest: string[]): Promise<void> {
   const harness = rest[0];
   const event = rest[1];
@@ -401,6 +429,12 @@ export async function hookCommand(rest: string[]): Promise<void> {
         cwd,
         (followup_message) => ({ followup_message }),
       );
+
+    case "claude-code/tell-queued": {
+      const systemMessage = queuedMessage(input.tool_response);
+      if (systemMessage) process.stdout.write(JSON.stringify({ systemMessage }) + "\n");
+      return;
+    }
 
     case "claude-code/session-end":
       if (input.session_id) await endSession(input.session_id);

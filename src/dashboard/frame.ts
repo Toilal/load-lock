@@ -108,7 +108,8 @@ function poolLines(p: PoolView): Line[] {
     push(`         reason: ${o.reason}`, "dim");
   }
   for (const q of p.queue) {
-    push(`  QUEUE  #${q.position}  ${q.agent}${weightText(q)} — ${q.reason} (waiting ${fmtDuration(q.waitMs)})`, "base");
+    // The start comes before the texts of any length, which are cut at the width.
+    push(`  QUEUE  #${q.position}  ${q.start ? `${q.start} · ` : ""}${q.agent}${weightText(q)} — ${q.reason} (waiting ${fmtDuration(q.waitMs)})`, "base");
   }
   for (const q of p.paused) {
     push(`  PAUSED ${q.agent}${weightText(q)} — ${q.reason} (paused ${fmtDuration(q.pausedMs)} · rejoin required)`, "bad");

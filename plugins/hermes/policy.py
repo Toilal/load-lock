@@ -28,13 +28,14 @@ Rules:
    the job. Leave the weight at 1, or give 2 to work clearly heavier
    than an ordinary build, such as a full test suite; never more than the
    capacity of the pool: with a capacity of 1, everything weighs 1.
-3. If you are queued: keep working on light tasks. Offers reach you in the
-   "pending" of a result; call `load_lock_pending` between light tasks, since
-   not every tool shows it. Claim an offer promptly with `load_lock_claim`: it
-   expires (default 30s), then capacity passes to the next waiter and your
-   request pauses until you `load_lock_rejoin`. Out of light work? Sleep with
-   `load_lock_wait_for_turn`: a bounded sleep until your turn, which claims
-   the offer for you and holds no capacity.
+3. If you are queued: keep working on light tasks. Tell your user that the
+   work is queued, and when it is expected to start if the answer says it.
+   Offers reach you in the "pending" of a result; call `load_lock_pending`
+   between light tasks, since not every tool shows it. Claim an offer promptly
+   with `load_lock_claim`: it expires (default 30s), then capacity passes to
+   the next waiter and your request pauses until you `load_lock_rejoin`. Out
+   of light work? Sleep with `load_lock_wait_for_turn`: a bounded sleep until
+   your turn, which claims the offer for you and holds no capacity.
 4. Start heavy work ONLY after acquire/claim succeeds. Never start heavy work
    on a "queued" result; never treat a notification as authorization.
 5. Start the work through `load_lock_run_with_permit` (best). Otherwise call
