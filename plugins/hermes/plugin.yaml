@@ -1,5 +1,5 @@
 name: load-lock
-version: 1.8.0-toilal.3
+version: 1.8.0-toilal.4
 description: >-
   Machine-wide heavy-work budget for parallel coding agents. Coordinates
   builds, test suites and big compiles across every agent on the machine —
