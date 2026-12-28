@@ -453,7 +453,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
     title: "Sleep until the job finishes",
     description: `Bounded blocking sleep for the EXECUTION phase — "sleep honestly until my heavy job finishes", replacing sleep-and-poll cycles. Two mechanisms, selected by identifier:
 - job_id of a run_with_permit job (adapter-parented): resolves on the child's exact exit event — no polling, prompt wake, exact exit code + output tail;
-- request_id of any daemon-tracked permit (attach_pid etc.): the daemon holds the wait and wakes it when its liveness sweep observes the process gone (worst-case promptness: one sweep interval, default 5s; the permit is released BEFORE you are woken).
+- request_id of any daemon-tracked permit (attach_pid etc.): the daemon holds the wait and wakes it when its liveness sweep observes the process gone (worst-case promptness: one sweep interval, default 5s, or two when what ran the job was killed; the permit is released BEFORE you are woken).
 Returns a STRUCTURED result on every path — never an error for a normal resolution:
 - finished: exit_code, output_tail, duration_ms, permit_released — the command is done, the permit is (being) freed; permit_released false with background processes still running: next_action says how to wait for them;
 - still_running: timed out mid-execution — a checkpoint; call wait_for_completion again (long jobs = a handful of long sleeps, not a poll loop);

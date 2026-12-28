@@ -954,6 +954,13 @@ test("diagnose says which automatic cleanup applies to each kind of holder", () 
   );
   const notes = [/appears dead; daemon will release on next sweep/, /liveness unknown on this platform/, /heartbeat lease 840s remaining/];
   for (const [i, note] of notes.entries()) assert.match(diags[i].diagnostics.note, note);
+
+  const told = grant(m, A, "told");
+  m.startJob(told.permitToken!, 3, 3, undefined, undefined, true, true);
+  const noteOfTold = () => m.diagnose(() => false).find(({ entry }) => entry.requestId === told.requestId)!.diagnostics.note;
+  assert.match(noteOfTold(), /will release on the sweep after next, unless its runner does before/);
+  m.autoRelease(told.requestId, "gone");
+  assert.match(noteOfTold(), /will release on next sweep/);
 });
 
 // ------------------------------------------------------- labelPrefix (issue #29)

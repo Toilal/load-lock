@@ -1303,7 +1303,8 @@ Recovery policy summary:
 - A tracked permit auto-releases when its process (or process group) is
   confirmed dead — including background children that outlived the shell.
   `load-lock run` then exits with the command's code, says on stderr that the
-  permit is still held, and the sweep releases it when they end.
+  permit is still held, and the sweep releases it when they end. When `load-lock run`
+  was killed before it could tell the exit code, the release comes one sweep later.
 - `load-lock run` exits with the command's code, 128 + the signal's number when
   a signal killed it, 127 when the command cannot start, 68 when no permit is
   granted yet and 69 when the permit is refused. Nothing ran in those three

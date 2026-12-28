@@ -372,6 +372,8 @@ export interface JournalEntry {
    * process here, when it may hold the agent that gave it, and from an older daemon, which did not tell them apart.
    */
   mayLower?: boolean;
+  /** Started through `start_job`: its runner releases the permit, with the exit code. */
+  runnerTellsEnd?: boolean;
   job?: JobIdentity;
 }
 

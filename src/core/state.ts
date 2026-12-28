@@ -170,6 +170,10 @@ interface Entry {
   lowered?: Lowered;
   /** See JournalEntry. */
   mayLower?: boolean;
+  /** See JournalEntry. */
+  runnerTellsEnd?: boolean;
+  /** When its processes were first found gone. */
+  goneAt?: number;
   /** Another job ran at some time of this one. */
   overlapped?: boolean;
   /** Journal fields this version doesn't know (written by a newer daemon); written back as-is (issue #51). */
@@ -198,7 +202,7 @@ const JOURNAL_FIELDS: Record<keyof JournalEntry, true> = {
   reason: true, weight: true, permitToken: true, phase: true, pid: true, pgid: true, pidStartTime: true, claimedAt: true,
   startDeadline: true, startedAt: true, state: true, enqueuedAt: true, requestedAt: true,
   unnamed: true, job: true, overlapped: true, stopping: true, exitCode: true, untimed: true,
-  lowered: true, mayLower: true,
+  lowered: true, mayLower: true, runnerTellsEnd: true,
 };
 /**
  * Journal entry fields this version understands; everything else is carried through (issue #51).
@@ -260,6 +264,9 @@ const TIMED_OUT = 124;
 const endedBySignal = (exitCode: number) => exitCode > 128 && exitCode <= 192;
 
 const RECLAIMED: Record<EndCause, boolean> = { released: false, job_ended: false, start_deadline: true, lease_expired: true, admin: true };
+
+/** Whether its processes, once found gone, are left to its runner, still to tell the exit code. */
+const leftToRunner = (e: Entry): boolean => e.runnerTellsEnd === true && e.exitCode === undefined && e.goneAt === undefined;
 
 /** What the stats count a request under. */
 const operationOf = (e: Entry): string => (e.unnamed && e.reason) || e.opKey;
@@ -763,7 +770,7 @@ export class Machine {
    * the start deadline. Callers that spawn the job first must kill it if this
    * call fails (see `load-lock run` / run_with_permit helpers).
    */
-  startJob(permitToken: string, pid: number, pgid?: number, pidStartTime?: string, job?: JobIdentity, mayLower?: boolean): OwnerEntrySnapshot {
+  startJob(permitToken: string, pid: number, pgid?: number, pidStartTime?: string, job?: JobIdentity, mayLower?: boolean, runnerTellsEnd?: boolean): OwnerEntrySnapshot {
     const e = this.heldByPermit(permitToken);
     if (!e) throw new ProtocolError("stale_token", UNKNOWN_PERMIT);
     if (e.phase !== "claimed") {
@@ -776,6 +783,7 @@ export class Machine {
     e.pgid = pgid;
     e.pidStartTime = pidStartTime;
     e.mayLower = mayLower || undefined;
+    e.runnerTellsEnd = runnerTellsEnd || undefined;
     if (job) e.job = boundedJob(job);
     e.startedAt = this.now();
     this.noteOverlap();
@@ -867,10 +875,15 @@ export class Machine {
    * Daemon-internal release with positive evidence of job death (tracked).
    * Never expires a permit whose process is merely unknown — callers must
    * only invoke this with confirmed death of pid/pgid.
+   * A first call leaves the release to the runner of the job when it is still
+   * to tell the exit code.
    */
   autoRelease(entryId: string, cause: string): void {
     const e = this.entries.get(entryId);
     if (!e || e.state !== "held") return;
+    const leave = leftToRunner(e);
+    e.goneAt ??= this.now();
+    if (leave) return;
     this.finish(e, "auto_released", "job_ended", { detail: cause }, { exitCode: e.exitCode, succeeded: e.exitCode === 0 });
   }
 
@@ -895,15 +908,19 @@ export class Machine {
     this.admitAll();
   }
 
+  private jobMs(e: Entry): number {
+    return Math.max(0, (e.goneAt ?? this.now()) - (e.startedAt ?? e.since));
+  }
+
   private measureOf(e: Entry, footprint: Footprint, seenAtOnce: boolean, exitCode?: number): JobMeasure {
-    const durationMs = Math.max(0, this.now() - (e.startedAt ?? e.since));
+    const durationMs = this.jobMs(e);
     // Only the end of a command that load-lock ran comes at once: another is seen by the next sweep, or told by its agent.
     const cpuMs = Math.round(footprint.cores * (seenAtOnce && exitCode !== undefined && !e.untimed ? durationMs : footprint.sampledMs));
     return { ...footprint, durationMs, cpuMs, exitCode, alone: !e.overlapped };
   }
 
   private runOf(e: Entry, cause: EndCause, measure?: JobMeasure, exitCode?: number): Omit<EndedRun, "succeeded"> {
-    const durationMs = Math.max(0, this.now() - e.startedAt!);
+    const durationMs = this.jobMs(e);
     const stopped = e.stopping || (exitCode !== undefined && (exitCode === TIMED_OUT || endedBySignal(exitCode)));
     const partial = measure && !e.untimed && measure.sampledMs < durationMs / 2;
     return {
@@ -1297,7 +1314,7 @@ export class Machine {
           processAlive === true
             ? `tracked process (pid ${e.pid}${e.pgid ? `, pgid ${e.pgid}` : ""}) is running; released automatically when it exits; never revoked on duration alone`
             : processAlive === false
-              ? `tracked process appears dead; daemon will release on next sweep`
+              ? `tracked process appears dead; daemon will release on ${leftToRunner(e) ? "the sweep after next, unless its runner does before" : "next sweep"}`
               : `tracked liveness unknown on this platform; permit surfaces here until force-released`;
       } else {
         const leaseLeft = e.leaseDeadline ? Math.round((e.leaseDeadline - now) / 1000) : 0;
@@ -1447,6 +1464,7 @@ export class Machine {
         untimed: e.untimed,
         lowered: e.lowered,
         mayLower: e.mayLower,
+        runnerTellsEnd: e.runnerTellsEnd,
       });
     }
     // In queue order: enqueue times can be equal.
@@ -1527,6 +1545,7 @@ export class Machine {
         untimed: j.untimed,
         lowered: j.lowered,
         mayLower: j.mayLower,
+        runnerTellsEnd: j.runnerTellsEnd,
         lastSeen: this.now(),
       };
       if (e.startedAt !== undefined) running.push(e);
