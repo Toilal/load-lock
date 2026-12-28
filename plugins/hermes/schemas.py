@@ -60,7 +60,7 @@ JOB_STOP_DESC = "Terminate a job started with load_lock_run_with_permit (SIGTERM
 
 WAIT_FOR_COMPLETION_DESC = """Bounded blocking sleep for the EXECUTION phase — "sleep honestly until my heavy job finishes", replacing sleep-and-poll cycles. Two mechanisms, selected by identifier:
 - job_id of a load_lock_run_with_permit job: resolves on the job's exact exit event — prompt wake, exact exit code + output tail;
-- request_id of any daemon-tracked permit (attach_pid etc.): the daemon holds the wait and wakes it when its liveness sweep observes the process gone (worst-case promptness: one sweep interval, default 5s; the permit is released BEFORE you are woken).
+- request_id of any daemon-tracked permit (attach_pid etc.): the daemon holds the wait and wakes it when its liveness sweep observes the process gone (worst-case promptness: one sweep interval, default 5s, or two when what ran the job was killed; the permit is released BEFORE you are woken).
 Returns a STRUCTURED result on every path — never an error for a normal resolution:
 - finished: exit_code, output_tail, duration_ms, permit_released — the work is done, the permit is (being) freed;
 - still_running: timed out mid-execution — a checkpoint; call again (long jobs = a handful of long sleeps, not a poll loop);

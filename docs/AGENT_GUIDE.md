@@ -221,7 +221,7 @@ picks the right one:
 - **`request_id` of a daemon-tracked permit** (`attach_pid` etc. — the daemon
   is not the parent): the daemon holds the wait server-side and wakes it when
   its liveness sweep observes the process gone (worst case one sweep interval,
-  default 5s). The permit is **released before you are woken**, so a woken
+  default 5s, or two when what ran the job was killed). The permit is **released before you are woken**, so a woken
   agent sees the capacity freed. The CLI form is
   `load-lock wait --job <request-id> --timeout <ms>`.
 

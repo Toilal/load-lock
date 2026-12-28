@@ -1292,7 +1292,7 @@ export class Machine {
           processAlive === true
             ? `tracked process (pid ${e.pid}${e.pgid ? `, pgid ${e.pgid}` : ""}) is running; released automatically when it exits; never revoked on duration alone`
             : processAlive === false
-              ? `tracked process appears dead; daemon will release on next sweep`
+              ? `tracked process appears dead; daemon will release on ${leftToRunner(e) ? "the sweep after next, unless its runner does before" : "next sweep"}`
               : `tracked liveness unknown on this platform; permit surfaces here until force-released`;
       } else {
         const leaseLeft = e.leaseDeadline ? Math.round((e.leaseDeadline - now) / 1000) : 0;
