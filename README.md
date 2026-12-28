@@ -76,6 +76,9 @@ Three agents, one budget — the queue drains FIFO while everyone keeps coding:
 - **Resource-aware** — `inspect_machine` reports cgroup/container CPU and
   memory limits, current pressure and a suggested capacity; never assumes
   cores = capacity, never changes it by itself.
+- **Budget by need, as an option** — a pool can start jobs by the memory and the
+  cores they are expected to need instead of a fixed count, once you have checked its
+  forecasts on your machine ([docs/OPERATIONS.md](docs/OPERATIONS.md#the-auto-mode)).
 
 ## Install
 

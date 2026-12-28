@@ -58,7 +58,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
 ## Layout & architecture
 
 - `src/core/` — daemon (`daemon-main.ts` entry, `daemon.ts` loop), state
-  machine (`state.ts`), what is learnt of the jobs (`learnt.ts`),
+  machine (`state.ts`), what is learnt of the jobs (`learnt.ts`), what the
+  auto mode grants (`budget.ts`, with `machine-watch.ts`),
   journal/persistence (`persist.ts`), machine
   inspection (`sysinfo.ts`), CPU and memory of the jobs (`footprint*.ts`, in a
   worker thread, with a reader per system in `process-readers.ts`). The daemon is a long-lived process,

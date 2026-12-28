@@ -9,7 +9,8 @@
  * "now" is always an explicit parameter, which makes countdowns testable.
  */
 import type * as P from "../shared/protocol.js";
-import { startText } from "../shared/next-action.js";
+import { startText, waitsForText } from "../shared/next-action.js";
+import { ignoresCapacity } from "../shared/pool-names.js";
 import { fmtDuration, printable } from "../shared/text.js";
 import { packageVersion, compareVersions } from "../shared/version.js";
 import type { InstallDrift } from "../shared/installs.js";
@@ -37,6 +38,8 @@ export interface HolderCard {
   heldMs: number;
   /** What its job is expected to need, and uses. */
   running?: string;
+  /** That it used more memory than expected, where that counts. */
+  aboveForecast?: string;
   /** That it was made to give way, how and why. */
   lowered?: string;
   /** Only for phase "claimed": ms until the start deadline reclaims it. */
@@ -69,6 +72,9 @@ export interface QueueCard {
   waitMs: number;
   /** When it should start, if something tells it. */
   start?: string;
+  /** In a pool whose mode is "auto": what keeps it from its turn, and what its job is expected to need. */
+  waitsFor?: string;
+  expected?: string;
 }
 
 export interface PausedCard {
@@ -89,9 +95,15 @@ export interface PoolView {
   heldWeight: number;
   offeredWeight: number;
   free: number;
+  /** Whether the capacity decides what is granted. */
+  fixed: boolean;
+  /** What it uses, out of what. */
+  use: string;
+  /** Why the capacity decides although the mode is "auto". */
+  autoNote?: string;
   /** Weight above the capacity: holders keep their permit when it decreases. */
   overBy: number;
-  utilization: number; // used/capacity, 0..1 (1 when capacity 0)
+  utilization: number; // used/capacity, 0..1 (1 when capacity 0), or the part of the memory set aside
   holders: HolderCard[];
   offers: OfferCard[];
   queue: QueueCard[];
@@ -193,11 +205,28 @@ export const needsText = ({ durationMs, cores, memoryBytes }: { durationMs?: num
 
 const GUESS: Record<P.Forecast["from"], string> = { job: "", family: " (a guess from its family)", project: " (a guess from its project)" };
 
+export const expectedText = (forecast: P.Forecast | undefined): string =>
+  forecast ? `expected: ${needsText(forecast)}${forecast.confidence === "low" ? " (few runs)" : GUESS[forecast.from]}` : "expected: not known yet";
+
+export const ABOVE_FORECAST = "above its forecast: it used more memory than expected";
+
+/** What a pool that ignores its capacity counts for its jobs. */
+export function setAsideText({ budget, holders, offers }: P.PoolStatus): string {
+  if (!budget) return `${holders.length + offers.length} at once`;
+  return `${fmtBytes(budget.memoryBytes)} of ${fmtBytes(budget.machineMemoryBytes)} of memory, ${budget.cores.toFixed(1)} of ${budget.machineCores} cores set aside`;
+}
+
+/** Why the capacity of a pool decides although its mode is "auto". */
+export function autoNote(p: P.PoolStatus): string | undefined {
+  if (p.mode !== "auto" || ignoresCapacity(p)) return undefined;
+  return `auto mode, but the fixed capacity applies: ${p.unmeasured === undefined ? "0 pauses the pool" : printable(p.unmeasured)}`;
+}
+
 /** The job of a holder: its name, its forecast and what it uses now. */
 export function runningText({ name, project, directory, forecast, uses }: P.RunningJob): string {
   const parts = [
     `job: ${name} (${project}${directory ? `, ${directory}` : ""})`,
-    forecast ? `expected: ${needsText(forecast)}${forecast.confidence === "low" ? " (few runs)" : GUESS[forecast.from]}` : "expected: not known yet",
+    expectedText(forecast),
     ...(uses ? [`uses now: ${needsText(uses)}, at most ${fmtBytes(uses.highestMemoryBytes)}`] : []),
   ];
   return printable(parts.join(" · "));
@@ -326,6 +355,7 @@ function holderCard(e: P.EntrySnapshot, now: number): HolderCard {
     pgid: e.pgid,
     heldMs: now - e.since,
     running: e.running && runningText(e.running),
+    aboveForecast: e.running?.aboveForecast && ABOVE_FORECAST,
     lowered: e.lowered && loweredText(e.lowered, now),
     startDeadlineInMs: e.startDeadline !== undefined ? e.startDeadline - now : undefined,
     leaseDeadlineInMs: e.leaseDeadline !== undefined ? e.leaseDeadline - now : undefined,
@@ -349,6 +379,8 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
   for (const p of inps.status?.pools ?? []) {
     const heldWeight = p.holders.reduce((a, h) => a + h.weight, 0);
     const offeredWeight = p.offers.reduce((a, o) => a + o.weight, 0);
+    const fixed = !ignoresCapacity(p);
+    const ofMemory = p.budget && p.budget.memoryBytes / p.budget.machineMemoryBytes;
     pools.push({
       pool: printable(p.pool),
       capacity: p.capacity,
@@ -356,8 +388,11 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
       heldWeight,
       offeredWeight,
       free: Math.max(0, p.capacity - p.used),
-      overBy: Math.max(0, p.used - p.capacity),
-      utilization: p.capacity > 0 ? Math.min(1, p.used / p.capacity) : 1,
+      fixed,
+      use: fixed ? `${p.used}/${p.capacity} used` : `auto: ${setAsideText(p)}`,
+      autoNote: autoNote(p),
+      overBy: fixed ? Math.max(0, p.used - p.capacity) : 0,
+      utilization: Math.min(1, ofMemory ?? (p.capacity > 0 ? p.used / p.capacity : 1)),
       holders: p.holders.map((h) => holderCard(h, now)),
       offers: p.offers.map((o) => ({
         requestId: o.requestId,
@@ -379,6 +414,8 @@ export function buildDashboardView(inps: DashboardInputs): DashboardView {
         position: q.position ?? i + 1,
         waitMs: now - q.since,
         start: q.expectedStart && startText(q.expectedStart, now),
+        ...(q.waitsFor && { waitsFor: `waits for ${printable(waitsForText(q.waitsFor))}` }),
+        ...(p.budget && { expected: printable(expectedText(q.forecast)) }),
       })),
       paused: p.paused.map((q) => ({
         requestId: q.requestId,

@@ -485,14 +485,14 @@ test("doctor and service status show a daemon of another protocol version", asyn
 });
 
 test("doctor tells the capacity suggested when the configured one differs, and is not failed by it (#41)", async (t) => {
-  let loadLock: { pools: Record<string, { capacity: number }>; suggestedCapacity?: number };
+  let loadLock: { pools: Record<string, { capacity: number; mode?: string }>; suggestedCapacity?: number };
   const fake = await fakeDaemon(t, {
     hello: () => ({ protocolVersion: DAEMON_PROTOCOL_VERSION, pid: 1, configVersion: 1, daemonVersion: packageVersion() }),
     inspect: () => ({ cpu: {}, pressure: {}, loadLock }),
     status: () => ({}),
   });
-  const line = async (heavy: number | undefined, suggestedCapacity?: number) => {
-    loadLock = { pools: { ...(heavy === undefined ? {} : { heavy: { capacity: heavy } }), gpu: { capacity: 7 } }, suggestedCapacity };
+  const line = async (heavy: number | undefined, suggestedCapacity?: number, mode?: string) => {
+    loadLock = { pools: { ...(heavy === undefined ? {} : { heavy: { capacity: heavy, mode } }), gpu: { capacity: 7 } }, suggestedCapacity };
     const { code, stdout } = await runCli(fake, ["doctor"]);
     assert.equal(code, 0);
     return /^capacity +(.*)$/m.exec(stdout)?.[1];
@@ -502,6 +502,7 @@ test("doctor tells the capacity suggested when the configured one differs, and i
   const report = JSON.parse((await runCli(fake, ["doctor", "--json"])).stdout);
   assert.deepEqual([report.capacity, report.suggestedCapacity], [4, 2]);
   assert.ok(!report.warnings.some((w: string) => w.includes("capacity")), "it is not a problem");
+  assert.equal(await line(1, 2, "auto"), undefined, "the capacity does not decide there");
   assert.equal(await line(2, 2), undefined);
   assert.equal(await line(0, 2), undefined, "paused on purpose");
   assert.equal(await line(1), undefined, "a daemon that suggests none");
