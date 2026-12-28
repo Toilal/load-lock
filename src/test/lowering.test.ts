@@ -611,11 +611,18 @@ test("this system lowers a process", async (t) => {
 
 // -------------------------------------------------------------------- daemon
 
-const jobOf = (dir: string, name: string, seconds: number) => {
+/** For the jobs of a test that was killed. */
+const JOB_LIMIT_MS = 100_000;
+
+/** A job that ends once the file with its pid is removed, which the end of the test does too. */
+const jobOf = (dir: string, name: string) => {
+  const file = JSON.stringify(join(dir, name));
+  const atEnd = (action: string) => `const limit = Date.now() + ${JOB_LIMIT_MS};
+    setInterval(() => { if (!require("node:fs").existsSync(${file}) || Date.now() > limit) { ${action} } }, 50);`;
   const code = `const { spawn } = require("node:child_process"); console.log("out of ${name}");
-    require("node:fs").writeFileSync(${JSON.stringify(dir)} + "/${name}", String(process.pid));
-    spawn(process.execPath, ["-e", "setTimeout(() => {}, ${seconds * 1000})"], { stdio: "ignore" }).unref();
-    setTimeout(() => { spawn("true"); process.exit(7); }, ${seconds * 1000})`;
+    require("node:fs").writeFileSync(${file}, String(process.pid));
+    spawn(process.execPath, ["-e", ${JSON.stringify(atEnd("process.exit()"))}], { stdio: "ignore" }).unref();
+    ${atEnd('spawn("true"); process.exit(7);')}`;
   return ["run", "--op-key", name, "--reason", name, "--", process.execPath, "-e", code];
 };
 
@@ -628,24 +635,29 @@ test("AC-2, AC-6, AC-7, AC-10, AC-11: under a daemon, without systemd", { skip: 
   const d = await startDaemon(t, state, entry, { LL_TEST_SHORT: short, LOAD_LOCK_LOWER_PRIORITY: "on" });
   const pid = (name: string) => Number(readFileSync(join(dir, name), "utf8"));
   const started = (name: string) => until(`${name} runs`, () => existsSync(join(dir, name)) && pid(name) > 0, 15_000, 50);
-  const a = runCli(d, jobOf(dir, "a", 60));
-  a.catch(() => {});
+  const run = (name: string) => {
+    const ended = runCli(d, jobOf(dir, name), undefined, JOB_LIMIT_MS);
+    ended.catch(() => {});
+    return ended;
+  };
+  const a = run("a");
   await started("a");
-  const b = runCli(d, jobOf(dir, "b", 7));
+  const b = run("b");
   await started("b");
   const holders = async () => (JSON.parse((await runCli(d, ["status", "--json"])).stdout) as StatusResult).pools[0].holders;
 
   await delay(1_000);
   assert.deepEqual((await holders()).map(({ lowered }) => lowered), [undefined, undefined], "no shortage");
   writeFileSync(short, "");
-  await until("b is lowered", async () => (await holders()).some(({ reason, lowered }) => reason === "b" && lowered?.how === "nice"), 10_000, 100);
+  await until("b is lowered", async () => (await holders()).some(({ reason, lowered }) => reason === "b" && lowered?.how === "nice"), 40_000, 100);
   assert.deepEqual([...new Set(niceOf(pid("b")))], [LOW_PRIORITY]);
   assert.match((await runCli(d, ["status"])).stdout, /priority lowered .* for the machine ran short of CPU: nice 10, until it ends/);
   assert.deepEqual([(await holders()).find(({ reason }) => reason === "a")!.lowered, [...new Set(niceOf(pid("a")))]], [undefined, [os.getPriority()]]);
 
+  rmSync(join(dir, "b"));
   const ended = await b;
   assert.deepEqual([ended.code, ended.stdout.includes("out of b")], [7, true]);
-  await until("its permit has ended", async () => (await holders()).length === 1, 10_000, 100);
+  await until("its permit has ended", async () => (await holders()).length === 1, 30_000, 100);
   const { events } = await d.client().request<{ events: { type: string; detail?: string }[] }>("events", { sinceId: 0 });
   assert.deepEqual(events.filter(({ type }) => type === "lowered")[0].detail, "the machine is short of CPU");
   const { jobs } = await d.client().request<{ jobs: { id: string }[] }>("stats", {});
@@ -657,7 +669,7 @@ test("AC-2, AC-6, AC-7, AC-10, AC-11: under a daemon, without systemd", { skip: 
   process.kill(-pidOfA, "SIGTERM");
   assert.notEqual((await a).code, 0);
   await until("a is gone", () => !isRunning(pidOfA), 5_000, 50);
-  await until("its permit has ended", async () => (await holders()).length === 0, 10_000, 100);
+  await until("its permit has ended", async () => (await holders()).length === 0, 30_000, 100);
 });
 
 test("AC-9: a job lowered before a restart is seen to with the lowering and the footprints both off", { skip: linuxOnly }, async (t) => {

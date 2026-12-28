@@ -15,4 +15,6 @@ const ways = process.platform === "linux" ? [systemd, new LowPriority()] : [new 
 // Without a bound on what the samples cost, their pace does not depend on the load of the machine.
 const reader = Object.assign(processReader(), { share: 1 });
 const follow = followJobs(reader, (sampled) => parentPort!.postMessage(sampled), { cpu, ways, now: () => performance.now() * 20 });
+// Imported in a thread, footprint-worker.js listens too, with the CPU and the systemd of this machine.
+parentPort!.removeAllListeners("message");
 parentPort!.on("message", follow);
