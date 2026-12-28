@@ -8,7 +8,7 @@
  * share one daemon, and refused in `configure.changes`, where they mean a
  * lost setting.
  */
-import { ConfigChange, type JobIdentity, type JobRun, JournalEntry, MachineConfig, MAX_WAIT_MS, ProtocolError, type RpcMethod, type RpcParams, type StoredJob } from "./protocol.js";
+import { ConfigChange, type JobIdentity, type JobRun, JournalEntry, MachineConfig, MAX_WAIT_MS, POOL_MODES, ProtocolError, type RpcMethod, type RpcParams, type StoredJob } from "./protocol.js";
 import { isPoolName, POOL_NAME_FORM } from "./pool-names.js";
 import { MAX_PREFIXED_LABEL, boundedJob, boundedRequestText } from "./text.js";
 
@@ -168,17 +168,22 @@ function checkCapacity(pool: string, capacity: unknown): void {
   }
 }
 
+const poolMode: Kind = { accepts: (v) => (POOL_MODES as readonly unknown[]).includes(v), expected: POOL_MODES.map((mode) => `"${mode}"`).join(" or ") };
+
+const checkMode = (pool: string, mode: unknown): void => expectKind(`pool "${pool}": mode`, mode, poolMode);
+
 function checkPools(pools: unknown): void {
   expectKind("pools", pools, object);
   const entries = Object.entries(pools as JsonObject);
   if (entries.length === 0) throw invalid("pools names no pool");
   for (const [name, value] of entries) {
     if (name !== "") checkMapKey("pool name", name);
-    const { capacity, create, remove } = strictObject(`pool "${name}"`, value, ["capacity", "create", "remove"]);
+    const { capacity, mode, create, remove } = strictObject(`pool "${name}"`, value, ["capacity", "mode", "create", "remove"]);
     if (create !== undefined) expectKind(`pool "${name}": create`, create, flag);
     if (remove !== undefined) expectKind(`pool "${name}": remove`, remove, flag);
-    if (!remove) checkCapacity(name, capacity);
-    else if (capacity !== undefined || create) throw invalid(`pool "${name}": remove goes with neither capacity nor create`);
+    if (mode !== undefined) checkMode(name, mode);
+    if (!remove && (capacity !== undefined || mode === undefined)) checkCapacity(name, capacity);
+    if (remove && (capacity !== undefined || mode !== undefined || create)) throw invalid(`pool "${name}": remove goes with neither capacity, mode nor create`);
   }
 }
 
@@ -237,10 +242,11 @@ export function checkStoredConfig(stored: JsonObject, defaults: MachineConfig): 
   const pools = accepts(() => expectKind("pools", config.pools, object), "it is ignored")
     ? Object.entries(config.pools as JsonObject)
         .filter(([name]) => accepts(() => checkMapKey("pool name", name), "the pool is left out"))
-        .map(([name, pool]) => {
-          const capacity = isJsonObject(pool) ? pool.capacity : undefined;
-          if (accepts(() => checkCapacity(name, capacity), `using ${FALLBACK_CAPACITY}`)) return [name, pool];
-          return [name, { ...(isJsonObject(pool) ? pool : {}), capacity: FALLBACK_CAPACITY }];
+        .map(([name, stored]) => {
+          const pool: JsonObject = isJsonObject(stored) ? { ...stored } : {};
+          if (!accepts(() => checkCapacity(name, pool.capacity), `using ${FALLBACK_CAPACITY}`)) pool.capacity = FALLBACK_CAPACITY;
+          if (pool.mode !== undefined && !accepts(() => checkMode(name, pool.mode), 'using "fixed"')) delete pool.mode;
+          return [name, pool];
         })
     : [];
   if (pools.length === 0) problems.push("pools has no usable pool; using the default ones");

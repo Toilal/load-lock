@@ -1,6 +1,6 @@
 /**
  * What each job needs, learnt from its runs: its duration, its cores and its memory. A forecast is worked out from
- * the runs that are kept, so that nothing else has to be stored. Permits are granted without looking at it.
+ * the runs that are kept, so that nothing else has to be stored. Permits depend on it in the auto mode only (budget.ts).
  */
 import { type ExplainJobResult, type Forecast, type JobIdentity, type JobParams, type JobRun, type LearntJob, ProtocolError, type StoredJob } from "../shared/protocol.js";
 

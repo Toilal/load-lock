@@ -18,7 +18,8 @@
  *
  * Invariants (covered by tests):
  *  - used(pool) = sum(weights of held) + sum(weights of offered) <= capacity,
- *    except temporarily after a capacity decrease (holders always finish).
+ *    except temporarily after a capacity decrease (holders always finish), and
+ *    in a pool whose mode is "auto", which grants by budget.ts instead.
  *  - Queue admission is strict FIFO per pool: a request is granted at once only
  *    when its pool has no queue.
  *  - No request weighs more than its pool can ever admit, unless the capacity
@@ -66,12 +67,14 @@ import {
   HolderDiag,
   JobIdentity,
   Lowered,
+  WaitsFor,
   JournalEntry,
   MachineConfig,
   MachineEvent,
   OwnerEntrySnapshot,
   PermitInfoResult,
   PermitPhase,
+  PoolBudget,
   PoolChange,
   PoolConfig,
   PoolStatus,
@@ -86,7 +89,8 @@ import {
 import { withoutAdapterCopies } from "../shared/configure.js";
 import { boundedJob, boundedRequestText, boundedText, MAX_LABEL, MAX_OUTCOME, MAX_REASON } from "../shared/text.js";
 import { checkConfigChanges, checkNewPoolName, readJournalEntry } from "../shared/validate.js";
-import { expectedStarts, type UsualHold, type Work } from "./expected-start.js";
+import { Budget, expectedOf, type MachineFigures, type Need, type Obstacle, type Shortage, type Unmeasured, waitsFor } from "./budget.js";
+import { expectedStarts, type Start, type UsualHold, withinCapacity, type Work } from "./expected-start.js";
 import type { FollowedJob } from "./footprint.js";
 import { jobMark } from "../shared/job-mark.js";
 import { EndedPermits } from "./stats.js";
@@ -154,6 +158,8 @@ interface Entry {
   footprint?: Footprint;
   /** At the last sample. */
   use?: JobUse;
+  /** The memory of `use` when the machine was last looked at. */
+  usedBytes?: number;
   /** See JobStoppingParams. */
   stopping?: boolean;
   /** See CommandExitedParams. */
@@ -275,6 +281,7 @@ export class Machine {
   private nextEventId = 1;
   private endedPermits = new EndedPermits();
   readonly learnt: LearntJobs;
+  private machineSeen: MachineFigures | Unmeasured = { unmeasured: "the machine was not looked at yet" };
   private clock: () => number;
   startedAt: number;
 
@@ -392,7 +399,11 @@ export class Machine {
     if (e.state === "held" && e.permitToken) s.permitToken = e.permitToken;
     if (e.harness) s.harness = e.harness;
     if (e.job) s.job = e.job;
-    if (e.state === "queued") s.expectedStart = this.expectedStarts(e.pool).get(e.id);
+    if (e.state === "queued") {
+      s.expectedStart = this.expectedStarts(e.pool).get(e.id);
+      const waiting = this.waitsFor(e);
+      if (waiting) s.waitsFor = waiting;
+    }
     return s;
   }
 
@@ -426,6 +437,56 @@ export class Machine {
     return n;
   }
 
+  /** Whether the figures of the machine count for some pool. */
+  hasAutoPool(): boolean {
+    return Object.values(this.config.pools).some(({ mode }) => mode === "auto");
+  }
+
+  /** The figures of the machine now: what they allow is offered. */
+  machineLooked(figures: MachineFigures | Unmeasured): void {
+    this.machineSeen = figures;
+    for (const e of this.entries.values()) e.usedBytes = e.use?.memoryBytes;
+    for (const pool of this.poolNames()) if (this.config.pools[pool].mode === "auto") this.admit(pool);
+  }
+
+  /** What a pool whose mode is "auto" goes by; undefined for a fixed capacity. */
+  private measuresOf(pool: string): MachineFigures | Unmeasured | undefined {
+    if (this.config.pools[pool]?.mode !== "auto") return undefined;
+    return this.config.sampleFootprint ? this.machineSeen : { unmeasured: "the footprints of the jobs are off" };
+  }
+
+  /** The figures of the machine, when they decide what the pool grants. */
+  private figuresFor(pool: string): MachineFigures | undefined {
+    const measures = this.measuresOf(pool);
+    return !measures || "unmeasured" in measures || this.capacity(pool) === 0 ? undefined : measures;
+  }
+
+  private needOf(pool: string, e: Pick<Entry, "job" | "usedBytes"> & { pool: string }): Need {
+    return { expected: expectedOf(e.job && this.learnt.forecast(e.job)), usedBytes: e.usedBytes ?? 0, ...(e.pool !== pool && { elsewhere: true }) };
+  }
+
+  private inUse(): Entry[] {
+    return [...this.entries.values()].filter((e) => e.state === "held" || e.state === "offered");
+  }
+
+  /** What keeps the first request of the queue from being granted. */
+  private obstacle(pool: string, next: Pick<Entry, "job" | "weight">): "capacity" | Obstacle | { short: Shortage[] } | undefined {
+    const figures = this.figuresFor(pool);
+    if (!figures) return this.used(pool) + next.weight > this.capacity(pool) ? "capacity" : undefined;
+    const inUse = this.inUse().map((e) => this.needOf(pool, e));
+    const obstacle = new Budget(figures, inUse).obstacle(inUse, this.needOf(pool, { pool, job: next.job }));
+    if (obstacle === "alone" || obstacle === "beside_unknown") return obstacle;
+    return figures.short.length && inUse.some(({ elsewhere }) => !elsewhere) ? { short: figures.short } : obstacle;
+  }
+
+  private waitsFor(e: Entry): WaitsFor | undefined {
+    const measures = this.measuresOf(e.pool);
+    if (!measures || this.capacity(e.pool) === 0) return undefined;
+    const obstacle = this.position(e) === 1 ? this.obstacle(e.pool, e) : "turn";
+    if (obstacle === "capacity") return "unmeasured" in measures ? waitsFor(measures, e.job !== undefined) : undefined;
+    return obstacle && waitsFor(obstacle, e.job !== undefined);
+  }
+
   private liveEntryByOpKey(agentId: string, opKey: string): Entry | undefined {
     const id = this.byKey.get(ownKey(agentId, opKey));
     if (!id) return undefined;
@@ -433,7 +494,7 @@ export class Machine {
   }
 
   /**
-   * Fill capacity from the FIFO queue. Strict FIFO: the head of the queue is
+   * Fill the pool from the FIFO queue. Strict FIFO: the head of the queue is
    * admitted only if it fits; otherwise we stop (no bypassing heavier
    * requests by lighter ones behind them).
    */
@@ -447,7 +508,7 @@ export class Machine {
         q.shift();
         continue;
       }
-      if (this.used(pool) + e.weight > this.capacity(pool)) return; // FIFO head blocks
+      if (this.obstacle(pool, e)) return; // FIFO head blocks
       q.shift();
       this.offer(e);
     }
@@ -524,14 +585,17 @@ export class Machine {
           `op key "${opKey}" already has request ${existing.id} in pool "${existing.pool}"; name that pool to get it, or use another op key for pool "${pool}"`,
         );
       }
-      if (job && existing.startedAt === undefined) existing.job = job;
+      if (job && existing.startedAt === undefined) {
+        existing.job = job;
+        this.admit(pool);
+      }
       return this.acquireResult(existing.id);
     }
 
     checkWeight(pool, weight, this.capacity(pool));
 
-    if (!this.queues.get(pool)?.length && this.used(pool) + weight <= this.capacity(pool)) {
-      // Immediate grant: capacity is free. A permit token is issued directly;
+    if (!this.queues.get(pool)?.length && !this.obstacle(pool, { weight, job })) {
+      // Immediate grant: there is room. A permit token is issued directly;
       // the start deadline still applies (execution must begin, then track).
       const e: Entry = {
         id: rid(),
@@ -995,7 +1059,12 @@ export class Machine {
       const holders: EntrySnapshot[] = [];
       const offers: EntrySnapshot[] = [];
       const starts = this.expectedStarts(name);
-      const queue = (this.queues.get(name) ?? []).map((id) => ({ ...this.snapshot(this.entries.get(id)!), expectedStart: starts.get(id) }));
+      const measures = this.measuresOf(name);
+      const queue = (this.queues.get(name) ?? []).map((id): EntrySnapshot => {
+        const e = this.entries.get(id)!;
+        const auto = measures && { waitsFor: this.waitsFor(e), ...(jobs && { forecast: e.job && this.learnt.forecast(e.job) }) };
+        return { ...this.snapshot(e), expectedStart: starts.get(id), ...auto };
+      });
       const paused: EntrySnapshot[] = [];
       for (const e of this.entries.values()) {
         if (e.pool !== name) continue;
@@ -1006,7 +1075,8 @@ export class Machine {
       holders.sort((a, b) => a.since - b.since);
       offers.sort((a, b) => a.since - b.since);
       paused.sort((a, b) => a.since - b.since);
-      pools.push({ pool: name, capacity: this.capacity(name), used: this.used(name), holders, offers, queue, paused });
+      const auto = measures && { mode: "auto" as const, ...("unmeasured" in measures ? measures : jobs && { budget: this.poolBudget(name) }) };
+      pools.push({ pool: name, capacity: this.capacity(name), used: this.used(name), ...auto, holders, offers, queue, paused });
     }
     return {
       daemon: { pid: process.pid, startedAt: this.startedAt, protocolVersion: DAEMON_PROTOCOL_VERSION },
@@ -1024,15 +1094,25 @@ export class Machine {
     };
   }
 
-  private runningJob({ job, startedAt, use, footprint }: Entry): RunningJob | undefined {
+  private poolBudget(pool: string): PoolBudget | undefined {
+    const figures = this.figuresFor(pool);
+    if (!figures) return undefined;
+    const needs = this.inUse().filter((e) => e.pool === pool).map((e) => this.needOf(pool, e));
+    return { ...new Budget(figures, needs).setAside(needs), machineMemoryBytes: figures.memoryBytes, machineCores: figures.cores };
+  }
+
+  private runningJob({ pool, job, startedAt, use, footprint }: Entry): RunningJob | undefined {
     if (!job || startedAt === undefined) return undefined;
+    const forecast = this.learnt.forecast(job);
+    const expected = this.config.pools[pool]?.mode === "auto" && forecast?.memory === footprint?.memory ? expectedOf(forecast) : undefined;
     return {
       id: this.learnt.idOf(job),
       name: job.job.name,
       project: job.project.name,
       directory: job.directory,
-      forecast: this.learnt.forecast(job),
+      forecast,
       uses: use && footprint && { ...use, highestMemoryBytes: footprint.memoryBytes, memory: footprint.memory },
+      ...(footprint && expected && footprint.memoryBytes > expected.memoryBytes && { aboveForecast: true }),
     };
   }
 
@@ -1042,7 +1122,7 @@ export class Machine {
     return { since: this.startedAt, ...this.endedPermits.report() };
   }
 
-  /** The latest measure of a job, for what is shown and learnt: no permit depends on it. */
+  /** The latest measure of a job. Only a pool whose mode is "auto" grants by it. */
   recordFootprint(requestId: string, footprint: Footprint, use?: JobUse): void {
     const e = this.entries.get(requestId);
     if (e?.state !== "held" || !this.config.sampleFootprint) return;
@@ -1066,21 +1146,30 @@ export class Machine {
   /** By request id, when each queued request of the pool should start; those of which nothing is known are left out. */
   private expectedStarts(pool: string): Map<string, ExpectedStart> {
     const now = this.now();
-    const ahead: Work[] = [];
-    for (const e of this.entries.values()) {
-      if (e.pool !== pool || (e.state !== "held" && e.state !== "offered")) continue;
-      const usual = this.usualHold(e);
-      const leftMs = usual && usual.ms - (e.state === "held" ? Math.max(0, now - e.since) : 0);
-      ahead.push({ weight: e.weight, confidence: usual?.confidence, ...(leftMs !== undefined && leftMs <= 0 ? { overdue: true } : { leftMs }) });
-    }
     const ids = this.queues.get(pool) ?? [];
-    const queue = ids.map((id): Work => {
-      const e = this.entries.get(id)!;
-      const usual = this.usualHold(e);
-      return { weight: e.weight, leftMs: usual?.ms, confidence: usual?.confidence };
-    });
-    const starts = expectedStarts(this.capacity(pool), ahead, queue);
-    return new Map(starts.flatMap((start, i) => (start ? [[ids[i], { at: now + start.inMs, ...start.known }]] : [])));
+    if (!ids.length) return new Map();
+    const inUse = this.inUse();
+    const queued = ids.map((id) => this.entries.get(id)!);
+    const works = <Cost>(entries: Entry[], costOf: (e: Entry) => Cost) =>
+      entries.map((e): Work<Cost> => {
+        const usual = this.usualHold(e);
+        const leftMs = usual && usual.ms - (e.state === "held" ? Math.max(0, now - e.since) : 0);
+        const overdue = e.state !== "queued" && leftMs !== undefined && leftMs <= 0;
+        return { cost: costOf(e), confidence: usual?.confidence, ...(overdue ? { overdue } : { leftMs }) };
+      });
+    const byId = (starts: (Start | undefined)[], more?: Pick<ExpectedStart, "atLeast">) =>
+      new Map(starts.flatMap((start, i) => (start ? [[ids[i], { at: now + start.inMs, ...start.known, ...more }]] : [])));
+
+    const figures = this.figuresFor(pool);
+    if (!figures) {
+      const weightOf = (e: Entry) => e.weight;
+      return byId(expectedStarts(withinCapacity(this.capacity(pool)), works(inUse.filter((e) => e.pool === pool), weightOf), works(queued, weightOf)));
+    }
+    const needOf = (e: Entry) => this.needOf(pool, e);
+    const budget = new Budget(figures, inUse.map(needOf));
+    const rule = { ever: () => true, fits: (running: Need[], next: Need) => !budget.obstacle(running, next) };
+    // A machine short of something may hold the request longer.
+    return byId(expectedStarts(rule, works(inUse, needOf), works(queued, needOf)), { atLeast: true });
   }
 
   /** Undefined when nothing tells it for the holders of the pool. A holder past its usual time may never end: it comes last. */
@@ -1266,7 +1355,7 @@ export class Machine {
     this.config = next;
     this.history = history;
     // A figure of the first part of a job would pass for that of the whole job.
-    if (!next.sampleFootprint) for (const e of this.entries.values()) e.footprint = e.use = undefined;
+    if (!next.sampleFootprint) for (const e of this.entries.values()) e.footprint = e.use = e.usedBytes = undefined;
 
     this.pushEvent({
       type: "config_changed",
@@ -1283,7 +1372,7 @@ export class Machine {
 
   /** Applies `changes` to `pools`, or throws. */
   private changePools(pools: Record<string, PoolConfig>, changes: Record<string, PoolChange>): void {
-    for (const [name, { capacity, create, remove }] of Object.entries(changes)) {
+    for (const [name, { capacity, mode, create, remove }] of Object.entries(changes)) {
       const exists = Object.hasOwn(pools, name);
       if (!exists && !remove) checkNewPoolName(name);
       if (!exists && !create) {
@@ -1291,7 +1380,9 @@ export class Machine {
       }
       if (!remove) {
         // Spread the previous pool config so fields from a newer format survive (issue #51).
-        pools[name] = { ...(exists ? pools[name] : {}), capacity: capacity! };
+        const pool: Partial<PoolConfig> = { ...(exists ? pools[name] : {}), ...(capacity !== undefined && { capacity }), ...(mode && { mode }) };
+        if (pool.capacity === undefined) throw new ProtocolError("invalid", `pool "${name}" is new: give its capacity`);
+        pools[name] = { ...pool, capacity: pool.capacity };
         continue;
       }
       const live = [...this.entries.values()].filter((e) => e.pool === name && e.state !== "released" && e.state !== "cancelled").length;

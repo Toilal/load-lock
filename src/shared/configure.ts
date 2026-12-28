@@ -18,6 +18,8 @@ const CHANGE_NAMES = new Map([
 ]);
 const GUIDANCE_NAMES = new Map([["heavy_work_heuristic", "heavyWorkHeuristic"]]);
 
+const POOL_MODES_TEXT = "\"fixed\", the default, grants by the capacity; \"auto\" by what the jobs are expected to need and what the machine has left";
+
 /** JSON Schema of `changes`. */
 export const CONFIGURE_CHANGES_SCHEMA = {
   type: "object",
@@ -25,10 +27,10 @@ export const CONFIGURE_CHANGES_SCHEMA = {
   properties: {
     pools: {
       type: "object",
-      description: "By pool name: its new capacity, with create: true for a pool that does not exist yet (its name: " + POOL_NAME_FORM + "), or remove: true alone",
+      description: "By pool name: its new capacity or mode, or both, with create: true and a capacity for a pool that does not exist yet (its name: " + POOL_NAME_FORM + "), or remove: true alone. Mode: " + POOL_MODES_TEXT,
       additionalProperties: {
         type: "object",
-        properties: { capacity: { type: "integer" }, create: { type: "boolean" }, remove: { type: "boolean" } },
+        properties: { capacity: { type: "integer" }, mode: { type: "string" }, create: { type: "boolean" }, remove: { type: "boolean" } },
       },
     },
     offer_timeout_ms: { type: "integer" },

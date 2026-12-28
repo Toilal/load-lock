@@ -1059,6 +1059,9 @@ def h_status(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
     answer = _envelope(cli, kwargs, 60.0)
     # The CLI answers the person at a terminal: an agent is not shown the jobs of the others.
     for listed in answer.get("pools") or []:
+        listed.pop("budget", None)
+        for queued in listed.get("queue") or []:
+            queued.pop("forecast", None)
         for holder in listed.get("holders") or []:
             holder.pop("running", None)
     return answer
@@ -1096,12 +1099,17 @@ def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         name, spec = next(iter(pools.items()))
         spec = spec if isinstance(spec, dict) else {}
         capacity = _as_int(spec.get("capacity"))
+        mode = spec.get("mode")
         remove = spec.get("remove") is True
-        if capacity is None and (not remove or spec.get("capacity") is not None):
+        if capacity is None and (spec.get("capacity") is not None or (mode is None and not remove)):
             return {"ok": False, "error": "pool capacity must be an integer"}
+        if mode is not None and not isinstance(mode, str):
+            return {"ok": False, "error": "pool mode must be a string"}
         cli.append(flag("pool", str(name)))
         if capacity is not None:
             cli += ["--capacity", str(capacity)]
+        if mode is not None:
+            cli.append(flag("mode", mode))
         cli += [switch for switch, given in (("--create", spec.get("create") is True), ("--remove", remove)) if given]
     for key, option in (
         ("offer_timeout_ms", "--offer-timeout-ms"),
@@ -1393,7 +1401,7 @@ def _machine_line() -> str:
             holders = len(pool.get("holders") or [])
             queue = pool.get("queue") or []
             line = (
-                f'{shown}: {pool.get("used")}/{pool.get("capacity")} in use'
+                f'{shown}: {_pool_use(pool)}'
                 f'{f", {len(queue)} queued" if queue else ""}'
                 f'{f", {holders} holder" if holders else ""}{"s" if holders > 1 else ""}'
             )
@@ -1401,6 +1409,12 @@ def _machine_line() -> str:
         return ("load-lock now: " + "; ".join(parts) + ".") if parts else ""
     except Exception:
         return ""
+
+
+def _pool_use(pool: Dict[str, Any]) -> str:
+    if pool.get("mode") == "auto" and pool.get("unmeasured") is None and pool.get("capacity"):
+        return "auto mode"
+    return f'{pool.get("used")}/{pool.get("capacity")} in use'
 
 
 def _heavy_commands() -> str:

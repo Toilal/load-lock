@@ -172,15 +172,23 @@ const PHASE_LABEL = {
   running_untracked: 'running (untracked)'
 }
 
-function sumTotals(pools) {
-  let used = 0
-  let cap = 0
-  for (const p of pools) {
-    used += p.used || 0
-    cap += p.capacity || 0
-  }
-  return { used, cap }
+// Whether the capacity decides, or what the jobs are expected to need (ignoresCapacity in src/dashboard/view.ts).
+function byCapacity(pool) {
+  return pool.mode !== 'auto' || pool.unmeasured != null || !pool.capacity
 }
+
+const atOnce = pool => (pool.holders || []).length + (pool.offers || []).length
+
+function totalsText(pools) {
+  const fixed = pools.filter(byCapacity)
+  const sum = (list, of) => list.reduce((total, pool) => total + of(pool), 0)
+  return [
+    fixed.length || !pools.length ? `${sum(fixed, p => p.used || 0)}/${sum(fixed, p => p.capacity || 0)}` : null,
+    fixed.length < pools.length ? `${sum(pools.filter(p => !byCapacity(p)), atOnce)} auto` : null
+  ].filter(Boolean).join(' + ')
+}
+
+const capOf = pool => (byCapacity(pool) ? pool.capacity || 0 : Math.max(pool.used || 0, 1))
 
 // The one scale of a pool: in use is normal, full included; over its capacity is not.
 function poolTone(used, cap) {
@@ -188,7 +196,7 @@ function poolTone(used, cap) {
 }
 
 function worstTone(pools) {
-  const tones = pools.map(p => poolTone(p.used || 0, p.capacity || 0))
+  const tones = pools.map(p => poolTone(p.used || 0, capOf(p)))
   return ['bad', 'good'].find(tone => tones.includes(tone)) || 'muted'
 }
 
@@ -350,9 +358,10 @@ function SectionLabel({ children }) {
 
 function PoolCard({ pool, now }) {
   const used = pool.used || 0
-  const cap = pool.capacity || 0
+  const cap = capOf(pool)
   const tone = poolTone(used, cap)
-  const inUse = `${used} of ${cap} in use${overBy(used, cap)}`
+  const fixed = byCapacity(pool)
+  const inUse = fixed ? `${used} of ${cap} in use${overBy(used, cap)}` : `${atOnce(pool)} at once, auto mode`
   const holders = pool.holders || []
   const offers = pool.offers || []
   const queue = pool.queue || []
@@ -363,7 +372,7 @@ function PoolCard({ pool, now }) {
     children: [
       jsxs('div', { className: 'hermes-ll-pool-head', children: [
         h('span', { className: 'hermes-ll-pool-name' }, pool.pool),
-        h('span', { className: 'hermes-ll-badge hermes-ll-tone-' + tone }, `${used} / ${cap} in use${overBy(used, cap)}`)
+        h('span', { className: 'hermes-ll-badge hermes-ll-tone-' + tone }, fixed ? `${used} / ${cap} in use${overBy(used, cap)}` : inUse)
       ] }),
       h('div', {
         className: 'hermes-ll-bar',
@@ -379,7 +388,7 @@ function PoolCard({ pool, now }) {
         'data-tone': tone,
         style: { width: (used < cap ? (used / cap) * 100 : used > 0 ? 100 : 0) + '%' }
       })),
-      idle ? h('div', { className: 'hermes-ll-empty' }, 'idle — full capacity available for heavy work') : null,
+      idle ? h('div', { className: 'hermes-ll-empty' }, fixed ? 'idle — full capacity available for heavy work' : 'idle') : null,
       holders.length ? h(SectionLabel, { children: 'Holders' }) : null,
       ...holders.map(e => h(HolderRow, { entry: e, now }, e.requestId)),
       offers.length ? h(SectionLabel, { children: 'Offers' }) : null,
@@ -416,8 +425,7 @@ function LoadLockChip({ ctx }) {
   const query = useSnapshot(ctx)
   const error = query.isError ? query.error.message : null
   const pools = query.data && Array.isArray(query.data.pools) ? query.data.pools : null
-  const { used, cap } = sumTotals(pools || [])
-  const text = error ? 'LL offline' : pools ? `LL ${used}/${cap}` : 'LL …'
+  const text = error ? 'LL offline' : pools ? `LL ${totalsText(pools)}` : 'LL …'
   const tone = error ? 'bad' : worstTone(pools || [])
   const state =
     error ||
@@ -425,7 +433,8 @@ function LoadLockChip({ ctx }) {
       ? pools
           .map(p => {
             const q = (p.queue || []).length
-            return `${p.pool} ${p.used || 0}/${p.capacity || 0}${overBy(p.used || 0, p.capacity || 0)}${q ? ` · ${q} queued` : ''}`
+            const use = byCapacity(p) ? `${p.used || 0}/${p.capacity || 0}${overBy(p.used || 0, p.capacity || 0)}` : `${atOnce(p)} auto`
+            return `${p.pool} ${use}${q ? ` · ${q} queued` : ''}`
           })
           .join(' · ')
       : 'connecting to load-lock…')

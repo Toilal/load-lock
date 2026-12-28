@@ -304,10 +304,8 @@ function suggestCapacity(effectiveCores: number, memReported: number, memLimit: 
   return Math.max(1, Math.floor(Math.min(effectiveCores / CORES_PER_UNIT, installed, memLimit / BYTES_PER_UNIT)));
 }
 
-export function inspectMachine(
-  config?: MachineConfig,
-  { root = "/sys/fs/cgroup", procCgroup = "/proc/self/cgroup", memoryNodes = "/sys/devices/system/node", os: system = os, platform = process.platform, vmStat = runVmStat, cpuUse }: MachineSources = {},
-): InspectResult {
+/** The cores and the memory that the process may use, and how much of the memory is left. */
+export function machineSize({ root = "/sys/fs/cgroup", procCgroup = "/proc/self/cgroup", os: system = os, platform = process.platform, vmStat = runVmStat }: MachineSources = {}) {
   const cpus = system.cpus();
   const ownCgroups = readIfExists(procCgroup);
   const { quota, period, waiting } = cgroupCpuLimit(root, ownCgroups);
@@ -315,12 +313,22 @@ export function inspectMachine(
   const quotaCpus = quota !== null && period ? quota / period : Infinity;
   const usable = system.availableParallelism();
   const effectiveCores = Math.max(1, Math.floor(Math.min(logical, quotaCpus, usable)));
-  const loadavg = system.loadavg();
   const memTotal = system.totalmem();
   const memFree = system.freemem();
-  const memAvailable = Math.min(memTotal, (platform === "darwin" ? macAvailableMemory(vmStat()) : undefined) ?? memFree);
+  const told = platform === "darwin" ? macAvailableMemory(vmStat()) : memFree;
+  const memAvailable = Math.min(memTotal, told ?? memFree);
   const { limit: cgMemLimit, usage: cgMemUsage } = cgroupMemoryLimit(root, ownCgroups);
   const effectiveLimitBytes = cgMemLimit !== null ? Math.min(memTotal, cgMemLimit) : memTotal;
+  const leftInCgroup = cgMemLimit === null ? Infinity : cgMemUsage === null ? undefined : Math.max(0, cgMemLimit - cgMemUsage);
+  /** Undefined when the system does not tell. */
+  const leftBytes = told === undefined || leftInCgroup === undefined ? undefined : Math.min(memAvailable, leftInCgroup);
+  return { cpus, quota, period, waiting, logical, quotaCpus, usable, effectiveCores, memTotal, memFree, memAvailable, cgMemLimit, cgMemUsage, effectiveLimitBytes, leftBytes };
+}
+
+export function inspectMachine(config?: MachineConfig, sources: MachineSources = {}): InspectResult {
+  const { root = "/sys/fs/cgroup", memoryNodes = "/sys/devices/system/node", os: system = os, cpuUse } = sources;
+  const { cpus, quota, period, waiting, logical, quotaCpus, usable, effectiveCores, memTotal, memFree, memAvailable, cgMemLimit, cgMemUsage, effectiveLimitBytes } = machineSize(sources);
+  const loadavg = system.loadavg();
 
   const loadPerCore = loadavg[0] / effectiveCores;
   const cgroupUsedFrac = cgMemUsage !== null && cgMemLimit && cgMemLimit < memTotal ? cgMemUsage / cgMemLimit : 0;

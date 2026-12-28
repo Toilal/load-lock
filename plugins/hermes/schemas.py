@@ -207,11 +207,12 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                     "properties": {
                         "pools": {
                             "type": "object",
-                            "description": "At most one entry: {\"<pool>\": {\"capacity\": <int>}}, with \"create\": true for a pool that does not exist yet (its name: letters, digits, \".\", \"_\" and \"-\", 64 characters at most), or {\"<pool>\": {\"remove\": true}}",
+                            "description": "At most one entry: {\"<pool>\": {\"capacity\": <int>, \"mode\": <text>}}, either or both, with \"create\": true for a pool that does not exist yet (its name: letters, digits, \".\", \"_\" and \"-\", 64 characters at most), or {\"<pool>\": {\"remove\": true}}",
                             "additionalProperties": {
                                 "type": "object",
                                 "properties": {
                                     "capacity": _int_param("New capacity (maximum concurrent weight)"),
+                                    "mode": {"type": "string", "description": "\"fixed\", the default, grants by the capacity; \"auto\" by what the jobs are expected to need and what the machine has left"},
                                     "create": {"type": "boolean", "description": "Create the pool if it does not exist"},
                                     "remove": {"type": "boolean", "description": "Remove the pool, once it has no live request"},
                                 },

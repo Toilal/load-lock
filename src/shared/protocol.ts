@@ -68,9 +68,18 @@ export function isUnknownMethod(err: unknown): boolean {
 // ---------------------------------------------------------------------------
 // Config
 
+/**
+ * "fixed": the weights within the capacity. "auto": what the jobs are expected to need within what the machine has
+ * left, and the capacity while either is not measured.
+ */
+export const POOL_MODES = ["fixed", "auto"] as const;
+export type PoolMode = (typeof POOL_MODES)[number];
+
 export interface PoolConfig {
   /** Maximum total weight admitted concurrently (permits + outstanding offers). */
   capacity: number;
+  /** "fixed" when absent. Daemons up to 1.7.4 ignore it. */
+  mode?: PoolMode;
 }
 
 export interface MachineConfig {
@@ -100,7 +109,7 @@ export interface MachineConfig {
    * death instead. See docs/ARCHITECTURE.md for the explicit tradeoff.
    */
   untrackedLeaseMs: number;
-  /** Whether the CPU and the memory of tracked jobs are sampled for `stats`. Absent from an older daemon. */
+  /** Whether the CPU and the memory of tracked jobs are sampled for `stats`, the forecasts and the auto mode of a pool. Absent from an older daemon. */
   sampleFootprint?: boolean;
   /** Whether a tracked job is made to give way while the machine is short of CPU. Absent from an older daemon. */
   lowerPriority?: boolean;
@@ -115,10 +124,12 @@ export interface MachineConfig {
   };
 }
 
-/** A change of one pool: its capacity, or its removal. */
+/** A change of one pool: its capacity, its mode, or its removal. */
 export interface PoolChange {
-  /** Required unless `remove`. */
+  /** Required to make a pool. */
   capacity?: number;
+  /** Daemons up to 1.7.4 refuse it. */
+  mode?: PoolMode;
   /** Makes the pool when it does not exist; without it, an unknown pool is refused. Daemons up to 1.7.4 ignore it. */
   create?: boolean;
   /** Refused for a pool with live requests and for the last one. */
@@ -252,6 +263,10 @@ export interface EntrySnapshot {
   position?: number;
   /** Of a queued entry, in `status` and the answers to its owner, when something is known of the work ahead. */
   expectedStart?: ExpectedStart;
+  /** Of a queued entry in a pool whose mode is "auto", where `expectedStart` is. */
+  waitsFor?: WaitsFor;
+  /** Of a queued entry in a pool whose mode is "auto", in a `status` asked with `jobs`; absent when nothing is known of its job. */
+  forecast?: Forecast;
   /** pid, pgid and pidStartTime: only in phase running_tracked. */
   pid?: number;
   pgid?: number;
@@ -284,6 +299,14 @@ export interface ExpectedStart {
   atLeast?: true;
   /** What it waits for has passed its usual duration, and may end any moment. */
   overdue?: true;
+}
+
+/** What keeps a queued request from its turn. */
+export interface WaitsFor {
+  /** Others to end, or a machine that is short of something. */
+  for: "job" | "machine";
+  /** A sentence about it, which names no other job. */
+  why: string;
 }
 
 /** Snapshot with tokens: for the owner, and for hooks that match offers by cwd. */
@@ -380,10 +403,24 @@ export interface PoolStatus {
   pool: string;
   capacity: number;
   used: number; // weight held + offered
+  /** Absent for a fixed capacity, as `unmeasured` and `budget`. */
+  mode?: "auto";
+  /** Why the capacity applies although the mode is "auto". */
+  unmeasured?: string;
+  /** In a `status` asked with `jobs`, while the capacity does not apply. */
+  budget?: PoolBudget;
   holders: EntrySnapshot[];
   offers: EntrySnapshot[];
   queue: EntrySnapshot[];
   paused: EntrySnapshot[];
+}
+
+/** What the holders and the offers of a pool are counted for, which nothing enforces, out of what the machine has. */
+export interface PoolBudget {
+  memoryBytes: number;
+  cores: number;
+  machineMemoryBytes: number;
+  machineCores: number;
 }
 
 export interface StatusResult {
@@ -729,7 +766,7 @@ export interface PendingResult {
 
 export interface StatusParams {
   pool?: string;
-  /** With the job of each holder, for the person at a terminal: an agent is not shown the jobs of the others. Ignored on the sandbox socket, and by daemons up to 1.7.4. */
+  /** With the job of each holder, and the forecasts of a pool whose mode is "auto", for the person at a terminal: an agent is not shown the jobs of the others. Ignored on the sandbox socket, and by daemons up to 1.7.4. */
   jobs?: boolean;
 }
 
@@ -816,6 +853,8 @@ export interface RunningJob {
   forecast?: Forecast;
   /** Absent without a sample. */
   uses?: JobUse & { highestMemoryBytes: number; memory: MemoryKind };
+  /** In a pool whose mode is "auto": it has used more memory than its own runs told. */
+  aboveForecast?: true;
 }
 
 /** What the processes of a job use at one time. */

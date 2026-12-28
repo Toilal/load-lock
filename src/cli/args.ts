@@ -36,6 +36,7 @@ const FLAGS = {
   "lower-priority": { type: "string", value: "on|off" },
   "max-turn-wait-ms": { type: "number", value: "<ms>" },
   "max-wait-ms": { type: "number", value: "<ms>" },
+  mode: { type: "string", value: "fixed|auto" },
   "no-queue": { type: "boolean" },
   offer: { type: "string", value: "<token>" },
   "offer-timeout-ms": { type: "number", value: "<ms>" },
@@ -127,9 +128,9 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
     items: [
       {
         names: ["configure"],
-        desc: "change configuration (compare-and-swap); --pool takes --capacity, with --create for a new pool, or --remove",
+        desc: "change configuration (compare-and-swap); --pool takes --capacity, with --create for a new pool, --mode or --remove; with --mode auto, a pool grants by what the jobs are expected to need instead of its capacity",
         required: ["reason"],
-        optional: ["author", "expected-version", "pool", "capacity", "create", "remove", "offer-timeout-ms", "max-wait-ms", "max-turn-wait-ms", "start-timeout-ms", "untracked-lease-ms", "sample-footprint", "lower-priority", "heavy-work-heuristic"],
+        optional: ["author", "expected-version", "pool", "capacity", "mode", "create", "remove", "offer-timeout-ms", "max-wait-ms", "max-turn-wait-ms", "start-timeout-ms", "untracked-lease-ms", "sample-footprint", "lower-priority", "heavy-work-heuristic"],
       },
     ],
   },
