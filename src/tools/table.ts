@@ -8,7 +8,7 @@ import { POLICY_BRIEF } from "../policy/text.js";
 import { agentGuideText } from "../shared/agent-guide.js";
 import { attachPid } from "../shared/attach-pid.js";
 import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../shared/configure.js";
-import { acquireNextAction, releaseNote, START_WORK, waitEstimate } from "../shared/next-action.js";
+import { acquireNextAction, releaseNote, START_WORK, waitEstimate, waitsForText } from "../shared/next-action.js";
 import { requestWithOffers, withOffers } from "../shared/offers.js";
 import type { AcquireResult, EntrySnapshot, HolderAhead, OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { jobOf } from "../shared/recognise.js";
@@ -124,6 +124,7 @@ Pass a short reason, the command you will run and a stable op_key identifying th
         start_deadline: e.startDeadline,
         reason: e.reason,
         next_action: acquireNextAction(res),
+        waits_for: e.waitsFor && waitsForText(e.waitsFor),
         estimate: res.state === "queued" ? waitEstimate(res) : undefined,
         ahead: aheadAnswer(ahead),
         entry: res.entry,
@@ -228,6 +229,7 @@ Pass a short reason, the command you will run and a stable op_key identifying th
             res.state === "offered"
               ? "Capacity was free: you have a new offer — claim(offer_token) now."
               : `Queued at position ${res.entry?.position ?? "?"}; continue light work.`,
+          waits_for: res.entry?.waitsFor && waitsForText(res.entry.waitsFor),
           estimate: waitEstimate(res),
           ahead: aheadAnswer(res.ahead),
           entry: res.entry,

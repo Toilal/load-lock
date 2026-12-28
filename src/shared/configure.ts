@@ -18,6 +18,8 @@ const CHANGE_NAMES = new Map([
 ]);
 const GUIDANCE_NAMES = new Map([["heavy_work_heuristic", "heavyWorkHeuristic"]]);
 
+const POOL_MODES_TEXT = "\"fixed\", the default, grants by the capacity; \"auto\" by what the jobs are expected to need and what the machine has left";
+
 /** JSON Schema of `changes`. */
 export const CONFIGURE_CHANGES_SCHEMA = {
   type: "object",
@@ -25,10 +27,10 @@ export const CONFIGURE_CHANGES_SCHEMA = {
   properties: {
     pools: {
       type: "object",
-      description: "By pool name: its new capacity, with create: true for a pool that does not exist yet (its name: " + POOL_NAME_FORM + "), or remove: true alone",
+      description: "By pool name: its new capacity or mode, or both, with create: true and a capacity for a pool that does not exist yet (its name: " + POOL_NAME_FORM + "), or remove: true alone. Mode: " + POOL_MODES_TEXT,
       additionalProperties: {
         type: "object",
-        properties: { capacity: { type: "integer" }, create: { type: "boolean" }, remove: { type: "boolean" } },
+        properties: { capacity: { type: "integer" }, mode: { type: "string" }, create: { type: "boolean" }, remove: { type: "boolean" } },
       },
     },
     offer_timeout_ms: { type: "integer" },
@@ -36,7 +38,7 @@ export const CONFIGURE_CHANGES_SCHEMA = {
     max_turn_wait_ms: { type: "integer" },
     start_timeout_ms: { type: "integer" },
     untracked_lease_ms: { type: "integer" },
-    sample_footprint: { type: "boolean", description: "Sample the CPU and memory of the processes of each job, for `load-lock stats`; on by default" },
+    sample_footprint: { type: "boolean", description: "Sample the CPU and memory of the processes of each job, for `load-lock stats`, and for the pools whose mode is auto, which go by their capacity without it; on by default" },
     lower_priority: { type: "boolean", description: "Make the last job started give way to the rest of the machine while it is short of CPU; on by default" },
     guidance: {
       type: "object",

@@ -32,6 +32,8 @@ function poolView(over: Partial<PoolView> = {}): PoolView {
     heldWeight: 1,
     offeredWeight: 0,
     free: 2,
+    fixed: true,
+    use: "1/3 used",
     overBy: 0,
     utilization: 1 / 3,
     holders: [],

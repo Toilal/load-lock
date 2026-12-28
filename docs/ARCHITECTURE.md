@@ -217,7 +217,28 @@ one is asked for.
 - **Rules:** the ids of a job depend on `RECOGNITION_RULES`, sent with it. A copy of load-lock with other rules
   gives other ids, so that its runs never teach the same forecast.
 
-No permit depends on a forecast.
+In a pool whose capacity is fixed, the default, no permit depends on a forecast.
+
+**The auto mode (issue #195).** In a pool whose `mode` is `auto`, `src/core/budget.ts` decides whether the first
+of the queue starts, in place of the capacity. The queue stays a strict FIFO: a small job never passes a big one.
+
+1. Nothing is held nor offered in the pool: it starts, whatever it needs and whatever the state of the machine.
+2. What it needs is not known from runs of its own, one of which at least was sampled for half of its duration, or it was asked without its command: it runs alone in the pool. Nothing starts beside such a job either.
+3. The machine is short of memory, CPU or disk: nothing starts beside another job.
+4. Memory: 1.25 times the forecast of each job held or offered, in any pool, and of the next one, less what these jobs
+   use already, has to fit in the available memory with 10% of the total left free. A job above that counts for what it uses.
+5. Cores: the forecasts of the pool, the next job included, add up to twice the cores at most. A forecast without cores counts for all of them.
+
+The memory and the cores are those that the daemon may use, a limit of a cgroup included. The capacity still pauses the
+pool at 0 and refuses a weight above it, but the weights are not added up. The state machine reads nothing itself: the daemon gives it what
+`src/core/machine-watch.ts` sees, before each decision and in each sweep, so that a turn also comes when a shortage ends without
+any permit ending. The shortage of CPU is that of the time between the last two sweeps: until there were two, nothing starts beside another job. What the jobs use is
+kept as it was when the machine was looked at, since the two are only comparable at the same time.
+Without these figures, or without the footprints, the fixed capacity applies.
+
+A queued entry says what it waits for (`waitsFor`), without naming another job. Forecasts are for the
+person at the terminal: they go with `jobs: true` only. The expected starts follow the same rules, shortages aside,
+and so are always the earliest ones.
 
 **Footprints (issues #43 and #192).** Unless `sampleFootprint` is off, a worker thread
 of the daemon (`src/core/footprint-worker.ts`, through `footprints.ts`) samples the
@@ -237,7 +258,7 @@ process), which is read less often than the memory backed by no file (`statm`). 
 another show what they share as their own: `proportional-memory.ts` takes together those that
 have the same stack address, which the kernel draws for each program run and a fork keeps.
 Between two readings each counts for its part in the last one and what it gained since, and one
-that came for what it has beyond the process it was forked from. Each job lets 0.16 s be spent ahead. Only the stats, the forecasts and the lowering read these figures: admission does not.
+that came for what it has beyond the process it was forked from. Each job lets 0.16 s be spent ahead. The stats, the forecasts and the lowering read these figures. Admission does in the auto mode only.
 
 **Lowering (issue #196).** The same thread makes a job give way while the machine is short of CPU, so that what
 talks to systemd never delays the daemon nor a permit. `cpu-shortage.ts` tells whether the CPU runs short, `lowering.ts` decides which
@@ -687,7 +708,7 @@ compares this list with `package.json` and with what is packed.
 
 The protocol carries weights (a request may ask for >1 units of capacity, with
 `--weight` or the `weight` of the `acquire` tool; admission is FIFO with head-of-line blocking; a weight above the
-pool's capacity is refused, except 1 in a pool of capacity 0, which queues) and
+pool's capacity is refused, except 1 in a pool of capacity 0, which queues; the auto mode does not add them up) and
 multiple pools, each a budget of its own; the machine uses one pool by default.
 Adding a second budget (e.g. `network`) is configuration, not code: `configure`
 with `create: true`. An op key names one request of an agent, whatever the pool:

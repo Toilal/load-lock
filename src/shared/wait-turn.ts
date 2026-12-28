@@ -28,7 +28,7 @@ import {
   WaitForTurnState,
 } from "./protocol.js";
 import { LLClient } from "./client.js";
-import { heldNextAction, START_WORK, startText } from "./next-action.js";
+import { heldNextAction, START_WORK, startText, waitsForText } from "./next-action.js";
 import { GIVE_BACK_POLL_MS, GiveBackWindow } from "./give-back.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { printableJson } from "./text.js";
@@ -65,6 +65,7 @@ export const waitForTurnAnswer = (r: WaitForTurnResult) => ({
   entry: r.entry,
   queue_position: r.queuePosition,
   queue_length: r.queueLength,
+  waits_for: r.state === "still_queued" && r.entry?.waitsFor ? waitsForText(r.entry.waitsFor) : undefined,
   holders: r.holders,
   owner_agent_id: r.ownerAgentId,
   next_action: r.nextAction,

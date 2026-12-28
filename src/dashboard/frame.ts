@@ -89,17 +89,19 @@ const weightText = ({ weight }: { weight: number }) => (weight > 1 ? ` · weight
 function poolLines(p: PoolView): Line[] {
   const lines: Line[] = [];
   const push = (text: string, role: Role) => lines.push([{ text, role }]);
-  const full = (p.capacity > 0 && p.used >= p.capacity) || p.overBy > 0;
+  const full = p.fixed && ((p.capacity > 0 && p.used >= p.capacity) || p.overBy > 0);
   const role = full ? "warn" : "accent";
   lines.push([
-    { text: `POOL ${p.pool}  [${utilizationBar(p.utilization)}]  ${p.used}/${p.capacity} used`, role },
+    { text: `POOL ${p.pool}  [${utilizationBar(p.utilization)}]  ${p.use}`, role },
     ...(p.overBy > 0 ? [{ text: ` · over by ${p.overBy}`, role: "bad" } as const] : []),
-    { text: ` (held ${p.heldWeight}, offered ${p.offeredWeight}, free ${p.free}) · queue ${p.queue.length} · paused ${p.paused.length}`, role },
+    { text: `${p.fixed ? ` (held ${p.heldWeight}, offered ${p.offeredWeight}, free ${p.free})` : ""} · queue ${p.queue.length} · paused ${p.paused.length}`, role },
   ]);
+  if (p.autoNote) push(`  ${p.autoNote}`, "warn");
   for (const h of p.holders) {
     push(`  HELD   ${h.agent} (${h.requestId.slice(0, 14)}) · ${holderMeta(h)} · age ${fmtDuration(h.heldMs)}${weightText(h)}`, "good");
     push(`         reason: ${h.reason}`, "dim");
     if (h.running) push(`         ${h.running}`, "dim");
+    if (h.aboveForecast) push(`         ${h.aboveForecast}`, "warn");
     if (h.lowered) push(`         ${h.lowered}`, "warn");
   }
   for (const o of p.offers) {
@@ -110,6 +112,8 @@ function poolLines(p: PoolView): Line[] {
   for (const q of p.queue) {
     // The start comes before the texts of any length, which are cut at the width.
     push(`  QUEUE  #${q.position}  ${q.start ? `${q.start} · ` : ""}${q.agent}${weightText(q)} — ${q.reason} (waiting ${fmtDuration(q.waitMs)})`, "base");
+    if (q.waitsFor) push(`         ${q.waitsFor}`, "dim");
+    if (q.expected) push(`         ${q.expected}`, "dim");
   }
   for (const q of p.paused) {
     push(`  PAUSED ${q.agent}${weightText(q)} — ${q.reason} (paused ${fmtDuration(q.pausedMs)} · rejoin required)`, "bad");

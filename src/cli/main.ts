@@ -27,14 +27,15 @@ import { type Outcome, installCommand, pinFrom, uninstallCommand } from "./insta
 import { ConfigFileError } from "./md-section.js";
 import { hookCommand } from "./hook.js";
 import { formatExplained, formatStats, shortId } from "./stats.js";
-import { loweredText, runningText } from "../dashboard/view.js";
+import { ABOVE_FORECAST, autoNote, expectedText, loweredText, runningText, setAsideText } from "../dashboard/view.js";
+import { ignoresCapacity } from "../shared/pool-names.js";
 import { topCommand } from "./top.js";
 import { serviceRestart, serviceStart, serviceStatus, serviceStop, ServiceError } from "./service.js";
 import { updateCommand } from "./update.js";
 import { applyPlan, formatInventory, formatPlan, inventory, planConverge, selfCopy } from "./setup.js";
 import { agentGuidePath, agentGuideText } from "../shared/agent-guide.js";
 import { attachPid } from "../shared/attach-pid.js";
-import { releaseNote, startText, waitEstimate } from "../shared/next-action.js";
+import { releaseNote, startText, waitEstimate, waitsForText } from "../shared/next-action.js";
 import { harnessGroup, sessionIdentity, type SessionIdentity } from "../shared/identity.js";
 
 // ---------------------------------------------------------------- arg parsing
@@ -204,22 +205,27 @@ async function main(): Promise<void> {
         const lines: string[] = [];
         for (const p of (r as any).pools) {
           lines.push(
-            `pool "${printable(p.pool)}": ${p.used}/${p.capacity} in use (held + outstanding offers)` +
+            `pool "${printable(p.pool)}": ${ignoresCapacity(p) ? `auto mode, ${setAsideText(p)}` : `${p.used}/${p.capacity} in use`} (held + outstanding offers)` +
               (p.queue.length ? `, ${p.queue.length} queued` : "") +
               (p.paused.length ? `, ${p.paused.length} paused` : ""),
           );
+          const note = autoNote(p);
+          if (note) lines.push(`  ${note}`);
           for (const h of p.holders) {
             const phase = h.phase === "running_tracked" ? ` [tracked pid ${h.pid ?? "?"}${h.pgid ? "/pgid " + h.pgid : ""}]` : h.phase === "claimed" ? " [claimed, awaiting start]" : h.phase === "running_untracked" ? " [untracked, leased]" : "";
             lines.push(
               `  held: ${holderText(h)} (${Math.round((h.heldFor ?? 0) / 1000)}s)${weightText(h)}${phase}${idText(h)}`,
             );
             if (h.running) lines.push(`    ${runningText(h.running)}`);
+            if (h.running?.aboveForecast) lines.push(`    ${ABOVE_FORECAST}`);
             if (h.lowered) lines.push(`    ${loweredText(h.lowered, Date.now())}`);
           }
           for (const o of p.offers) lines.push(`  offer: ${holderText(o)} (expires in ${Math.max(0, Math.round(((o.offerExpiresAt ?? 0) - Date.now()) / 1000))}s)${weightText(o)}${idText(o)}`);
           p.queue.forEach((q: any, i: number) => {
-            const tooHeavy = q.weight > Math.max(1, p.capacity) ? ` (weight ${q.weight}: not admitted before the capacity is raised)` : weightText(q);
+            const tooHeavy = q.weight > Math.max(1, p.capacity) && !ignoresCapacity(p) ? ` (weight ${q.weight}: not admitted before the capacity is raised)` : weightText(q);
             lines.push(`  queued #${i + 1}: ${holderText(q)}${q.expectedStart ? ` (${startText(q.expectedStart, Date.now())})` : ""}${tooHeavy}${idText(q)}`);
+            if (p.budget) lines.push(`    ${expectedText(q.forecast)}`);
+            if (q.waitsFor) lines.push(`    waits for ${printable(waitsForText(q.waitsFor))}`);
           });
           for (const w of p.paused) lines.push(`  paused: ${holderText(w)} (offer missed or declined; rejoin or cancel it)${weightText(w)}${idText(w)}`);
         }
@@ -278,14 +284,15 @@ async function main(): Promise<void> {
       const author = S("author", defaultAgent());
       const capacity = N("capacity");
       if (B("remove") && !S("pool")) fail("configure: --remove needs the --pool to remove");
-      if (B("remove") && (capacity !== undefined || B("create"))) fail("configure: --remove goes with neither --capacity nor --create");
+      const mode = args.values.mode as string | undefined;
+      if (B("remove") && (capacity !== undefined || mode !== undefined || B("create"))) fail("configure: --remove goes with neither --capacity, --mode nor --create");
       if (B("create") && !(S("pool") && capacity !== undefined)) fail("configure: --create needs the --pool to create and its --capacity");
       for (const name of ["sample-footprint", "lower-priority"] as const) if (!["", "on", "off"].includes(S(name))) fail(`configure: --${name} is on or off`);
       await withClient(async (c) => {
         let expected = N("expected-version") ?? -1;
         if (expected < 0) expected = ((await c.request("get_config", {})) as any).config.version;
         const changes: Record<string, unknown> = {};
-        if (capacity !== undefined) changes.pools = { [S("pool", "heavy")]: { capacity, ...(B("create") ? { create: true } : {}) } };
+        if (capacity !== undefined || mode !== undefined) changes.pools = { [S("pool", "heavy")]: { capacity, mode, ...(B("create") ? { create: true } : {}) } };
         if (B("remove")) changes.pools = { [S("pool")]: { remove: true } };
         const settings = {
           offerTimeoutMs: N("offer-timeout-ms"),
@@ -297,7 +304,7 @@ async function main(): Promise<void> {
         for (const [key, value] of Object.entries(settings)) if (value !== undefined) changes[key] = value;
         for (const [key, value] of Object.entries({ sampleFootprint: S("sample-footprint"), lowerPriority: S("lower-priority") })) if (value) changes[key] = value === "on";
         if (S("heavy-work-heuristic")) changes.guidance = { heavyWorkHeuristic: S("heavy-work-heuristic") };
-        if (!Object.keys(changes).length) fail("configure: no changes given (--capacity, --remove, --offer-timeout-ms, --max-wait-ms, --max-turn-wait-ms, --start-timeout-ms, --untracked-lease-ms, --sample-footprint, --lower-priority, --heavy-work-heuristic)");
+        if (!Object.keys(changes).length) fail("configure: no changes given (--capacity, --mode, --remove, --offer-timeout-ms, --max-wait-ms, --max-turn-wait-ms, --start-timeout-ms, --untracked-lease-ms, --sample-footprint, --lower-priority, --heavy-work-heuristic)");
         out(await c.request("configure", { expectedVersion: expected, changes, reason, author }));
       });
       return;
@@ -377,7 +384,7 @@ async function main(): Promise<void> {
           },
         ),
       );
-      out({ ...r, estimate: estimateOf(r) });
+      out({ ...r, waits_for: waitsForOf(r), estimate: estimateOf(r) });
       if (r.state !== "granted") process.exit(68);
       refuseRunning("acquire", r.entry);
       return;
@@ -418,7 +425,7 @@ async function main(): Promise<void> {
     case "rejoin": {
       const id = S("id") || fail("rejoin: --id <request-id> required");
       const r = await withClient((c) => c.request<RejoinResult>("rejoin", { requestId: id, ...caller(), session: callingSession() }));
-      out({ ...r, estimate: waitEstimate(r) });
+      out({ ...r, waits_for: waitsForOf(r), estimate: waitEstimate(r) });
       return;
     }
 
@@ -685,6 +692,8 @@ async function main(): Promise<void> {
 
 const estimateOf = (r: AcquireResult): string | undefined => (r.state === "queued" ? waitEstimate(r) : undefined);
 
+const waitsForOf = ({ entry }: AcquireResult | RejoinResult): string | undefined => entry?.waitsFor && waitsForText(entry.waitsFor);
+
 /** The command as others see it and the daemon writes it, without a value that may be secret: one that has some is told from the others by an id. */
 const describeCommand = (job: JobIdentity | undefined): string => (job ? job.job.name + (job.job.name.includes("…") ? ` #${job.job.id.slice(0, 6)}` : "") : "a command");
 
@@ -797,7 +806,7 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       }
       if (acquired.state !== "granted") {
         const waiting = entry.state === "paused" ? "paused" : "queued";
-        if (!asked.unnamed) fail([notGranted(entry), estimateOf(acquired)].filter(Boolean).join("\n"), 68, waiting);
+        if (!asked.unnamed) fail([notGranted(entry), entry.waitsFor && `It waits for ${waitsForText(entry.waitsFor)}`, estimateOf(acquired)].filter(Boolean).join("\n"), 68, waiting);
         const left = await step(giveBack());
         fail(
           left === "nothing left"

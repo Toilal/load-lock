@@ -112,6 +112,11 @@
     running_untracked: "running (untracked)"
   };
 
+  // Whether the capacity decides, or what the jobs are expected to need (ignoresCapacity in src/dashboard/view.ts).
+  function byCapacity(pool) {
+    return pool.mode !== "auto" || pool.unmeasured != null || !pool.capacity;
+  }
+
   // The one scale of a pool: in use is normal, full included; over its capacity is not.
   function poolTone(used, cap) {
     return used > cap ? "bad" : used > 0 ? "good" : "muted";
@@ -262,9 +267,12 @@
     var now = props.now;
     var used = pool.used || 0;
     var cap = pool.capacity || 0;
+    var fixed = byCapacity(pool);
+    var atOnce = (pool.holders || []).length + (pool.offers || []).length;
+    if (!fixed) cap = Math.max(used, 1);
     var tone = poolTone(used, cap);
     var overBy = used > cap ? " · over by " + (used - cap) : "";
-    var inUse = used + " of " + cap + " in use" + overBy;
+    var inUse = fixed ? used + " of " + cap + " in use" + overBy : atOnce + " at once, auto mode";
     var holders = pool.holders || [];
     var offers = pool.offers || [];
     var queue = pool.queue || [];
@@ -275,7 +283,7 @@
       h(CardHeader, null,
         h(CardTitle, { className: "ll-card-title" },
           pool.pool,
-          h("span", { className: "ll-badge ll-tone-" + tone }, used + " / " + cap + " in use" + overBy)
+          h("span", { className: "ll-badge ll-tone-" + tone }, fixed ? used + " / " + cap + " in use" + overBy : inUse)
         )
       ),
       h(CardContent, null,
@@ -292,7 +300,7 @@
           h("div", { className: "ll-bar-fill ll-fill-" + tone, style: { width: (used < cap ? used / cap * 100 : used > 0 ? 100 : 0) + "%" } })
         ),
         idle
-          ? h("div", { className: "ll-empty" }, "idle — full capacity available for heavy work")
+          ? h("div", { className: "ll-empty" }, fixed ? "idle — full capacity available for heavy work" : "idle")
           : null,
         holders.length ? h(SectionLabel, null, "Holders") : null,
         holders.map(function (e) { return h(HolderRow, { entry: e, now: now, key: e.requestId }); }),

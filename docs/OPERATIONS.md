@@ -840,6 +840,8 @@ Semantics of changes:
   characters at most. A pool already stored under another name keeps working,
   and can be resized or removed; the status line of a new session calls it
   "another pool".
+- **Mode** (`--mode fixed|auto`, `mode` beside or instead of `capacity` in the tools; `fixed` by default) — whether the capacity
+  decides how many jobs run, or what each is expected to need (see "The auto mode"). An older daemon refuses the change, and ignores a mode already saved.
 - **Guidance per agent** (`guidance.agent`, tools only) — `remove: true` removes
   the entry of an agent; the 50 most recently updated are kept.
 - **Footprints** (`--sample-footprint on|off`, `sample_footprint` in the tools; on by
@@ -852,6 +854,47 @@ Semantics of changes:
 load-lock configure --pool gpu --capacity 1 --create --reason "one GPU" --author ops
 load-lock configure --pool gpu --remove --reason "GPU gone" --author ops
 ```
+
+### The auto mode
+
+By default a pool runs as many jobs as its capacity says, whatever they need. In the auto mode it starts the first of the
+queue when what it is expected to need fits beside the jobs that run, by the forecasts of `load-lock stats`. It is off
+unless you turn it on, and it is worth only what these forecasts are worth on your machine, so check them first:
+
+1. Let your usual jobs run for a week with the footprints on.
+2. `load-lock stats` shows for each job the memory of its last run and the gap to the forecast it had then, and
+   `load-lock explain "<command>"` its last runs.
+3. Turn the mode on when at least 9 runs out of 10 stayed under their forecast of memory.
+
+As an example of what does not reach it: on the machine where the mode was built, 51 runs out of 63 did (81%), and only
+4 out of 9 whose forecast came from runs of the job itself, the only ones that the mode uses. The highest of these took 1.97 times its forecast, about 290 MiB more.
+
+```sh
+load-lock configure --mode auto --reason "forecasts checked over a week" --author ops
+load-lock configure --mode fixed --reason "back to the capacity" --author ops
+```
+
+- A job whose needs are not known from runs of its own runs alone in its pool, as one asked without its command:
+  `load-lock run` always gives it, `acquire` takes it as `command` (`--command`).
+- When nothing runs in the pool, the first of the queue starts, whatever it needs. Nothing passes it when it waits.
+- Memory is counted with a margin: 1.25 times each forecast, and 10% of the memory left free. The jobs of the other pools count for it too.
+- The cores expected may add up to twice those of the machine: a build takes all the cores it finds, without needing them.
+- Nothing is stopped, slowed nor limited for using more than its forecast. `load-lock status` and `load-lock top` say `above its forecast`.
+- `load-lock status` and `load-lock top` show the memory and the cores set aside, what each queued job is expected to need, and what it waits for: another
+  job, or the machine.
+
+While the machine is short of something, nothing starts beside another job:
+
+| | Short | Systems |
+| --- | --- | --- |
+| CPU | as in "When the CPU runs short", without its 10 s | all |
+| Memory | all the work waits for memory at least 5% of the time (`full avg10` of `/proc/pressure/memory`) | Linux |
+| Disk | all the work waits for the disk at least 40% of the time (`full avg10` of `/proc/pressure/io`) | Linux |
+
+`full` is read rather than `some`: on a machine that worked normally, some work waited for the disk 58% of the time, and all of it 0.14%.
+
+The capacity still counts. At 0 it pauses the pool, a weight above it is refused, and it applies as in the fixed mode while the footprints are off, not supported
+or failing, or while the system does not tell how much memory is available: `load-lock status` then says so.
 
 `inspect_machine` reports logical cores, cgroup v2/v1 CPU quota and memory
 limits (containers respected — we never assume 2 cores means 2 jobs),
@@ -1003,7 +1046,7 @@ Both dashboards say in words when they have no live data:
   with their durations stopped. Before a first answer, no pool is shown.
 
 A pool that holds more than its capacity, as after a decrease, reads
-`5/3 used · over by 2`.
+`5/3 used · over by 2`. One in the auto mode shows instead the memory and the cores set aside, out of those of the machine.
 
 A terminal too small for the whole frame shows `… N more` above the key hints.
 `--once` and a pipe print no key hints and no colors, and fail when no daemon
@@ -1116,7 +1159,7 @@ and its memory (a high value), what its last run used with the gap to the foreca
 the confidence: `good` from three runs, `low` below, `guess` when it comes from other
 jobs of its family or its project. `status` and `top` show the same for each job that runs, with what it uses now.
 Before you stop a job that `load-lock run` or `run_with_permit` does not run any more, `load-lock mark-stopping`
-with its permit has nothing learnt of that run. How a forecast is made is in [ARCHITECTURE.md](ARCHITECTURE.md). No permit depends on it.
+with its permit has nothing learnt of that run. How a forecast is made is in [ARCHITECTURE.md](ARCHITECTURE.md). Permits depend on it in the auto mode only (see "The auto mode").
 
 `explain` takes a command between quotes, from the directory it would run in (or `--cwd`), or the
 id of a job. It says the job and family the command is taken for, what of it was ignored, and
@@ -1142,7 +1185,7 @@ the average number of cores in use, and `memory`, the most memory met in a sampl
 processes of each tracked job: the descendants of its command, those of its process group,
 and on Linux those that left both, when `load-lock run` or `run_with_permit` started
 the job. In `--json`, `footprint.latest` gives the last job: its CPU time, its duration, its
-exit code, and whether it was alone. Only the forecasts use these figures, which
+exit code, and whether it was alone. Only the forecasts, and the auto mode of a pool, use these figures, which
 `load-lock configure --sample-footprint off --reason "..."` turns off. The processes are still looked at to lower
 a job (see "When the CPU runs short"): add `--lower-priority off` for no sampling at all.
 

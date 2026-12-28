@@ -29,6 +29,8 @@ import { copyAside, journalPath, loadState, saveState, loadJournal, loadLearnt, 
 import { Footprints } from "./footprints.js";
 import type { LearntJobs } from "./learnt.js";
 import { footprintSupported } from "./process-readers.js";
+import type { MachineFigures, Unmeasured } from "./budget.js";
+import { MachineWatch } from "./machine-watch.js";
 import { CpuUse, inspectMachine } from "./sysinfo.js";
 import {
   type AcquireParams,
@@ -189,6 +191,7 @@ export class Daemon {
   private sweepMs: number;
   private readonly cpuUse = new CpuUse();
   private readonly footprints: Footprints;
+  private readonly machineWatch: MachineWatch;
   private expiryTimer: NodeJS.Timeout | null = null;
   private restartTimer: NodeJS.Timeout | null = null;
   private stopped = false;
@@ -209,7 +212,8 @@ export class Daemon {
   /** clientRoot hints already resolved this run: raw hint -> real path (null = invalid). */
   private runtimeHints = new Map<string, string | null>();
 
-  constructor(opts: { stateDir?: string; socket?: string; machine?: Machine; recover?: boolean; sweepMs?: number; footprintWorker?: URL } = {}) {
+  constructor(opts: { stateDir?: string; socket?: string; machine?: Machine; recover?: boolean; sweepMs?: number; footprintWorker?: URL; machineWatch?: MachineWatch } = {}) {
+    this.machineWatch = opts.machineWatch ?? new MachineWatch();
     this.footprints = this.followJobs(opts.footprintWorker);
     this.sweepMs = opts.sweepMs ?? sweepIntervalMs(process.env.LOAD_LOCK_SWEEP_MS);
     this.stateDirPath = defaultStateDir(opts.stateDir);
@@ -233,6 +237,7 @@ export class Daemon {
     this.machine.learnt.restore(learnt.jobs);
     this.learntExtra = learnt.extra;
     this.reportRecovery(learnt.problems);
+    this.machine.readMachine = () => this.machineFigures();
     // Conservative restart reconciliation: keep permits whose job still
     // runs; release permits whose process is confirmed dead. Same permit
     // tokens remain valid, so a late explicit release after restart works.
@@ -1296,6 +1301,8 @@ export class Daemon {
     this.watchClock();
     if (!this.mayWrite()) return;
     this.cpuUse.sample();
+    if (this.machine.hasAutoPool()) this.machineWatch.sampleCpu();
+    else this.machineWatch.reset();
     void this.reopenSockets();
     const m = this.machine;
     // One checker per sweep: on macOS all tracked jobs share one ps call.
@@ -1309,9 +1316,16 @@ export class Daemon {
       }
     }
     this.sampleFootprints();
+    m.admitAll();
     m.learnt.forgetOld();
     this.afterOp();
     if (this.writeFailures.has("daemon.json")) this.persistInfo();
+  }
+
+  private machineFigures(): MachineFigures | Unmeasured {
+    const { failure } = this.footprints;
+    if (!footprintSupported()) return { unmeasured: "the jobs are not measured on this system" };
+    return failure ? { unmeasured: `the jobs cannot be measured: ${failure}` } : this.machineWatch.read();
   }
 
   private followJobs(worker?: URL): Footprints {

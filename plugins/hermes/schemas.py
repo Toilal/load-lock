@@ -207,11 +207,12 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                     "properties": {
                         "pools": {
                             "type": "object",
-                            "description": "At most one entry: {\"<pool>\": {\"capacity\": <int>}}, with \"create\": true for a pool that does not exist yet (its name: letters, digits, \".\", \"_\" and \"-\", 64 characters at most), or {\"<pool>\": {\"remove\": true}}",
+                            "description": "At most one entry: {\"<pool>\": {\"capacity\": <int>, \"mode\": <text>}}, either or both, with \"create\": true for a pool that does not exist yet (its name: letters, digits, \".\", \"_\" and \"-\", 64 characters at most), or {\"<pool>\": {\"remove\": true}}",
                             "additionalProperties": {
                                 "type": "object",
                                 "properties": {
                                     "capacity": _int_param("New capacity (maximum concurrent weight)"),
+                                    "mode": {"type": "string", "description": "\"fixed\", the default, grants by the capacity; \"auto\" by what the jobs are expected to need and what the machine has left"},
                                     "create": {"type": "boolean", "description": "Create the pool if it does not exist"},
                                     "remove": {"type": "boolean", "description": "Remove the pool, once it has no live request"},
                                 },
@@ -222,7 +223,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                         "max_turn_wait_ms": _int_param("Cap for wait sleeps (wait_for_turn / wait_for_completion)"),
                         "start_timeout_ms": _int_param("Start deadline after claim"),
                         "untracked_lease_ms": _int_param("Heartbeat lease for mark_started permits"),
-                        "sample_footprint": {"type": "boolean", "description": "Sample the CPU and memory of the processes of each job, for `load-lock stats`; on by default"},
+                        "sample_footprint": {"type": "boolean", "description": "Sample the CPU and memory of the processes of each job, for `load-lock stats`, and for the pools whose mode is auto, which go by their capacity without it; on by default"},
                         "lower_priority": {"type": "boolean", "description": "Make the last job started give way to the rest of the machine while it is short of CPU; on by default"},
                         "guidance": {
                             "type": "object",

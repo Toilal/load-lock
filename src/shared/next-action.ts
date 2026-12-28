@@ -1,4 +1,4 @@
-import type { AcquireResult, EndCause, ExpectedStart, HolderAhead, OwnerEntrySnapshot, ReleaseResult } from "./protocol.js";
+import type { AcquireResult, EndCause, ExpectedStart, HolderAhead, OwnerEntrySnapshot, ReleaseResult, WaitsFor } from "./protocol.js";
 import { fmtDuration, roughDuration } from "./text.js";
 
 /** What to do with a permit just obtained. */
@@ -34,6 +34,9 @@ export function startText(start: ExpectedStart, now: number): string {
   const sure = start.confidence === "good" || start.atLeast || start.at <= now;
   return startWords(start, now) + (sure ? "" : "?");
 }
+
+/** What a request waits for: "another job: ...". */
+export const waitsForText = ({ for: what, why }: WaitsFor): string => `${what === "machine" ? "the machine" : "another job"}: ${why}`;
 
 /** What a queued agent is told of its wait: when it should start, else what is known of the holder expected to end first. It names nobody: the free text of another agent is not quoted. */
 export function waitEstimate({ entry, ahead }: { entry: Pick<OwnerEntrySnapshot, "expectedStart"> | null; ahead?: HolderAhead }, now = Date.now()): string | undefined {

@@ -1,6 +1,6 @@
 /**
  * What each job needs, learnt from its runs: its duration, its cores and its memory. A forecast is worked out from
- * the runs that are kept, so that nothing else has to be stored. Permits are granted without looking at it.
+ * the runs that are kept, so that nothing else has to be stored. Permits depend on it in the auto mode only (budget.ts).
  */
 import { type ExplainJobResult, type Forecast, type JobIdentity, type JobParams, type JobRun, type LearntJob, ProtocolError, type StoredJob } from "../shared/protocol.js";
 
@@ -194,17 +194,18 @@ function usual(runs: JobRun[], of: (run: JobRun) => number | undefined): number 
 }
 
 /** The highest memory of the runs, each counting less once several lighter ones have followed. Two kinds of memory do not compare: the latest one counts. */
-function highMemory(runs: JobRun[]): Pick<Forecast, "memoryBytes" | "memory"> {
+function highMemory(runs: JobRun[]): Pick<Forecast, "memoryBytes" | "memory" | "partial"> {
   const measured = runs.filter((run) => run.memoryBytes !== undefined);
   const memory = measured.at(-1)?.memory;
   if (!memory) return {};
   let highest = 0;
   let since = 0;
-  for (const run of measured.filter((run) => run.memory === memory).reverse()) {
+  const alike = measured.filter((run) => run.memory === memory);
+  for (const run of [...alike].reverse()) {
     highest = Math.max(highest, run.memoryBytes! * DECAY ** Math.max(0, since - HELD_RUNS));
     if (!run.partial) since++;
   }
-  return { memoryBytes: Math.round(highest), memory };
+  return { memoryBytes: Math.round(highest), memory, ...(alike.every(({ partial }) => partial) && { partial: true as const }) };
 }
 
 /** Of a job that never ran, from others: their middle duration and cores, and their highest memory. */

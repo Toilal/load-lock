@@ -790,7 +790,7 @@ const badChanges: [string, unknown, RegExp][] = [
   ["a pool that does not exist", { pools: { hevy: { capacity: 2 } } }, /unknown pool "hevy"; the pools are: heavy\. .*create: true/],
   ["the removal of a pool that does not exist", { pools: { hevy: { remove: true } } }, /unknown pool "hevy"; the pools are: heavy$/],
   ["the removal of the last pool", { pools: { heavy: { remove: true } } }, /last pool cannot be removed/],
-  ["a removal with a capacity", { pools: { heavy: { capacity: 1, remove: true } } }, /remove goes with neither capacity nor create/],
+  ["a removal with a capacity", { pools: { heavy: { capacity: 1, remove: true } } }, /remove goes with neither capacity, mode nor create/],
   ["a new pool whose name has a space", { pools: { "my pool": { capacity: 1, create: true } } }, /letters, digits, "\."/],
   ["the same without create", { pools: { "my pool": { capacity: 1 } } }, /letters, digits, "\."/],
   ["a new pool whose name is not ASCII", { pools: { "pôle": { capacity: 1, create: true } } }, /letters, digits, "\."/],

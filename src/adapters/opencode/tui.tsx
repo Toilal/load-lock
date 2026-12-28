@@ -103,7 +103,7 @@ export type GlanceHealth = "good" | "warn" | "down" | "idle";
 
 /** Render-ready at-a-glance summary (pure; unit-tested). */
 export interface PoolGlance {
-  /** e.g. "2/3·Q1·P2": used/capacity, then queue/paused counts. */
+  /** e.g. "2/3·Q1·P2": used/capacity, or "2 auto" when the capacity does not decide, then queue/paused counts. */
   text: string;
   health: GlanceHealth;
 }
@@ -118,7 +118,7 @@ export function poolGlance(v: DashboardView): PoolGlance {
   const pool = v.pools.find((p) => p.pool === "heavy") ?? v.pools[0];
   const bits: string[] = [];
   if (pool) {
-    bits.push(`${pool.used}/${pool.capacity}`);
+    bits.push(pool.fixed ? `${pool.used}/${pool.capacity}` : `${pool.holders.length + pool.offers.length} auto`);
     if (pool.queue.length) bits.push(`Q${pool.queue.length}`);
     if (pool.paused.length) bits.push(`P${pool.paused.length}`);
   }
@@ -129,7 +129,7 @@ export function poolGlance(v: DashboardView): PoolGlance {
     return { text: state + last, health: v.state === "connecting" ? "idle" : "down" };
   }
   if (!pool) return { text: "no pools", health: "idle" };
-  const busy = (pool.capacity > 0 && pool.used >= pool.capacity) || pool.overBy > 0 || pool.queue.length > 0;
+  const busy = (pool.fixed && pool.capacity > 0 && pool.used >= pool.capacity) || pool.overBy > 0 || pool.queue.length > 0;
   return { text: figures, health: busy ? "warn" : "good" };
 }
 

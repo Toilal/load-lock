@@ -30,7 +30,7 @@ export interface DoctorReport {
   hello?: HelloResult;
   effectiveCores?: number;
   pressure?: string;
-  /** The capacity of the default pool; absent, as `suggestedCapacity`, when the daemon suggests none. */
+  /** The capacity of the default pool; absent, as `suggestedCapacity`, when the daemon suggests none or the mode of the pool is "auto". */
   capacity?: number;
   suggestedCapacity?: number;
   cgroupVersion?: string | null;
@@ -72,7 +72,7 @@ export async function doctorReport(): Promise<DoctorReport> {
     asked.pressure = insp.pressure.note;
     asked.cgroupVersion = insp.cpu.cgroupVersion;
     const { pools, suggestedCapacity } = insp.loadLock;
-    if (suggestedCapacity !== undefined && pools.heavy) Object.assign(asked, { capacity: pools.heavy.capacity, suggestedCapacity });
+    if (suggestedCapacity !== undefined && pools.heavy && pools.heavy.mode !== "auto") Object.assign(asked, { capacity: pools.heavy.capacity, suggestedCapacity });
     warnings.push(...(await versionWarnings(hello, installed, asked)));
   } catch (e) {
     const { message } = e as Error;

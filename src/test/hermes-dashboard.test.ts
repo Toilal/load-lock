@@ -212,6 +212,15 @@ test("hermes dashboards: a full pool is normal, one over its capacity is not (#2
   }
 });
 
+test("hermes dashboards: a pool in the auto mode is never over its capacity, unless the capacity decides (#195)", async () => {
+  const pool = { mode: "auto", capacity: 1, used: 2, holders: [entry("a"), entry("b")] };
+  for (const [more, tone, words] of [[{}, "good", "2 at once, auto mode"], [{ unmeasured: "why" }, "bad", "2 of 1 in use · over by 1"]] as const) {
+    const snap = snapshot({ ...pool, ...more });
+    for (const [name, tree] of await surfaces(snap)) assert.equal(find(tree, (p) => p.role === "progressbar").props["aria-valuetext"], words, name);
+    assert.equal(find((await desktop(snap)).chip.render(), (p) => p.tone !== undefined).props.tone, tone);
+  }
+});
+
 test("hermes dashboards: the bar of a pool is filled as it is used (#21)", async () => {
   for (const [used, capacity, width] of [[0, 4, "0%"], [1, 4, "25%"], [4, 4, "100%"], [5, 4, "100%"], [0, 0, "0%"], [1, 0, "100%"]] as const) {
     for (const [name, tree] of await surfaces(snapshot({ used, capacity }))) {
