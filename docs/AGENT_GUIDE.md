@@ -151,6 +151,9 @@ Notes on the details:
   `pytest -q -k … (3 files)`. Work started through
   `run_with_permit` or `load-lock run` gives its own; give it to `attach_pid`
   when the process runs another command than the one given to `acquire`.
+  In a pool in the auto mode, a turn holds for the command it was given for:
+  `acquire` refuses a heavier one that does not fit beside the other jobs, and
+  the answer has a `warning` when you started such a command all the same.
 - `wait_ms` makes `acquire` wait for capacity: default 0, capped at the
   machine's `maxWaitMs`. `wait_for_turn` sleeps longer.
 - An `acquire` with an explicit `agent_id` (`--agent` on the CLI) makes the

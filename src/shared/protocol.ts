@@ -694,6 +694,8 @@ export interface StartJobParams {
 /** Of `start_job` and `mark_started`. */
 export interface StartedResult {
   entry: OwnerEntrySnapshot;
+  /** The command started is not the one the permit was given for, and does not fit beside the other jobs. Daemons up to 1.7.4 never send it. */
+  warning?: string;
 }
 
 /** Associate a process that already runs with a claimed permit. */
@@ -717,6 +719,8 @@ export interface AttachPidResult {
   tracks?: "process_group" | "pid";
   /** Why only the pid is tracked. */
   note?: string;
+  /** See StartedResult.warning. */
+  warning?: string;
 }
 
 /** Read-only: may a command be started under this permit? Older daemons refuse it: see isUnknownMethod. */

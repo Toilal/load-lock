@@ -1,11 +1,10 @@
-/** Samples the jobs that the daemon names, and lowers them when the CPU runs short, in a thread of its own: neither ever holds the daemon. */
-import { parentPort } from "node:worker_threads";
+/** Samples the jobs that the daemon names, and lowers them when the CPU runs short, in the thread whose entry is footprint-thread.ts: neither ever holds the daemon. */
 import type { Footprint, JobUse, Lowered } from "../shared/protocol.js";
 import { FootprintSampler, type FollowedJob } from "./footprint.js";
 import { cpuReader } from "./cpu-shortage.js";
 import { Lowering, type LoweringOptions } from "./lowering.js";
 import { waysOf } from "./lowering-ways.js";
-import { processReader, type ProcessReader } from "./process-readers.js";
+import type { ProcessReader } from "./process-readers.js";
 
 export interface Sampled {
   footprints: [requestId: string, Footprint, JobUse?][];
@@ -121,10 +120,4 @@ export function followJobs(reader: ProcessReader, send: (sampled: Sampled) => vo
     clearTimeout(timer);
     void sample();
   };
-}
-
-if (parentPort) {
-  const port = parentPort;
-  const follow = followJobs(processReader(), (sampled) => port.postMessage(sampled));
-  port.on("message", follow);
 }

@@ -89,7 +89,7 @@ import {
 import { withoutAdapterCopies } from "../shared/configure.js";
 import { boundedJob, boundedRequestText, boundedText, MAX_LABEL, MAX_OUTCOME, MAX_REASON } from "../shared/text.js";
 import { checkConfigChanges, checkNewPoolName, readJournalEntry } from "../shared/validate.js";
-import { Budget, expectedOf, type MachineFigures, type Need, type Obstacle, type Unmeasured, waitsFor } from "./budget.js";
+import { Budget, expectedOf, type MachineFigures, type Need, type Obstacle, startedBesideOthers, turnNotFor, type Unmeasured, waitsFor } from "./budget.js";
 import { expectedStarts, type Start, type UsualHold, withinCapacity, type Work } from "./expected-start.js";
 import type { FollowedJob } from "./footprint.js";
 import { jobMark } from "../shared/job-mark.js";
@@ -493,6 +493,18 @@ export class Machine {
     return (figures.short.length || figures.cpuUnknown) && inUse.some(({ elsewhere }) => !elsewhere) ? figures : obstacle;
   }
 
+  /** What keeps `job` from the turn that `e` was given for another one. A shortage of the machine does not. */
+  private misfit(e: Entry, job: JobIdentity): Obstacle | undefined {
+    this.lookAtMachine();
+    const figures = this.figuresFor(e.pool);
+    const idOf = (one: JobIdentity) => this.learnt.idOf(one) ?? one.job.id;
+    if (!figures || (e.job && idOf(e.job) === idOf(job))) return undefined;
+    const others = this.inUse().filter((other) => other !== e).map((other) => this.needOf(e.pool, other));
+    const next = this.needOf(e.pool, { pool: e.pool, job });
+    const budget = new Budget(figures, others);
+    return budget.needsNoMore(next, this.needOf(e.pool, e)) ? undefined : budget.obstacle(others, next);
+  }
+
   private waitsFor(e: Entry): WaitsFor | undefined {
     const measures = this.measuresOf(e.pool);
     if (!measures || this.capacity(e.pool) === 0) return undefined;
@@ -600,6 +612,9 @@ export class Machine {
         );
       }
       if (job && existing.startedAt === undefined) {
+        const turn = existing.state === "held" ? "permit" : existing.state === "offered" ? "offer" : undefined;
+        const misfit = turn && this.misfit(existing, job);
+        if (misfit) throw new ProtocolError("wrong_state", `request ${existing.id}: ${turnNotFor(misfit, turn)}`);
         existing.job = job;
         this.admitAll();
       }
@@ -739,6 +754,13 @@ export class Machine {
     const e = this.heldByPermit(permitToken);
     if (!e) return { held: false, startable: false };
     return { held: true, startable: e.phase === "claimed", requestId: e.id, phase: e.phase };
+  }
+
+  /** See StartedResult.warning. Asked before startJob(), which replaces the job of the permit. */
+  startWarning(permitToken: string, job: JobIdentity | undefined): string | undefined {
+    const e = this.heldByPermit(permitToken);
+    const misfit = job && e?.phase === "claimed" ? this.misfit(e, boundedJob(job)) : undefined;
+    return misfit && startedBesideOthers(misfit);
   }
 
   /**

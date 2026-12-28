@@ -876,6 +876,8 @@ load-lock configure --mode fixed --reason "back to the capacity" --author ops
 
 - A job whose needs are not known from runs of its own runs alone in its pool, as one asked without its command:
   `load-lock run` always gives it, `acquire` takes it as `command` (`--command`).
+- A turn is given for one command. Asking for another one with the same op key is refused when it does not fit beside the other jobs: run the one
+  it had, or ask for the other under another op key. Started all the same, it runs, and the answer (`warning`) says that it does not fit.
 - When nothing runs in the pool, the first of the queue starts, whatever it needs. Nothing passes it when it waits.
 - Memory is counted with a margin: 1.25 times each forecast, and 10% of the memory left free. The jobs of the other pools count for it too.
 - The cores expected may add up to twice those of the machine: a build takes all the cores it finds, without needing them.
@@ -1319,14 +1321,15 @@ Recovery policy summary:
   unknown, with the `load-lock pending` command that shows it.
 - The command may exit with these codes too. A script that must tell them apart
   passes `--status-file <file>`: `load-lock run` writes there, in JSON,
-  `{"started": true}` once the command runs, with its `exitCode` as soon as it has
+  `{"started": true}` once the command runs, with `tracked: false` until the daemon has answered to its start, a `warning`
+  when it does not fit beside the other jobs (see "The auto mode"), and its `exitCode` as soon as it has
   ended, its background processes still running or not, and when it refuses the command
   `{"started": false, "code": "...", "message": "..."}`, the message being the
   one on stderr, where a signal may print none. `started` is `true` beside a `code` when the command had started
   and was killed. The codes are `usage`, `cannot_start`, `busy` (nothing is left
   in the queue), `queued`, `paused`, `interrupted` (a signal came first), and
   those of the daemon: `stale_token` and `wrong_state` for a permit that is gone
-  or already in use, `unavailable`, `invalid`, `not_found`, `internal`... An empty
+  or already in use, `wrong_state` also for an `--op-key` whose turn is not one for this command and stays held or offered, `unavailable`, `invalid`, `not_found`, `internal`... An empty
   file means that the run was killed before it could tell. A file that cannot be
   written is refused, exit 64.
 - With `--capture` beside `--status-file`, the output of the command goes to a
