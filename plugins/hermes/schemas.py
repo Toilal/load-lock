@@ -223,7 +223,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                         "max_turn_wait_ms": _int_param("Cap for wait sleeps (wait_for_turn / wait_for_completion)"),
                         "start_timeout_ms": _int_param("Start deadline after claim"),
                         "untracked_lease_ms": _int_param("Heartbeat lease for mark_started permits"),
-                        "sample_footprint": {"type": "boolean", "description": "Sample the CPU and memory of the processes of each job, for `load-lock stats`; on by default"},
+                        "sample_footprint": {"type": "boolean", "description": "Sample the CPU and memory of the processes of each job, for `load-lock stats`, and for the pools whose mode is auto, which go by their capacity without it; on by default"},
                         "lower_priority": {"type": "boolean", "description": "Make the last job started give way to the rest of the machine while it is short of CPU; on by default"},
                         "guidance": {
                             "type": "object",
