@@ -580,6 +580,19 @@ class Jobs(FakeCli):
                 self.assertGreater(time.monotonic() - start, 0.2)
                 self.assertEqual((job.status, job.snapshot().get("warning")), (after, warning))
 
+    def test_a_refusal_is_the_answer_to_a_start_however_long_its_permit_takes_to_be_asked_about(self):
+        status = {"started": False, "code": "stale_token", "message": "permit no longer startable (gone)"}
+        self.answers(help={"stdout": "LOAD_LOCK_PERMIT --status-file"}, run={"sleep": 0.5, "exit": 69, "status": status})
+
+        def asked(_token):
+            time.sleep(0.5)
+            return "", ""
+
+        for wait_s in (3.0, 0.7):
+            with self.subTest(wait_s), mock.patch.object(tools, "_START_ANSWER_S", wait_s), mock.patch.object(tools, "_permit_holder", asked):
+                got = tools.h_run_with_permit({"permit_token": "prm_fake", "command": "true"}, session_id="s1")
+                self.assertEqual((got["state"], got["ok"], got["error"]), ("failed", False, "load-lock: permit no longer startable (gone)"))
+
     def ended_job(self):
         """A job whose processes have ended, and the file of its output."""
         ended = subprocess.Popen(["true"], start_new_session=True)

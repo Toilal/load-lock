@@ -271,6 +271,8 @@ _NOT_STARTED = tuple(
 _STATUS_FILE = "status.json"
 # How long the CLI may take to say what the daemon answered to the start of the command.
 _START_ANSWER_S = 3.0
+# How long a run whose command was refused may take to end, and its permit to be asked about.
+_REFUSED_END_S = 30.0
 
 # How long the processes of a job may take to end after SIGTERM.
 _KILL_AFTER_S = 5.0
@@ -376,6 +378,9 @@ class Job:
         deadline = time.monotonic() + _START_ANSWER_S
         while self.status_dir and time.monotonic() < deadline:
             self.read_status()
+            if self.refusal:
+                self.done.wait(_REFUSED_END_S)
+                return
             if self.status is not None and self.status.get("tracked") is not False:
                 return
             if self.done.wait(0.02):
