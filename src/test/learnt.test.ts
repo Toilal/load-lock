@@ -497,15 +497,47 @@ test("a restart keeps what makes a run teach less, or nothing", () => {
   assert.equal(learntAfter((m) => m.clockJumped()).untimed, true);
 });
 
-test("a restart keeps that the runner of a job is to tell its end", () => {
-  const m = new Machine(() => 1_000_000, defaultConfig());
-  const { permitToken, requestId } = m.acquire({ agentId: "a", opKey: "k", reason: "r" }).entry!;
+/** Its processes are found gone after 3 s, then again 8 s later. */
+const goneTwice = (runnerTells: boolean, between: (m: Machine, permit: string, requestId: string) => Machine | void) => {
+  let now = 1_000_000;
+  let m = new Machine(() => now, defaultConfig());
+  const { permitToken, requestId } = m.acquire({ agentId: "a", opKey: "k", reason: "r", job: job() }).entry!;
+  m.startJob(permitToken!, 1, 1, undefined, undefined, true, runnerTells);
+  m = between(m, permitToken!, requestId) ?? m;
+  m.recordFootprint(requestId, { cores: 2, sampledMs: 3_000, memoryBytes: 1, memory: "pss" });
+  now += 3_000;
+  m.autoRelease(requestId, "gone");
+  now += 8_000;
+  const heldBetween = m.heldEntries().length === 1;
+  if (heldBetween) m.autoRelease(requestId, "gone");
+  const [ended] = m.learnt.explain({ job: job() }).history;
+  return { heldBetween, held: m.heldEntries().length, durationMs: ended.durationMs, notLearnt: ended.notLearnt, exitCode: ended.exitCode };
+};
+
+test("a job left to a runner that never tells its end lasted until it was found gone (#212)", () => {
+  const early = { held: 0, durationMs: 3_000, notLearnt: "ended_early", exitCode: undefined };
+  assert.deepEqual(goneTwice(true, () => {}), { heldBetween: true, ...early });
+  assert.deepEqual(goneTwice(false, () => {}), { heldBetween: false, ...early });
+  assert.deepEqual(goneTwice(true, (m, permit) => m.commandExited(permit, 0)), { heldBetween: false, held: 0, durationMs: 3_000, notLearnt: undefined, exitCode: 0 });
+  const restarted = (m: Machine) => {
+    const next = new Machine(() => m.now(), defaultConfig());
+    next.restore(JSON.parse(JSON.stringify(m.journalEntries())), () => true);
+    return next;
+  };
+  assert.deepEqual(goneTwice(true, restarted), { heldBetween: true, ...early }, "after a restart");
+});
+
+test("a job that its runner releases after it was found gone lasted until then (#212)", () => {
+  let now = 1_000_000;
+  const m = new Machine(() => now, defaultConfig());
+  const { permitToken, requestId } = m.acquire({ agentId: "a", opKey: "k", reason: "r", job: job() }).entry!;
   m.startJob(permitToken!, 1, 1, undefined, undefined, true, true);
-  const next = new Machine(() => 1_000_000, defaultConfig());
-  next.restore(JSON.parse(JSON.stringify(m.journalEntries())), () => true);
-  assert.equal(next.exitCodeDue(requestId), true);
-  next.commandExited(permitToken!, 0);
-  assert.equal(next.exitCodeDue(requestId), false);
+  now += 3_000;
+  m.autoRelease(requestId, "gone");
+  now += 4_000;
+  m.release(permitToken!, { exitCode: 0 });
+  const [{ durationMs, exitCode, notLearnt }] = m.learnt.explain({ job: job() }).history;
+  assert.deepEqual([durationMs, exitCode, notLearnt], [3_000, 0, undefined]);
 });
 
 test("the exit code of a command that leaves processes behind is what its run is judged by", async (t) => {

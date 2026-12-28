@@ -172,6 +172,8 @@ interface Entry {
   mayLower?: boolean;
   /** See JournalEntry. */
   runnerTellsEnd?: boolean;
+  /** When its processes were first found gone. */
+  goneAt?: number;
   /** Another job ran at some time of this one. */
   overlapped?: boolean;
   /** Journal fields this version doesn't know (written by a newer daemon); written back as-is (issue #51). */
@@ -262,6 +264,9 @@ const TIMED_OUT = 124;
 const endedBySignal = (exitCode: number) => exitCode > 128 && exitCode <= 192;
 
 const RECLAIMED: Record<EndCause, boolean> = { released: false, job_ended: false, start_deadline: true, lease_expired: true, admin: true };
+
+/** Whether its processes, once found gone, are left to its runner, still to tell the exit code. */
+const leftToRunner = (e: Entry): boolean => e.runnerTellsEnd === true && e.exitCode === undefined && e.goneAt === undefined;
 
 /** What the stats count a request under. */
 const operationOf = (e: Entry): string => (e.unnamed && e.reason) || e.opKey;
@@ -848,10 +853,15 @@ export class Machine {
    * Daemon-internal release with positive evidence of job death (tracked).
    * Never expires a permit whose process is merely unknown — callers must
    * only invoke this with confirmed death of pid/pgid.
+   * A first call leaves the release to the runner of the job when it is still
+   * to tell the exit code.
    */
   autoRelease(entryId: string, cause: string): void {
     const e = this.entries.get(entryId);
     if (!e || e.state !== "held") return;
+    const leave = leftToRunner(e);
+    e.goneAt ??= this.now();
+    if (leave) return;
     this.finish(e, "auto_released", "job_ended", { detail: cause }, { exitCode: e.exitCode, succeeded: e.exitCode === 0 });
   }
 
@@ -876,15 +886,19 @@ export class Machine {
     this.admitAll();
   }
 
+  private jobMs(e: Entry): number {
+    return Math.max(0, (e.goneAt ?? this.now()) - (e.startedAt ?? e.since));
+  }
+
   private measureOf(e: Entry, footprint: Footprint, seenAtOnce: boolean, exitCode?: number): JobMeasure {
-    const durationMs = Math.max(0, this.now() - (e.startedAt ?? e.since));
+    const durationMs = this.jobMs(e);
     // Only the end of a command that load-lock ran comes at once: another is seen by the next sweep, or told by its agent.
     const cpuMs = Math.round(footprint.cores * (seenAtOnce && exitCode !== undefined && !e.untimed ? durationMs : footprint.sampledMs));
     return { ...footprint, durationMs, cpuMs, exitCode, alone: !e.overlapped };
   }
 
   private runOf(e: Entry, cause: EndCause, measure?: JobMeasure, exitCode?: number): Omit<EndedRun, "succeeded"> {
-    const durationMs = Math.max(0, this.now() - e.startedAt!);
+    const durationMs = this.jobMs(e);
     const stopped = e.stopping || (exitCode !== undefined && (exitCode === TIMED_OUT || endedBySignal(exitCode)));
     const partial = measure && !e.untimed && measure.sampledMs < durationMs / 2;
     return {
@@ -1204,12 +1218,6 @@ export class Machine {
     const out: (EntrySnapshot & { pgid?: number })[] = [];
     for (const e of this.entries.values()) if (e.state === "held") out.push(this.snapshot(e) as EntrySnapshot & { pgid?: number });
     return out;
-  }
-
-  /** Whether the runner of the job is still to tell how it ended. */
-  exitCodeDue(entryId: string): boolean {
-    const e = this.entries.get(entryId);
-    return e?.runnerTellsEnd === true && e.exitCode === undefined;
   }
 
   /** The running jobs whose processes are known, from the first started to the last. */

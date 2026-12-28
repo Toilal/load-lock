@@ -190,8 +190,6 @@ export class Daemon {
   private socketPath: string;
   private sweepTimer: NodeJS.Timeout | null = null;
   private sweepMs: number;
-  /** The jobs that the last sweep found gone, left to their runner until the next one. */
-  private leftToRunner = new Set<string>();
   private readonly cpuUse = new CpuUse();
   private readonly footprints: Footprints;
   private readonly machineWatch: MachineWatch;
@@ -1311,15 +1309,10 @@ export class Daemon {
     const m = this.machine;
     // One checker per sweep: on macOS all tracked jobs share one ps call.
     const check = livenessChecker();
-    const leftBefore = this.leftToRunner;
-    this.leftToRunner = new Set();
     for (const e of m.heldEntries()) {
       if (e.phase === "running_tracked") {
         const alive = check(e.pid, e.pgid, e.pidStartTime);
-        if (alive !== false) continue;
-        if (m.exitCodeDue(e.requestId) && !leftBefore.has(e.requestId)) {
-          this.leftToRunner.add(e.requestId);
-        } else {
+        if (alive === false) {
           m.autoRelease(e.requestId, `tracked process ${e.pid}${e.pgid ? ` / pgid ${e.pgid}` : ""} is no longer running`);
         }
       }
