@@ -221,6 +221,16 @@ test("AC-8: while the machine is short nothing starts beside a job, and the turn
   assert.ok(offered("b"));
 });
 
+test("AC-8: until it is known whether the CPU is short, nothing starts beside a job", () => {
+  const { start, ask, look, queued, offered } = mk();
+  look({ cpuUnknown: true });
+  start("a", "small");
+  ask("b", "small");
+  assert.deepEqual([queued("b").waitsFor!.for, /not known yet/.test(queued("b").waitsFor!.why)], ["machine", true]);
+  look({});
+  assert.ok(offered("b"));
+});
+
 test("AC-8: each decision goes by the machine of that moment, whatever ends or comes", () => {
   const ends: [string, (h: ReturnType<typeof mk>, permit: string) => unknown][] = [
     ["a release", ({ m }, permit) => m.release(permit)],
@@ -293,7 +303,8 @@ test("AC-9: the machine gives no figure when its available memory, or what a lim
   const system = { cpus: () => Array(4).fill({ model: "x", speed: 0, times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 } }), availableParallelism: () => 4, loadavg: () => [0, 0, 0], totalmem: () => 8 * GIB, freemem: () => 6 * GIB };
   const states: ("short" | "between" | "enough")[] = [];
   const watch = (machine: object) => new MachineWatch({ cpu: { read: () => ({ state: states.shift()!, busyCores: 0, cores: 4 }), reset: () => {} }, pressure: dir, machine: { root: join(dir, "cgroup"), procCgroup: join(dir, "own"), os: system, platform: "linux" as const, ...machine } });
-  assert.deepEqual(watch({}).read(), { cores: 4, memoryBytes: 8 * GIB, availableBytes: 6 * GIB, short: [] });
+  const cpuUnknown = true;
+  assert.deepEqual(watch({}).read(), { cores: 4, memoryBytes: 8 * GIB, availableBytes: 6 * GIB, short: [], cpuUnknown });
   assert.ok("unmeasured" in watch({ platform: "darwin", vmStat: () => undefined }).read());
 
   mkdirSync(join(dir, "cgroup"));
@@ -301,7 +312,7 @@ test("AC-9: the machine gives no figure when its available memory, or what a lim
   writeFileSync(join(dir, "cgroup", "memory.max"), String(4 * GIB));
   assert.ok("unmeasured" in watch({}).read());
   writeFileSync(join(dir, "cgroup", "memory.current"), String(3 * GIB));
-  assert.deepEqual(watch({}).read(), { cores: 4, memoryBytes: 4 * GIB, availableBytes: GIB, short: [] });
+  assert.deepEqual(watch({}).read(), { cores: 4, memoryBytes: 4 * GIB, availableBytes: GIB, short: [], cpuUnknown });
 
   const pressure = (file: string, full: number) => writeFileSync(join(dir, file), `some avg10=99.00 avg60=0.00 avg300=0.00 total=1\nfull avg10=${full.toFixed(2)} avg60=0.00 avg300=0.00 total=1\n`);
   const short = (w: MachineWatch) => (w.read() as MachineFigures).short;
@@ -323,6 +334,13 @@ test("AC-9: the machine gives no figure when its available memory, or what a lim
   assert.deepEqual(seen, [0, 1, 1, 0, 0, 1], "between the two, what was decided stands");
   w.reset();
   assert.deepEqual(short(w), []);
+  const known = () => !(w.read() as MachineFigures).cpuUnknown;
+  const looks = [undefined, undefined, "short"].map((state) => {
+    states.push(state as "short");
+    w.sampleCpu();
+    return known();
+  });
+  assert.deepEqual(looks, [false, true, true], "a system without a figure is not waited for");
 });
 
 test("AC-1: under nested limits, the memory left is that of the level with the least room", () => {

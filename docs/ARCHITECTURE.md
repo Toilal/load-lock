@@ -232,7 +232,7 @@ of the queue starts, in place of the capacity. The queue stays a strict FIFO: a 
 The memory and the cores are those that the daemon may use, a limit of a cgroup included. The capacity still pauses the
 pool at 0 and refuses a weight above it, but the weights are not added up. The state machine reads nothing itself: the daemon gives it what
 `src/core/machine-watch.ts` sees, before each decision and in each sweep, so that a turn also comes when a shortage ends without
-any permit ending. The shortage of CPU is that of the time between the last two sweeps. What the jobs use is
+any permit ending. The shortage of CPU is that of the time between the last two sweeps: until there were two, nothing starts beside another job. What the jobs use is
 kept as it was when the machine was looked at, since the two are only comparable at the same time.
 Without these figures, or without the footprints, the fixed capacity applies.
 

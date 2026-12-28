@@ -20,6 +20,8 @@ export interface MachineFigures {
   availableBytes: number;
   /** What the system says it is short of. */
   short: Shortage[];
+  /** Whether the CPU is short is not known yet: two looks are needed. */
+  cpuUnknown?: true;
 }
 
 /** Why the machine or the jobs give no figure, to end a sentence with "because". */
@@ -89,10 +91,11 @@ const OBSTACLES: Record<Obstacle, string> = {
 };
 
 /** What a queued request is told. It names no other job. */
-export function waitsFor(why: Obstacle | "turn" | { short: Shortage[] } | Unmeasured, commandGiven: boolean): WaitsFor {
+export function waitsFor(why: Obstacle | "turn" | Pick<MachineFigures, "short" | "cpuUnknown"> | Unmeasured, commandGiven: boolean): WaitsFor {
   const ask = commandGiven ? "" : NO_COMMAND;
   if (typeof why === "string") return { for: "job", why: `${why === "turn" ? "others are before it in the queue" : OBSTACLES[why]}.${ask}` };
   if ("unmeasured" in why) return { for: "job", why: `the fixed capacity of the pool applies, because ${why.unmeasured}.${ask}` };
+  if (!why.short.length) return { for: "machine", why: `whether it is short of CPU is not known yet, and nothing starts beside another job meanwhile.${ask}` };
   const short = why.short.length > 1 ? `${why.short.slice(0, -1).join(", ")} and ${why.short.at(-1)}` : why.short[0];
   return { for: "machine", why: `it is short of ${short}, and nothing starts beside another job meanwhile.${ask}` };
 }

@@ -89,7 +89,7 @@ import {
 import { withoutAdapterCopies } from "../shared/configure.js";
 import { boundedJob, boundedRequestText, boundedText, MAX_LABEL, MAX_OUTCOME, MAX_REASON } from "../shared/text.js";
 import { checkConfigChanges, checkNewPoolName, readJournalEntry } from "../shared/validate.js";
-import { Budget, expectedOf, type MachineFigures, type Need, type Obstacle, type Shortage, type Unmeasured, waitsFor } from "./budget.js";
+import { Budget, expectedOf, type MachineFigures, type Need, type Obstacle, type Unmeasured, waitsFor } from "./budget.js";
 import { expectedStarts, type Start, type UsualHold, withinCapacity, type Work } from "./expected-start.js";
 import type { FollowedJob } from "./footprint.js";
 import { jobMark } from "../shared/job-mark.js";
@@ -477,13 +477,13 @@ export class Machine {
   }
 
   /** What keeps the first request of the queue from being granted. */
-  private obstacle(pool: string, next: Pick<Entry, "job" | "weight">): "capacity" | Obstacle | { short: Shortage[] } | undefined {
+  private obstacle(pool: string, next: Pick<Entry, "job" | "weight">): "capacity" | Obstacle | MachineFigures | undefined {
     const figures = this.figuresFor(pool);
     if (!figures) return this.used(pool) + next.weight > this.capacity(pool) ? "capacity" : undefined;
     const inUse = this.inUse().map((e) => this.needOf(pool, e));
     const obstacle = new Budget(figures, inUse).obstacle(inUse, this.needOf(pool, { pool, job: next.job }));
     if (obstacle === "alone" || obstacle === "beside_unknown") return obstacle;
-    return figures.short.length && inUse.some(({ elsewhere }) => !elsewhere) ? { short: figures.short } : obstacle;
+    return (figures.short.length || figures.cpuUnknown) && inUse.some(({ elsewhere }) => !elsewhere) ? figures : obstacle;
   }
 
   private waitsFor(e: Entry): WaitsFor | undefined {

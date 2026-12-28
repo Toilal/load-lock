@@ -20,6 +20,7 @@ export interface WatchSources {
 export class MachineWatch {
   private readonly cpu: CpuReader;
   private cpuShort = false;
+  private cpuLooks = 0;
 
   constructor(private readonly sources: WatchSources = {}) {
     this.cpu = sources.cpu ?? cpuReader();
@@ -27,6 +28,7 @@ export class MachineWatch {
 
   /** To be called at regular times: the figure is that of the time since the call before. */
   sampleCpu(): void {
+    this.cpuLooks++;
     const state = this.cpu.read()?.state;
     if (state && state !== "between") this.cpuShort = state === "short";
   }
@@ -34,13 +36,14 @@ export class MachineWatch {
   reset(): void {
     this.cpu.reset();
     this.cpuShort = false;
+    this.cpuLooks = 0;
   }
 
   read(): MachineFigures | Unmeasured {
     const { effectiveCores, effectiveLimitBytes, leftBytes } = machineSize(this.sources.machine);
     if (leftBytes === undefined) return { unmeasured: "the system does not tell how much memory is available" };
     const short = STALLED.filter(([, file, limit]) => this.stalled(file) >= limit).map(([what]) => what);
-    return { cores: effectiveCores, memoryBytes: effectiveLimitBytes, availableBytes: leftBytes, short: this.cpuShort ? ["CPU", ...short] : short };
+    return { cores: effectiveCores, memoryBytes: effectiveLimitBytes, availableBytes: leftBytes, short: this.cpuShort ? ["CPU", ...short] : short, ...(this.cpuLooks < 2 && { cpuUnknown: true as const }) };
   }
 
   private stalled(file: string): number {
