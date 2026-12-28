@@ -27,7 +27,8 @@ import { type Outcome, installCommand, pinFrom, uninstallCommand } from "./insta
 import { ConfigFileError } from "./md-section.js";
 import { hookCommand } from "./hook.js";
 import { formatExplained, formatStats, shortId } from "./stats.js";
-import { ABOVE_FORECAST, autoNote, expectedText, ignoresCapacity, loweredText, runningText, setAsideText } from "../dashboard/view.js";
+import { ABOVE_FORECAST, autoNote, expectedText, loweredText, runningText, setAsideText } from "../dashboard/view.js";
+import { ignoresCapacity } from "../shared/pool-names.js";
 import { topCommand } from "./top.js";
 import { serviceRestart, serviceStart, serviceStatus, serviceStop, ServiceError } from "./service.js";
 import { updateCommand } from "./update.js";

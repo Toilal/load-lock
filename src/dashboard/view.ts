@@ -10,6 +10,7 @@
  */
 import type * as P from "../shared/protocol.js";
 import { startText, waitsForText } from "../shared/next-action.js";
+import { ignoresCapacity } from "../shared/pool-names.js";
 import { fmtDuration, printable } from "../shared/text.js";
 import { packageVersion, compareVersions } from "../shared/version.js";
 import type { InstallDrift } from "../shared/installs.js";
@@ -208,9 +209,6 @@ export const expectedText = (forecast: P.Forecast | undefined): string =>
   forecast ? `expected: ${needsText(forecast)}${forecast.confidence === "low" ? " (few runs)" : GUESS[forecast.from]}` : "expected: not known yet";
 
 export const ABOVE_FORECAST = "above its forecast: it used more memory than expected";
-
-/** Whether a pool grants by what the jobs need instead of its capacity. */
-export const ignoresCapacity = ({ mode, unmeasured, capacity }: P.PoolStatus): boolean => mode === "auto" && unmeasured === undefined && capacity > 0;
 
 /** What a pool that ignores its capacity counts for its jobs. */
 export function setAsideText({ budget, holders, offers }: P.PoolStatus): string {

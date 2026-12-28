@@ -115,3 +115,11 @@ test("poolsBrief gives the figures of the pools and nothing of their holders (#7
   ];
   assert.equal(poolsBrief(pools), 'load-lock now: pool "heavy": 2/2 in use, 1 queued; another pool: 0/1 in use.');
 });
+
+test("poolsBrief does not call a pool in the auto mode full, unless its capacity decides (#195)", () => {
+  const auto = { pool: "heavy", capacity: 1, used: 3, mode: "auto" as const, queue: [{}] };
+  const brief = (more: object) => poolsBrief([{ ...auto, ...more }]);
+  assert.equal(brief({}), 'load-lock now: pool "heavy": auto mode, 1 queued.');
+  assert.equal(brief({ unmeasured: "why" }), 'load-lock now: pool "heavy": 3/1 in use, 1 queued.');
+  assert.equal(brief({ capacity: 0 }), 'load-lock now: pool "heavy": 3/0 in use, 1 queued.');
+});
