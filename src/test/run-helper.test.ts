@@ -36,7 +36,7 @@ async function fill(c: LLClient): Promise<string> {
  * A socket in front of the daemon of `d`; `intercept` answers a request itself, or drops the connection, before or after
  * the daemon gets it. "drop unread": the daemon has written an answer that the client never gets.
  */
-async function proxied(t: CleanupScope, d: DaemonHandle, intercept: (method: string) => { error: object } | "drop" | "drop once done" | "drop unread" | undefined | Promise<undefined>, name = "proxy.sock"): Promise<Pick<DaemonHandle, "env">> {
+async function proxied(t: CleanupScope, d: DaemonHandle, intercept: (method: string) => { error: object } | { ok: true; result: object } | "drop" | "drop once done" | "drop unread" | undefined | Promise<undefined>, name = "proxy.sock"): Promise<Pick<DaemonHandle, "env">> {
   const path = join(d.dir, name);
   const proxy = createServer((from) => {
     const to = connect(d.sock);
@@ -844,6 +844,14 @@ test("run: --status-file says whether the command started, and why not", async (
 
   const lost = await proxied(t, d, (method) => (method === "start_job" ? { error: { code: "stale_token", message: "gone" } } : undefined));
   await refused(69, "stale_token", /had started and was killed/, ["--", "sleep 30"], lost, true);
+
+  let seen: unknown;
+  const warned = await proxied(t, d, (method) => (method === "start_job" ? ((seen = status()), { ok: true, result: { entry: { requestId: "r" }, warning: "too much" } }) : undefined), "warned.sock");
+  const warnedRun = run(["--", "sleep 0.5; exit 3"], warned);
+  await until("the warning", () => readFileSync(file, "utf8").includes('"warning"'));
+  assert.deepEqual([seen, status()], [{ started: true, tracked: false }, { started: true, warning: "too much" }]);
+  assert.match((await warnedRun).stderr, /load-lock: warning: too much/);
+  assert.deepEqual(status(), { started: true, exitCode: 3, warning: "too much" });
   await d.stop();
   await refused(70, "unavailable", /./, ["--", "true"], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: "1" } });
 });
@@ -856,7 +864,7 @@ test("run: --status-file gives the exit code of the command before its backgroun
   const slow = await proxied(t, d, (method) => (method === "start_job" ? until("the exit code is written", () => /exitCode/.test(readFileSync(file, "utf8"))).then(() => undefined) : undefined));
   const run = runCli(slow, ["run", "--agent", "me", "--status-file", file, "--", `(while [ ! -e '${go}' ]; do sleep 0.02; done) >/dev/null 2>&1 & exit 3`]);
   await until("the exit code is written", () => existsSync(file) && /exitCode/.test(readFileSync(file, "utf8")), 15_000, 20);
-  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { started: true, exitCode: 3 });
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { started: true, exitCode: 3, tracked: false });
   writeFileSync(go, "");
   assert.equal((await run).code, 3);
 });

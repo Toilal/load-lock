@@ -153,7 +153,8 @@ it for a day. Where no file can be made there, as in a sandbox that does not see
 dir, the output goes through pipes that the starting process reads, and a job
 that writes ends with it. `load-lock run` passes its own output on instead,
 except with `--capture`, which Hermes uses: it makes the file and names it in its
-`--status-file`, for its caller to read and remove.
+`--status-file`, for its caller to read and remove. That file has `tracked: false`
+until the daemon has answered to the start of the command, then its `warning`, if any.
 
 **Identity.** Per-agent identity is derived from the harness session
 (issues #49/#50): an explicit `agent_id` / `--agent` / `LOAD_LOCK_AGENT`
@@ -235,6 +236,11 @@ pool at 0 and refuses a weight above it, but the weights are not added up. The s
 any permit ending. The shortage of CPU is that of the time between the last two sweeps: until there were two, nothing starts beside another job. What the jobs use is
 kept as it was when the machine was looked at, since the two are only comparable at the same time.
 Without these figures, or without the footprints, the fixed capacity applies.
+
+The rules hold for the command that a turn was given for. A repeated `acquire` that gives another one to a request offered or
+granted is refused (`wrong_state`) when that command does not fit beside the other jobs, by rules 1, 2, 4 and 5: the request keeps its turn
+and the command it had. A job already started with another command goes on, counts for its own forecast, and the answer to `start_job` or
+`attach_pid` has a `warning`. A shortage of the machine holds back new turns only, and a command expected to need no more than the one it replaces is always taken.
 
 A queued entry says what it waits for (`waitsFor`), without naming another job. Forecasts are for the
 person at the terminal: they go with `jobs: true` only. The expected starts follow the same rules, shortages aside,

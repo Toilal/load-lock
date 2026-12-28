@@ -53,6 +53,8 @@ type RunRefusal = ErrorCode | "usage" | "busy" | "queued" | "paused" | "cannot_s
 let statusFile = cmd === "run" && S("status-file") ? resolve(S("status-file")) : undefined;
 let commandStarted = false;
 let commandExitCode: number | undefined;
+/** What the daemon answered to the start of the command of `run`; undefined until it has. */
+let startAnswer: Pick<PermitJob, "warning"> | undefined;
 /** Where `run --capture` sends the output of the command, and the process group that writes there. */
 let captured: { outputFile: string; pid: number } | undefined;
 
@@ -60,7 +62,7 @@ let captured: { outputFile: string; pid: number } | undefined;
 function reportRun(refusal?: { code: RunRefusal; message: string }): void {
   if (statusFile === undefined) return;
   try {
-    writeFileSync(statusFile, printableJson({ started: commandStarted, ...(refusal ?? { exitCode: commandExitCode }), ...captured }) + "\n", { mode: 0o600 });
+    writeFileSync(statusFile, printableJson({ started: commandStarted, ...(refusal ?? { exitCode: commandExitCode, ...(startAnswer ? { warning: startAnswer.warning } : { tracked: false }) }), ...captured }) + "\n", { mode: 0o600 });
   } catch (err) {
     process.stderr.write(`load-lock: warning: cannot write the status file: ${(err as Error).message}${captured ? `; the output of the command is in ${captured.outputFile}` : ""}\n`);
   }
@@ -848,6 +850,9 @@ async function runWithPermit(jobArgv: string[], givenPermit: string | undefined)
       }
       throw err;
     }
+    startAnswer = { warning: job.warning };
+    reportRun();
+    if (job.warning) process.stderr.write(`load-lock: warning: ${job.warning}\n`);
     const code = await job.exitPromise;
     statusFile = undefined;
     await job.releasePromise;

@@ -45,6 +45,8 @@ def run():
         stop()
     (DIR / "started_at").write_text(str(int(time.time() * 1000)))
     (DIR / "pgid").write_text(str(child.pid))
+    if "--status-file" in ARGS:
+        Path(ARGS[ARGS.index("--status-file") + 1]).write_text(json.dumps({"started": True}))
     code = child.wait()
     sys.exit(code if code >= 0 else 128 - code)
 

@@ -30,6 +30,8 @@ export interface PermitJob extends WaitableAdapterJob {
   /** Has the daemon learn nothing from this run, which is about to be stopped. */
   tellStopping: () => void;
   output?: JobOutput;
+  /** See StartedResult.warning. */
+  warning?: string;
   /** Resolves once the command has exited and, when its output goes through pipes, nothing writes to them any more. */
   closed: Promise<void>;
   /** A SIGTERM was sent, a SIGKILL follows. */
@@ -135,6 +137,7 @@ export async function startJobUnderPermit(
   try {
     const res = await client.request("start_job", { permitToken, pid, pgid: pid, job: recognised });
     job.requestId = res.entry?.requestId;
+    job.warning = res.warning;
     associated(true);
   } catch (err) {
     associated(false);
