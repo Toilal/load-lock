@@ -241,9 +241,9 @@ person at the terminal: they go with `jobs: true` only. The expected starts foll
 and so are always the earliest ones.
 
 **Footprints (issues #43 and #192).** Unless `sampleFootprint` is off, a worker thread
-of the daemon (`src/core/footprint-worker.ts`, through `footprints.ts`) samples the
-processes of the tracked jobs: a reading never delays the daemon nor a permit, and one
-that fails gives no figure. `footprint.ts` holds the one rule of what a job is: the
+of the daemon (`src/core/footprint-worker.ts`, started by `footprints.ts` through its entry
+`footprint-thread.ts`) samples the processes of the tracked jobs: a reading never delays
+the daemon nor a permit, and one that fails gives no figure. `footprint.ts` holds the one rule of what a job is: the
 descendants of its command, the processes of its group, those that an earlier sample saw
 there (by pid and start time), and on Linux those whose environment carries
 `LOAD_LOCK_JOB`, a digest of the permit token that `run-job.ts` sets. `process-readers.ts`
