@@ -22,6 +22,8 @@ import { recogniseJob } from "../shared/recognise.js";
 
 const GIB = 1024 ** 3;
 const MIN = 60_000;
+/** How the memory of the jobs is read here: two kinds do not compare. */
+const SAMPLED_AS = process.platform === "linux" ? ("pss" as const) : ("rss" as const);
 const notSampled = !footprintSupported() && "the processes of a job are not sampled here";
 
 const FREE: MachineFigures = { cores: 16, memoryBytes: 32 * GIB, availableBytes: 28 * GIB, short: [] };
@@ -453,7 +455,7 @@ async function plantMachine(t: CleanupScope, commands: Record<string, number>, c
   writeFileSync(join(dir, "available-gib"), "28");
   writeFileSync(join(state, "config.json"), JSON.stringify({ config: { pools: { heavy: { capacity: 1, mode: "auto" } }, ...config } }));
   const at = Date.now();
-  saveLearnt(state, Object.entries(commands).map(([command, gib]) => ({ ...recogniseJob(command, dir)!, runs: 1, lastAt: at, history: [{ at, durationMs: 60_000, cores: 1, memoryBytes: gib * GIB, memory: "pss" as const, alone: true }] })), {});
+  saveLearnt(state, Object.entries(commands).map(([command, gib]) => ({ ...recogniseJob(command, dir)!, runs: 1, lastAt: at, history: [{ at, durationMs: 60_000, cores: 1, memoryBytes: gib * GIB, memory: SAMPLED_AS, alone: true }] })), {});
   const d = await startDaemon(t, state, join(dirname(fileURLToPath(import.meta.url)), "budget-daemon.js"), { LL_TEST_MACHINE: dir, ...env });
   const run = (command: string) => trackChild(spawn(process.execPath, [cliMainPath, "run", "--cwd", dir, "--op-key", command, "--", command], { env: d.env, stdio: "ignore" }), t, "SIGTERM");
   const pool = async (...args: string[]) => ((await json(d, "status", "--json", ...args)) as StatusResult).pools[0];
