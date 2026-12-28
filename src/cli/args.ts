@@ -106,7 +106,7 @@ export const COMMAND_GROUPS: { title: string; items: Command[] }[] = [
     title: "waiting & running",
     items: [
       { names: ["wait"], desc: "sleep until a queued request's turn (--id), auto-claiming the offer — or until a heavy job finishes (--job), which exits 0 whatever the job's own exit code, unknown to the daemon", optional: ["id", "job", "agent", "timeout"] },
-      { names: ["run"], desc: "acquire (or reuse, with --permit or LOAD_LOCK_PERMIT) a permit and run a command under it, exiting with its code; --status-file gets in JSON whether the command started, its exit code once it has ended and, when the run refused it, why; --capture, with it, sends the output of the command to a file that it names, to read then remove", optional: ["permit", "op-key", "reason", "pool", "weight", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue", "status-file", "capture"], runs: true },
+      { names: ["run"], desc: "acquire (or reuse, with --permit or LOAD_LOCK_PERMIT) a permit and run a command under it, exiting with its code; --status-file gets in JSON whether the command started, a warning when it does not fit beside the other jobs, its exit code once it has ended and, when the run refused it, why; --capture, with it, sends the output of the command to a file that it names, to read then remove", optional: ["permit", "op-key", "reason", "pool", "weight", "agent", "label", "label-prefix", "cwd", "wait-ms", "no-queue", "status-file", "capture"], runs: true },
     ],
   },
   {

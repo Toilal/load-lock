@@ -71,6 +71,12 @@ export class Budget {
     return this.coresOf([...beside, next]) > this.machine.cores * CORES_SHARED ? "cores" : undefined;
   }
 
+  /** Whether `next` is expected to need no more than `replaced`. */
+  needsNoMore(next: Need, replaced: Need): boolean {
+    if (!next.expected || !replaced.expected) return false;
+    return next.expected.memoryBytes <= replaced.expected.memoryBytes && this.coresOf([next]) <= this.coresOf([replaced]);
+  }
+
   /** What the jobs of a pool count for. */
   setAside(inUse: Need[]): { memoryBytes: number; cores: number } {
     return { memoryBytes: Math.round(inUse.reduce((sum, need) => sum + memoryOf(need), 0)), cores: this.coresOf(inUse) };
@@ -89,6 +95,22 @@ const OBSTACLES: Record<Obstacle, string> = {
   memory: "the memory it is expected to need does not fit in what the machine has left",
   cores: "the cores it is expected to need come on top of too many others",
 };
+
+const MISFITS: Record<Obstacle, string> = {
+  ...OBSTACLES,
+  alone: "it has to run alone in its pool, as what it needs is not known from runs of its own",
+  beside_unknown: "a job beside it has to run alone in its pool, as what that one needs is not known",
+};
+
+/** Why a request keeps its turn for the command it had, and not for another one. It names no other job. */
+export const turnNotFor = (why: Obstacle, turn: "permit" | "offer"): string =>
+  `the request keeps its ${turn} for what it was first asked for: the new command does not fit beside the other jobs, because ${MISFITS[why]}. ` +
+  "Run what the turn was given for, or acquire the new command under another op key, and give this turn back if you no longer need it";
+
+/** What is told of a command that was started all the same. It names no other job. */
+export const startedBesideOthers = (why: Obstacle): string =>
+  `The permit was not given for this command, which does not fit beside the other jobs, because ${MISFITS[why]}. ` +
+  "It runs, and counts for what it needs. Next time, acquire with the command that you will run.";
 
 /** What a queued request is told. It names no other job. */
 export function waitsFor(why: Obstacle | "turn" | Pick<MachineFigures, "short" | "cpuUnknown"> | Unmeasured, commandGiven: boolean): WaitsFor {

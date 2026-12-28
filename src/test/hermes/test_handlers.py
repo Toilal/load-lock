@@ -518,7 +518,7 @@ class Jobs(FakeCli):
             ("LOAD_LOCK_PERMIT --status-file", {"status": status}),
             ("LOAD_LOCK_PERMIT", {"stderr": "load-lock: permit no longer startable (gone)"}),
         ):
-            with self.subTest(help_text):
+            with self.subTest(help_text), mock.patch.object(tools, "_START_ANSWER_S", 0):
                 self.answers(help={"stdout": help_text}, run={"sleep": 1, "exit": 69, **answer})
                 job_id = self.start("true")
                 self.assertEqual(tools.h_job_status({"job_id": job_id})["running"], True)
@@ -561,6 +561,24 @@ class Jobs(FakeCli):
                 got = self.end(job_id)
                 self.assertEqual((got["exit_code"], sorted(got["output_tail"].split())), (3, ["err", "out"]))
         self.assertFalse([call for call in self.calls() if "--capture" in call])
+
+    def test_the_answer_to_a_start_waits_for_what_the_daemon_said(self):
+        job = tools.Job(mock.Mock(pid=1), "true", "prm_fake", "hermes:s1", 0, str(self.dir))
+        file = self.dir / "status.json"
+        for before, after, warning in (
+            (None, {"started": True}, None),
+            ({"started": True, "tracked": False}, {"started": True, "warning": "too much"}, "too much"),
+        ):
+            with self.subTest(before):
+                job.status = None
+                file.unlink(missing_ok=True)
+                if before:
+                    file.write_text(json.dumps(before))
+                threading.Timer(0.3, lambda: file.write_text(json.dumps(after))).start()
+                start = time.monotonic()
+                job.await_start()
+                self.assertGreater(time.monotonic() - start, 0.2)
+                self.assertEqual((job.status, job.snapshot().get("warning")), (after, warning))
 
     def ended_job(self):
         """A job whose processes have ended, and the file of its output."""
@@ -610,7 +628,8 @@ class Jobs(FakeCli):
     def test_a_run_stopped_before_its_command_starts_is_stopped(self):
         status = {"started": False, "code": "interrupted", "message": "SIGTERM received; the command was not started"}
         self.answers(help={"stdout": "LOAD_LOCK_PERMIT --status-file"}, run={"sleep": 1, "exit": 143, "status": status})
-        job_id = self.start("true")
+        with mock.patch.object(tools, "_START_ANSWER_S", 0):
+            job_id = self.start("true")
         with mock.patch.object(tools.JOBS.get(job_id).proc, "terminate"):
             tools.h_job_stop({"job_id": job_id})
         self.assertEqual(self.end(job_id)["state"], "stopped_by_request")

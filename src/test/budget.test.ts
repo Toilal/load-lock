@@ -16,7 +16,7 @@ import { defaultConfig, Machine } from "../core/state.js";
 import { lineText, renderFrame } from "../dashboard/frame.js";
 import { buildDashboardView } from "../dashboard/view.js";
 import { LLClient } from "../shared/client.js";
-import type { JobIdentity, PoolConfig, StatusResult } from "../shared/protocol.js";
+import type { JobIdentity, PoolConfig, ProtocolError, StatusResult } from "../shared/protocol.js";
 import { machineSize } from "../core/sysinfo.js";
 import { recogniseJob } from "../shared/recognise.js";
 
@@ -441,6 +441,136 @@ test("AC-12: configure sets the mode with or without the capacity, and refuses a
   assert.throws(() => configure({ gpu: { mode: "auto", remove: true } }), /remove goes with neither/);
 });
 
+/** Asks again under the key of `ask`, for a command that has to be refused. */
+function refusedFor(h: ReturnType<typeof mk>, agentId: string, name: string, why: RegExp) {
+  assert.throws(
+    () => h.ask(agentId, name),
+    (err: ProtocolError) => err.code === "wrong_state" && why.test(err.message) && /Run what the turn was given for, or acquire the new command under another op key/.test(err.message),
+    `${agentId}: ${name}`,
+  );
+}
+
+test("#213 AC-4: a turn given to a command is not one for another that does not fit beside the other jobs", () => {
+  const h = mk();
+  const { m, teach, start, ask, queued, offered } = h;
+  teach("wide", 1, 32);
+  const a = start("a", "big");
+  start("b", "big");
+  const permit = ask("c", "small").entry!;
+  const kept = () => {
+    const { state, entry } = ask("c");
+    assert.deepEqual([state, entry!.permitToken, entry!.job, entry!.startDeadline], ["granted", permit.permitToken, job("small"), permit.startDeadline]);
+  };
+  refusedFor(h, "c", "new", /keeps its permit .*has to run alone/);
+  refusedFor(h, "c", "big", /memory/);
+  refusedFor(h, "c", "wide", /cores/);
+  kept();
+
+  ask("d", "big");
+  ask("e", "small");
+  assert.ok(queued("d") && queued("e"));
+  m.release(a.permitToken!);
+  const { offerToken } = m.pending("e").offers[0];
+  refusedFor(h, "e", "new", /keeps its offer .*has to run alone/);
+  refusedFor(h, "e", "big", /memory/);
+  assert.ok(offered("e"));
+  assert.deepEqual([m.pending("e").offers[0].offerToken, m.pending("e").offers[0].job], [offerToken, job("small")]);
+  m.claim(offerToken!);
+});
+
+test("#213 AC-4: a job that runs alone keeps the others from taking another command than theirs", () => {
+  const h = mk();
+  h.start("a", "small");
+  const { permitToken } = h.ask("b", "small").entry!;
+  h.ask("c", "small");
+  h.m.startJob(permitToken!, 4242, 4242, undefined, job("new"));
+  h.teach("medium", 2);
+  refusedFor(h, "c", "medium", /a job beside it has to run alone/);
+});
+
+test("#213 AC-5: a command that fits beside the other jobs, the request itself left out, takes the place of the first one", () => {
+  const { m, start, ask, look, becomes } = mk();
+  start("a", "big");
+  const { permitToken } = ask("b", "small").entry!;
+  const takes = (name: string) => {
+    const { state, entry } = ask("b", name);
+    assert.deepEqual([state, entry!.permitToken, entry!.job!.job.id], ["granted", permitToken, name]);
+  };
+  becomes({ short: ["CPU", "memory"] });
+  takes("big");
+  look({ availableBytes: 23.5 * GIB });
+  assert.equal(m.startWarning(permitToken!, job("big")), undefined);
+  takes("small");
+  takes("big");
+});
+
+test("#213 AC-5: the same job, or one expected to need no more, is taken whatever the machine has left", () => {
+  const h = mk();
+  const { m, teach, start, ask, look } = h;
+  teach("less", 7);
+  teach("wider", 7, 2);
+  m.learnt.add(job("untimed"), { durationMs: 1, untimed: true, memoryBytes: GIB, memory: "pss", alone: true, succeeded: true });
+  start("a", "small");
+  ask("b", "big");
+  look({ availableBytes: 0, short: ["memory"] });
+  refusedFor(h, "b", "wider", /memory/);
+  refusedFor(h, "b", "untimed", /memory/);
+  assert.equal(ask("b", "big").state, "granted");
+  assert.equal(ask("b", "less").entry!.job!.job.id, "less");
+  refusedFor(h, "b", "big", /memory/);
+  m.learnt.forget({ all: true });
+  assert.equal(ask("b", "less").state, "granted", "nothing is known of it any more");
+});
+
+test("#213: a request asked without its command, granted alone, takes any command", () => {
+  const { m, ask } = mk({ heavy: { capacity: 1, mode: "auto" }, other: { capacity: 1 } });
+  ask("z", "big", "other");
+  const { permitToken } = ask("a").entry!;
+  assert.equal(ask("a", "new").entry!.job!.job.id, "new");
+  assert.equal(ask("a", "big").state, "granted");
+  assert.equal(m.startWarning(permitToken!, job("new")), undefined);
+});
+
+test("#213 AC-6: a job started with a command that does not fit goes on at its own forecast, with a warning", () => {
+  const { m, start, ask, queued, look } = mk();
+  const a = start("a", "big");
+  start("b", "big");
+  const { permitToken } = ask("c", "small").entry!;
+  assert.equal(m.startWarning(permitToken!, undefined), undefined);
+  assert.equal(m.startWarning(permitToken!, job("small")), undefined);
+  assert.match(m.startWarning(permitToken!, job("new"))!, /has to run alone/);
+  assert.match(m.startWarning(permitToken!, job("big"))!, /not given for this command.*memory.*It runs, and counts for what it needs/);
+  m.startJob(permitToken!, 4242, 4242, undefined, job("big"));
+  assert.equal(m.status(undefined, true).pools[0].budget!.memoryBytes, 30 * GIB);
+  assert.equal(m.startWarning(permitToken!, job("new")), undefined, "it has started");
+  ask("d", "small");
+  look({});
+  assert.match(queued("d").waitsFor!.why, /memory/);
+  m.release(a.permitToken!);
+  assert.equal(queued("d"), undefined);
+});
+
+test("#213 AC-7: a request that waits, a fixed capacity and a machine without figures take any command", () => {
+  const waiting = mk();
+  waiting.start("a", "small");
+  waiting.start("b", "big");
+  assert.equal(waiting.ask("c", "new").state, "queued");
+  waiting.look({ short: ["CPU"] });
+  assert.deepEqual([waiting.ask("c", "big").state, waiting.queued("c").job], ["queued", job("big")]);
+  assert.deepEqual([waiting.ask("c", "new").state, waiting.queued("c").job], ["queued", job("new")]);
+
+  const fixed = mk({ heavy: { capacity: 2 } });
+  const unmeasured = mk({ heavy: { capacity: 2, mode: "auto" } });
+  unmeasured.look({ unmeasured: "why" });
+  for (const { m, start, ask } of [fixed, unmeasured]) {
+    start("a", "big");
+    const { permitToken } = ask("b", "small").entry!;
+    assert.deepEqual([ask("b", "new").state, ask("b").entry!.job], ["granted", job("new")]);
+    ask("b", "small");
+    assert.equal(m.startWarning(permitToken!, job("new")), undefined);
+  }
+});
+
 // ------------------------------------------------------------ with a daemon
 
 const json = async (d: DaemonHandle, ...args: string[]) => JSON.parse((await runCli(d, args)).stdout);
@@ -536,6 +666,53 @@ test("AC-10: the answers to the agent say what its request waits for, and ask fo
   assert.match((await json(d, "acquire", "--agent", "x", "--op-key", "k", "--reason", "r")).waits_for, asks);
   const refused = await runCli(d, ["run", "--cwd", dir, "--agent", "y", "--op-key", "k", "--wait-ms", "0", "--", "sleep 60 60 60"]);
   assert.match(refused.stderr, /It waits for another job: others are before it/);
+});
+
+test("#213 AC-4, AC-6: each surface tells the agent that its command does not fit in the turn of another one", { skip: notSampled }, async (t) => {
+  const { d, dir, run, running } = await plantMachine(t, { "sleep 61": 8, "sleep 62 62": 1 });
+  run("sleep 61");
+  await running(1);
+  const daemon = d.client();
+  const permitOf = async (opKey: string): Promise<string> => {
+    const { state, entry } = await daemon.request("acquire", { agentId: "x", opKey, reason: "r", job: recogniseJob("sleep 62 62", dir) });
+    assert.equal(state, "granted");
+    return entry.permitToken;
+  };
+  const mcp = await connectMcp(t, d);
+  const call = async (name: string, args: object) => ((await mcp.callTool({ name, arguments: { ...args } })).content as { text: string }[])[0].text;
+  const process_ = () => trackChild(spawn("sleep", ["300"], { detached: true, stdio: "ignore" }), t).pid!;
+  const unseen = "sleep 0.3 0.3";
+  const refusal = /keeps its permit for what it was first asked for.*has to run alone/;
+  const warning = /^The permit was not given for this command.*has to run alone/;
+
+  const permit = await permitOf("k");
+  const again = ["--agent", "x", "--op-key", "k", "--cwd", dir];
+  assert.match(await call("acquire", { reason: "r", op_key: "k", agent_id: "x", command: unseen }), refusal);
+  for (const args of [["acquire", ...again, "--reason", "r", "--command", unseen], ["run", ...again, "--", unseen]]) {
+    const { code, stderr } = await runCli(d, args);
+    assert.deepEqual([code, refusal.test(stderr)], [69, true], stderr);
+  }
+  const hermes = noPython ? undefined : hermesTools(d, t);
+  if (hermes) {
+    const refused = await hermes("h_acquire", { reason: "r", op_key: "k", agent_id: "x", command: unseen });
+    assert.deepEqual([refused.ok, refusal.test(refused.stderr)], [false, true], JSON.stringify(refused));
+  }
+  assert.equal(await permitOf("k"), permit);
+
+  const permits = [permit];
+  for (const key of ["l", "m", "n", "o", "p", "q"]) permits.push(await permitOf(key));
+  const ran = await runCli(d, ["run", "--cwd", dir, "--permit", permits[0], "--", unseen]);
+  assert.deepEqual([ran.code, /load-lock: warning: The permit was not given/.test(ran.stderr)], [0, true], ran.stderr);
+  assert.match(JSON.parse(await call("run_with_permit", { permit_token: permits[1], command: unseen })).warning, warning);
+  assert.match(JSON.parse(await call("run_with_permit", { permit_token: permits[2], command: unseen, wait: true })).warning, warning);
+  if (hermes) {
+    const job = await hermes("h_run_with_permit", { permit_token: permits[3], command: unseen });
+    assert.match(job.warning, warning, JSON.stringify(job));
+    assert.match((await hermes("h_wait_for_completion", { job_id: job.job_id, timeout_ms: 20_000 })).warning, warning);
+    assert.match((await hermes("h_attach_pid", { permit_token: permits[4], pid: process_(), command: unseen })).warning, warning);
+  }
+  assert.match(JSON.parse(await call("attach_pid", { permit_token: permits[5], pid: process_(), command: unseen })).warning, warning);
+  assert.match((await json(d, "attach-pid", "--permit", permits[6], "--pid", String(process_()), "--command", unseen)).warning, warning);
 });
 
 test("AC-9: with the footprints off, or that fail, the fixed capacity applies and load-lock status says so", { skip: notSampled }, async (t) => {

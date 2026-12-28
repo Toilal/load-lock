@@ -396,7 +396,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
         throw new ToolRefusedError({ ...(await answer(input, host, {})), error: err.message });
       }
       host.jobs.set(job.id, job);
-      const started = { job_id: job.id, pid: job.pid, pgid: job.pid };
+      const started = { job_id: job.id, pid: job.pid, pgid: job.pid, warning: job.warning };
       if (!input.wait) {
         return answer(input, host, {
           ...started,

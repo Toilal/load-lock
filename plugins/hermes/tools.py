@@ -269,6 +269,8 @@ _NOT_STARTED = tuple(
 )
 
 _STATUS_FILE = "status.json"
+# How long the CLI may take to say what the daemon answered to the start of the command.
+_START_ANSWER_S = 3.0
 
 # How long the processes of a job may take to end after SIGTERM.
 _KILL_AFTER_S = 5.0
@@ -362,6 +364,23 @@ class Job:
         except (OSError, ValueError):
             pass
 
+    @property
+    def warning(self) -> Optional[str]:
+        """What the daemon says of a command that does not fit beside the other jobs."""
+        if self.running and (self.status or {}).get("tracked") is False:
+            self.read_status()
+        return (self.status or {}).get("warning")
+
+    def await_start(self) -> None:
+        """Wait for what the daemon answers to the start of the command, or for the end of the run."""
+        deadline = time.monotonic() + _START_ANSWER_S
+        while self.status_dir and time.monotonic() < deadline:
+            self.read_status()
+            if self.status is not None and self.status.get("tracked") is not False:
+                return
+            if self.done.wait(0.02):
+                return
+
     def refresh_permit(self) -> None:
         """Ask again about a permit that was still held at the last answer."""
         if self.done.is_set() and self.permit_held:
@@ -438,6 +457,7 @@ class Job:
             "running": self.running,
             "exit_code": None if self.running else self.exit_code,
             "output_tail": self.tail(),
+            **({"warning": self.warning} if self.warning else {}),
         }
 
 
@@ -1210,6 +1230,9 @@ def h_run_with_permit(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         "to terminate."
     )
     if not args.get("wait"):
+        job.await_start()
+        if job.done.is_set():
+            return wait_local_job(job, 0)
         envelope = job.snapshot()
         envelope.update({"state": "running", "ok": True, "note": note})
         return envelope
@@ -1253,6 +1276,7 @@ def wait_local_job(job: Job, timeout_ms: int) -> Dict[str, Any]:
             "command": job.command,
             "exit_code": job.exit_code,
             "output_tail": job.tail(),
+            **({"warning": job.warning} if job.warning else {}),
             "duration_ms": duration_ms,
             "permit_released": job.permit_released,
             "next_action": (
@@ -1272,6 +1296,7 @@ def wait_local_job(job: Job, timeout_ms: int) -> Dict[str, Any]:
         "command": job.command,
         "exit_code": None,
         "waited_ms": timeout_ms,
+        **({"warning": job.warning} if job.warning else {}),
         "permit_released": False,
         "next_action": "Checkpoint: the job is still running. Call load_lock_wait_for_completion again to keep sleeping.",
     }
