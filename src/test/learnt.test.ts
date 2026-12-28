@@ -263,7 +263,8 @@ test("AC-4: a command that is stopped, or stops at once on an error, changes no 
   onCleanup(t, () => c.close());
   const explain = (): Promise<ExplainJobResult> => c.request("explain_job", { job: recogniseJob("sh work.sh", cwd) });
   const script = (text: string) => writeFileSync(join(cwd, "work.sh"), text);
-  script("sleep 1");
+  // Long enough for the next command to end in under half of it on a busy machine.
+  script("sleep 4");
   assert.equal((await runCli(d, ["run", "--cwd", cwd, "--", "sh", "work.sh"])).code, 0);
   const { forecast } = await explain();
   assert.equal(forecast!.from, "job");
