@@ -104,8 +104,8 @@ const MISFITS: Record<Obstacle, string> = {
 
 /** Why a request keeps its turn for the command it had, and not for another one. It names no other job. */
 export const turnNotFor = (why: Obstacle, turn: "permit" | "offer"): string =>
-  `the request keeps its ${turn} for what it was first asked for: the new command does not fit beside the other jobs, because ${MISFITS[why]}. ` +
-  "Run what the turn was given for, or acquire the new command under another op key, and give this turn back if you no longer need it";
+  `the request keeps its ${turn} and the command it had: the new one does not fit beside the other jobs, because ${MISFITS[why]}. ` +
+  "Run the command it had, or acquire the new one under another op key, and give this turn back if you no longer need it";
 
 /** What is told of a command that was started all the same. It names no other job. */
 export const startedBesideOthers = (why: Obstacle): string =>

@@ -445,7 +445,7 @@ test("AC-12: configure sets the mode with or without the capacity, and refuses a
 function refusedFor(h: ReturnType<typeof mk>, agentId: string, name: string, why: RegExp) {
   assert.throws(
     () => h.ask(agentId, name),
-    (err: ProtocolError) => err.code === "wrong_state" && why.test(err.message) && /Run what the turn was given for, or acquire the new command under another op key/.test(err.message),
+    (err: ProtocolError) => err.code === "wrong_state" && why.test(err.message) && /Run the command it had, or acquire the new one under another op key/.test(err.message),
     `${agentId}: ${name}`,
   );
 }
@@ -682,7 +682,7 @@ test("#213 AC-4, AC-6: each surface tells the agent that its command does not fi
   const call = async (name: string, args: object) => ((await mcp.callTool({ name, arguments: { ...args } })).content as { text: string }[])[0].text;
   const process_ = () => trackChild(spawn("sleep", ["300"], { detached: true, stdio: "ignore" }), t).pid!;
   const unseen = "sleep 0.3 0.3";
-  const refusal = /keeps its permit for what it was first asked for.*has to run alone/;
+  const refusal = /keeps its permit and the command it had.*has to run alone/;
   const warning = /^The permit was not given for this command.*has to run alone/;
 
   const permit = await permitOf("k");

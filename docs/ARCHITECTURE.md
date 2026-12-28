@@ -239,7 +239,7 @@ Without these figures, or without the footprints, the fixed capacity applies.
 
 The rules hold for the command that a turn was given for. A repeated `acquire` that gives another one to a request offered or
 granted is refused (`wrong_state`) when that command does not fit beside the other jobs, by rules 1, 2, 4 and 5: the request keeps its turn
-and its first command. A job already started with another command goes on, counts for its own forecast, and the answer to `start_job` or
+and the command it had. A job already started with another command goes on, counts for its own forecast, and the answer to `start_job` or
 `attach_pid` has a `warning`. A shortage of the machine holds back new turns only, and a command expected to need no more than the one it replaces is always taken.
 
 A queued entry says what it waits for (`waitsFor`), without naming another job. Forecasts are for the

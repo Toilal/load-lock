@@ -876,8 +876,8 @@ load-lock configure --mode fixed --reason "back to the capacity" --author ops
 
 - A job whose needs are not known from runs of its own runs alone in its pool, as one asked without its command:
   `load-lock run` always gives it, `acquire` takes it as `command` (`--command`).
-- A turn is given for one command. Asking for another one with the same op key is refused when it does not fit beside the other jobs: run the first
-  one, or ask for the other under another op key. Started all the same, it runs, and the answer (`warning`) says that it does not fit.
+- A turn is given for one command. Asking for another one with the same op key is refused when it does not fit beside the other jobs: run the one
+  it had, or ask for the other under another op key. Started all the same, it runs, and the answer (`warning`) says that it does not fit.
 - When nothing runs in the pool, the first of the queue starts, whatever it needs. Nothing passes it when it waits.
 - Memory is counted with a margin: 1.25 times each forecast, and 10% of the memory left free. The jobs of the other pools count for it too.
 - The cores expected may add up to twice those of the machine: a build takes all the cores it finds, without needing them.
