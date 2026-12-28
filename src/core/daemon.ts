@@ -874,12 +874,8 @@ export class Daemon {
 
     // The start time is read here (/proc on Linux, ps on macOS), to tell a reused pid apart.
     start_job: ({ permitToken, pid, pgid, job }, { trusted }) => {
-<<<<<<< HEAD
-      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid), job, trusted, true);
-=======
       const warning = this.machine.startWarning(permitToken, job);
-      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid), job, trusted);
->>>>>>> origin/main
+      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid), job, trusted, true);
       this.sampleFootprints(entry.requestId);
       return [{ entry, warning }, entry.agentId];
     },

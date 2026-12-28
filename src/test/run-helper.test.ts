@@ -38,11 +38,7 @@ async function fill(c: LLClient): Promise<string> {
  * A socket in front of the daemon of `d`; `intercept` answers a request itself, or drops the connection, before or after
  * the daemon gets it. "drop unread": the daemon has written an answer that the client never gets.
  */
-<<<<<<< HEAD
-async function proxied(t: CleanupScope, d: Pick<DaemonHandle, "dir" | "sock" | "env">, intercept: (method: string) => { error: object } | "drop" | "drop once done" | "drop unread" | undefined | Promise<undefined>, name = "proxy.sock"): Promise<Pick<DaemonHandle, "env">> {
-=======
-async function proxied(t: CleanupScope, d: DaemonHandle, intercept: (method: string) => { error: object } | { ok: true; result: object } | "drop" | "drop once done" | "drop unread" | undefined | Promise<undefined>, name = "proxy.sock"): Promise<Pick<DaemonHandle, "env">> {
->>>>>>> origin/main
+async function proxied(t: CleanupScope, d: Pick<DaemonHandle, "dir" | "sock" | "env">, intercept: (method: string) => { error: object } | { ok: true; result: object } | "drop" | "drop once done" | "drop unread" | undefined | Promise<undefined>, name = "proxy.sock"): Promise<Pick<DaemonHandle, "env">> {
   const path = join(d.dir, name);
   const proxy = createServer((from) => {
     const to = connect(d.sock);
