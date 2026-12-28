@@ -41,7 +41,7 @@ export class Footprints {
 
   private start(): Worker | undefined {
     try {
-      const worker = new Worker(this.opts.worker ?? new URL("./footprint-worker.js", import.meta.url));
+      const worker = new Worker(this.opts.worker ?? new URL("./footprint-thread.js", import.meta.url));
       worker.unref();
       worker.on("message", ({ footprints, failure, lowered = [], refused = [] }: Sampled) => {
         for (const change of lowered) this.opts.onLowered(...change);

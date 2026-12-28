@@ -3,8 +3,10 @@ import { runCli, startDaemon, tempDir, trackChild, until, type CleanupScope, typ
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Worker } from "node:worker_threads";
 import { formatStats } from "../cli/stats.js";
 import { FootprintSampler, type FollowedJob } from "../core/footprint.js";
 import { Pace } from "../core/footprint-worker.js";
@@ -821,4 +823,13 @@ test("a config file without the setting leaves it on, and a bad value gives way 
   const bad = load({ sampleFootprint: "on" });
   assert.equal(bad.config.sampleFootprint, true);
   assert.match(bad.problems[0], /sampleFootprint must be a boolean; using the default, true$/);
+});
+
+test("a thread that imports footprint-worker.js listens to nothing by it", async (t) => {
+  const imported = new URL("../core/footprint-worker.js", import.meta.url).href;
+  const code = `import(${JSON.stringify(imported)}).then(() => { const { parentPort } = require("node:worker_threads"); parentPort.postMessage(parentPort.listenerCount("message")); });`;
+  const worker = new Worker(code, { eval: true });
+  t.after(() => worker.terminate());
+  const [listeners] = await once(worker, "message");
+  assert.equal(listeners, 0);
 });
