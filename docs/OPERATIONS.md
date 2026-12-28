@@ -1320,14 +1320,15 @@ Recovery policy summary:
   unknown, with the `load-lock pending` command that shows it.
 - The command may exit with these codes too. A script that must tell them apart
   passes `--status-file <file>`: `load-lock run` writes there, in JSON,
-  `{"started": true}` once the command runs, with its `exitCode` as soon as it has
+  `{"started": true}` once the command runs, with `tracked: false` until the daemon has answered to its start, a `warning`
+  when it does not fit beside the other jobs (see "The auto mode"), and its `exitCode` as soon as it has
   ended, its background processes still running or not, and when it refuses the command
   `{"started": false, "code": "...", "message": "..."}`, the message being the
   one on stderr, where a signal may print none. `started` is `true` beside a `code` when the command had started
   and was killed. The codes are `usage`, `cannot_start`, `busy` (nothing is left
   in the queue), `queued`, `paused`, `interrupted` (a signal came first), and
   those of the daemon: `stale_token` and `wrong_state` for a permit that is gone
-  or already in use, `unavailable`, `invalid`, `not_found`, `internal`... An empty
+  or already in use, `wrong_state` also for an `--op-key` whose turn is not one for this command and stays held or offered, `unavailable`, `invalid`, `not_found`, `internal`... An empty
   file means that the run was killed before it could tell. A file that cannot be
   written is refused, exit 64.
 - With `--capture` beside `--status-file`, the output of the command goes to a
