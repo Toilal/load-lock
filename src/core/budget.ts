@@ -37,9 +37,9 @@ export interface Need {
   elsewhere?: true;
 }
 
-/** Of the job alone: a guess from others does not count. */
+/** Of the job alone: neither a guess from others nor what a part of a run used counts. */
 export function expectedOf(forecast: Forecast | undefined): Need["expected"] {
-  if (forecast?.from !== "job" || forecast.memoryBytes === undefined) return undefined;
+  if (forecast?.from !== "job" || forecast.partial || forecast.memoryBytes === undefined) return undefined;
   return { memoryBytes: forecast.memoryBytes, cores: forecast.cores };
 }
 

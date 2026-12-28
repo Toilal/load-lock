@@ -788,6 +788,8 @@ export interface Forecast {
   /** The most at one time: a high value, where the others are usual ones. */
   memoryBytes?: number;
   memory?: MemoryKind;
+  /** No run was sampled for most of its duration: the memory may be far too low. */
+  partial?: true;
 }
 
 /** Why a run says nothing of what the next one needs. */

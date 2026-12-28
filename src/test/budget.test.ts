@@ -124,6 +124,7 @@ test("AC-2: a job without a forecast from its own runs runs alone in its pool: i
     ["never seen", () => {}, "new"],
     ["guessed from its family", (m: Machine) => m.learnt.add(job("sibling", "new"), { durationMs: MIN, memoryBytes: GIB, memory: "pss", alone: true, succeeded: true }), "new"],
     ["whose runs were not measured", (m: Machine) => m.learnt.add(job("new"), { durationMs: MIN, alone: true, succeeded: true }), "new"],
+    ["measured in a part of its runs only", (m: Machine) => m.learnt.add(job("new"), { durationMs: MIN, memoryBytes: GIB, memory: "pss", partial: true, alone: true, succeeded: true }), "new"],
     ["asked without its command", () => {}, undefined],
   ] as [string, (m: Machine) => void, string | undefined][]) {
     const { m, start, ask, offered, queued } = mk();
@@ -137,6 +138,20 @@ test("AC-2: a job without a forecast from its own runs runs alone in its pool: i
     ask("c", "small");
     assert.deepEqual([queued("c").waitsFor!.for, /runs alone/.test(queued("c").waitsFor!.why)], ["job", true], what);
   }
+});
+
+test("AC-2: one run measured whole is enough, whatever the partial ones, and of the memory read the same way", () => {
+  const { m, start, ask } = mk();
+  const add = (gib: number, partial?: true, memory: "pss" | "rss" = "pss") => m.learnt.add(job("new"), { durationMs: MIN, memoryBytes: gib * GIB, memory, partial, alone: true, succeeded: true });
+  start("a", "small");
+  add(1, true);
+  assert.equal(ask("b", "new").state, "queued");
+  add(1);
+  add(2, true);
+  assert.equal(ask("b", "new").state, "offered");
+  assert.equal(m.learnt.forecast(job("new"))!.memoryBytes, 2 * GIB, "the partial ones still raise it");
+  add(1, true, "rss");
+  assert.equal(ask("c", "new").state, "queued");
 });
 
 test("AC-3: when nothing runs, the first of the queue is granted whatever its forecast and the state of the machine", () => {

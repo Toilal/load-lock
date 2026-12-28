@@ -223,7 +223,7 @@ In a pool whose capacity is fixed, the default, no permit depends on a forecast.
 of the queue starts, in place of the capacity. The queue stays a strict FIFO: a small job never passes a big one.
 
 1. Nothing is held nor offered in the pool: it starts, whatever it needs and whatever the state of the machine.
-2. What it needs is not known from runs of its own, or it was asked without its command: it runs alone in the pool. Nothing starts beside such a job either.
+2. What it needs is not known from runs of its own, one of which at least was sampled for half of its duration, or it was asked without its command: it runs alone in the pool. Nothing starts beside such a job either.
 3. The machine is short of memory, CPU or disk: nothing starts beside another job.
 4. Memory: 1.25 times the forecast of each job held or offered, in any pool, and of the next one, less what these jobs
    use already, has to fit in the available memory with 10% of the total left free. A job above that counts for what it uses.
