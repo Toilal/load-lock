@@ -29,6 +29,7 @@ import { copyAside, journalPath, loadState, saveState, loadJournal, loadLearnt, 
 import { Footprints } from "./footprints.js";
 import type { LearntJobs } from "./learnt.js";
 import { footprintSupported } from "./process-readers.js";
+import type { MachineFigures, Unmeasured } from "./budget.js";
 import { MachineWatch } from "./machine-watch.js";
 import { CpuUse, inspectMachine } from "./sysinfo.js";
 import {
@@ -95,9 +96,6 @@ const CLOCK_BACK_MS = 1_000;
 type Handlers = { [M in RpcMethod]: (params: RpcParams<M>, client: Client) => Answer<M> | Promise<Answer<M>> };
 
 const DONE: DoneResult = { ok: true };
-
-/** What may start a job at once, by figures of the machine that a sweep may have read seconds ago. */
-const LOOKS_FIRST: RpcMethod[] = ["acquire", "rejoin", "release"];
 
 interface Watcher {
   socket: Socket;
@@ -239,7 +237,7 @@ export class Daemon {
     this.machine.learnt.restore(learnt.jobs);
     this.learntExtra = learnt.extra;
     this.reportRecovery(learnt.problems);
-    this.lookAtMachine();
+    this.machine.readMachine = () => this.machineFigures();
     // Conservative restart reconciliation: keep permits whose job still
     // runs; release permits whose process is confirmed dead. Same permit
     // tokens remain valid, so a late explicit release after restart works.
@@ -790,8 +788,6 @@ export class Daemon {
   private answer<M extends RpcMethod>(method: M, params: unknown, client: Client): Answer<M> | Promise<Answer<M>> {
     checkRpcParams(method, params);
     this.watchClock();
-    // Each look starts a process on macOS.
-    if (LOOKS_FIRST.includes(method) && process.platform !== "darwin") this.lookAtMachine();
     return this.handlers[method](params, client);
   }
 
@@ -950,7 +946,6 @@ export class Daemon {
     get_config: () => [this.machine.getConfig()],
 
     configure: (params) => {
-      this.lookAtMachine(true);
       const res = this.machine.configure(params, (config, history) => {
         if (!this.mayWrite()) throw new ProtocolError("unavailable", "the daemon is stopping");
         try {
@@ -1306,6 +1301,8 @@ export class Daemon {
     this.watchClock();
     if (!this.mayWrite()) return;
     this.cpuUse.sample();
+    if (this.machine.hasAutoPool()) this.machineWatch.sampleCpu();
+    else this.machineWatch.reset();
     void this.reopenSockets();
     const m = this.machine;
     // One checker per sweep: on macOS all tracked jobs share one ps call.
@@ -1319,21 +1316,16 @@ export class Daemon {
       }
     }
     this.sampleFootprints();
-    if (m.hasAutoPool()) this.machineWatch.sampleCpu();
-    else this.machineWatch.reset();
-    this.lookAtMachine();
+    m.admitAll();
     m.learnt.forgetOld();
     this.afterOp();
     if (this.writeFailures.has("daemon.json")) this.persistInfo();
   }
 
-  /** For the pools whose mode is "auto". `anyway`: one may come next. */
-  private lookAtMachine(anyway = false): void {
-    if (!anyway && !this.machine.hasAutoPool()) return;
+  private machineFigures(): MachineFigures | Unmeasured {
     const { failure } = this.footprints;
-    if (!footprintSupported()) this.machine.machineLooked({ unmeasured: "the jobs are not measured on this system" });
-    else if (failure) this.machine.machineLooked({ unmeasured: `the jobs cannot be measured: ${failure}` });
-    else this.machine.machineLooked(this.machineWatch.read());
+    if (!footprintSupported()) return { unmeasured: "the jobs are not measured on this system" };
+    return failure ? { unmeasured: `the jobs cannot be measured: ${failure}` } : this.machineWatch.read();
   }
 
   private followJobs(worker?: URL): Footprints {

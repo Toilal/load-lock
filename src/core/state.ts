@@ -281,6 +281,8 @@ export class Machine {
   private nextEventId = 1;
   private endedPermits = new EndedPermits();
   readonly learnt: LearntJobs;
+  /** Called before each decision of a pool whose mode is "auto". */
+  readMachine: () => MachineFigures | Unmeasured = () => ({ unmeasured: "the machine is not looked at" });
   private machineSeen: MachineFigures | Unmeasured = { unmeasured: "the machine was not looked at yet" };
   private clock: () => number;
   startedAt: number;
@@ -442,11 +444,16 @@ export class Machine {
     return Object.values(this.config.pools).some(({ mode }) => mode === "auto");
   }
 
-  /** The figures of the machine now: what they allow is offered. */
-  machineLooked(figures: MachineFigures | Unmeasured): void {
-    this.machineSeen = figures;
+  private lookAtMachine(): void {
+    if (!this.hasAutoPool()) return;
+    this.machineSeen = this.readMachine();
     for (const e of this.entries.values()) e.usedBytes = e.use?.memoryBytes;
-    for (const pool of this.poolNames()) if (this.config.pools[pool].mode === "auto") this.admit(pool);
+  }
+
+  /** Offers what fits now, in each pool: a pool whose mode is "auto" counts the jobs of the others, and the machine changes by itself. */
+  admitAll(): void {
+    this.lookAtMachine();
+    for (const pool of this.poolNames()) this.admit(pool);
   }
 
   /** What a pool whose mode is "auto" goes by; undefined for a fixed capacity. */
@@ -587,12 +594,13 @@ export class Machine {
       }
       if (job && existing.startedAt === undefined) {
         existing.job = job;
-        this.admit(pool);
+        this.admitAll();
       }
       return this.acquireResult(existing.id);
     }
 
     checkWeight(pool, weight, this.capacity(pool));
+    this.lookAtMachine();
 
     if (!this.queues.get(pool)?.length && !this.obstacle(pool, { weight, job })) {
       // Immediate grant: there is room. A permit token is issued directly;
@@ -845,7 +853,6 @@ export class Machine {
   }
 
   private finish(e: Entry, eventType: EventType, cause: EndCause, says: Pick<MachineEvent, "outcome" | "detail">, { unused = false, exitCode, succeeded = false }: Pick<ReleaseParams, "unused" | "exitCode"> & { succeeded?: boolean } = {}): void {
-    const pool = e.pool;
     if (!unused) {
       const measure = e.footprint && this.measureOf(e, e.footprint, cause === "released", exitCode);
       this.endedPermits.add({
@@ -863,7 +870,7 @@ export class Machine {
     e.since = this.now();
     this.retire(e);
     this.emit(eventType, e, says);
-    this.admit(pool);
+    this.admitAll();
   }
 
   private measureOf(e: Entry, footprint: Footprint, seenAtOnce: boolean, exitCode?: number): JobMeasure {
@@ -896,7 +903,7 @@ export class Machine {
     this.endOffer(e, how);
     this.emit(how === "expired" ? "offer_expired" : "declined", e);
     this.emit("paused", e);
-    this.admit(e.pool);
+    this.admitAll();
   }
 
   /** Nearest future deadline of any kind, or null. The daemon arms timers with this. */
@@ -980,7 +987,7 @@ export class Machine {
     this.enqueue(e);
     this.emit("rejoined", e);
     this.emit("queued", e);
-    this.admit(e.pool);
+    this.admitAll();
     return this.ownerSnapshot(e);
   }
 
@@ -1016,7 +1023,7 @@ export class Machine {
     this.dequeue(e);
     this.retire(e);
     this.emit("cancelled", e, detail ? { detail } : undefined);
-    this.admit(e.pool);
+    this.admitAll();
   }
 
   // ------------------------------------------------------------------ pending
@@ -1365,7 +1372,7 @@ export class Machine {
 
     // Capacity increase: admit queued immediately. Decrease: holders keep
     // running; admissions wait until usage drops below the new capacity.
-    for (const name of this.poolNames()) this.admit(name);
+    this.admitAll();
 
     return this.getConfig();
   }
@@ -1561,7 +1568,7 @@ export class Machine {
       queued++;
     }
     // Admit newly-eligible waiters (capacity freed while we were down).
-    for (const name of this.poolNames()) this.admit(name);
+    this.admitAll();
     this.pushEvent({
       type: "daemon_recovered",
       targetAgent: "*",

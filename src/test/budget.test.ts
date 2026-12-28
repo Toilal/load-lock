@@ -41,7 +41,9 @@ function mk(pools: Record<string, PoolConfig> = { heavy: { capacity: 1, mode: "a
     m.learnt.add(job(name), { durationMs: minutes * MIN, cores, ...(gib !== undefined && { memoryBytes: gib * GIB, memory: "pss" }), alone: true, succeeded: true });
   teach("big", 8);
   teach("small", 1);
-  m.machineLooked(FREE);
+  const machine: { figures: MachineFigures | Unmeasured; looks: number } = { figures: FREE, looks: 0 };
+  m.readMachine = () => (machine.looks++, machine.figures);
+  m.admitAll();
   const ask = (agentId: string, name?: string, pool = "heavy") => m.acquire({ agentId, opKey: "k", reason: "r", pool, job: name === undefined ? undefined : job(name) });
   const start = (agentId: string, name?: string, pool = "heavy", usesGib?: number) => {
     const { state, entry } = ask(agentId, name, pool);
@@ -54,8 +56,12 @@ function mk(pools: Record<string, PoolConfig> = { heavy: { capacity: 1, mode: "a
     m.recordFootprint(requestId, { cores: 1, sampledMs: 5_000, memoryBytes: highest * GIB, memory: "pss" }, { cores: 1, memoryBytes: gib * GIB });
   const queued = (agentId: string) => m.pending(agentId).queue[0];
   const offered = (agentId: string) => m.pending(agentId).offers.length === 1;
-  const look = (figures: Partial<MachineFigures> | Unmeasured) => m.machineLooked("unmeasured" in figures ? figures : { ...FREE, ...figures });
-  return { m, clock, teach, ask, start, use, queued, offered, look };
+  const becomes = (figures: Partial<MachineFigures> | Unmeasured) => (machine.figures = "unmeasured" in figures ? figures : { ...FREE, ...figures });
+  const look = (figures: Partial<MachineFigures> | Unmeasured) => {
+    becomes(figures);
+    m.admitAll();
+  };
+  return { m, clock, teach, ask, start, use, queued, offered, becomes, look, machine };
 }
 
 test("AC-1: two jobs whose forecasts fit together both run, and one that does not fit waits for its memory", () => {
@@ -169,7 +175,10 @@ test("AC-5: with a fixed capacity, what was learnt and the machine change neithe
   const trace = (pools: Record<string, PoolConfig>, figures?: MachineFigures) => {
     const { m, start, ask, use } = mk(pools);
     const { requestId, permitToken } = start("a", "small");
-    if (figures) m.machineLooked(figures);
+    if (figures) {
+      m.readMachine = () => figures;
+      m.admitAll();
+    }
     use(requestId, 3);
     const answers: unknown[] = [ask("b", "small"), ask("c")];
     answers.push(m.status(undefined, true), m.pending("b"));
@@ -194,6 +203,57 @@ test("AC-8: while the machine is short nothing starts beside a job, and the turn
   assert.equal(queued("b").waitsFor!.for, "machine", "rather than its memory, which may fit once the shortage is over");
   look({});
   assert.ok(offered("b"));
+});
+
+test("AC-8: each decision goes by the machine of that moment, whatever ends or comes", () => {
+  const ends: [string, (h: ReturnType<typeof mk>, permit: string) => unknown][] = [
+    ["a release", ({ m }, permit) => m.release(permit)],
+    ["the end of its process", ({ m }) => m.autoRelease(m.pending("b").held[0].requestId, "gone")],
+    ["a request cancelled before it", ({ m, queued }) => m.cancel({ requestId: queued("first").requestId, agentId: "first" })],
+    ["an acquire that gives its command again", ({ ask }) => ask("first", "small")],
+    ["a configuration", ({ m }) => m.configure({ expectedVersion: 1, changes: { maxWaitMs: 1 }, reason: "r", author: "t" })],
+  ];
+  for (const [what, end] of ends) {
+    for (const short of [true, false]) {
+      const h = mk();
+      h.start("a", "small");
+      const { permitToken } = h.start("b", "small");
+      h.look({ short: short ? [] : ["memory"], availableBytes: short ? 5 * GIB : 28 * GIB });
+      h.ask("first", "big");
+      h.ask("c", "small");
+      assert.equal(h.offered("c"), false, what);
+      h.becomes(short ? { short: ["memory"] } : {});
+      end(h, permitToken!);
+      assert.equal(h.offered("first") || h.offered("c"), !short, `${what}, ${short ? "short since" : "no longer short"}`);
+    }
+  }
+  const h = mk();
+  h.start("a", "small");
+  h.becomes({ short: ["disk"] });
+  assert.equal(h.ask("b", "small").state, "queued", "an acquire");
+  h.becomes({});
+  h.m.decline(h.ask("b", "small").entry!.offerToken!);
+  h.becomes({ short: ["disk"] });
+  h.m.rejoin({ requestId: h.m.pending("b").paused[0].requestId, agentId: "b" });
+  assert.equal(h.offered("b"), false, "a rejoin");
+});
+
+test("AC-1: the end of a job of another pool gives its turn at once to the request that waited for its memory", () => {
+  const { m, teach, start, ask, offered } = mk({ gpu: { capacity: 1 }, heavy: { capacity: 1, mode: "auto" } });
+  teach("wide", 14);
+  const { permitToken } = start("a", "wide", "gpu");
+  start("b", "small");
+  assert.equal(ask("c", "big").state, "queued");
+  m.release(permitToken!);
+  assert.ok(offered("c"));
+});
+
+test("AC-5: the machine is not looked at without a pool in the auto mode", () => {
+  const { m, start, ask, machine } = mk({ heavy: { capacity: 1 } });
+  const { permitToken } = start("a", "small");
+  ask("b", "small");
+  m.release(permitToken!);
+  assert.equal(machine.looks, 0);
 });
 
 test("AC-9: without figures the fixed capacity applies, and the status says why", () => {
