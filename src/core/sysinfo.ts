@@ -243,24 +243,40 @@ function memoryUsage(dir: string, usageFile: string, inactiveFile: string): numb
   return Math.max(0, usage - (parseUint(cache) ?? 0));
 }
 
-function cgroupMemoryLimit(root: string, procCgroup: string | undefined): { limit: number | null; usage: number | null } {
+interface CgroupMemory {
+  /** Of the level with the lowest limit. */
+  limit: number | null;
+  usage: number | null;
+  /** What the level with the least room still gives, which may be another one. Undefined when a limited one does not tell. */
+  left: number | undefined;
+}
+
+function memoryOfLevels(levels: { dir: string; limit: number | null }[], usageFile: string, inactiveFile: string): CgroupMemory {
+  const { dir, limit } = tightest(levels, (level) => level.limit);
+  const lefts = levels.flatMap((level) => {
+    const usage = level.limit === null ? null : memoryUsage(level.dir, usageFile, inactiveFile);
+    return level.limit === null ? [] : usage === null ? undefined : Math.max(0, level.limit - usage);
+  });
+  const told = lefts.filter((left) => left !== undefined);
+  return { limit, usage: memoryUsage(dir, usageFile, inactiveFile), left: told.length < lefts.length ? undefined : Math.min(Infinity, ...told) };
+}
+
+function cgroupMemory(root: string, procCgroup: string | undefined): CgroupMemory {
   const v = cgroupVersion(root);
-  if (v === "none") return { limit: null, usage: null };
+  if (v === "none") return { limit: null, usage: null, left: Infinity };
   if (v === "v2") {
     const levels = cgroupLevels(root, ownCgroup(procCgroup, "")).map((dir) => {
       const s = readIfExists(join(dir, "memory.max"));
       return { dir, limit: s && s !== "max" ? parseUint(s) : null };
     });
-    const { dir, limit } = tightest(levels, (level) => level.limit);
-    return { limit, usage: memoryUsage(dir, "memory.current", "inactive_file") };
+    return memoryOfLevels(levels, "memory.current", "inactive_file");
   }
   const levels = cgroupLevels(join(root, "memory"), ownCgroup(procCgroup, "memory")).map((dir) => {
     const l = parseUint(readIfExists(join(dir, "memory.limit_in_bytes")));
     // v1 reports a huge sentinel when unlimited
     return { dir, limit: l !== null && l < 1e15 ? l : null };
   });
-  const { dir, limit } = tightest(levels, (level) => level.limit);
-  return { limit, usage: memoryUsage(dir, "memory.usage_in_bytes", "total_inactive_file") };
+  return memoryOfLevels(levels, "memory.usage_in_bytes", "total_inactive_file");
 }
 
 /** The memory of the host, whatever `/proc/meminfo` shows; 0 or `NaN` when the kernel does not tell. */
@@ -317,9 +333,8 @@ export function machineSize({ root = "/sys/fs/cgroup", procCgroup = "/proc/self/
   const memFree = system.freemem();
   const told = platform === "darwin" ? macAvailableMemory(vmStat()) : memFree;
   const memAvailable = Math.min(memTotal, told ?? memFree);
-  const { limit: cgMemLimit, usage: cgMemUsage } = cgroupMemoryLimit(root, ownCgroups);
+  const { limit: cgMemLimit, usage: cgMemUsage, left: leftInCgroup } = cgroupMemory(root, ownCgroups);
   const effectiveLimitBytes = cgMemLimit !== null ? Math.min(memTotal, cgMemLimit) : memTotal;
-  const leftInCgroup = cgMemLimit === null ? Infinity : cgMemUsage === null ? undefined : Math.max(0, cgMemLimit - cgMemUsage);
   /** Undefined when the system does not tell. */
   const leftBytes = told === undefined || leftInCgroup === undefined ? undefined : Math.min(memAvailable, leftInCgroup);
   return { cpus, quota, period, waiting, logical, quotaCpus, usable, effectiveCores, memTotal, memFree, memAvailable, cgMemLimit, cgMemUsage, effectiveLimitBytes, leftBytes };

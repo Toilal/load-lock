@@ -17,6 +17,7 @@ import { lineText, renderFrame } from "../dashboard/frame.js";
 import { buildDashboardView } from "../dashboard/view.js";
 import { LLClient } from "../shared/client.js";
 import type { JobIdentity, PoolConfig, StatusResult } from "../shared/protocol.js";
+import { machineSize } from "../core/sysinfo.js";
 import { recogniseJob } from "../shared/recognise.js";
 
 const GIB = 1024 ** 3;
@@ -322,6 +323,32 @@ test("AC-9: the machine gives no figure when its available memory, or what a lim
   assert.deepEqual(seen, [0, 1, 1, 0, 0, 1], "between the two, what was decided stands");
   w.reset();
   assert.deepEqual(short(w), []);
+});
+
+test("AC-1: under nested limits, the memory left is that of the level with the least room", () => {
+  const levels: { v2: string[]; v1: string[] } = { v2: ["memory.max", "memory.current"], v1: ["memory.limit_in_bytes", "memory.usage_in_bytes"] };
+  for (const version of ["v2", "v1"] as const) {
+    /** The limit and the usage, in GiB, of the outer level and of the inner one. */
+    const left = (outer: (number | undefined)[], inner: (number | undefined)[]) => {
+      const root = tempDir("ll-nested-");
+      const base = version === "v2" ? root : join(root, "memory");
+      mkdirSync(join(root, "cpu"), { recursive: true });
+      writeFileSync(join(root, version === "v2" ? "cgroup.controllers" : "cpu/cpu.cfs_quota_us"), version === "v2" ? "memory" : "-1");
+      for (const [path, figures] of [["outer", outer], ["outer/inner", inner]] as const) {
+        mkdirSync(join(base, path), { recursive: true });
+        figures.forEach((gib, i) => gib !== undefined && writeFileSync(join(base, path, levels[version][i]), String(gib * GIB)));
+      }
+      writeFileSync(join(root, "own"), version === "v2" ? "0::/outer/inner" : "5:memory:/outer/inner");
+      const { leftBytes } = machineSize({ root, procCgroup: join(root, "own"), platform: "linux", os: { cpus: () => [], availableParallelism: () => 4, loadavg: () => [0, 0, 0], totalmem: () => 32 * GIB, freemem: () => 24 * GIB } });
+      return leftBytes === undefined ? undefined : leftBytes / GIB;
+    };
+    assert.equal(left([8, 7.5], [4, 1]), 0.5, `${version}: the outer one, although its limit is higher`);
+    assert.equal(left([8, 2], [4, 1]), 3, `${version}: the inner one`);
+    assert.equal(left([undefined, 7.5], [4, 1]), 3, `${version}: a level without a limit does not count`);
+    assert.equal(left([8, undefined], [4, 1]), undefined, `${version}: one that does not tell its usage`);
+    assert.equal(left([4, 5], [8, 1]), 0, `${version}: above its limit`);
+    assert.equal(left([64, 1], [64, 1]), 24, `${version}: the machine has less`);
+  }
 });
 
 test("AC-10: a request without its command is asked for it, and is seen again once it gives it", () => {
