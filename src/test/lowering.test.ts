@@ -611,16 +611,16 @@ test("this system lowers a process", async (t) => {
 
 // -------------------------------------------------------------------- daemon
 
-/** For the jobs that a failed test never told to end. */
+/** For the jobs of a test that was killed. */
 const JOB_LIMIT_MS = 100_000;
 
-const endFile = (dir: string, name: string) => join(dir, `${name}-ends`);
-
+/** A job that ends once the file with its pid is removed, which the end of the test does too. */
 const jobOf = (dir: string, name: string) => {
+  const file = JSON.stringify(join(dir, name));
   const atEnd = (action: string) => `const limit = Date.now() + ${JOB_LIMIT_MS};
-    setInterval(() => { if (require("node:fs").existsSync(${JSON.stringify(endFile(dir, name))}) || Date.now() > limit) { ${action} } }, 50);`;
+    setInterval(() => { if (!require("node:fs").existsSync(${file}) || Date.now() > limit) { ${action} } }, 50);`;
   const code = `const { spawn } = require("node:child_process"); console.log("out of ${name}");
-    require("node:fs").writeFileSync(${JSON.stringify(join(dir, name))}, String(process.pid));
+    require("node:fs").writeFileSync(${file}, String(process.pid));
     spawn(process.execPath, ["-e", ${JSON.stringify(atEnd("process.exit()"))}], { stdio: "ignore" }).unref();
     ${atEnd('spawn("true"); process.exit(7);')}`;
   return ["run", "--op-key", name, "--reason", name, "--", process.execPath, "-e", code];
@@ -654,7 +654,7 @@ test("AC-2, AC-6, AC-7, AC-10, AC-11: under a daemon, without systemd", { skip: 
   assert.match((await runCli(d, ["status"])).stdout, /priority lowered .* for the machine ran short of CPU: nice 10, until it ends/);
   assert.deepEqual([(await holders()).find(({ reason }) => reason === "a")!.lowered, [...new Set(niceOf(pid("a")))]], [undefined, [os.getPriority()]]);
 
-  writeFileSync(endFile(dir, "b"), "");
+  rmSync(join(dir, "b"));
   const ended = await b;
   assert.deepEqual([ended.code, ended.stdout.includes("out of b")], [7, true]);
   await until("its permit has ended", async () => (await holders()).length === 1, 30_000, 100);
