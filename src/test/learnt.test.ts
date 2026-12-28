@@ -496,6 +496,17 @@ test("a restart keeps what makes a run teach less, or nothing", () => {
   assert.equal(learntAfter((m) => m.clockJumped()).untimed, true);
 });
 
+test("a restart keeps that the runner of a job is to tell its end", () => {
+  const m = new Machine(() => 1_000_000, defaultConfig());
+  const { permitToken, requestId } = m.acquire({ agentId: "a", opKey: "k", reason: "r" }).entry!;
+  m.startJob(permitToken!, 1, 1, undefined, undefined, true, true);
+  const next = new Machine(() => 1_000_000, defaultConfig());
+  next.restore(JSON.parse(JSON.stringify(m.journalEntries())), () => true);
+  assert.equal(next.exitCodeDue(requestId), true);
+  next.commandExited(permitToken!, 0);
+  assert.equal(next.exitCodeDue(requestId), false);
+});
+
 test("the exit code of a command that leaves processes behind is what its run is judged by", async (t) => {
   const d = await startDaemon(t);
   const cwd = tempDir("ll-learnt-", t);

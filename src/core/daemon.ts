@@ -11,7 +11,8 @@
  * Automatic cleanup (all sweeps run here, on real process evidence):
  *   - offers expire after offerTimeoutMs (claim window)
  *   - claimed permits are reclaimed after startTimeoutMs if execution never starts
- *   - tracked permits are released when their pid/process-group is confirmed dead
+ *   - tracked permits are released when their pid/process-group is confirmed dead,
+ *     one sweep later while their runner may still tell the exit code
  *   - untracked permits are reclaimed when their heartbeat lease lapses
  * All state mutations run on one event loop => every RPC is atomic wrt all
  * others; start_job is therefore atomic wrt reclamation.
@@ -189,6 +190,8 @@ export class Daemon {
   private socketPath: string;
   private sweepTimer: NodeJS.Timeout | null = null;
   private sweepMs: number;
+  /** The jobs that the last sweep found gone, left to their runner until the next one. */
+  private leftToRunner = new Set<string>();
   private readonly cpuUse = new CpuUse();
   private readonly footprints: Footprints;
   private readonly machineWatch: MachineWatch;
@@ -873,7 +876,7 @@ export class Daemon {
 
     // The start time is read here (/proc on Linux, ps on macOS), to tell a reused pid apart.
     start_job: ({ permitToken, pid, pgid, job }, { trusted }) => {
-      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid), job, trusted);
+      const entry = this.machine.startJob(permitToken, pid, pgid, processStartTime(pid), job, trusted, true);
       this.sampleFootprints(entry.requestId);
       return [{ entry }, entry.agentId];
     },
@@ -1284,7 +1287,8 @@ export class Daemon {
 
   /**
    * Periodic cleanup with positive process evidence:
-   *  - tracked permits: release when pid AND process group are confirmed dead
+   *  - tracked permits: release when pid AND process group are confirmed dead,
+   *    at the next sweep when the exit code is due from the runner of the job
    *  - claimed/untracked deadlines: handled by machine.tick() (start
    *    deadline, heartbeat lease) here as well so timers alone are not load-bearing.
    * Untracked permits are never released on duration alone — only when their
@@ -1307,10 +1311,15 @@ export class Daemon {
     const m = this.machine;
     // One checker per sweep: on macOS all tracked jobs share one ps call.
     const check = livenessChecker();
+    const leftBefore = this.leftToRunner;
+    this.leftToRunner = new Set();
     for (const e of m.heldEntries()) {
       if (e.phase === "running_tracked") {
         const alive = check(e.pid, e.pgid, e.pidStartTime);
-        if (alive === false) {
+        if (alive !== false) continue;
+        if (m.exitCodeDue(e.requestId) && !leftBefore.has(e.requestId)) {
+          this.leftToRunner.add(e.requestId);
+        } else {
           m.autoRelease(e.requestId, `tracked process ${e.pid}${e.pgid ? ` / pgid ${e.pgid}` : ""} is no longer running`);
         }
       }

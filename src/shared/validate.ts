@@ -307,6 +307,7 @@ const JOURNAL_ENTRY = {
     untimed: flag,
     lowered,
     mayLower: flag,
+    runnerTellsEnd: flag,
     job: jobIdentity,
   },
 };

@@ -3,7 +3,7 @@
  * (independent OS processes, as a real agent would spawn them) against a real
  * daemon; exit codes and automatic release semantics.
  */
-import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, onCleanup, runCli, startDaemon, tempDir, trackChild, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, delay, onCleanup, runCli, setEnv, spawnSleep, startDaemon, tempDir, terminate, trackChild, until } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -11,8 +11,10 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { basename, dirname, join, relative } from "node:path";
-import type { LLClient } from "../shared/client.js";
+import { Daemon } from "../core/daemon.js";
+import { LLClient } from "../shared/client.js";
 import type { PoolStatus } from "../shared/protocol.js";
+import { recogniseJob } from "../shared/recognise.js";
 
 const posix = { skip: process.platform === "win32" ? "POSIX signals" : false };
 
@@ -36,7 +38,7 @@ async function fill(c: LLClient): Promise<string> {
  * A socket in front of the daemon of `d`; `intercept` answers a request itself, or drops the connection, before or after
  * the daemon gets it. "drop unread": the daemon has written an answer that the client never gets.
  */
-async function proxied(t: CleanupScope, d: DaemonHandle, intercept: (method: string) => { error: object } | "drop" | "drop once done" | "drop unread" | undefined | Promise<undefined>, name = "proxy.sock"): Promise<Pick<DaemonHandle, "env">> {
+async function proxied(t: CleanupScope, d: Pick<DaemonHandle, "dir" | "sock" | "env">, intercept: (method: string) => { error: object } | "drop" | "drop once done" | "drop unread" | undefined | Promise<undefined>, name = "proxy.sock"): Promise<Pick<DaemonHandle, "env">> {
   const path = join(d.dir, name);
   const proxy = createServer((from) => {
     const to = connect(d.sock);
@@ -846,6 +848,58 @@ test("run: --status-file says whether the command started, and why not", async (
   await refused(69, "stale_token", /had started and was killed/, ["--", "sleep 30"], lost, true);
   await d.stop();
   await refused(70, "unavailable", /./, ["--", "true"], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: "1" } });
+});
+
+/** A daemon of this process, which sweeps only when told to. */
+async function sweptByHand(t: CleanupScope) {
+  setEnv({ LOAD_LOCK_LOWER_PRIORITY: "off" }, t);
+  const dir = tempDir("ll-swept-", t);
+  const sock = join(dir, "daemon.sock");
+  const daemon = new Daemon({ stateDir: dir, socket: sock, sweepMs: 60_000 });
+  onCleanup(t, () => daemon.stop());
+  await daemon.start();
+  const c = new LLClient({ socket: sock, stateDir: dir, spawnDaemon: false });
+  onCleanup(t, () => c.close());
+  await c.connect();
+  return { dir, sock, env: daemonEnv(dir), c, sweep: () => (daemon as unknown as { sweep: () => void }).sweep(), held: () => daemon.machine.heldEntries().length };
+}
+
+test("AC-2: a command that a sweep finds gone before its runner tells its end is learnt with its exit code (#212)", async (t) => {
+  const d = await sweptByHand(t);
+  const held: number[] = [];
+  const late = await proxied(t, d, async (method) => {
+    if (method !== "release") return undefined;
+    d.sweep();
+    held.push(d.held());
+    return undefined;
+  });
+  for (const [code, notLearnt] of [[0, undefined], [3, "ended_early"]] as const) {
+    const command = `exit ${code}`;
+    assert.equal((await runCli(late, ["run", "--cwd", d.dir, "--", command])).code, code);
+    const [ended] = (await d.c.request("explain_job", { job: recogniseJob(command, d.dir) })).history;
+    assert.deepEqual([ended.exitCode, ended.notLearnt], [code, notLearnt]);
+  }
+  assert.deepEqual([held, d.held()], [[1, 1], 0]);
+});
+
+test("AC-3, AC-4: the first sweep that finds a job gone releases its permit, the next one when its runner has not told its end (#212)", async (t) => {
+  const d = await sweptByHand(t);
+  const heldAfterSweeps = async (start: (permitToken: string, pid: number) => Promise<unknown>) => {
+    const permitToken = await fill(d.c);
+    const child = spawnSleep(30, t, true);
+    await start(permitToken, child.pid!);
+    d.sweep();
+    await terminate(child, "SIGKILL");
+    return [0, 1].map(() => (d.sweep(), d.held()));
+  };
+  const started = (permitToken: string, pid: number) => d.c.request("start_job", { permitToken, pid, pgid: pid });
+  assert.deepEqual(await heldAfterSweeps(started), [1, 0], "a runner that is gone too");
+  assert.deepEqual(await heldAfterSweeps((permitToken, pid) => d.c.request("attach_pid", { permitToken, pid })), [0, 0], "attach_pid");
+  const told = async (permitToken: string, pid: number) => {
+    await started(permitToken, pid);
+    await d.c.request("command_exited", { permitToken, exitCode: 0 });
+  };
+  assert.deepEqual(await heldAfterSweeps(told), [0, 0], "an exit code already told");
 });
 
 test("run: --status-file gives the exit code of the command before its background processes end (#129)", posix, async (t) => {

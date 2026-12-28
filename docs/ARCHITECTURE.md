@@ -141,6 +141,13 @@ result says so, and the daemon's sweep releases the permit once the group is
 gone. Windows has no process groups: the permit is released when the command
 exits.
 
+**The runner tells the end of its job.** A sweep sees that the processes are
+gone, not how they ended. When it is the first to find a job of `start_job` gone
+and its exit code is not known, it leaves the release, which carries the exit
+code, to the runner until the next sweep. That one releases the permit: the
+runner is gone too. A job of `attach_pid`, or one whose exit code was told
+(`command_exited`), is released by the first sweep.
+
 **A job needs no reader.** The output of a `run_with_permit` job goes to a file
 of `<state dir>/jobs`, for the MCP server, the OpenCode plugin and Hermes
 (`src/shared/job-output.ts`), so a job that writes goes on when the process that
@@ -206,8 +213,8 @@ one is asked for.
   one. It is worked out when asked, and no permit depends on it.
 - **Nothing is learnt** from a run that was stopped (by `job_stop`, a signal or `timeout`),
   whose permit was taken back, or that ended in under half of its usual duration
-  (10 s when none is known) without being known to have succeeded: it failed, or the daemon saw
-  the processes of `attach_pid` end, whose exit code nobody tells. It is kept with its reason (`notLearnt`), for `explain`.
+  (10 s when none is known) without being known to have succeeded: it failed, or nobody told its exit code,
+  as for the processes of `attach_pid`. It is kept with its reason (`notLearnt`), for `explain`.
 - **A job that never ran** takes the forecast of the jobs of its family, else of its project:
   their middle duration and cores, their highest memory, and `guess` for its confidence.
 - **Bounds:** 500 jobs, those that ran the longest ago going first, and 90 days without a run.
