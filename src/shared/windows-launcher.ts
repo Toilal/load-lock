@@ -26,8 +26,13 @@ import type { WindowsCommand } from "./windows-command.js";
 type Order = { launch: string | WindowsCommand; cwd: string; env: NodeJS.ProcessEnv; hidden: boolean } | "read";
 type Answer = { token: string; pid: number } | "started" | { failed: { message: string; code?: string } };
 
-/** Runs in the launcher, from its source: it can use nothing of this module. */
-function launcher({ pipe, token }: { pipe: string; token: string }): void {
+/** A message as one line. readline also ends one at the two separators of Unicode, which JSON leaves as they are. */
+function lineOf(message: Order | Answer): string {
+  return `${JSON.stringify(message).replace(/[\u2028\u2029]/g, (c) => `\\u${c.charCodeAt(0).toString(16)}`)}\n`;
+}
+
+/** Runs in the launcher, from its source: it can use nothing of this module but what it is given. */
+function launcher({ pipe, token }: { pipe: string; token: string }, line: typeof lineOf): void {
   const { spawn } = require("node:child_process") as typeof import("node:child_process");
   const { connect } = require("node:net") as typeof import("node:net");
   const { createInterface } = require("node:readline") as typeof import("node:readline");
@@ -36,7 +41,7 @@ function launcher({ pipe, token }: { pipe: string; token: string }): void {
   let exitCode: number | undefined;
 
   const parent = connect(pipe);
-  const answer = (message: Answer) => parent.write(`${JSON.stringify(message)}\n`);
+  const answer = (message: Answer) => parent.write(line(message));
   const cannotStart = (err: NodeJS.ErrnoException) => {
     exitCode = 127;
     answer({ failed: { message: err.message, code: err.code } });
@@ -57,8 +62,8 @@ function launcher({ pipe, token }: { pipe: string; token: string }): void {
 
   // Ctrl+C is for the command, which shares the console.
   for (const signal of ["SIGINT", "SIGBREAK"] as const) process.on(signal, () => {});
-  createInterface({ input: parent }).on("line", (line) => {
-    const order = JSON.parse(line) as Order;
+  createInterface({ input: parent }).on("line", (received) => {
+    const order = JSON.parse(received) as Order;
     if (order === "read") {
       read = true;
       parent.destroy();
@@ -112,7 +117,7 @@ export async function launchOnWindows(
         NODE_OPTIONS: undefined,
         // The OpenCode plugin runs in a program made with Bun, which runs a script only when told to be Bun.
         BUN_BE_BUN: "1",
-        [SOURCE_ENV]: `(${launcher.toString()})(${JSON.stringify({ pipe, token })})`,
+        [SOURCE_ENV]: `(${launcher.toString()})(${JSON.stringify({ pipe, token })}, ${lineOf.toString()})`,
         LOAD_LOCK_NODE: process.execPath,
       },
     };
@@ -128,7 +133,7 @@ export async function launchOnWindows(
     return await Promise.race([failure, talk(launch)]);
     async function talk(launch: string | WindowsCommand): Promise<Launched> {
       const { socket, answers, pid } = await greeted();
-      const tell = (order: Order) => socket.write(`${JSON.stringify(order)}\n`);
+      const tell = (order: Order) => socket.write(lineOf(order));
       tell({ launch, cwd: resolve(cwd ?? ""), env, hidden: !inTerminal });
       const answer = JSON.parse((await answers.next()).value as string) as Answer;
       tell("read");

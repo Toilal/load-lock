@@ -256,6 +256,16 @@ test("a job starts from a copy that was removed since, sees nothing of the launc
   assert.equal(job.output!.tail().trim(), "1101 undefined undefined kept");
 });
 
+test("a command and its environment may hold the line separators of Unicode", windows, async (t) => {
+  const d = await startDaemon(t);
+  const env = { ...d.env, LL_TEST: "a\u2028b\u2029c" };
+  const print = "console.log(JSON.stringify([process.argv[1], process.env.LL_TEST]))";
+  const res = await runCli({ env }, run("node", "-e", print, "d\u2028e"));
+  assert.deepEqual(JSON.parse(res.stdout || "null"), ["d\u2028e", env.LL_TEST], res.stderr);
+  const missing = await runCli({ env }, run("no\u2028command", "x"));
+  assert.match(missing.stderr, /ENOENT; the permit was released/);
+});
+
 test("a relative working directory is that of the caller, not of the launcher", windows, async (t) => {
   const client = (await startDaemon(t)).client();
   const { entry } = await client.request<any>("acquire", { agentId: "test", opKey: "relative", reason: "test", cwd: process.cwd() });
