@@ -2145,8 +2145,8 @@ development and testing happened on Linux). The transport adapter is
 implemented in `src/shared/transport.ts` and its logic is covered by
 `src/test/platform.test.ts` (endpoint resolution, pipe naming, probe,
 liveness, and job-tree kill paths, exercised via platform
-injection on Linux) — but nothing in this subsection has been executed on
-Windows. It is a ready-to-run procedure with *expected* outcomes, to be
+injection on Linux) — but, the start of jobs aside, nothing in this subsection has been
+executed on Windows. It is a ready-to-run procedure with *expected* outcomes, to be
 verified and recorded by someone with a Windows setup.
 
 What the adapter does:
@@ -2161,6 +2161,10 @@ What the adapter does:
   exits with "denied" if a live daemon answers (same semantics as the
   POSIX socket claim). Because a named pipe is a kernel object, there is
   no stale-socket file to clean up.
+- Jobs: a command runs under a launcher that outlives its caller, whose pid is
+  that of the job, with a hidden console. `load-lock run` in a terminal
+  shares the console of the terminal instead: Ctrl+C reaches the command.
+  This part runs on a real Windows, in the CI.
 
 1. Install Node 20+ on Windows and install the package:
 
