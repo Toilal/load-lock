@@ -18,7 +18,7 @@ import { type ChildProcess, spawn, type StdioOptions } from "node:child_process"
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { createServer, type Socket } from "node:net";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 import type { WindowsCommand } from "./windows-command.js";
@@ -129,7 +129,7 @@ export async function launchOnWindows(
     async function talk(launch: string | WindowsCommand): Promise<Launched> {
       const { socket, answers, pid } = await greeted();
       const tell = (order: Order) => socket.write(`${JSON.stringify(order)}\n`);
-      tell({ launch, cwd: cwd ?? process.cwd(), env, hidden: !inTerminal });
+      tell({ launch, cwd: resolve(cwd ?? ""), env, hidden: !inTerminal });
       const answer = JSON.parse((await answers.next()).value as string) as Answer;
       tell("read");
       if (typeof answer === "object" && "failed" in answer) throw Object.assign(new Error(answer.failed.message), { code: answer.failed.code });

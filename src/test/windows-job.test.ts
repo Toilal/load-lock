@@ -256,6 +256,14 @@ test("a job starts from a copy that was removed since, sees nothing of the launc
   assert.equal(job.output!.tail().trim(), "1101 undefined undefined kept");
 });
 
+test("a relative working directory is that of the caller, not of the launcher", windows, async (t) => {
+  const client = (await startDaemon(t)).client();
+  const { entry } = await client.request<any>("acquire", { agentId: "test", opKey: "relative", reason: "test", cwd: process.cwd() });
+  const job = await startJobUnderPermit(client, entry.permitToken, "cd", { cwd: "dist" });
+  await jobSettled(job);
+  assert.equal(job.output!.tail().trim(), join(process.cwd(), "dist"));
+});
+
 test("a program with windows shows them, given as a command or in a shell line", windows, async (t) => {
   const d = await startDaemon(t);
   const dir = tempDir("ll-window-", t);
