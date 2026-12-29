@@ -1,52 +1,52 @@
 /**
- * The process that a job of Windows needs beside it, run from memory: the
- * files of this copy may be gone while a session still runs it.
+ * The process that stands for a job on Windows: it runs the command and exits
+ * with its code. It outlives its parent, as only a process does that Node did
+ * not start as an ordinary child, in one of two ways:
  *
- * Started detached, it outlives its parent but has no console. It serves one
- * of two ways, once its parent has read that it is ready:
+ * - detached. It has no console then, and each console program started by a
+ *   command without one opens a window of its own and writes there: so the
+ *   command gets a hidden console, which the programs that it starts share.
+ * - in a terminal, whose console the command is to share: behind a `cmd.exe`,
+ *   which alone ends with the parent.
  *
- * - `launch`: it runs the command and exits with its code, its pid being that
- *   of the job. Each console program started by a command without a console
- *   opens a window of its own and writes there, so the command gets a hidden
- *   one, which the programs that it starts share. A parent that goes before it
- *   has read that the command started tracks nothing: the command is ended.
- * - `guard`: the command shares the terminal of the parent. Windows ends it
- *   with the parent, but not the programs that it started: the guard does.
+ * It runs from memory: the files of this copy may be gone while a session
+ * still runs it. It talks with its parent over a named pipe, as `cmd.exe` does
+ * not pass the IPC channel of Node on. A parent that goes before it has read
+ * that the command started tracks nothing: the command is ended.
  */
+import { type ChildProcess, spawn, type StdioOptions } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { createServer, type Socket } from "node:net";
+import { dirname } from "node:path";
+import { createInterface } from "node:readline";
+
 import type { WindowsCommand } from "./windows-command.js";
 
-export type LauncherOrder =
-  | { launch: string | WindowsCommand; env: NodeJS.ProcessEnv }
-  /** The command, and when it started at the earliest: the pid of its parent may have been that of a parent long gone. */
-  | { guard: { pid: number; since: number } }
-  /** The answer to `launch` was read. */
-  | "read";
-export type LauncherAnswer = "ready" | "started" | { failed: { message: string; code?: string } };
+type Order = { launch: string | WindowsCommand; cwd: string; env: NodeJS.ProcessEnv; hidden: boolean } | "read";
+type Answer = { token: string; pid: number } | "started" | { failed: { message: string; code?: string } };
 
 /** Runs in the launcher, from its source: it can use nothing of this module. */
-function launcher(): void {
+function launcher({ pipe, token }: { pipe: string; token: string }): void {
   const { spawn } = require("node:child_process") as typeof import("node:child_process");
-  let command: import("node:child_process").ChildProcess | undefined;
-  let guarded: { pid: number; since: number } | undefined;
+  const { connect } = require("node:net") as typeof import("node:net");
+  const { createInterface } = require("node:readline") as typeof import("node:readline");
+  let command: ChildProcess | undefined;
   let read = false;
   let exitCode: number | undefined;
 
-  const answer = (message: LauncherAnswer) => process.connected && process.send!(message, undefined, undefined, () => {});
-  const runThenExit = (file: string, args: string[]) => {
-    const child = spawn(file, args, { stdio: "ignore", windowsHide: true });
-    child.once("error", () => process.exit(1));
-    child.once("exit", () => process.exit(1));
-  };
+  const parent = connect(pipe);
+  const answer = (message: Answer) => parent.write(`${JSON.stringify(message)}\n`);
   const cannotStart = (err: NodeJS.ErrnoException) => {
     exitCode = 127;
     answer({ failed: { message: err.message, code: err.code } });
   };
-  const start = (launch: string | WindowsCommand, env: NodeJS.ProcessEnv) => {
-    const options = { stdio: "inherit", env } as const;
+  const start = ({ launch, cwd, env, hidden }: Exclude<Order, "read">) => {
+    const options = { stdio: "inherit", cwd, env } as const;
     command =
       typeof launch === "string"
-        ? spawn(launch, { ...options, shell: true, windowsHide: true })
-        : spawn(launch.file, launch.args, { ...options, windowsHide: !launch.graphical, windowsVerbatimArguments: launch.windowsVerbatimArguments });
+        ? spawn(launch, { ...options, shell: true, windowsHide: hidden })
+        : spawn(launch.file, launch.args, { ...options, windowsHide: hidden && !launch.graphical, windowsVerbatimArguments: launch.windowsVerbatimArguments });
     command.once("spawn", () => answer("started"));
     command.once("error", cannotStart);
     command.once("exit", (code) => {
@@ -55,44 +55,109 @@ function launcher(): void {
     });
   };
 
-  process.on("message", (order: LauncherOrder) => {
+  // Ctrl+C is for the command, which shares the console.
+  for (const signal of ["SIGINT", "SIGBREAK"] as const) process.on(signal, () => {});
+  createInterface({ input: parent }).on("line", (line) => {
+    const order = JSON.parse(line) as Order;
     if (order === "read") {
       read = true;
-      // Closed from this side: closed from its own, the parent would never see the "close" of this process.
-      process.disconnect();
-    } else if ("guard" in order) {
-      guarded = order.guard;
-    } else {
-      try {
-        start(order.launch, order.env);
-      } catch (err) {
-        // Node throws some failures, as that of a file that is no program.
-        cannotStart(err as NodeJS.ErrnoException);
-      }
+      parent.destroy();
+      return;
+    }
+    try {
+      start(order);
+    } catch (err) {
+      // Node throws some failures, as that of a file that is no program.
+      cannotStart(err as NodeJS.ErrnoException);
     }
   });
-  process.once("disconnect", () => {
-    if (read) {
-      if (exitCode !== undefined) process.exit(exitCode);
-    } else if (guarded) {
-      const started = `[DateTimeOffset]::FromUnixTimeMilliseconds(${guarded.since}).LocalDateTime`;
-      const orphans = `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${guarded.pid}' | Where-Object { $_.CreationDate -ge ${started} }`;
-      runThenExit(`${process.env.SystemRoot || "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`, [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `${orphans} | ForEach-Object { taskkill /PID $_.ProcessId /T /F }`,
-      ]);
-    } else if (command?.pid !== undefined && exitCode === undefined) {
-      runThenExit("taskkill", ["/PID", String(command.pid), "/T", "/F"]);
-    } else {
-      process.exit(1);
-    }
+  parent.on("error", () => {});
+  parent.once("close", () => {
+    if (exitCode !== undefined) process.exit(exitCode);
+    if (read) return;
+    if (command?.pid === undefined) process.exit(1);
+    const kill = spawn("taskkill", ["/PID", String(command.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    for (const event of ["error", "exit"]) kill.once(event, () => process.exit(1));
   });
-  answer("ready");
+  answer({ token, pid: process.pid });
 }
 
-export const LAUNCHER_ARGS = ["-e", `(${launcher.toString()})()`];
+const SOURCE_ENV = "LOAD_LOCK_LAUNCHER";
+/** Without double quotes, for cmd.exe. Bun hides `require` from eval(). */
+const RUN_SOURCE = `new Function('require', process.env.${SOURCE_ENV})(require)`;
 
-/** The OpenCode plugin runs in a program made with Bun, which runs a script only when told to be Bun. The command never sees these. */
-export const launcherEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => ({ ...env, NODE_OPTIONS: undefined, BUN_BE_BUN: "1" });
+export interface Launched {
+  /** Exits when the launcher does, with its code. */
+  child: ChildProcess;
+  /** The launcher. */
+  pid: number;
+}
+
+/** Runs `launch` under a launcher, in the terminal of this process when `inTerminal`. Rejects when it did not start. */
+export async function launchOnWindows(
+  launch: string | WindowsCommand,
+  { cwd, env, stdio, inTerminal }: { cwd?: string; env: NodeJS.ProcessEnv; stdio: StdioOptions; inTerminal: boolean },
+): Promise<Launched> {
+  const [pipe, token] = [`\\\\.\\pipe\\load-lock-job-${randomBytes(16).toString("hex")}`, randomBytes(16).toString("hex")];
+  const server = createServer();
+  server.listen(pipe);
+  await once(server, "listening");
+  try {
+    const options = {
+      // Not that of the command: cmd.exe leaves a network directory for another.
+      cwd: dirname(process.execPath),
+      stdio,
+      env: {
+        ...env,
+        NODE_OPTIONS: undefined,
+        // The OpenCode plugin runs in a program made with Bun, which runs a script only when told to be Bun.
+        BUN_BE_BUN: "1",
+        [SOURCE_ENV]: `(${launcher.toString()})(${JSON.stringify({ pipe, token })})`,
+        LOAD_LOCK_NODE: process.execPath,
+      },
+    };
+    const child = inTerminal
+      ? spawn(env.ComSpec || "cmd.exe", ["/v:OFF", "/d", "/s", "/c", `""%LOAD_LOCK_NODE%" -e "${RUN_SOURCE}""`], { ...options, windowsVerbatimArguments: true })
+      : spawn(process.execPath, ["-e", RUN_SOURCE], { ...options, detached: true });
+    const failure = new Promise<never>((_, reject) => {
+      child.on("error", reject);
+      child.once("exit", (code) => reject(new Error(`the launcher of the command ended with code ${code}`)));
+    });
+    // Once it has started nobody waits for its failure any more.
+    failure.catch(() => {});
+    return await Promise.race([failure, talk(launch)]);
+    async function talk(launch: string | WindowsCommand): Promise<Launched> {
+      const { socket, answers, pid } = await greeted();
+      const tell = (order: Order) => socket.write(`${JSON.stringify(order)}\n`);
+      tell({ launch, cwd: cwd ?? process.cwd(), env, hidden: !inTerminal });
+      const answer = JSON.parse((await answers.next()).value as string) as Answer;
+      tell("read");
+      if (typeof answer === "object" && "failed" in answer) throw Object.assign(new Error(answer.failed.message), { code: answer.failed.code });
+      return { child, pid };
+    }
+  } finally {
+    server.close();
+  }
+
+  /** The connection of the launcher: any other that finds the pipe is given nothing. */
+  function greeted(): Promise<{ socket: Socket; answers: AsyncIterator<string>; pid: number }> {
+    return new Promise((resolve) =>
+      server.on("connection", async (socket) => {
+        socket.on("error", () => {});
+        const answers = createInterface({ input: socket })[Symbol.asyncIterator]();
+        const { value, done } = await answers.next();
+        const greeting = done ? undefined : parsed(value);
+        if (greeting?.token === token) resolve({ socket, answers, pid: greeting.pid });
+        else socket.destroy();
+      }),
+    );
+  }
+}
+
+function parsed(line: string): { token?: string; pid: number } | undefined {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return undefined;
+  }
+}

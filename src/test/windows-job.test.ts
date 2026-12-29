@@ -4,13 +4,11 @@ import { connectMcp } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { jobSettled, startJobUnderPermit } from "../shared/run-job.js";
 import { windowsCommand } from "../shared/windows-command.js";
-import { LAUNCHER_ARGS, launcherEnv, type LauncherOrder } from "../shared/windows-launcher.js";
 
 const windows = { skip: process.platform !== "win32" && "Windows only" };
 const run = (...argv: string[]) => ["run", "--reason", "test", "--", ...argv];
@@ -138,45 +136,105 @@ test("a job outlives the process that started it, and ends with its launcher", w
   await until("the permit is released", async () => (await holders()).length === 0);
 });
 
-/** A launcher as startJobUnderPermit starts it, ready for its order. */
-async function readyLauncher(t: CleanupScope) {
-  const launcher = trackChild(spawn(process.execPath, LAUNCHER_ARGS, { env: launcherEnv(process.env), detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] }), t);
-  assert.deepEqual(await once(launcher, "message"), ["ready", undefined]);
-  return { launcher, tell: (order: LauncherOrder) => launcher.send(order), exited: once(launcher, "exit") };
-}
-
 test("a command whose caller goes before it knows of its start does not run on", windows, async (t) => {
-  const before = await readyLauncher(t);
-  before.launcher.disconnect();
-  await before.exited;
-
-  const during = await readyLauncher(t);
   const dir = tempDir("ll-orphan-", t);
   const pidFile = join(dir, "pid");
   writeFileSync(join(dir, "job.js"), longRun(pidFile));
-  // Started by a shell, which Windows would end alone with the launcher.
-  during.tell({ launch: `"${process.execPath}" "${join(dir, "job.js")}"`, env: process.env });
+  const launcher = pathToFileURL(join(dirname(cliMainPath), "..", "shared", "windows-launcher.js")).href;
+  // Killed as it is about to write `at`: the order to start, or that it knows of the start. The shell is what Windows would end alone.
+  const caller = (at: string) => `import { Socket } from "node:net"; import { existsSync } from "node:fs"; import { launchOnWindows } from ${JSON.stringify(launcher)};
+    const write = Socket.prototype.write;
+    Socket.prototype.write = function (data, ...rest) {
+      if (!String(data).startsWith(${JSON.stringify(at)})) return write.call(this, data, ...rest);
+      while (${at === '"read"'} && !existsSync(${JSON.stringify(pidFile)}));
+      process.kill(process.pid, "SIGKILL");
+    };
+    await launchOnWindows(${JSON.stringify(`"${process.execPath}" "${join(dir, "job.js")}"`)}, { env: process.env, stdio: "ignore", inTerminal: false });`;
+  const goes = (at: string) => spawnSync(process.execPath, ["--input-type=module", "-e", caller(at)], { encoding: "utf8", timeout: 10_000 });
+
+  assert.equal(goes('{"launch"').status, 1);
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  assert.equal(existsSync(pidFile), false);
+  const during = goes('"read"');
+  assert.equal(during.status, 1, during.stderr);
   const command = await pidIn(pidFile);
-  during.launcher.disconnect();
-  await during.exited;
   await until("the command has ended", () => !isRunning(command));
 });
 
-test("in a terminal, a command shares the console, and all that it started ends with load-lock run", windows, async (t) => {
+const RUN_PS1 = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"];
+const CONSOLE_API = `Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll")]public static extern bool GenerateConsoleCtrlEvent(uint e, uint g);[DllImport("kernel32.dll")]public static extern bool SetConsoleCtrlHandler(IntPtr h, bool add);'`;
+
+/** `load-lock run` in a terminal, whose console is hidden; gives the pid of the run once its job is tracked. */
+async function runInTerminal(t: CleanupScope, d: DaemonHandle, ...args: string[]): Promise<{ runner: number; job: number }> {
+  const line = `"${process.execPath}" "${cliMainPath}" run --reason test ${args.map((arg) => `"${arg}"`).join(" ")} <CONIN$ >CONOUT$`;
+  const dir = tempDir("ll-console-", t);
+  writeFileSync(join(dir, "run.cmd"), `@${line}\r\n`);
+  // A process may be born deaf to Ctrl+C, as are then those it starts: the console is given to one that hears it.
+  writeFileSync(join(dir, "console.ps1"), `${CONSOLE_API}; [void][W.K]::SetConsoleCtrlHandler([IntPtr]::Zero, $false); cmd.exe /d /c "${join(dir, "run.cmd")}"`);
+  trackChild(spawn("powershell.exe", [...RUN_PS1, join(dir, "console.ps1")], { env: d.env, stdio: "ignore", windowsHide: true }), t);
+  await until("the job is tracked", async () => (await holdersOf(d))[0]?.pid !== undefined);
+  const [{ opKey, pid: job }] = await holdersOf(d);
+  t.after(async () => {
+    if (isRunning(job)) process.kill(job);
+  });
+  return { runner: Number(/-(\d+)$/.exec(opKey)![1]), job };
+}
+
+for (const [kind, argv] of [["a program", [process.execPath, "build.js"]], ["a shell line", ["job.cmd"]]] as const) test(`in a terminal, ${kind} shares the console, and holds its permit when load-lock run is killed`, windows, async (t) => {
   const d = await startDaemon(t);
   const dir = tempDir("ll-terminal-", t);
   const [script, pidFile, ttyFile] = [join(dir, "job.js"), join(dir, "pid"), join(dir, "tty")];
   writeFileSync(script, `require("fs").writeFileSync(${JSON.stringify(ttyFile)}, String(process.stdin.isTTY)); ${longRun(pidFile)}`);
+  // What Node starts through a shell is what Windows leaves running when it ends the rest.
+  writeFileSync(join(dir, "build.js"), `require("child_process").spawnSync(${JSON.stringify(`"${process.execPath}" "${script}"`)}, { shell: true, stdio: "inherit" })`);
   writeFileSync(join(dir, "job.cmd"), `@"${process.execPath}" "${script}"\r\n`);
-  // cmd.exe has a console of its own here, hidden, and gives it to the run.
-  const line = `""${process.execPath}" "${cliMainPath}" run --reason test -- "${join(dir, "job.cmd")}" x <CONIN$ >CONOUT$"`;
-  trackChild(spawn("cmd.exe", ["/d", "/s", "/c", line], { env: d.env, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true }), t);
+  const { runner, job } = await runInTerminal(t, d, "--cwd", dir, "--", ...argv);
   const command = await pidIn(pidFile);
   assert.equal(readFileSync(ttyFile, "utf8"), "true");
-  await until("the job is tracked", async () => (await holdersOf(d))[0]?.pid !== undefined);
-  const [{ opKey }] = await holdersOf(d);
-  process.kill(Number(/-(\d+)$/.exec(opKey)![1]), "SIGKILL");
-  await until("the program started by the batch file has ended", () => !isRunning(command));
+
+  process.kill(runner, "SIGKILL");
+  await until("the run is gone", () => !isRunning(runner));
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  assert.ok(isRunning(command));
+  assert.equal((await holdersOf(d)).length, 1, "held across sweeps");
+  spawnSync("taskkill", ["/PID", String(job), "/T", "/F"]);
+  await until("the command has ended", () => !isRunning(command));
+  await until("the permit is released", async () => (await holdersOf(d)).length === 0);
+});
+
+test("in a terminal, a command has its working directory, even on the network, and its exit code is told", windows, async (t) => {
+  const d = await startDaemon(t);
+  const dir = tempDir("ll-cwd-", t);
+  const share = `\\\\127.0.0.1\\${dir.replace(":", "$")}`;
+  // Node looks for one up to the root of the share, which it cannot read.
+  writeFileSync(join(dir, "package.json"), "{}");
+  writeFileSync(join(dir, "job.js"), 'require("fs").writeFileSync("cwd", process.cwd()); setTimeout(() => process.exit(7), 1500)');
+  for (const cwd of existsSync(share) ? [dir, share] : [dir]) {
+    const status = join(dir, "status");
+    rmSync(status, { force: true });
+    await runInTerminal(t, d, "--status-file", status, "--cwd", cwd, "--", process.execPath, "job.js");
+    await until("the exit code is told", () => existsSync(status) && /exitCode/.test(readFileSync(status, "utf8")));
+    assert.equal(JSON.parse(readFileSync(status, "utf8")).exitCode, 7);
+    assert.equal(readFileSync(join(dir, "cwd"), "utf8").toLowerCase(), cwd.toLowerCase());
+    await until("the permit is released", async () => (await holdersOf(d)).length === 0);
+  }
+  const lost = await runCli(d, ["run", "--reason", "test", "--cwd", join(dir, "none"), "--", "node", "x"]);
+  assert.match(lost.stderr, /the working directory ".*none" does not exist or cannot be entered; the permit was released/);
+});
+
+test("Ctrl+C in a terminal reaches the command, whose exit code is still told", windows, async (t) => {
+  const d = await startDaemon(t);
+  const dir = tempDir("ll-ctrl-c-", t);
+  const [script, pidFile, status] = [join(dir, "job.js"), join(dir, "pid"), join(dir, "status")];
+  writeFileSync(join(dir, "ctrl-c.ps1"), `${CONSOLE_API}; [W.K]::GenerateConsoleCtrlEvent(0, 0)`);
+  const pressed = JSON.stringify([...RUN_PS1, join(dir, "ctrl-c.ps1")]);
+  writeFileSync(script, `process.on("SIGINT", () => setTimeout(() => process.exit(5), 700)); ${longRun(pidFile)}
+    setTimeout(() => require("child_process").spawn("powershell.exe", ${pressed}, { stdio: "ignore" }), 500);`);
+  await runInTerminal(t, d, "--status-file", status, "--", process.execPath, script);
+  const command = await pidIn(pidFile);
+  await until("the command has ended", () => !isRunning(command));
+  await until("the exit code is told", () => existsSync(status) && /exitCode/.test(readFileSync(status, "utf8")));
+  assert.equal(JSON.parse(readFileSync(status, "utf8")).exitCode, 5);
   await until("the permit is released", async () => (await holdersOf(d)).length === 0);
 });
 
@@ -189,7 +247,7 @@ test("a job starts from a copy that was removed since, sees nothing of the launc
   rmSync(join(copy, "shared"), { recursive: true });
 
   const paths = Array.from({ length: 1_100 }, (_, i) => `C:\\repo\\src\\a\\b${i}.ts`);
-  const print = "console.log(process.argv.length, process.env.BUN_BE_BUN, process.env.NODE_CHANNEL_FD, process.env.LL_TEST)";
+  const print = "console.log(process.argv.length, process.env.BUN_BE_BUN, process.env.LOAD_LOCK_LAUNCHER, process.env.LL_TEST)";
   process.env.LL_TEST = "kept";
   t.after(() => delete process.env.LL_TEST);
   const { entry } = await client.request<any>("acquire", { agentId: "test", opKey: "removed", reason: "test", cwd: process.cwd() });

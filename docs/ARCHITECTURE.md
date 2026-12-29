@@ -143,10 +143,9 @@ exits. There the command runs under a small launcher
 (`src/shared/windows-launcher.ts`), whose pid is that of the job: it outlives
 the helper, and gives the command a hidden console, without which each program
 that the command starts opens a window and writes there instead of in the
-output. The launcher runs from memory, and starts the command only for a caller
-that is still there. A command run from a terminal shares its console instead,
-and ends with `load-lock run`; a guard, the same process in another role, then
-ends what the command started.
+output. A command run from a terminal shares the console of the terminal
+instead, and its launcher outlives the helper too. The launcher runs from
+memory, and starts the command only for a caller that is still there.
 
 **The runner tells the end of its job.** A sweep sees that the processes are
 gone, not how they ended. When it is the first to find a job of `start_job` gone

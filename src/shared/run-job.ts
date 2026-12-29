@@ -7,7 +7,7 @@
  * processes of the group outlive the command, it is left to the daemon, whose
  * liveness sweep releases it once the group is gone.
  */
-import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
+import { spawn, type StdioOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 
@@ -18,8 +18,8 @@ import { type ErrorCode, isUnknownMethod, type PermitInfoResult, ProtocolError, 
 import { jobOf } from "./recognise.js";
 import { isWindows, killProcessGroup, processGroupAlive } from "./transport.js";
 import type { WaitableAdapterJob } from "./wait-completion.js";
-import { type WindowsCommand, windowsCommand } from "./windows-command.js";
-import { LAUNCHER_ARGS, type LauncherAnswer, launcherEnv, type LauncherOrder } from "./windows-launcher.js";
+import { windowsCommand } from "./windows-command.js";
+import { launchOnWindows, type Launched } from "./windows-launcher.js";
 
 export interface PermitJob extends WaitableAdapterJob {
   /** Also the id of the job's process group (POSIX). */
@@ -88,9 +88,9 @@ export async function startJobUnderPermit(
 
   const recognised = jobOf(command, opts.cwd ?? process.cwd());
   const output = outputOf(opts.stdio, client.stateDirPath());
-  let child: ChildProcess;
+  let spawned: Launched;
   try {
-    child = await spawnGroup(command, opts.cwd, output?.stdio ?? "inherit", { ...process.env, [JOB_MARK_ENV]: jobMark(permitToken) });
+    spawned = await spawnGroup(command, opts.cwd, output?.stdio ?? "inherit", { ...process.env, [JOB_MARK_ENV]: jobMark(permitToken) });
   } catch (err) {
     output?.finish();
     const cause = `cannot start command: ${spawnFailure(err as NodeJS.ErrnoException, opts.cwd)}`;
@@ -101,8 +101,8 @@ export async function startJobUnderPermit(
     throw new JobStartError("cannot_start", `${cause}; ${whatBecame(released)}`);
   }
 
+  const { child, pid } = spawned;
   output?.started(child);
-  const pid = child.pid!;
   opts.onSpawn?.(pid, output?.path);
   const job: PermitJob = {
     id: `job_${pid}_${Math.random().toString(36).slice(2, 8)}`,
@@ -260,66 +260,17 @@ function outputOf(stdio: StartJobOpts["stdio"], stateDir: string): JobOutput | u
   return stdio === "file" ? outputForCaller(stateDir) : captureOutput(stateDir);
 }
 
-/** Spawns `command` as the leader of its own process group; rejects when it did not start. */
-function spawnGroup(command: string | string[], cwd: string | undefined, stdio: StdioOptions, env: NodeJS.ProcessEnv): Promise<ChildProcess> {
-  if (isWindows()) return spawnOnWindows(command, cwd, stdio, env);
+/** Spawns `command` as the leader of its own process group, or under a launcher on Windows; rejects when it did not start. */
+function spawnGroup(command: string | string[], cwd: string | undefined, stdio: StdioOptions, env: NodeJS.ProcessEnv): Promise<Launched> {
+  if (isWindows()) {
+    const inTerminal = stdio === "inherit" && [process.stdin, process.stdout, process.stderr].some((stream) => stream.isTTY);
+    return launchOnWindows(typeof command === "string" ? command : windowsCommand(command, cwd), { cwd, env, stdio, inTerminal });
+  }
   return new Promise((resolve, reject) => {
     const opts = { cwd, env, detached: true, stdio };
     const child = typeof command === "string" ? spawn(command, { ...opts, shell: true }) : spawn(command[0], command.slice(1), opts);
     child.on("error", reject);
-    if (child.pid !== undefined) resolve(child);
-  });
-}
-
-/**
- * Windows has no process groups: the process that stands for the job is the
- * launcher of the command, or the command itself, which a guard follows, when
- * it writes to the terminal of its caller. See windows-launcher.ts.
- */
-async function spawnOnWindows(command: string | string[], cwd: string | undefined, stdio: StdioOptions, env: NodeJS.ProcessEnv): Promise<ChildProcess> {
-  const launch = typeof command === "string" ? command : windowsCommand(command, cwd);
-  const inTerminal = stdio === "inherit" && [process.stdin, process.stdout, process.stderr].some((stream) => stream.isTTY);
-  const streams = inTerminal ? ["ignore" as const, "ignore" as const, "ignore" as const] : Array.isArray(stdio) ? stdio : [stdio, stdio, stdio];
-  const launcher = spawn(process.execPath, LAUNCHER_ARGS, { cwd, env: launcherEnv(env), detached: true, stdio: [...streams, "ipc"] });
-  const tell = (order: LauncherOrder) => launcher.send(order, () => {});
-  await launcherAnswer(launcher);
-  if (inTerminal) {
-    const since = Date.now();
-    try {
-      const child = await spawnInTerminal(launch, cwd, env);
-      child.once("exit", () => launcher.kill());
-      tell({ guard: { pid: child.pid!, since } });
-      return child;
-    } catch (err) {
-      launcher.kill();
-      throw err;
-    }
-  }
-  tell({ launch, env });
-  const answer = await launcherAnswer(launcher);
-  tell("read");
-  if (typeof answer === "object") throw Object.assign(new Error(answer.failed.message), { code: answer.failed.code });
-  return launcher;
-}
-
-function launcherAnswer(launcher: ChildProcess): Promise<LauncherAnswer> {
-  return new Promise((resolve, reject) => {
-    launcher.on("error", reject);
-    launcher.once("exit", (code) => reject(new Error(`the launcher of the command ended with code ${code}`)));
-    launcher.once("message", (answer) => resolve(answer as LauncherAnswer));
-  });
-}
-
-/** Resolves in the same turn as the start, before anything can end this process. */
-function spawnInTerminal(launch: string | WindowsCommand, cwd: string | undefined, env: NodeJS.ProcessEnv): Promise<ChildProcess> {
-  return new Promise((resolve, reject) => {
-    const opts = { cwd, env, stdio: "inherit" as const };
-    const child =
-      typeof launch === "string"
-        ? spawn(launch, { ...opts, shell: true })
-        : spawn(launch.file, launch.args, { ...opts, windowsVerbatimArguments: launch.windowsVerbatimArguments });
-    child.on("error", reject);
-    if (child.pid !== undefined) resolve(child);
+    if (child.pid !== undefined) resolve({ child, pid: child.pid });
   });
 }
 
