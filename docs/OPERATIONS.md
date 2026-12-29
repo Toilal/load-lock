@@ -2145,8 +2145,8 @@ development and testing happened on Linux). The transport adapter is
 implemented in `src/shared/transport.ts` and its logic is covered by
 `src/test/platform.test.ts` (endpoint resolution, pipe naming, probe,
 liveness, and job-tree kill paths, exercised via platform
-injection on Linux) — but nothing in this subsection has been executed on
-Windows. It is a ready-to-run procedure with *expected* outcomes, to be
+injection on Linux) — but, the start of jobs aside, nothing in this subsection has been
+executed on Windows. It is a ready-to-run procedure with *expected* outcomes, to be
 verified and recorded by someone with a Windows setup.
 
 What the adapter does:
