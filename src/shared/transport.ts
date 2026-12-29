@@ -189,7 +189,8 @@ export function killProcessGroup(
     const args = ["/PID", String(pid), "/T"];
     if (signal === "SIGKILL") args.push("/F");
     try {
-      const child = spawn("taskkill", args, { stdio: "ignore", windowsHide: true });
+      // Detached: Windows would end it with a caller that exits at once.
+      const child = spawn("taskkill", args, { stdio: "ignore", detached: true });
       child.once("error", () => {
         /* taskkill missing — nothing we can do; swallow */
       });

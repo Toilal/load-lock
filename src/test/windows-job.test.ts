@@ -46,6 +46,14 @@ test("an alias of the Microsoft Store is taken before a later program of the sam
   assert.equal(windowsCommand([alias!.slice(0, -4), "x"], later, { PATH: `${join(later, "none")};${later}` }).file, join(later, alias!));
 });
 
+test("a job killed by a process that exits at once ends", windows, async (t) => {
+  const sleep = trackChild(spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { detached: true, stdio: "ignore" }), t);
+  const transport = pathToFileURL(join(dirname(cliMainPath), "..", "shared", "transport.js")).href;
+  const script = `import { killProcessGroup } from ${JSON.stringify(transport)}; killProcessGroup(${sleep.pid}, "SIGKILL"); process.exit(0);`;
+  assert.equal(spawnSync(process.execPath, ["--input-type=module", "-e", script]).status, 0);
+  await until("the job has ended", () => !isRunning(sleep.pid!));
+});
+
 test("a command found by its bare name runs, with its output and its exit code", windows, async (t) => {
   const d = await startDaemon(t);
   const npm = await runCli(d, run("npm", "--version"));
