@@ -46,6 +46,13 @@ test("an alias of the Microsoft Store is taken before a later program of the sam
   assert.equal(windowsCommand([alias!.slice(0, -4), "x"], later, { PATH: `${join(later, "none")};${later}` }).file, join(later, alias!));
 });
 
+test("an entry of PATH that cannot be read is passed over", windows, (t) => {
+  const later = tempDir("ll-after-", t);
+  writeFileSync(join(later, "tool.cmd"), "");
+  const { args } = windowsCommand(["tool", "x"], later, { PATH: `\\\\127.0.0.1\\no-such-share;\\\\.\\pipe;${later}` });
+  assert.ok(args.at(-1)?.includes(join(later, "tool.cmd")), String(args));
+});
+
 test("a job killed by a process that exits at once ends", windows, async (t) => {
   const sleep = trackChild(spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { detached: true, stdio: "ignore" }), t);
   const transport = pathToFileURL(join(dirname(cliMainPath), "..", "shared", "transport.js")).href;

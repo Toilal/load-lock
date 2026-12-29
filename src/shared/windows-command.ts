@@ -3,7 +3,7 @@
  * files by their bare name, and refuses to start batch files such as `npm.cmd`
  * without a shell.
  */
-import { closeSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readSync, statSync } from "node:fs";
 import { win32 } from "node:path";
 
 export interface WindowsCommand {
@@ -43,9 +43,13 @@ function findCommand(name: string, cwd: string, path: string): string | undefine
 function isFile(path: string): boolean {
   try {
     return statSync(path).isFile();
-  } catch (err) {
-    // The aliases of the Microsoft Store run, but cannot be read.
-    return !["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "");
+  } catch {
+    // The aliases of the Microsoft Store run, and are links that cannot be followed.
+    try {
+      return !lstatSync(path).isDirectory();
+    } catch {
+      return false;
+    }
   }
 }
 
