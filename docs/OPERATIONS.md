@@ -2163,7 +2163,8 @@ What the adapter does:
   no stale-socket file to clean up.
 - Jobs: a command runs under a launcher that outlives its caller, whose pid is
   that of the job, with a hidden console. `load-lock run` in a terminal
-  shares the console of the terminal instead, and the command ends with it.
+  shares the console of the terminal instead, and the command ends with it,
+  what it started included.
   This part runs on a real Windows, in the CI.
 
 1. Install Node 20+ on Windows and install the package:

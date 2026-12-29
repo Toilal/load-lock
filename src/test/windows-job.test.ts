@@ -1,21 +1,31 @@
 /** How jobs start on Windows: the command is found, its arguments kept, its output whole, and no window opens. */
-import { cliMainPath, isRunning, runCli, startDaemon, tempDir, trackChild, until } from "./testutil.js";
+import { type CleanupScope, cliMainPath, type DaemonHandle, isRunning, runCli, startDaemon, tempDir, trackChild, until } from "./testutil.js";
 import { connectMcp } from "./surfaces.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { jobSettled, startJobUnderPermit } from "../shared/run-job.js";
 import { windowsCommand } from "../shared/windows-command.js";
+import { LAUNCHER_ARGS, launcherEnv, type LauncherOrder } from "../shared/windows-launcher.js";
 
 const windows = { skip: process.platform !== "win32" && "Windows only" };
 const run = (...argv: string[]) => ["run", "--reason", "test", "--", ...argv];
 const AWKWARD = ["a b", "", 'say "hi"', "50%", "%PATH%", "a&b|c>d<e^f", "!x!", "(y)", "end\\", "end \\", 'x\\"y', "é"];
+/** A command that writes its pid in `file`, then runs for 30 s. */
+const longRun = (file: string) => `require("fs").writeFileSync(${JSON.stringify(file)}, String(process.pid)); setTimeout(() => {}, 30000)`;
+const pidIn = async (file: string): Promise<number> => {
+  await until("the command runs", () => existsSync(file) && readFileSync(file, "utf8") !== "");
+  return Number(readFileSync(file, "utf8"));
+};
+const holdersOf = async (d: DaemonHandle) => (await d.client().request<any>("status")).pools[0].holders;
 const PRINT_ARGS = "console.log(JSON.stringify(process.argv.slice(2)))";
 
 test("a command that is not found is left for Node to refuse", () => {
-  assert.deepEqual(windowsCommand(["no-such-command", "a b"], "C:\\", { PATH: "" }), { file: "no-such-command", args: ["a b"] });
+  assert.deepEqual(windowsCommand(["no-such-command", "a b"], "C:\\", { PATH: "" }), { file: "no-such-command", args: ["a b"], graphical: false });
 });
 
 test("a command found by its bare name runs, with its output and its exit code", windows, async (t) => {
@@ -78,11 +88,9 @@ test("a job settles once it has ended, as the MCP server waits for before it exi
 test("a job outlives the process that started it, and ends with its launcher", windows, async (t) => {
   const d = await startDaemon(t);
   const pidFile = join(tempDir("ll-outlive-", t), "pid");
-  const code = `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setTimeout(() => {}, 30000)`;
-  const runner = trackChild(spawn(process.execPath, [cliMainPath, ...run("node", "-e", code)], { env: d.env, stdio: "ignore" }), t);
-  await until("the command runs", () => existsSync(pidFile) && readFileSync(pidFile, "utf8") !== "");
-  const command = Number(readFileSync(pidFile, "utf8"));
-  const holders = async () => (await d.client().request<any>("status")).pools[0].holders;
+  const runner = trackChild(spawn(process.execPath, [cliMainPath, ...run("node", "-e", longRun(pidFile))], { env: d.env, stdio: "ignore" }), t);
+  const command = await pidIn(pidFile);
+  const holders = () => holdersOf(d);
   await until("the job is tracked", async () => (await holders())[0]?.pid !== undefined);
   const [{ pid }] = await holders();
   t.after(() => isRunning(pid) && process.kill(pid));
@@ -95,4 +103,79 @@ test("a job outlives the process that started it, and ends with its launcher", w
   process.kill(pid);
   await until("the command has ended", () => !isRunning(command));
   await until("the permit is released", async () => (await holders()).length === 0);
+});
+
+/** A launcher as startJobUnderPermit starts it, ready for its order. */
+async function readyLauncher(t: CleanupScope) {
+  const launcher = trackChild(spawn(process.execPath, LAUNCHER_ARGS, { env: launcherEnv(process.env), detached: true, stdio: ["ignore", "ignore", "ignore", "ipc"] }), t);
+  assert.deepEqual(await once(launcher, "message"), ["ready", undefined]);
+  return { launcher, tell: (order: LauncherOrder) => launcher.send(order), exited: once(launcher, "exit") };
+}
+
+test("a command whose caller goes before it knows of its start does not run on", windows, async (t) => {
+  const before = await readyLauncher(t);
+  before.launcher.disconnect();
+  await before.exited;
+
+  const during = await readyLauncher(t);
+  const pidFile = join(tempDir("ll-orphan-", t), "pid");
+  during.tell({ launch: windowsCommand(["node", "-e", longRun(pidFile)]), env: process.env });
+  const command = await pidIn(pidFile);
+  during.launcher.disconnect();
+  await during.exited;
+  await until("the command has ended", () => !isRunning(command));
+});
+
+test("in a terminal, a command shares the console, and all that it started ends with load-lock run", windows, async (t) => {
+  const d = await startDaemon(t);
+  const dir = tempDir("ll-terminal-", t);
+  const [script, pidFile, ttyFile] = [join(dir, "job.js"), join(dir, "pid"), join(dir, "tty")];
+  writeFileSync(script, `require("fs").writeFileSync(${JSON.stringify(ttyFile)}, String(process.stdin.isTTY)); ${longRun(pidFile)}`);
+  writeFileSync(join(dir, "job.cmd"), `@"${process.execPath}" "${script}"\r\n`);
+  // cmd.exe has a console of its own here, hidden, and gives it to the run.
+  const line = `""${process.execPath}" "${cliMainPath}" run --reason test -- "${join(dir, "job.cmd")}" x <CONIN$ >CONOUT$"`;
+  trackChild(spawn("cmd.exe", ["/d", "/s", "/c", line], { env: d.env, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: true }), t);
+  const command = await pidIn(pidFile);
+  assert.equal(readFileSync(ttyFile, "utf8"), "true");
+  await until("the job is tracked", async () => (await holdersOf(d))[0]?.pid !== undefined);
+  const [{ opKey }] = await holdersOf(d);
+  process.kill(Number(/-(\d+)$/.exec(opKey)![1]), "SIGKILL");
+  await until("the program started by the batch file has ended", () => !isRunning(command));
+  await until("the permit is released", async () => (await holdersOf(d)).length === 0);
+});
+
+test("a job starts from a copy that was removed since, sees nothing of the launcher, and may have a long command line", windows, async (t) => {
+  const client = (await startDaemon(t)).client();
+  const copy = tempDir("ll-removed-", t);
+  writeFileSync(join(copy, "package.json"), '{ "type": "module" }');
+  cpSync(join(dirname(cliMainPath), "..", "shared"), join(copy, "shared"), { recursive: true });
+  const removed = (await import(pathToFileURL(join(copy, "shared", "run-job.js")).href)) as typeof import("../shared/run-job.js");
+  rmSync(join(copy, "shared"), { recursive: true });
+
+  const paths = Array.from({ length: 1_100 }, (_, i) => `C:\\repo\\src\\a\\b${i}.ts`);
+  const print = "console.log(process.argv.length, process.env.BUN_BE_BUN, process.env.NODE_CHANNEL_FD, process.env.LL_TEST)";
+  process.env.LL_TEST = "kept";
+  t.after(() => delete process.env.LL_TEST);
+  const { entry } = await client.request<any>("acquire", { agentId: "test", opKey: "removed", reason: "test", cwd: process.cwd() });
+  const job = await removed.startJobUnderPermit(client, entry.permitToken, ["node", "-e", print, ...paths]);
+  await removed.jobSettled(job);
+  assert.equal(job.output!.tail().trim(), "1101 undefined undefined kept");
+});
+
+test("a program with windows shows them, given as a command or in a shell line", windows, async (t) => {
+  const d = await startDaemon(t);
+  const dir = tempDir("ll-window-", t);
+  const [exe, seen] = [join(dir, "window.exe"), join(dir, "seen")];
+  const source = `using System;using System.Runtime.InteropServices;public class P{
+[DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern IntPtr CreateWindowExW(int x,string c,string n,int s,int l,int t,int w,int h,IntPtr p,IntPtr m,IntPtr i,IntPtr a);
+[DllImport("user32.dll")]static extern bool ShowWindow(IntPtr h,int c);[DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
+public static void Main(string[] a){var h=CreateWindowExW(0,"STATIC","load-lock test",0xCF0000,0,0,200,80,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);ShowWindow(h,1);System.IO.File.WriteAllText(a[0],h!=IntPtr.Zero&&IsWindowVisible(h)?"visible":"hidden");}}`;
+  const built = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `Add-Type -OutputType WindowsApplication -OutputAssembly '${exe}' -TypeDefinition ([Console]::In.ReadToEnd())`], { input: source, encoding: "utf8", windowsHide: true });
+  assert.ok(existsSync(exe), built.stderr);
+  for (const argv of [[exe, seen], [`"${exe}" "${seen}"`]]) {
+    rmSync(seen, { force: true });
+    assert.equal((await runCli(d, run(...argv))).code, 0);
+    await until("the window was shown", () => existsSync(seen) && readFileSync(seen, "utf8") !== "");
+    assert.equal(readFileSync(seen, "utf8"), "visible");
+  }
 });

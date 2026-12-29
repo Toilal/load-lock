@@ -10,7 +10,6 @@
 import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
 import { constants as osConstants } from "node:os";
-import { fileURLToPath } from "node:url";
 
 import type { LLClient } from "./client.js";
 import { JOB_MARK_ENV, jobMark } from "./job-mark.js";
@@ -19,8 +18,8 @@ import { type ErrorCode, isUnknownMethod, type PermitInfoResult, ProtocolError, 
 import { jobOf } from "./recognise.js";
 import { isWindows, killProcessGroup, processGroupAlive } from "./transport.js";
 import type { WaitableAdapterJob } from "./wait-completion.js";
-import { windowsCommand } from "./windows-command.js";
-import type { Launch, LaunchReport } from "./windows-launcher.js";
+import { type WindowsCommand, windowsCommand } from "./windows-command.js";
+import { LAUNCHER_ARGS, type LauncherAnswer, launcherEnv, type LauncherOrder } from "./windows-launcher.js";
 
 export interface PermitJob extends WaitableAdapterJob {
   /** Also the id of the job's process group (POSIX). */
@@ -67,7 +66,6 @@ export class JobStartError extends Error {
   }
 }
 
-const LAUNCHER = fileURLToPath(new URL("./windows-launcher.js", import.meta.url));
 const KILL_AFTER_MS = 5_000;
 /** How long the processes of a group may take to end after their shell. */
 const GROUP_EXIT_GRACE_MS = 500;
@@ -274,34 +272,54 @@ function spawnGroup(command: string | string[], cwd: string | undefined, stdio: 
 }
 
 /**
- * Windows has no process groups. A command that writes to the terminal of its
- * caller shares its console, and ends with it; any other runs under
- * windows-launcher.ts, whose process stands for the job.
+ * Windows has no process groups: the process that stands for the job is the
+ * launcher of the command, or the command itself, which a guard follows, when
+ * it writes to the terminal of its caller. See windows-launcher.ts.
  */
 async function spawnOnWindows(command: string | string[], cwd: string | undefined, stdio: StdioOptions, env: NodeJS.ProcessEnv): Promise<ChildProcess> {
-  const launch: Launch = typeof command === "string" ? command : windowsCommand(command, cwd);
-  if (stdio === "inherit" && [process.stdin, process.stdout, process.stderr].some((stream) => stream.isTTY)) {
-    const opts = { cwd, env, stdio };
+  const launch = typeof command === "string" ? command : windowsCommand(command, cwd);
+  const inTerminal = stdio === "inherit" && [process.stdin, process.stdout, process.stderr].some((stream) => stream.isTTY);
+  const streams = inTerminal ? ["ignore" as const, "ignore" as const, "ignore" as const] : Array.isArray(stdio) ? stdio : [stdio, stdio, stdio];
+  const launcher = spawn(process.execPath, LAUNCHER_ARGS, { cwd, env: launcherEnv(env), detached: true, stdio: [...streams, "ipc"] });
+  const tell = (order: LauncherOrder) => launcher.send(order, () => {});
+  await launcherAnswer(launcher);
+  if (inTerminal) {
+    const since = Date.now();
+    try {
+      const child = await spawnInTerminal(launch, cwd, env);
+      child.once("exit", () => launcher.kill());
+      tell({ guard: { pid: child.pid!, since } });
+      return child;
+    } catch (err) {
+      launcher.kill();
+      throw err;
+    }
+  }
+  tell({ launch, env });
+  const answer = await launcherAnswer(launcher);
+  tell("read");
+  if (typeof answer === "object") throw Object.assign(new Error(answer.failed.message), { code: answer.failed.code });
+  return launcher;
+}
+
+function launcherAnswer(launcher: ChildProcess): Promise<LauncherAnswer> {
+  return new Promise((resolve, reject) => {
+    launcher.on("error", reject);
+    launcher.once("exit", (code) => reject(new Error(`the launcher of the command ended with code ${code}`)));
+    launcher.once("message", (answer) => resolve(answer as LauncherAnswer));
+  });
+}
+
+/** Resolves in the same turn as the start, before anything can end this process. */
+function spawnInTerminal(launch: string | WindowsCommand, cwd: string | undefined, env: NodeJS.ProcessEnv): Promise<ChildProcess> {
+  return new Promise((resolve, reject) => {
+    const opts = { cwd, env, stdio: "inherit" as const };
     const child =
       typeof launch === "string"
         ? spawn(launch, { ...opts, shell: true })
         : spawn(launch.file, launch.args, { ...opts, windowsVerbatimArguments: launch.windowsVerbatimArguments });
-    return new Promise((resolve, reject) => {
-      child.on("error", reject);
-      if (child.pid !== undefined) resolve(child);
-    });
-  }
-  const streams = Array.isArray(stdio) ? stdio : [stdio, stdio, stdio];
-  const child = spawn(process.execPath, [LAUNCHER, JSON.stringify(launch)], { cwd, env, detached: true, stdio: [...streams, "ipc"] });
-  return new Promise((resolve, reject) => {
     child.on("error", reject);
-    child.once("exit", (code) => reject(new Error(`the launcher of the command ended with code ${code}`)));
-    child.once("message", (report: LaunchReport) => {
-      // The launcher closes the channel: closed from here, `child` would never emit "close".
-      child.send("read", () => {});
-      if ("failed" in report) reject(Object.assign(new Error(report.failed.message), { code: report.failed.code }));
-      else resolve(child);
-    });
+    if (child.pid !== undefined) resolve(child);
   });
 }
 

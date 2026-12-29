@@ -3,7 +3,7 @@
  * files by their bare name, and refuses to start batch files such as `npm.cmd`
  * without a shell.
  */
-import { statSync } from "node:fs";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { win32 } from "node:path";
 
 export interface WindowsCommand {
@@ -11,6 +11,8 @@ export interface WindowsCommand {
   args: string[];
   /** The arguments are already quoted. */
   windowsVerbatimArguments?: boolean;
+  /** A program with windows and no console. */
+  graphical?: boolean;
 }
 
 const EXTENSIONS = [".com", ".exe", ".bat", ".cmd"];
@@ -22,7 +24,7 @@ const PLAIN = /^[\w#$*+\-./:?@\\]*[\w#$*+\-./:?@]$/;
 export function windowsCommand(argv: string[], cwd = process.cwd(), env = process.env): WindowsCommand {
   const [name, ...args] = argv;
   const file = findCommand(name, cwd, env.PATH ?? "") ?? name;
-  if (!BATCH.test(file)) return { file, args };
+  if (!BATCH.test(file)) return { file, args, graphical: isGraphical(file) };
   const line = [`"${escaped(file)}"`, ...args.map(batchArgument)].join(" ");
   return {
     file: env.ComSpec || "cmd.exe",
@@ -43,6 +45,22 @@ function isFile(path: string): boolean {
     return statSync(path).isFile();
   } catch {
     return false;
+  }
+}
+
+/** Read from the header of the program; false when it cannot be. */
+function isGraphical(file: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, "r");
+    const header = Buffer.alloc(4096);
+    const size = readSync(fd, header, 0, header.length, 0);
+    const pe = header.readUInt32LE(0x3c);
+    return pe + 0x5e <= size && header.toString("latin1", pe, pe + 4) === "PE\0\0" && header.readUInt16LE(pe + 0x5c) === 2;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
