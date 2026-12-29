@@ -162,17 +162,16 @@ test("a command whose caller goes before it knows of its start does not run on",
 });
 
 const RUN_PS1 = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"];
-const CONSOLE_API = `Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll")]public static extern bool GenerateConsoleCtrlEvent(uint e, uint g);[DllImport("kernel32.dll")]public static extern bool SetConsoleCtrlHandler(IntPtr h, bool add);'`;
 
 /** `load-lock run` in a terminal, whose console is hidden; gives the pid of the run once its job is tracked. */
-async function runInTerminal(t: CleanupScope, d: DaemonHandle, ...args: string[]): Promise<{ runner: number; job: number }> {
+async function runInTerminal(t: CleanupScope, d: DaemonHandle, args: string[], ps1 = ""): Promise<{ runner: number; job: number }> {
   const line = `"${process.execPath}" "${cliMainPath}" run --reason test ${args.map((arg) => `"${arg}"`).join(" ")} <CONIN$ >CONOUT$`;
   const dir = tempDir("ll-console-", t);
   writeFileSync(join(dir, "run.cmd"), `@${line}\r\n`);
-  // A process may be born deaf to Ctrl+C, as are then those it starts: the console is given to one that hears it.
-  writeFileSync(join(dir, "console.ps1"), `${CONSOLE_API}; [void][W.K]::SetConsoleCtrlHandler([IntPtr]::Zero, $false); cmd.exe /d /c "${join(dir, "run.cmd")}"`);
-  trackChild(spawn("powershell.exe", [...RUN_PS1, join(dir, "console.ps1")], { env: d.env, stdio: "ignore", windowsHide: true }), t);
-  await until("the job is tracked", async () => (await holdersOf(d))[0]?.pid !== undefined);
+  writeFileSync(join(dir, "console.ps1"), `${ps1}; cmd.exe /d /c "${join(dir, "run.cmd")}"`);
+  const [file, ...rest] = ps1 ? ["powershell.exe", ...RUN_PS1, join(dir, "console.ps1")] : ["cmd.exe", "/d", "/c", join(dir, "run.cmd")];
+  trackChild(spawn(file, rest, { env: d.env, stdio: "ignore", windowsHide: true }), t);
+  await until("the job is tracked", async () => (await holdersOf(d))[0]?.pid !== undefined, 60_000);
   const [{ opKey, pid: job }] = await holdersOf(d);
   t.after(async () => {
     if (isRunning(job)) process.kill(job);
@@ -188,7 +187,7 @@ for (const [kind, argv] of [["a program", [process.execPath, "build.js"]], ["a s
   // What Node starts through a shell is what Windows leaves running when it ends the rest.
   writeFileSync(join(dir, "build.js"), `require("child_process").spawnSync(${JSON.stringify(`"${process.execPath}" "${script}"`)}, { shell: true, stdio: "inherit" })`);
   writeFileSync(join(dir, "job.cmd"), `@"${process.execPath}" "${script}"\r\n`);
-  const { runner, job } = await runInTerminal(t, d, "--cwd", dir, "--", ...argv);
+  const { runner, job } = await runInTerminal(t, d, ["--cwd", dir, "--", ...argv]);
   const command = await pidIn(pidFile);
   assert.equal(readFileSync(ttyFile, "utf8"), "true");
 
@@ -212,7 +211,7 @@ test("in a terminal, a command has its working directory, even on the network, a
   for (const cwd of existsSync(share) ? [dir, share] : [dir]) {
     const status = join(dir, "status");
     rmSync(status, { force: true });
-    await runInTerminal(t, d, "--status-file", status, "--cwd", cwd, "--", process.execPath, "job.js");
+    await runInTerminal(t, d, ["--status-file", status, "--cwd", cwd, "--", process.execPath, "job.js"]);
     await until("the exit code is told", () => existsSync(status) && /exitCode/.test(readFileSync(status, "utf8")));
     assert.equal(JSON.parse(readFileSync(status, "utf8")).exitCode, 7);
     assert.equal(readFileSync(join(dir, "cwd"), "utf8").toLowerCase(), cwd.toLowerCase());
@@ -226,13 +225,21 @@ test("Ctrl+C in a terminal reaches the command, whose exit code is still told", 
   const d = await startDaemon(t);
   const dir = tempDir("ll-ctrl-c-", t);
   const [script, pidFile, status] = [join(dir, "job.js"), join(dir, "pid"), join(dir, "status")];
-  writeFileSync(join(dir, "ctrl-c.ps1"), `${CONSOLE_API}; [W.K]::GenerateConsoleCtrlEvent(0, 0)`);
+  // Compiled beforehand, as that takes half a minute on the CI.
+  const dll = join(dir, "console.dll");
+  const members = '[DllImport("kernel32.dll")]public static extern bool GenerateConsoleCtrlEvent(uint e, uint g);[DllImport("kernel32.dll")]public static extern bool SetConsoleCtrlHandler(IntPtr h, bool add);';
+  writeFileSync(join(dir, "build.ps1"), `Add-Type -Namespace W -Name K -OutputAssembly '${dll}' -MemberDefinition '${members}'`);
+  const built = spawnSync("powershell.exe", [...RUN_PS1, join(dir, "build.ps1")], { encoding: "utf8", windowsHide: true });
+  assert.ok(existsSync(dll), built.stderr);
+  // A process may be born deaf to Ctrl+C, as are then those it starts: the console is given to one that hears it.
+  const api = `Add-Type -Path '${dll}'`;
+  writeFileSync(join(dir, "ctrl-c.ps1"), `${api}; [W.K]::GenerateConsoleCtrlEvent(0, 0)`);
   const pressed = JSON.stringify([...RUN_PS1, join(dir, "ctrl-c.ps1")]);
   writeFileSync(script, `process.on("SIGINT", () => setTimeout(() => process.exit(5), 700)); ${longRun(pidFile)}
     setTimeout(() => require("child_process").spawn("powershell.exe", ${pressed}, { stdio: "ignore" }), 500);`);
-  await runInTerminal(t, d, "--status-file", status, "--", process.execPath, script);
+  await runInTerminal(t, d, ["--status-file", status, "--", process.execPath, script], `${api}; [void][W.K]::SetConsoleCtrlHandler([IntPtr]::Zero, $false)`);
   const command = await pidIn(pidFile);
-  await until("the command has ended", () => !isRunning(command));
+  await until("the command has ended", () => !isRunning(command), 60_000);
   await until("the exit code is told", () => existsSync(status) && /exitCode/.test(readFileSync(status, "utf8")));
   assert.equal(JSON.parse(readFileSync(status, "utf8")).exitCode, 5);
   await until("the permit is released", async () => (await holdersOf(d)).length === 0);
