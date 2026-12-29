@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { jobSettled, startJobUnderPermit } from "../shared/run-job.js";
@@ -26,6 +26,24 @@ const PRINT_ARGS = "console.log(JSON.stringify(process.argv.slice(2)))";
 
 test("a command that is not found is left for Node to refuse", () => {
   assert.deepEqual(windowsCommand(["no-such-command", "a b"], "C:\\", { PATH: "" }), { file: "no-such-command", args: ["a b"], graphical: false });
+});
+
+const aliases = process.env.PATH?.split(";").find((dir) => /\\WindowsApps\\?$/i.test(dir)) ?? "";
+const alias = process.platform === "win32" && existsSync(aliases) ? readdirSync(aliases).find((name) => name.endsWith(".exe") && !readable(join(aliases, name))) : undefined;
+
+function readable(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+test("an alias of the Microsoft Store is taken before a later program of the same name", { skip: !alias && "no alias on this machine" }, (t) => {
+  const later = tempDir("ll-later-", t);
+  writeFileSync(join(later, alias!), "");
+  assert.equal(windowsCommand([alias!.slice(0, -4), "x"], later, { PATH: `${aliases};${later}` }).file, join(aliases, alias!));
+  assert.equal(windowsCommand([alias!.slice(0, -4), "x"], later, { PATH: `${join(later, "none")};${later}` }).file, join(later, alias!));
 });
 
 test("a command found by its bare name runs, with its output and its exit code", windows, async (t) => {
@@ -118,8 +136,11 @@ test("a command whose caller goes before it knows of its start does not run on",
   await before.exited;
 
   const during = await readyLauncher(t);
-  const pidFile = join(tempDir("ll-orphan-", t), "pid");
-  during.tell({ launch: windowsCommand(["node", "-e", longRun(pidFile)]), env: process.env });
+  const dir = tempDir("ll-orphan-", t);
+  const pidFile = join(dir, "pid");
+  writeFileSync(join(dir, "job.js"), longRun(pidFile));
+  // Started by a shell, which Windows would end alone with the launcher.
+  during.tell({ launch: `"${process.execPath}" "${join(dir, "job.js")}"`, env: process.env });
   const command = await pidIn(pidFile);
   during.launcher.disconnect();
   await during.exited;

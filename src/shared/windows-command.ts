@@ -43,8 +43,9 @@ function findCommand(name: string, cwd: string, path: string): string | undefine
 function isFile(path: string): boolean {
   try {
     return statSync(path).isFile();
-  } catch {
-    return false;
+  } catch (err) {
+    // The aliases of the Microsoft Store run, but cannot be read.
+    return !["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "");
   }
 }
 
