@@ -14,7 +14,7 @@ import { after } from "node:test";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { cpSync, mkdtempSync, rmSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { connect, createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { LLClient } from "../shared/client.js";
@@ -295,11 +295,14 @@ export function setCopyVersion(copy: string, version: string): void {
   writeFileSync(join(copy, "package.json"), JSON.stringify({ ...pkg, version }));
 }
 
+/** Where the daemon of the state dir `dir` listens: Windows has no socket files. */
+const endpointOf = (dir: string): string => (process.platform === "win32" ? `\\\\.\\pipe\\${basename(dir)}` : join(dir, "daemon.sock"));
+
 /** Environment of a daemon, and of its clients, on the state dir `dir`. */
 export function daemonEnv(dir: string): Record<string, string> {
   return testEnv({
     LOAD_LOCK_STATE_DIR: dir,
-    LOAD_LOCK_SOCKET: join(dir, "daemon.sock"),
+    LOAD_LOCK_SOCKET: endpointOf(dir),
     LOAD_LOCK_SWEEP_MS: String(TEST_SWEEP_MS),
   });
 }
@@ -311,7 +314,7 @@ export async function startDaemon(
   entry = daemonMainPath,
   extra: Record<string, string> = {},
 ): Promise<DaemonHandle> {
-  const sock = join(dir, "daemon.sock");
+  const sock = endpointOf(dir);
   const env = { ...daemonEnv(dir), ...extra };
   const launch = async () => {
     const child = trackChild(

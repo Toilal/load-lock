@@ -139,7 +139,12 @@ exits, and the permit goes with *the whole process group*. When processes the
 command left in the background outlive it, the helper does not release: the
 result says so, and the daemon's sweep releases the permit once the group is
 gone. Windows has no process groups: the permit is released when the command
-exits.
+exits. There the command runs under a small launcher
+(`src/shared/windows-launcher.ts`), whose pid is that of the job: it outlives
+the helper, and gives the command a hidden console, without which each program
+that the command starts opens a window and writes there instead of in the
+output. A command run from a terminal shares its console instead, and ends with
+`load-lock run`.
 
 **The runner tells the end of its job.** A sweep sees that the processes are
 gone, not how they ended. When it is the first to find a job of `start_job` gone
