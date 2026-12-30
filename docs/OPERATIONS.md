@@ -852,7 +852,7 @@ Semantics of changes:
 - **Priority** (`--lower-priority on|off`, `lower_priority` in the tools; on by default) — makes the last
   job started give way while the machine is short of CPU (see "When the CPU runs short"). An older daemon refuses it.
 - **Heavy commands** (`--heavy-commands refuse|remind|off`, `heavy_commands` in the tools; `refuse` by default) — what
-  becomes of a heavy command that a Claude Code session is about to run without a permit (see
+  becomes of a heavy command that a session of Claude Code, Codex, OpenCode or Hermes is about to run without a permit (see
   "Heavy commands without a permit"). An older daemon refuses it.
 
 ```sh

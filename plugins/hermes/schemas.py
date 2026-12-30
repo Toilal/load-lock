@@ -225,7 +225,7 @@ SCHEMAS: Dict[str, Dict[str, Any]] = {
                         "untracked_lease_ms": _int_param("Heartbeat lease for mark_started permits"),
                         "sample_footprint": {"type": "boolean", "description": "Sample the CPU and memory of the processes of each job, for `load-lock stats`, and for the pools whose mode is auto, which go by their capacity without it; on by default"},
                         "lower_priority": {"type": "boolean", "description": "Make the last job started give way to the rest of the machine while it is short of CPU; on by default"},
-                        "heavy_commands": {"type": "string", "description": "What becomes of a heavy command, declared by its repository or known by its learnt cost, that a shell tool is about to run without a permit, in Claude Code: \"refuse\", the default, \"remind\", which lets it start and tells the agent, or \"off\""},
+                        "heavy_commands": {"type": "string", "description": "What becomes of a heavy command, declared by its repository or known by its learnt cost, that a shell tool is about to run without a permit, in Claude Code, Codex, OpenCode and Hermes: \"refuse\", the default, \"remind\", which lets it start and tells the agent, or \"off\""},
                         "guidance": {
                             "type": "object",
                             "description": "Heavy-work guidance shown to agents",
