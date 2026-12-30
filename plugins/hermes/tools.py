@@ -1542,6 +1542,8 @@ def post_compaction(**kwargs):
 _CHECK_S = 3.0
 _REMINDERS: "OrderedDict[Tuple[str, str], str]" = OrderedDict()  # (session, tool call) -> what to add to its result
 _MAX_REMINDERS = 100
+# What the terminal of Hermes answers for a command that it did not run.
+_NOT_RUN = ("blocked", "pending_approval", "disabled", "error", "degraded")
 
 
 class _CheckRuntime:
@@ -1631,8 +1633,11 @@ def transform_tool_result(tool_name: str = "", result: Any = None, tool_call_id:
     if text is None or not isinstance(result, str):
         return None
     try:
-        return json.dumps({**json.loads(result), "load_lock": text}, ensure_ascii=False)
-    except (TypeError, ValueError):
+        answer = json.loads(result)
+        if answer.get("status") in _NOT_RUN:
+            return None
+        return json.dumps({**answer, "load_lock": text}, ensure_ascii=False)
+    except (AttributeError, ValueError):
         return f"{result}\n\n{text}"
 
 

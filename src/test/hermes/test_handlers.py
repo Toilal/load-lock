@@ -428,6 +428,9 @@ class TerminalCheck(FakeCli):
         self.assertIsNone(result("{}", name="read_file"))
         self.assertEqual(json.loads(result('{"output": "\u00e9"}')), {"output": "\u00e9", "load_lock": told})
         self.assertIsNone(result("{}"))
+        for status, reminded in (("blocked", False), ("pending_approval", False), ("error", False), ("yielded_to_background", True)):
+            self.check(reminder)
+            self.assertEqual(result(json.dumps({"exit_code": -1, "status": status})) is not None, reminded, status)
         for text in ("plain", "[1]"):
             self.check(reminder)
             self.assertEqual(result(text), f"{text}\n\n{told}")
