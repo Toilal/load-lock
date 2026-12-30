@@ -12,6 +12,7 @@ import { BASH_START, bashFindsCli, startsInBash } from "../shared/bash-start.js"
 import { callingShell, type ProcReader, sharesPidsWith } from "../shared/identity.js";
 import { releaseNote, START_WORK } from "../shared/next-action.js";
 import type { EndCause, EntrySnapshot } from "../shared/protocol.js";
+import { recogniseJob } from "../shared/recognise.js";
 import { TOOLS } from "../tools/table.js";
 
 const posix = { skip: process.platform === "win32" ? "POSIX shells" : false };
@@ -200,6 +201,24 @@ test("a permit tied to the shell is held until its work has ended, background pr
   assert.equal(await held(), true);
   process.kill(child, "SIGKILL");
   await until("the release", async () => !(await held()));
+});
+
+test("work stopped after mark-stopping is not learnt", posix, async (t) => {
+  const d = await startDaemon(t);
+  const { c } = await permitOf(t, d, "other");
+  await c.request("release", { permitToken: (await c.request("pending", { agentId: "other" })).held[0].permitToken! });
+  const job = recogniseJob("make build", "/tmp");
+  for (const [how, notLearnt] of [["true", "ended_early"], ["load-lock mark-stopping --permit $PERMIT; sleep 60", "stopped"]] as const) {
+    const { entry } = await c.request("acquire", { agentId: "a", opKey: how, reason: "r", job });
+    const shell = bash(t, d, `load-lock attach-pid --permit ${entry.permitToken} && ${how.replace("$PERMIT", entry.permitToken!)}; echo end`);
+    if (notLearnt === "stopped") {
+      let out = "";
+      shell.stdout!.on("data", (s) => (out += s));
+      await until("mark-stopping", () => (out.match(/^}/gm) ?? []).length === 2);
+      process.kill(-shell.pid!, "SIGKILL");
+    }
+    await until("the end", async () => (await c.request("explain_job", { job })).history[0]?.notLearnt === notLearnt);
+  }
 });
 
 test("without its permit, the command does not start", posix, async (t) => {

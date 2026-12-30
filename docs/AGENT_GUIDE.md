@@ -307,7 +307,9 @@ its whole output stays readable. The permission rules of your user then apply to
 the command. When the permit was taken back, `attach-pid` fails and the command
 does not start: chain several commands with `&&`, as what follows a `;` would start
 all the same. The daemon releases the permit once the shell and what it left
-running have ended. Use `run_with_permit` for work that must outlive your
+running have ended. Before you stop the work yourself, run
+`load-lock mark-stopping --permit <permit-token>`: load-lock does not see how such work
+ended, and would learn its short run as an ordinary one. Use `run_with_permit` for work that must outlive your
 session, or when `load-lock` cannot run there (not on the PATH, a version that asks
 for `--pid`, a sandbox), never for a command that was refused.
 

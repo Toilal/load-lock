@@ -6,7 +6,7 @@ import { fmtDuration, roughDuration } from "./text.js";
 export const START_WORK =
   "Start the heavy work now via run_with_permit (best: it releases the permit itself), or start it yourself with attach_pid right after starting a background process, or mark_started right before a command that blocks you, then release when done.";
 
-const START_WORK_IN_BASH = `Start the heavy work now with the Bash tool: ${BASH_START} (several commands: chained with &&, never ;). The permit is released by itself once the work has ended.`;
+const START_WORK_IN_BASH = `Start the heavy work now with the Bash tool: ${BASH_START} (several commands: chained with &&, never ;). The permit is released by itself once the work has ended. Before you stop that work yourself, run load-lock mark-stopping --permit <permit-token>, so that its short run is not learnt.`;
 
 /** `inBash`: see startsInBash. */
 export const startWork = (inBash = false): string => (inBash ? START_WORK_IN_BASH : START_WORK);
