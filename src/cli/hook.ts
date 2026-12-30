@@ -38,9 +38,9 @@ import { LLClient, unreachableBrief } from "../shared/client.js";
 import { checkCommand, heldBy } from "../shared/command-check.js";
 import { GIVE_BACK_POLL_MS, GiveBackWindow } from "../shared/give-back.js";
 import { heavyCommandsBrief } from "../shared/heavy-commands.js";
-import { HARNESS_SESSION_ENV, harnessArgv, harnessProcess, sessionIdentity } from "../shared/identity.js";
+import { HARNESS_SESSION_ENV, harnessArgv, harnessProcess, isDerivedId, sessionIdentity } from "../shared/identity.js";
 import { realpathOr, within } from "../shared/paths.js";
-import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
+import type { EntrySnapshot, OwnerEntrySnapshot, PendingResult, StatusResult } from "../shared/protocol.js";
 import { startText } from "../shared/next-action.js";
 import { MAX_CWD, boundedText } from "../shared/text.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
@@ -370,6 +370,18 @@ function toolAnswer(response: unknown): Record<string, any> | undefined {
   return undefined;
 }
 
+/**
+ * The permits that may be of the session: its own, and those taken for this workspace under an id that somebody chose,
+ * of which nothing tells the session.
+ */
+async function heldFor(c: LLClient, harness: string, agents: string[], cwd: string): Promise<EntrySnapshot[]> {
+  const own = heldBy(c, agents, harness === "hermes" ? undefined : harnessProcess()?.id);
+  if (harness === "hermes") return own;
+  const [held, { pools }] = await Promise.all([own, c.request<StatusResult>("status", {})]);
+  const named = pools.flatMap(({ holders }) => holders).filter((e) => !isDerivedId(e.agentId) && e.cwd && spellings(cwd).some((dir) => sameWorkspace(e.cwd!, dir)));
+  return [...held, ...named];
+}
+
 /** The tool of each harness that runs a shell command, as its hook names it. */
 const SHELL_TOOLS: Record<string, string> = { "claude-code": "Bash", codex: "Bash", hermes: "terminal" };
 
@@ -381,7 +393,7 @@ async function checkBeforeStart(harness: string, input: HookInput, cwd: string):
   const verdict = await checkCommand(
     line,
     cwd,
-    (c) => heldBy(c, agents, harness === "hermes" ? undefined : harnessProcess()?.id),
+    (c) => heldFor(c, harness, agents, cwd),
     (c) => firstHook(c, harness, "check-command", input.session_id, { occurrence: input.tool_use_id }),
   );
   if (!verdict) return;

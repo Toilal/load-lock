@@ -140,6 +140,41 @@ inEach("without a daemon, or with one that does not answer in time, the command 
   assert.ok(Date.now() - start < 5_000, `${Date.now() - start} ms`);
 });
 
+for (const [name, agent] of [["codex", "codex-1"], ["claude-code", "claude-code:s1"]] as const) {
+  test(`${name}: a permit taken for this workspace under a chosen agent id lets the command start, others do not`, async (t) => {
+    const d = await startDaemon(t);
+    const dir = repository(t);
+    const env = name === "codex" ? { ...d.env, LOAD_LOCK_AGENT: agent } : d.env;
+    const c = d.client();
+    const denied = async (cwd = dir) => {
+      const input = { session_id: "s1", cwd, tool_name: "Bash", tool_input: { command: "npm test" }, tool_use_id: "call_1" };
+      const { stdout } = await runNode([cliMainPath, "hook", name, "check-command"], { env, input: JSON.stringify(input) });
+      return stdout !== "" && JSON.parse(stdout).hookSpecificOutput.permissionDecision === "deny";
+    };
+    for (const [agentId, cwd, refused] of [
+      ["worker-1", dir, false],
+      ["worker-1", join(dir, "ui"), false],
+      ["worker-1", tempDir("ll-check-else-", t), true],
+      ["worker-1", undefined, true],
+      ["claude-code:another", dir, true],
+      ["hermes:another", dir, true],
+      ["proc:1:1", dir, true],
+      ["ses_another", dir, true],
+      [agent, tempDir("ll-check-else-", t), false],
+    ] as const) {
+      await c.request("acquire", { agentId, cwd, opKey: "k", reason: "r" });
+      const { permitToken } = (await c.request("pending", { agentId })).held[0];
+      assert.equal(await denied(), refused, `${agentId} in ${cwd}, claimed`);
+      await c.request("mark_started", { permitToken });
+      assert.equal(await denied(), refused, `${agentId} in ${cwd}, started`);
+      await c.request("release", { permitToken });
+    }
+    await c.request("acquire", { agentId: "worker-1", cwd: dir, opKey: "k", reason: "r" });
+    await c.request("attach_pid", { permitToken: (await c.request("pending", { agentId: "worker-1" })).held[0].permitToken!, pid: spawnSleep(60, t, true).pid! });
+    assert.equal(await denied(), true, "the permit is that of another job");
+  });
+}
+
 test("opencode: the permit that the session took as another agent counts, and other tools are not looked at", async (t) => {
   const d = await startDaemon(t);
   const call = await openCodeTools(t, d, "1", repository(t));

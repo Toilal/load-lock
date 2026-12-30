@@ -1031,7 +1031,8 @@ A command is recognised as a job is, whatever its wrappers, filters and paths, a
 before it leads: `cd ui && npm test & npm run lint`, `( npm test ) &`, `bash -c "npm test"`.
 
 What starts, with nothing said: a command that `load-lock run` runs; any command while the session holds a permit just
-claimed, or started with `mark_started` (a permit whose tracked job runs is for that job only); a command that is light, not
+claimed, or started with `mark_started` (a permit whose tracked job runs is for that job only; in Claude Code and Codex, one taken in
+this directory under an `agent_id` that somebody chose counts too, as nothing tells whose session it is); a command that is light, not
 known, in a directory that only the shell can tell
 (`cd "$DIR"`), in a command substitution (`$(npm test)`), or on a line that cannot be parsed (a loop, a here-document); and every command when the daemon does not
 run or does not answer within a second. The hook starts no daemon. It adds about 0.1 s to each shell command, less in OpenCode, whose plugin checks it in its own process.

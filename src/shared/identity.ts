@@ -71,6 +71,9 @@ const WRAPPER_SCRIPTS = new Set([
 /** npm and npx overwrite their command line with one string, such as `npm exec @aron98/load-lock mcp`. */
 const NPM_TITLE = /^(npm|npx) /;
 
+/** Whether load-lock made this agent id from a session, a process or a user; else, an agent or a person chose it. */
+export const isDerivedId = (agentId: string): boolean => /^(claude-code|hermes|proc|cli):|^(ses|agt)_/.test(agentId);
+
 export interface ResolveOptions {
   /** Explicit id (e.g. `--agent` / `agent_id`); wins over everything. */
   override?: string;

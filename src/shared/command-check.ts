@@ -6,7 +6,7 @@
 import { LLClient } from "./client.js";
 import { type CommandLine, declaredIn, type FoundDeclared, jobsOf, readCommandLine } from "./command-parts.js";
 import { HEAVY_COMMANDS_FILE, visible } from "./heavy-commands.js";
-import { type ExplainJobResult, type Forecast, type HeavyCommands, type JobIdentity, type PendingResult, ProtocolError } from "./protocol.js";
+import { type EntrySnapshot, type ExplainJobResult, type Forecast, type HeavyCommands, type JobIdentity, type PendingResult, ProtocolError } from "./protocol.js";
 import { boundedText, MAX_CWD, needsText } from "./text.js";
 
 /** A job that ends sooner is not worth a place in the queue. */
@@ -26,6 +26,9 @@ export function isHeavy({ from, durationMs, cores = 0, memoryBytes = 0 }: Foreca
   return memoryBytes >= machine.memoryBytes * HEAVY_SHARE || cores >= Math.max(1, machine.cores * HEAVY_SHARE);
 }
 
+/** Finds the permits of the session. */
+type Held = (c: LLClient) => Promise<Pick<EntrySnapshot, "phase">[]>;
+
 interface Verdict {
   setting: Exclude<HeavyCommands, "off">;
   text: string;
@@ -41,7 +44,7 @@ const CHECK_MS = 1_000;
 export async function checkCommand(
   line: string,
   cwd: string,
-  held: (c: LLClient) => Promise<PendingResult["held"]>,
+  held: Held,
   isFirst: (c: LLClient) => Promise<boolean> = async () => true,
 ): Promise<Verdict | undefined> {
   const c = new LLClient({ spawnDaemon: false });
@@ -61,7 +64,7 @@ export async function checkCommand(
 export const heldBy = async (c: LLClient, agents: Iterable<string>, harness?: string): Promise<PendingResult["held"]> =>
   (await Promise.all([...agents].map((agentId) => c.request<PendingResult>("pending", { agentId, harness })))).flatMap((answer) => answer.held);
 
-async function verdictOn(c: LLClient, line: string, cwd: string, held: (c: LLClient) => Promise<PendingResult["held"]>): Promise<Verdict | undefined> {
+async function verdictOn(c: LLClient, line: string, cwd: string, held: Held): Promise<Verdict | undefined> {
   const read = readCommandLine(line, cwd);
   if (!read?.parts.length) return undefined;
   await c.connect();

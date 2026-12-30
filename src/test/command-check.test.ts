@@ -289,7 +289,7 @@ test("AC-6: a daemon that answers some of the forecasts only is not waited for l
       const { id, method } = JSON.parse(text);
       asked.push(method);
       const forecast = { from: "job", confidence: "low", runs: 1, durationMs: 60_000, cores: 10_000 };
-      const results: Record<string, object> = { get_config: { config: {} }, pending: { held: [] }, ...(asked.filter((each) => each === "explain_job").length === 1 && { explain_job: { forecast } }) };
+      const results: Record<string, object> = { get_config: { config: {} }, pending: { held: [] }, status: { pools: [] }, ...(asked.filter((each) => each === "explain_job").length === 1 && { explain_job: { forecast } }) };
       if (results[method]) socket.write(JSON.stringify({ id, ok: true, result: results[method] }) + "\n");
     });
   });
