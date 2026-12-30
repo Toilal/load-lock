@@ -1017,8 +1017,10 @@ start: the agent reads which part is heavy, why, and how to get a permit.
 What counts as heavy:
 
 - **a declared command**, from the `.load-lock.json` nearest to the directory where it runs, among the 20 that the
-  policy lists. Options may be added to it (`npm test -- --verbose`), but not files nor targets: `npm test one.test.js`
-  may be much smaller, so only what it took before counts;
+  policy lists. It is the same command when it has the program, the words and the variables of the declaration, its paths leading to the
+  same files. Options may be added (`npm test -- --verbose`, `make -j8 build`), but not a file, a target or an option that chooses where or on what it
+  works (`-C docs`, `--workspace ui`, `--grep one`): it may be much smaller then, so only what it took before counts. The value of an option added
+  is written after `=`, or is a number: another word could be a target;
 - **a job that took a notable part of the machine before**: expected to last 30 s or more, and to take
   an eighth of the effective processors on average (one at least) or an eighth of the effective memory at most. Only the runs of the job
   itself count (`load-lock explain "<command>"` shows them), not a guess from other jobs. When its duration is not known, its memory

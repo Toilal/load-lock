@@ -194,7 +194,7 @@ export function directoryEntered([program, target, ...others]: Word[], dir: stri
   return resolve(dir, target.quoted ? target.text : fromHome(target.text));
 }
 
-const fromHome = (path: string) => path.replace(/^~(?=\/|$)/, () => homedir());
+export const fromHome = (path: string) => path.replace(/^~(?=\/|$)/, () => homedir());
 
 // ------------------------------------------------------------------ the paths
 
@@ -359,21 +359,19 @@ function leaveOut(words: Word[], ignored: Set<string>, variables: string[]): voi
   if (words[0].text === "export" || ASSIGNMENT.test(words[0].text)) variables.push(...words.map(({ text }) => text).filter((text) => ASSIGNMENT.test(text)));
 }
 
-export interface DescribedCommand {
+interface DescribedCommand {
   tool: string;
   toolName: string;
   subcommands: string[];
   /** What tells a job from another of its family, in order, its files left out. */
   args: string[];
   files: string[];
-  /** Those of `args` that say what it works on, as the files do: neither options, their values nor subcommands. */
-  targets: string[];
   /** Those set for it alone, with their values. */
   variables: string[];
   name: string;
 }
 
-export function describeCommand(given: Word[], place: Place, ignored: Set<string>): DescribedCommand {
+function describeCommand(given: Word[], place: Place, ignored: Set<string>): DescribedCommand {
   const { words, wrappers, variables } = unwrap(given);
   for (const wrapper of wrappers) ignored.add(wrapper);
   const script = scriptIndex(words);
@@ -385,7 +383,6 @@ export function describeCommand(given: Word[], place: Place, ignored: Set<string
   const subcommands: string[] = [];
   const counts = countsFiles(words, script, toolName);
   const files: string[] = [];
-  const targets: string[] = [];
   let option: string | undefined;
   for (const word of words.slice(script + 1)) {
     const { text } = word;
@@ -402,17 +399,13 @@ export function describeCommand(given: Word[], place: Place, ignored: Set<string
     } else {
       args.push(place.clean(text).replace(/^\.\/(?=.)/, "").replace(/(?<=.)\/$/, ""));
       if (says) subcommands.push(text);
-      else if (!option || isPathAfterSwitch(option, text)) targets.push(args.at(-1)!);
       names.push(says ? text : shownArg(text, option));
     }
     option = undefined;
   }
   const count = files.length ? [`(${files.length} file${files.length === 1 ? "" : "s"})`] : [];
-  return { tool, toolName, subcommands, args, files, targets, variables, name: spaced([toolName, ...names, ...count]) };
+  return { tool, toolName, subcommands, args, files, variables, name: spaced([toolName, ...names, ...count]) };
 }
-
-/** Most options of one letter whose value is a path are known: another one is a switch, followed by what the command works on. */
-const isPathAfterSwitch = (option: string, text: string) => /^-[A-Za-z]$/.test(option) && text.includes("/") && !FILE_OPTIONS.has(option);
 
 /** Takes away the variables set and the commands that run the one that matters; `permitted` when one of them takes a permit for it. */
 export function unwrap(given: Word[]): { words: Word[]; wrappers: string[]; variables: string[]; permitted: boolean } {
@@ -461,7 +454,7 @@ function ownWords(wrapper: Wrapper, words: Word[]): number | undefined {
 
 const isOption = (text: string) => /^-./s.test(text);
 /** A name with an extension, or a test in one: `test_a.py::test_one`. */
-function isFile({ text, expands }: Word): boolean {
+export function isFile({ text, expands }: Word): boolean {
   if (expands || text.length > MAX_PATH || /[\s=]|:\/\//.test(text)) return false;
   const name = text.replace(/::.*$|:\d+(?::\d+)?$/, "").split("/").at(-1)!;
   const dot = name.lastIndexOf(".");
@@ -469,7 +462,7 @@ function isFile({ text, expands }: Word): boolean {
 }
 
 /** The name of a program, whatever the directory it is installed in and its version. */
-function programName(text: string): string {
+export function programName(text: string): string {
   const name = text.replace(/^.*[/\\]/, "").replace(/\.(?:exe|cmd|bat)$/i, "");
   const interpreter = name.replace(/[\d.]+$/, "");
   if (interpreter !== name && Object.hasOwn(INTERPRETERS, interpreter)) return interpreter;
@@ -480,7 +473,7 @@ function programName(text: string): string {
 const isInterpreterOption = (text: string) => /^[-+]./s.test(text);
 
 /** The word that says what is run: the script of an interpreter, else the program. */
-function scriptIndex(words: Word[]): number {
+export function scriptIndex(words: Word[]): number {
   const name = programName(words[0].text);
   if (!Object.hasOwn(INTERPRETERS, name)) return 0;
   const { code, values, flags, words: before } = INTERPRETERS[name];
@@ -502,14 +495,19 @@ function countsFiles(words: Word[], script: number, tool: string): boolean {
   return !["go", "deno"].includes(tool) || words[1]?.text !== "run";
 }
 
+/** Whether a program is an installed one, whichever copy of it. */
+export function goesByName(text: string, place: Place): boolean {
+  const path = fromHome(text);
+  const installed = place.isOutside(path) ? /\/s?bin\/[^/]*$/ : /(?:^|\/)(?:\.bin|(?:\.?venv|env|node_modules|vendor|\.tox\/[^/]+)\/bin|\.?venv\/Scripts)\/[^/]*$/;
+  return !text.includes("/") || installed.test(path) || Object.values(ALIASES).includes(programName(text));
+}
+
 /** A program that is installed goes by its name, one of the project by its path too. */
 function toolOf({ text }: Word, place: Place): { tool: string; toolName: string } {
   const name = programName(text);
   const toolName = /^[\w.+@-]{1,60}$/.test(name) && !ASSIGNMENT.test(text) ? name : MASKED;
-  const path = fromHome(text);
-  const installed = place.isOutside(path) ? /\/s?bin\/[^/]*$/ : /(?:^|\/)(?:\.bin|(?:\.?venv|env|node_modules|vendor|\.tox\/[^/]+)\/bin|\.?venv\/Scripts)\/[^/]*$/;
-  if (!text.includes("/") || installed.test(path) || Object.values(ALIASES).includes(name)) return { tool: name, toolName };
-  return { tool: place.isTemporary(path) ? `${TEMPORARY}/${name}` : place.clean(text).replace(/^(?:\.\/)+/, ""), toolName };
+  if (goesByName(text, place)) return { tool: name, toolName };
+  return { tool: place.isTemporary(fromHome(text)) ? `${TEMPORARY}/${name}` : place.clean(text).replace(/^(?:\.\/)+/, ""), toolName };
 }
 
 // ---------------------------------------------------------------- what is shown

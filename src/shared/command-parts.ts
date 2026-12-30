@@ -3,11 +3,28 @@
  * parts is a job that a repository declares or that is known from its runs. As
  * for the recognition of a job, nothing of it is run, and it is not trusted.
  */
-import { subcommandsOf } from "./command-tools.js";
+import { resolve } from "node:path";
+import { LONG_OPTIONS, subcommandsOf } from "./command-tools.js";
 import { type DeclaredCommand, declaredCommands } from "./heavy-commands.js";
+import { realpathOr } from "./paths.js";
 import type { JobIdentity } from "./protocol.js";
-import { describeCommand, type DescribedCommand, directoryEntered, isFilter, isLight, jobOf, Place, recognisePart, shellScript, unwrap, withoutFilters } from "./recognise.js";
-import { parseShell, type Pipeline, type SimpleCommand } from "./shell-words.js";
+import {
+  directoryEntered,
+  fromHome,
+  goesByName,
+  isFile,
+  isFilter,
+  isLight,
+  jobOf,
+  Place,
+  programName,
+  recognisePart,
+  scriptIndex,
+  shellScript,
+  unwrap,
+  withoutFilters,
+} from "./recognise.js";
+import { parseShell, type Pipeline, type SimpleCommand, type Word } from "./shell-words.js";
 
 const MAX_LINE = 64 * 1024;
 const MAX_PARTS = 30;
@@ -17,6 +34,8 @@ const MAX_SHELLS = 5;
 export interface Part {
   commands: SimpleCommand[];
   dir: string;
+  /** What the line exported before it, as `NAME=value`. */
+  exported: string[];
 }
 
 export interface CommandLine {
@@ -31,12 +50,12 @@ export function readCommandLine(line: string, cwd: string): CommandLine | undefi
   const pipelines = line.length > MAX_LINE ? undefined : parseShell(line, { groups: true });
   if (!pipelines) return undefined;
   const read: CommandLine = { parts: [], permitted: false };
-  follow(pipelines, cwd, read, 0);
+  follow(pipelines, cwd, read, []);
   return { ...read, parts: read.parts.slice(0, MAX_PARTS) };
 }
 
 /** Adds what `pipelines` run to `read`, and returns the directory that their shell ends in. */
-function follow(pipelines: Pipeline[], cwd: string, read: CommandLine, shells: number): string {
+function follow(pipelines: Pipeline[], cwd: string, read: CommandLine, exported: string[], shells = 0): string {
   let dir = cwd;
   let listDir = cwd;
   for (const { after, commands } of pipelines) {
@@ -48,7 +67,7 @@ function follow(pipelines: Pipeline[], cwd: string, read: CommandLine, shells: n
     const work: SimpleCommand[] = [];
     for (const command of kept) {
       if (command.group) {
-        const end = follow(command.group.pipelines, dir, read, shells);
+        const end = follow(command.group.pipelines, dir, read, command.group.subshell ? [...exported] : exported, shells);
         if (alone && !command.group.subshell) dir = end;
         continue;
       }
@@ -58,12 +77,13 @@ function follow(pipelines: Pipeline[], cwd: string, read: CommandLine, shells: n
       if (permitted) read.permitted = true;
       else if (script !== undefined) {
         const inner = shells < MAX_SHELLS ? parseShell(script, { groups: true }) : undefined;
-        if (inner) follow(inner, dir, read, shells + 1);
+        if (inner) follow(inner, dir, read, [...exported], shells + 1);
       } else if (entered !== undefined) dir = entered;
+      else if (words[0].text === "export") exported.push(...words.slice(1).map(({ text }) => text));
       else if (!isLight(words) && !isFilter(command) && words[0].text !== "cd") work.push(command);
     }
-    if (work.length > 1 && work.length === kept.length) read.parts.push({ commands: work, dir });
-    read.parts.push(...work.map((command) => ({ commands: [command], dir })));
+    if (work.length > 1 && work.length === kept.length) read.parts.push({ commands: work, dir, exported: [...exported] });
+    read.parts.push(...work.map((command) => ({ commands: [command], dir, exported: [...exported] })));
   }
   return dir;
 }
@@ -82,34 +102,85 @@ export interface FoundDeclared {
 
 /** The commands that the repository of each part declares and that the line runs. */
 export function declaredIn({ parts }: CommandLine): FoundDeclared[] {
-  const described = parts.flatMap(({ commands, dir }) => (commands.length === 1 ? [{ dir, command: describe(commands[0], dir) }] : []));
+  const runs = singles(parts);
   const found = new Map<string, FoundDeclared>();
-  for (const dir of new Set(described.map((part) => part.dir))) {
+  for (const dir of new Set(runs.map((run) => run.dir))) {
     const file = declaredCommands(dir);
     for (const { line, entry } of file?.commands ?? []) {
-      const declared = readCommandLine(line.trim(), file!.dir)?.parts.filter(({ commands }) => commands.length === 1) ?? [];
-      const runs = declared.map(({ commands: [command], dir: at }) =>
-        described.find((part) => (at === file!.dir ? part.dir === dir : part.dir === at) && isRunBy(describe(command, part.dir), part.command)),
-      );
-      if (runs.length && runs.every((run) => run)) found.set(`${dir} ${line}`, { entry, dir: runs[0]!.dir });
+      const declared = singles(readCommandLine(line.trim(), file!.dir)?.parts ?? []);
+      const matching = declared.map((one) => {
+        const at = one.dir === file!.dir ? dir : one.dir;
+        return runs.find((run) => realpathOr(run.dir) === realpathOr(at) && isRunBy(one, run));
+      });
+      if (matching.length && matching.every((run) => run)) found.set(`${dir} ${line}`, { entry, dir: matching[0]!.dir });
     }
   }
   return [...found.values()];
 }
 
-const describe = ({ words }: SimpleCommand, dir: string): DescribedCommand => describeCommand(words, new Place(dir, new Set()), new Set());
-
-/** Whether `run` is the declared command, maybe with more options. On other files or targets it is another job, maybe a much smaller one. */
-function isRunBy(declared: DescribedCommand, run: DescribedCommand): boolean {
-  const takesTargets = subcommandsOf(declared.toolName, []) > 1;
-  return (
-    run.tool === declared.tool &&
-    (takesTargets ? includesAll(run.subcommands, declared.subcommands) : sameWords(run.subcommands, declared.subcommands)) &&
-    sameWords(run.files, declared.files) &&
-    sameWords(run.targets, declared.targets) &&
-    includesAll(run.args, declared.args)
-  );
+/** A command as it is compared with a declared one. */
+interface Single {
+  dir: string;
+  /** An installed one by its name, another by its path. */
+  program: string;
+  words: Word[];
+  variables: string[];
 }
 
-const includesAll = (words: string[], wanted: string[]) => wanted.every((word) => words.includes(word));
-const sameWords = (a: string[], b: string[]) => includesAll(a, b) && includesAll(b, a);
+function singles(parts: Part[]): Single[] {
+  return parts.flatMap(({ commands, dir, exported }) => {
+    if (commands.length > 1) return [];
+    const { words, variables } = unwrap(commands[0].words);
+    const at = scriptIndex(words);
+    const program = words[at];
+    const byName = goesByName(program.text, new Place(dir, new Set())) && !(at > 0 && isFile(program));
+    return [{ dir, program: byName ? programName(program.text) : pathOf(program.text, dir), words: words.slice(at + 1).filter(({ text }) => text !== "--"), variables: [...exported, ...variables] }];
+  });
+}
+
+const pathOf = (text: string, dir: string) => realpathOr(resolve(realpathOr(dir), fromHome(text)));
+
+/**
+ * Whether `run` is the declared command: the same program, with its variables and all its words, their paths leading to the same
+ * places. What is added must be options that do not say where nor on what it works, as it may be a much smaller job then: any
+ * other word may be a target, so it cannot be told.
+ */
+function isRunBy(declared: Single, run: Single): boolean {
+  if (run.program !== declared.program || !declared.variables.every((set) => run.variables.includes(set))) return false;
+  const added = [...run.words];
+  for (const word of declared.words) {
+    const at = added.findIndex((other) => sameWord(word, declared.dir, other, run.dir));
+    if (at === -1) return false;
+    added.splice(at, 1);
+  }
+  const makes = subcommandsOf(run.program, []) > 1;
+  return added.every(({ text }) => (makes && /^\w+[:+?]?=/.test(text)) || AMOUNT.test(text) || (/^-./.test(text) && !choosesWork(text, makes)));
+}
+
+/** The value of an option such as `-j 8` or `-n auto`. */
+const AMOUNT = /^(?:\d+(?:\.\d+)?%?|auto)$/;
+
+function sameWord(a: Word, aDir: string, b: Word, bDir: string): boolean {
+  if (!isPath(a) && !isPath(b)) return a.text === b.text;
+  return pathOf(a.text, aDir) === pathOf(b.text, bDir);
+}
+
+/** A name without "/" nor extension may be a directory or a target: it is one only beside a path. */
+const isPath = (word: Word) => !/^[-@$]|=|:\/\//.test(word.text) && (word.text.includes("/") || /^\.\.?$/.test(word.text) || isFile(word));
+
+/** Options that say where a command works, or on what part of its work, by their names. */
+const CHOOSING = new Set(
+  (
+    "--directory --dir --cwd --chdir --prefix --root --rootdir --rootDir --workspace --package --filter --project --projects --manifest-path --file --makefile --config --exclude --ignore --scope " +
+    "--grep --match --only --run --bin --example --lib --test --testNamePattern --testPathPattern --testPathPatterns --test-name-pattern --tests --shard --last-failed --lf --changed --onlyChanged --related -run -bench"
+  ).split(" "),
+);
+/** The same for those of one letter, whose value may be stuck to them. */
+const CHOOSING_LETTERS = /^-[Cfgkmptw]/;
+const CHOOSING_LETTERS_OF_MAKE = /^-[CfI]/;
+
+function choosesWork(option: string, makes: boolean): boolean {
+  const name = option.replace(/=.*/s, "");
+  if (CHOOSING.has(name)) return true;
+  return !name.startsWith("--") && !LONG_OPTIONS.has(name) && (makes ? CHOOSING_LETTERS_OF_MAKE : CHOOSING_LETTERS).test(option);
+}

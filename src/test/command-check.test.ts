@@ -2,7 +2,7 @@
 import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, onCleanup, probe, runCli, runNode, spawnSleep, startDaemon, tempDir } from "./testutil.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { HEAVY_MS, isHeavy } from "../cli/command-check.js";
@@ -23,6 +23,13 @@ function repository(t: CleanupScope, commands: object[] = DECLARED): string {
   return dir;
 }
 
+const read = (line: string, dir: string) => declaredIn(readCommandLine(line, dir)!);
+/** Whether `run` is taken for the only command that the repository `dir` declares, from its root unless told. */
+const isTaken = (dir: string, command: string, run: string, from = dir) => {
+  writeFileSync(join(dir, ".load-lock.json"), JSON.stringify({ heavyCommands: [{ command }] }));
+  return read(run, from).length > 0;
+};
+
 function ask(d: { env: Record<string, string> }, command: string, cwd: string, more: object = {}) {
   const input = { session_id: "s1", cwd, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, tool_use_id: "toolu_1", ...more };
   return runNode([cliMainPath, "hook", "claude-code", "check-command"], { env: d.env, input: JSON.stringify(input) });
@@ -41,7 +48,7 @@ async function refused(...args: Parameters<typeof ask>): Promise<string> {
   return out.permissionDecisionReason;
 }
 
-const declared = (line: string, dir: string) => declaredIn(readCommandLine(line, dir)!).map(({ entry, dir: at }) => [entry.command, at.slice(dir.length)]);
+const declared = (line: string, dir: string) => read(line, dir).map(({ entry, dir: at }) => [entry.command, at.slice(dir.length)]);
 
 test("AC-9: a declared command without a permit does not start, and the agent is told which and how to get one", async (t) => {
   const d = await startDaemon(t);
@@ -72,7 +79,6 @@ test("AC-10: the parts of a command line are found, each where it runs", (t) => 
     ["bash -c 'cd ui && npm test'; ls", npm("/ui")],
     ["CI=1 timeout 600 npm test -- --verbose", npm()],
     ["npm test && make build", [["npm test", ""], ["make build", ""]]],
-    ["make clean build", [["make build", ""]]],
     ["cd ui && yarn build && yarn e2e --headed", [["cd ui && yarn build && yarn e2e", "/ui"]]],
     ["pytest -q -n 6 tests/unit", [["pytest -n 6 tests/unit", ""]]],
   ] as const) {
@@ -104,6 +110,56 @@ test("AC-13: another command, or a declared one narrowed to files or targets, is
   for (const line of ["for i in 1 2; do npm test; done", "npm test <<EOF\nx\nEOF", "(npm test", "npm test)", "{ npm test }", "(npm test) now", "()"]) assert.equal(readCommandLine(line, dir), undefined, line);
 });
 
+test("a declared command is recognised with options added, not with what may choose another work", (t) => {
+  const dir = repository(t);
+  const cases: [declared: string, taken: string[], not: string[]][] = [
+    ["make build", ["make build V=1", "make build CC=clang", "make -j build", "make -j8 build", "make -j 8 build", "make -k build", "make -s build"], ["make -C docs build", "make -Cdocs build", "make --directory=docs build", "make -f other.mk build", "make build lint", "make clean build"]],
+    ["make", ["make", "make -j8", "make V=1"], ["make lint", "make clean", "make -C docs"]],
+    ["ninja", ["ninja", "ninja -j 4"], ["ninja clean"]],
+    ["npm test", ["npm test --silent", "npm --silent test", "npm test -- --reporter=dot"], ["npm --prefix ui test", "npm --prefix=ui test", "npm -w ui test", "npm test --workspace=ui", "npm test -- --grep=one", "npm test -- --grep one"]],
+    ["go test ./...", ["go test -race ./...", "go test -cover ./...", "go test -timeout=5m -count=1 ./..."], ["go test ./pkg", "go test -run=One ./...", "go test"]],
+    ["pytest", ["pytest -q", "pytest -x -vv", "pytest -n auto", "pytest -n 6", "python3 -m pytest", ".venv/bin/pytest"], ["pytest --lf", "pytest --lf tests/unit", "pytest -x tests/unit", "pytest -kone", "pytest tests"]],
+    ["pytest -n 6 tests", ["pytest -n 6 tests", "pytest tests -n 6 -q", "pytest -n 6 ./tests/"], ["pytest -n 6", "pytest -n 6 other"]],
+    ["cargo build --release", ["cargo build --locked --release"], ["cargo build", "cargo build --release --package=one", "cargo build --release -p one"]],
+  ];
+  for (const [command, taken, not] of cases) {
+    for (const run of taken) assert.equal(isTaken(dir, command, run), true, `${command} <- ${run}`);
+    for (const run of not) assert.equal(isTaken(dir, command, run), false, `${command} </- ${run}`);
+  }
+});
+
+test("the paths of a declared command are those of the files they lead to, through links too", (t) => {
+  const dir = repository(t);
+  for (const file of ["build.sh", "ui/build.sh", "api/e2e.py"]) writeFileSync(join(dir, file), "");
+  const link = join(realpathSync(tempDir("ll-check-link-", t)), "app");
+  symlinkSync(dir, link, "junction");
+  for (const [command, run, from, taken] of [
+    ["./build.sh", "./build.sh", dir, true],
+    ["./build.sh", "cd ui && ../build.sh", dir, true],
+    ["./build.sh", `${dir}/build.sh --fast`, dir, true],
+    ["./build.sh", "bash build.sh", dir, true],
+    ["./build.sh", "cd ui && ./build.sh", dir, false],
+    ["./build.sh", "./build.sh", join(dir, "ui"), false],
+    ["pytest api/e2e.py", `pytest ${dir}/api/e2e.py`, dir, true],
+    ["pytest api/e2e.py", "cd api && pytest e2e.py", dir, true],
+    ["pytest api/e2e.py", "pytest e2e.py", dir, false],
+    ["go test ./...", "go test ./...", link, true],
+    ["go test ./...", "go test ./...", join(dir, "ui"), false],
+    ["cd ui && yarn build", "cd ui && yarn build", link, true],
+    ["cd ui && yarn build", "yarn build", join(link, "ui"), true],
+    ["cd ui && yarn build", "yarn build", link, false],
+  ] as const) {
+    assert.equal(isTaken(dir, command, run, from), taken, `${command} <- ${run} in ${from}`);
+  }
+});
+
+test("a declared command is recognised with the variables that it sets only", (t) => {
+  const dir = repository(t);
+  for (const run of ["E2E=1 npm test", "CI=1 E2E=1 npm test", "env E2E=1 npm test", "export CI=1 E2E=1; npm test", "export E2E=1 && (npm test)"]) assert.equal(isTaken(dir, "E2E=1 npm test", run), true, run);
+  for (const run of ["npm test", "E2E=0 npm test", "(export E2E=1); npm test"]) assert.equal(isTaken(dir, "E2E=1 npm test", run), false, run);
+  assert.equal(isTaken(dir, "npm test", "CI=1 npm test"), true);
+});
+
 test("AC-10: a group is opened for the check alone: a job keeps the id it was learnt under", () => {
   assert.equal(parseShell("(npm test) &"), undefined);
   assert.equal(parseShell("{ npm test; }"), undefined);
@@ -113,9 +169,9 @@ test("AC-12: a command that load-lock runs passes, whatever its name", (t) => {
   const dir = repository(t);
   for (const run of ["load-lock run --", "/opt/bin/load-lock run --permit t --", "npx --yes @aron98/load-lock run --op-key k --", "npx -y --package=@aron98/load-lock load-lock run --", "CI=1 load-lock run --"]) {
     for (const command of ["npm test", "bash -c 'npm test'"]) {
-      const read = readCommandLine(`${run} ${command} | tail`, dir)!;
-      assert.deepEqual([read.permitted, read.parts], [true, []], `${run} ${command}`);
-      assert.equal(jobsOf(`${run} ${command}`, dir, read).whole, undefined, "nor is the line looked up as a job");
+      const line = readCommandLine(`${run} ${command} | tail`, dir)!;
+      assert.deepEqual([line.permitted, line.parts], [true, []], `${run} ${command}`);
+      assert.equal(jobsOf(`${run} ${command}`, dir, line).whole, undefined, "nor is the line looked up as a job");
     }
   }
   assert.deepEqual(declared("load-lock run -- make build; npm test", dir), [["npm test", ""]]);
