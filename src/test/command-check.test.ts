@@ -160,6 +160,18 @@ test("a declared command is recognised with the variables that it sets only", (t
   assert.equal(isTaken(dir, "npm test", "CI=1 npm test"), true);
 });
 
+test("what runs in a directory that only the shell can tell is left out, until the line goes to a known one", (t) => {
+  const dir = repository(t);
+  for (const move of ['cd "$DIR"', 'cd "$(mktemp -d)"', "cd -", "cd", "cd ~other", "pushd ui", "popd", "{ cd -; }"]) {
+    for (const line of [`${move} && npm test`, `${move}; cd ui; npm test`, `${move}; bash -c 'npm test'`, `${move}; (npm test)`]) assert.deepEqual(declared(line, dir), [], line);
+    assert.deepEqual(declared(`${move}; cd ${dir}/ui && npm test`, dir), [["npm test", "/ui"]], move);
+    assert.deepEqual(declared(`${move} & npm test`, dir), [["npm test", ""]], move);
+    assert.deepEqual(declared(`(${move}); npm test`, dir), [["npm test", ""]], move);
+  }
+  assert.deepEqual(declared("cd - | cat; npm test", dir), [["npm test", ""]], "a pipeline runs in subshells");
+  assert.equal(readCommandLine('cd "$DIR" && load-lock run -- npm test', dir)!.permitted, true);
+});
+
 test("AC-10: a group is opened for the check alone: a job keeps the id it was learnt under", () => {
   assert.equal(parseShell("(npm test) &"), undefined);
   assert.equal(parseShell("{ npm test; }"), undefined);

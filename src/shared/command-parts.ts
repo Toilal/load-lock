@@ -3,7 +3,7 @@
  * parts is a job that a repository declares or that is known from its runs. As
  * for the recognition of a job, nothing of it is run, and it is not trusted.
  */
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { LONG_OPTIONS, subcommandsOf } from "./command-tools.js";
 import { type DeclaredCommand, declaredCommands } from "./heavy-commands.js";
 import { realpathOr } from "./paths.js";
@@ -54,8 +54,11 @@ export function readCommandLine(line: string, cwd: string): CommandLine | undefi
   return { ...read, parts: read.parts.slice(0, MAX_PARTS) };
 }
 
-/** Adds what `pipelines` run to `read`, and returns the directory that their shell ends in. */
-function follow(pipelines: Pipeline[], cwd: string, read: CommandLine, exported: string[], shells = 0): string {
+/**
+ * Adds what `pipelines` run to `read`, and returns the directory that their shell ends in. It is undefined when only the shell can
+ * tell it: what runs there is left out.
+ */
+function follow(pipelines: Pipeline[], cwd: string | undefined, read: CommandLine, exported: string[], shells = 0): string | undefined {
   let dir = cwd;
   let listDir = cwd;
   for (const { after, commands } of pipelines) {
@@ -73,19 +76,28 @@ function follow(pipelines: Pipeline[], cwd: string, read: CommandLine, exported:
       }
       const script = shellScript(command.words);
       const { words, permitted } = unwrap(command.words);
-      const entered = alone ? directoryEntered(words, dir) : undefined;
       if (permitted) read.permitted = true;
       else if (script !== undefined) {
         const inner = shells < MAX_SHELLS ? parseShell(script, { groups: true }) : undefined;
         if (inner) follow(inner, dir, read, [...exported], shells + 1);
-      } else if (entered !== undefined) dir = entered;
-      else if (words[0].text === "export") exported.push(...words.slice(1).map(({ text }) => text));
-      else if (!isLight(words) && !isFilter(command) && words[0].text !== "cd") work.push(command);
+      } else if (MOVES.has(words[0].text)) {
+        if (alone) dir = movedTo(words, dir);
+      } else if (words[0].text === "export") exported.push(...words.slice(1).map(({ text }) => text));
+      else if (!isLight(words) && !isFilter(command)) work.push(command);
     }
-    if (work.length > 1 && work.length === kept.length) read.parts.push({ commands: work, dir, exported: [...exported] });
-    read.parts.push(...work.map((command) => ({ commands: [command], dir, exported: [...exported] })));
+    if (dir === undefined) continue;
+    const at = { dir, exported: [...exported] };
+    if (work.length > 1 && work.length === kept.length) read.parts.push({ commands: work, ...at });
+    read.parts.push(...work.map((command) => ({ commands: [command], ...at })));
   }
   return dir;
+}
+
+const MOVES = new Set(["cd", "pushd", "popd"]);
+
+function movedTo(words: Word[], from: string | undefined): string | undefined {
+  const start = from ?? (words[1] && isAbsolute(fromHome(words[1].text)) ? "/" : undefined);
+  return start === undefined ? undefined : directoryEntered(words, start);
 }
 
 /** What each part is recognised as; `whole` is the line as one job, when none of it has a permit of its own. */

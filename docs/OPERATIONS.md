@@ -1031,7 +1031,8 @@ before it leads: `cd ui && npm test & npm run lint`, `( npm test ) &`, `bash -c 
 
 What starts, with nothing said: a command that `load-lock run` runs; any command while the session holds a permit just
 claimed, or started with `mark_started` (a permit whose tracked job runs is for that job only); a command that is light, not
-known, or on a line that cannot be parsed (a loop, a here-document); and every command when the daemon does not
+known, in a directory that only the shell can tell
+(`cd "$DIR"`), in a command substitution (`$(npm test)`), or on a line that cannot be parsed (a loop, a here-document); and every command when the daemon does not
 run or does not answer within a second. The hook starts no daemon. It adds about 0.1 s to each shell command.
 
 `load-lock configure --heavy-commands remind --reason "..."` lets the command start and tells the agent with its result;
