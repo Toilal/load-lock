@@ -305,8 +305,9 @@ async function main(): Promise<void> {
         };
         for (const [key, value] of Object.entries(settings)) if (value !== undefined) changes[key] = value;
         for (const [key, value] of Object.entries({ sampleFootprint: S("sample-footprint"), lowerPriority: S("lower-priority") })) if (value) changes[key] = value === "on";
+        if (S("heavy-commands")) changes.heavyCommands = S("heavy-commands");
         if (S("heavy-work-heuristic")) changes.guidance = { heavyWorkHeuristic: S("heavy-work-heuristic") };
-        if (!Object.keys(changes).length) fail("configure: no changes given (--capacity, --mode, --remove, --offer-timeout-ms, --max-wait-ms, --max-turn-wait-ms, --start-timeout-ms, --untracked-lease-ms, --sample-footprint, --lower-priority, --heavy-work-heuristic)");
+        if (!Object.keys(changes).length) fail("configure: no changes given (--capacity, --mode, --remove, --offer-timeout-ms, --max-wait-ms, --max-turn-wait-ms, --start-timeout-ms, --untracked-lease-ms, --sample-footprint, --lower-priority, --heavy-commands, --heavy-work-heuristic)");
         out(await c.request("configure", { expectedVersion: expected, changes, reason, author }));
       });
       return;

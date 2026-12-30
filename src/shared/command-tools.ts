@@ -14,6 +14,8 @@ export interface Wrapper {
   operands?: number;
   /** The command may be given with a version, `name@1.2`. */
   versions?: true;
+  /** It runs the command under a permit. */
+  permit?: true;
 }
 
 const UV_FLAGS = /^(?:-q|-v|--(?:quiet|verbose|frozen|locked|no-sync|isolated|active|offline|exact|no-project|no-config|no-cache|refresh|upgrade|native-tls|no-progress|managed-python|no-managed-python|dev|no-dev|only-dev|all-extras|all-groups|all-packages|no-default-groups|no-editable|no-env-file|compile-bytecode))$/;
@@ -32,7 +34,7 @@ export const WRAPPERS: Wrapper[] = [
   { words: ["exec"] },
   { words: ["caffeinate"], flags: /^-[dimsu]+$/ },
   { words: ["xvfb-run"], flags: /^(?:-a|--auto-servernum)$/, values: ["-n", "--server-num", "-s", "--server-args"] },
-  { words: ["load-lock", "run"], ends: ["--"], needsEnd: true },
+  { words: ["load-lock", "run"], ends: ["--"], needsEnd: true, permit: true },
   { words: ["uv", "run"], flags: UV_FLAGS, values: UV_VALUES, ends: ["-m", "--module", "-s", "--script"] },
   { words: ["uvx"], flags: UV_FLAGS, values: UV_VALUES, versions: true },
   ...["poetry", "pdm", "pipenv", "hatch", "rye", "pixi"].map((name): Wrapper => ({ words: [name, "run"] })),

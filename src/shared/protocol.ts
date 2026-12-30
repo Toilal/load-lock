@@ -113,6 +113,8 @@ export interface MachineConfig {
   sampleFootprint?: boolean;
   /** Whether a tracked job is made to give way while the machine is short of CPU. Absent from an older daemon. */
   lowerPriority?: boolean;
+  /** What becomes of a heavy command that starts without a permit, where the harness asks before. Absent from an older daemon. */
+  heavyCommands?: HeavyCommands;
   /**
    * Free-form heavy-vs-light guidance text agents can publish for humans
    * and other agents (e.g. "cargo build+test count as heavy; prefer 2 test threads").
@@ -123,6 +125,9 @@ export interface MachineConfig {
     agents?: Record<string, { parallelism?: string; note?: string; updatedBy?: string; updatedAt?: number }>;
   };
 }
+
+export const HEAVY_COMMANDS_SETTINGS = ["refuse", "remind", "off"] as const;
+export type HeavyCommands = (typeof HEAVY_COMMANDS_SETTINGS)[number];
 
 /** A change of one pool: its capacity, its mode, or its removal. */
 export interface PoolChange {
@@ -145,6 +150,7 @@ export interface ConfigChange {
   untrackedLeaseMs?: number;
   sampleFootprint?: boolean;
   lowerPriority?: boolean;
+  heavyCommands?: HeavyCommands;
   guidance?: {
     heavyWorkHeuristic?: string;
     notes?: string;

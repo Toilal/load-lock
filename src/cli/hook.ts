@@ -17,6 +17,10 @@
  *    wakes Claude with a system reminder — used by await-offer.
  *  - Claude Code PostToolUse: {"systemMessage":...} is shown to the user, not to
  *    the model — used by tell-queued.
+ *  - Claude Code PreToolUse: hookSpecificOutput with permissionDecision "deny"
+ *    keeps the command from starting, the model reading the reason instead of its
+ *    output; with additionalContext alone, it starts and the model reads both —
+ *    used by check-command.
  *  - Codex SessionStart/SubagentStart: plain stdout = additionalContext.
  *  - Codex Stop: {"decision":"block","reason":...} continues; async hooks
  *    cannot wake an idle Codex session (documented limitation).
@@ -40,6 +44,7 @@ import { MAX_CWD, boundedText } from "../shared/text.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 import { poolsBrief } from "../shared/pool-names.js";
 import { AWAIT_OFFER_MS } from "./claude-hooks.js";
+import { checkCommand } from "./command-check.js";
 
 interface HookInput {
   session_id?: string;
@@ -49,6 +54,9 @@ interface HookInput {
   agent_type?: string;
   stop_hook_active?: boolean;
   hook_event_name?: string;
+  tool_name?: string;
+  tool_input?: { command?: unknown };
+  tool_use_id?: string;
   tool_response?: unknown;
   // Cursor stop-hook fields (hooks v1)
   conversation_id?: string;
@@ -121,6 +129,13 @@ interface SessionWait {
   claimed: boolean;
 }
 
+/** The agent id that the CLI and the MCP server of the session derive too, most of the time. */
+function agentOf(harness: string, sessionId: string | undefined): string {
+  const exported = HARNESS_SESSION_ENV.find((h) => h.harness === harness);
+  const env = exported && sessionId ? { ...process.env, [exported.env]: sessionId } : process.env;
+  return sessionId ? sessionIdentity({ env, fallback: "" }).id : "";
+}
+
 /**
  * The offers of the session. Its requests carry the agent id its CLI or MCP
  * server derived, which may not be the one a hook derives: an MCP server keeps
@@ -133,8 +148,7 @@ interface SessionWait {
  */
 async function sessionWait(c: LLClient, harness: string, sessionId: string | undefined, cwd: string): Promise<SessionWait> {
   const exported = HARNESS_SESSION_ENV.find((h) => h.harness === harness);
-  const env = exported && sessionId ? { ...process.env, [exported.env]: sessionId } : process.env;
-  const agentId = sessionId && sessionIdentity({ env, fallback: "" }).id;
+  const agentId = agentOf(harness, sessionId);
   if (!agentId) {
     const found = await Promise.all(spellings(cwd).map((dir) => c.request("offers_for_cwd", { cwd: dir })));
     const offers = found.flatMap((r) => r.offers).sort((a, b) => (a.offerExpiresAt ?? 0) - (b.offerExpiresAt ?? 0));
@@ -353,6 +367,31 @@ function toolAnswer(response: unknown): Record<string, any> | undefined {
   return undefined;
 }
 
+/** Longest that a command waits to be checked, once Node is started. */
+const CHECK_COMMAND_MS = 1_000;
+
+/** Keeps a heavy command without a permit from starting, or tells of it, as the setting says. */
+async function checkBeforeStart(harness: string, input: HookInput, cwd: string): Promise<void> {
+  const line = input.tool_input?.command;
+  const agentId = agentOf(harness, input.session_id);
+  if (input.tool_name !== "Bash" || typeof line !== "string" || !agentId) return;
+  const c = new LLClient({ spawnDaemon: false });
+  const late = setTimeout(() => c.close(), CHECK_COMMAND_MS);
+  try {
+    const verdict = await checkCommand(c, line, cwd, async () => (await c.request("pending", { agentId, harness: harnessProcess()?.id })).held);
+    if (!verdict) return;
+    const { setting, text } = verdict;
+    if (setting === "remind" && !(await firstHook(c, harness, "check-command", input.session_id, { occurrence: input.tool_use_id }))) return;
+    const answer = setting === "refuse" ? { permissionDecision: "deny", permissionDecisionReason: text } : { additionalContext: text };
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", ...answer } }) + "\n");
+  } catch {
+    /* no daemon, or too slow: the command starts */
+  } finally {
+    clearTimeout(late);
+    c.close();
+  }
+}
+
 /** For the person: no free text of a request. */
 function queuedMessage(response: unknown): string | undefined {
   const answer = toolAnswer(response);
@@ -435,6 +474,9 @@ export async function hookCommand(rest: string[]): Promise<void> {
       if (systemMessage) process.stdout.write(JSON.stringify({ systemMessage }) + "\n");
       return;
     }
+
+    case "claude-code/check-command":
+      return checkBeforeStart(harness, input, cwd);
 
     case "claude-code/session-end":
       if (input.session_id) await endSession(input.session_id);

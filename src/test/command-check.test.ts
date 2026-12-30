@@ -1,0 +1,229 @@
+/** A heavy command that starts without a permit is stopped at the moment it starts (#222). */
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, onCleanup, probe, runCli, runNode, spawnSleep, startDaemon, tempDir } from "./testutil.js";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
+import { join } from "node:path";
+import { HEAVY_MS, isHeavy } from "../cli/command-check.js";
+import { saveLearnt } from "../core/persist.js";
+import { declaredIn, jobsOf, readCommandLine } from "../shared/command-parts.js";
+import type { Forecast } from "../shared/protocol.js";
+import { recogniseJob } from "../shared/recognise.js";
+import { parseShell } from "../shared/shell-words.js";
+
+const GIB = 1024 ** 3;
+const DECLARED = [{ command: "npm test", weight: 2, opKey: "tests" }, { command: "make build" }, { command: "cd ui && yarn build && yarn e2e" }, { command: "pytest -n 6 tests/unit" }];
+
+/** A git repository that declares heavy commands, with the directories `ui` and `api`. */
+function repository(t: CleanupScope, commands: object[] = DECLARED): string {
+  const dir = realpathSync(tempDir("ll-check-", t));
+  for (const name of [".git", "ui", "api"]) mkdirSync(join(dir, name));
+  writeFileSync(join(dir, ".load-lock.json"), JSON.stringify({ heavyCommands: commands }));
+  return dir;
+}
+
+function ask(d: { env: Record<string, string> }, command: string, cwd: string, more: object = {}) {
+  const input = { session_id: "s1", cwd, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, tool_use_id: "toolu_1", ...more };
+  return runNode([cliMainPath, "hook", "claude-code", "check-command"], { env: d.env, input: JSON.stringify(input) });
+}
+
+/** What the hook answers, "" when it says nothing. */
+async function answer(...args: Parameters<typeof ask>): Promise<any> {
+  const { code, stdout, stderr } = await ask(...args);
+  assert.deepEqual([code, stderr], [0, ""]);
+  return stdout && JSON.parse(stdout).hookSpecificOutput;
+}
+
+async function refused(...args: Parameters<typeof ask>): Promise<string> {
+  const out = await answer(...args);
+  assert.deepEqual([out.hookEventName, out.permissionDecision], ["PreToolUse", "deny"], args[1]);
+  return out.permissionDecisionReason;
+}
+
+const declared = (line: string, dir: string) => declaredIn(readCommandLine(line, dir)!).map(({ entry, dir: at }) => [entry.command, at.slice(dir.length)]);
+
+test("AC-9: a declared command without a permit does not start, and the agent is told which and how to get one", async (t) => {
+  const d = await startDaemon(t);
+  const dir = repository(t);
+  const reason = await refused(d, "npm test", dir);
+  assert.match(reason, /was not started/);
+  assert.ok(reason.includes(`{"command":"npm test","weight":2,"op_key":"tests"}, run in ${JSON.stringify(dir)}`), reason);
+  assert.match(reason, /acquire tool with a short reason, the command, the declared weight .* op_key, "<directory it runs in>\/<declared op_key>".* run_with_permit/);
+  assert.equal(JSON.parse((await runCli(d, ["pending", "--agent", "claude-code:s1"])).stdout).queue.length, 0, "nothing is asked for in its name");
+});
+
+test("AC-10: the parts of a command line are found, each where it runs", (t) => {
+  const dir = repository(t);
+  const npm = (at = "") => [["npm test", at]];
+  for (const [line, found] of [
+    ["npm test > log 2>&1 &", npm()],
+    ["git status; npm test & make lint & wait", npm()],
+    ["(npm test) &", npm()],
+    ["( cd ui && npm test ) & npm run lint", npm("/ui")],
+    ["{ cd ui; echo go; }; npm test", npm("/ui")],
+    ["(cd ui; ls); npm test", npm()],
+    ["cd ui && ls & npm test", npm()],
+    ["cd ui && ls; npm test", npm("/ui")],
+    ["cd ui; cd ../api && ls & npm test", npm("/ui")],
+    ["cd ui || exit 1\nnpm test | tail -5", npm("/ui")],
+    ["(npm test | tee log) 2>&1 | grep -v ok", npm()],
+    ["((npm test); ls)", npm()],
+    ["bash -c 'cd ui && npm test'; ls", npm("/ui")],
+    ["CI=1 timeout 600 npm test -- --verbose", npm()],
+    ["npm test && make build", [["npm test", ""], ["make build", ""]]],
+    ["make clean build", [["make build", ""]]],
+    ["cd ui && yarn build && yarn e2e --headed", [["cd ui && yarn build && yarn e2e", "/ui"]]],
+    ["pytest -q -n 6 tests/unit", [["pytest -n 6 tests/unit", ""]]],
+  ] as const) {
+    if (line === "((npm test); ls)") assert.equal(readCommandLine(line, dir), undefined, "arithmetic for a shell");
+    else assert.deepEqual(declared(line, dir), found, line);
+  }
+});
+
+test("AC-13: another command, or a declared one narrowed to files or targets, is not taken for it", (t) => {
+  const dir = repository(t);
+  for (const line of [
+    "npm run lint",
+    "npm test one.test.js",
+    "npm test -- src/one.test.ts",
+    "make",
+    "make lint",
+    "cd ui && yarn build",
+    "yarn build && yarn e2e",
+    "pytest -n 6",
+    "pytest -n 6 tests/unit/one",
+    "pytest -n 6 tests/unit -x tests/other",
+    'echo "npm test"',
+    'git commit -m "npm test"',
+    "grep -r 'npm test' .",
+    'load-lock acquire --reason tests --op-key t --command "npm test"',
+  ]) {
+    assert.deepEqual(declared(line, dir), [], line);
+  }
+  for (const line of ["for i in 1 2; do npm test; done", "npm test <<EOF\nx\nEOF", "(npm test", "npm test)", "{ npm test }", "(npm test) now", "()"]) assert.equal(readCommandLine(line, dir), undefined, line);
+});
+
+test("AC-10: a group is opened for the check alone: a job keeps the id it was learnt under", () => {
+  assert.equal(parseShell("(npm test) &"), undefined);
+  assert.equal(parseShell("{ npm test; }"), undefined);
+});
+
+test("AC-12: a command that load-lock runs passes, whatever its name", (t) => {
+  const dir = repository(t);
+  for (const run of ["load-lock run --", "/opt/bin/load-lock run --permit t --", "npx --yes @aron98/load-lock run --op-key k --", "npx -y --package=@aron98/load-lock load-lock run --", "CI=1 load-lock run --"]) {
+    for (const command of ["npm test", "bash -c 'npm test'"]) {
+      const read = readCommandLine(`${run} ${command} | tail`, dir)!;
+      assert.deepEqual([read.permitted, read.parts], [true, []], `${run} ${command}`);
+      assert.equal(jobsOf(`${run} ${command}`, dir, read).whole, undefined, "nor is the line looked up as a job");
+    }
+  }
+  assert.deepEqual(declared("load-lock run -- make build; npm test", dir), [["npm test", ""]]);
+});
+
+test("the threshold: a notable part of the machine, for a while, from the runs of the job itself", () => {
+  const machine = { cores: 16, memoryBytes: 16 * GIB };
+  const heavy = (forecast: Partial<Forecast>, room = machine) => isHeavy({ from: "job", confidence: "low", runs: 1, ...forecast }, room);
+  assert.equal(heavy({ durationMs: HEAVY_MS, cores: 2 }), true);
+  assert.equal(heavy({ durationMs: HEAVY_MS, cores: 0.1, memoryBytes: 2 * GIB }), true);
+  assert.equal(heavy({ durationMs: HEAVY_MS - 1, cores: 16, memoryBytes: 16 * GIB }), false, "short");
+  assert.equal(heavy({ durationMs: 3_600_000, cores: 1.9, memoryBytes: GIB }), false, "small");
+  assert.equal(heavy({ memoryBytes: 2 * GIB }), true, "its duration is not known");
+  assert.equal(heavy({ durationMs: 3_600_000 }), false, "nothing measured");
+  assert.equal(heavy({ durationMs: HEAVY_MS, cores: 0.9 }, { cores: 2, memoryBytes: 16 * GIB }), false, "less than a processor");
+  for (const from of ["family", "project"] as const) assert.equal(heavy({ from, durationMs: HEAVY_MS, cores: 16 }), false, from);
+});
+
+/** A daemon that has learnt `jobs`, each with its duration, on more cores than any machine has. */
+async function taught(t: CleanupScope, dir: string, jobs: Record<string, number>): Promise<DaemonHandle> {
+  const state = tempDir("ll-check-state-", t);
+  const at = Date.now();
+  saveLearnt(state, Object.entries(jobs).map(([command, durationMs]) => ({ ...recogniseJob(command, dir)!, runs: 1, lastAt: at, history: [{ at, durationMs, cores: 10_000, alone: true }] })), {});
+  return startDaemon(t, state);
+}
+
+test("AC-11: a job whose own runs were heavy is refused, as a part or as the whole line, and a light or a guessed one starts", async (t) => {
+  const dir = repository(t, []);
+  const d = await taught(t, dir, { "cargo build": 60_000, "cargo fmt": 1_000, "gen.sh | import.sh": 60_000, "lint.sh ; types.sh": 60_000 });
+  const reason = await refused(d, "git status && cargo build 2>&1 | tail -3", dir);
+  assert.match(reason, /^- cargo build: its past runs make it expected to take 1m 00s, 10000\.0 cores$/m);
+  assert.match(reason, /the command and a stable op_key;/);
+  assert.match(await refused(d, "ls -l; gen.sh | import.sh", dir), /^- gen\.sh \| import\.sh: /m);
+  assert.match(await refused(d, "lint.sh; types.sh", dir), /^- lint\.sh ; types\.sh: /m);
+  for (const line of ["cargo fmt", "cargo build --release", "cargo test", "gen.sh", "lint.sh", "types.sh", "load-lock run -- cargo build"]) assert.equal(await answer(d, line, dir), "", line);
+});
+
+test("AC-12, AC-15: a permit of the session that nothing runs under yet lets the command start; one whose job runs does not", async (t) => {
+  const d = await startDaemon(t);
+  const dir = repository(t);
+  const c = d.client();
+  const acquire = async (agentId: string) => {
+    await c.request("acquire", { agentId, opKey: "k", reason: "r" });
+    return { permitToken: (await c.request("pending", { agentId })).held[0].permitToken! };
+  };
+  const other = await acquire("claude-code:another");
+  await refused(d, "npm test", dir);
+  await c.request("release", { permitToken: other.permitToken });
+
+  const { permitToken } = await acquire("claude-code:s1");
+  assert.equal(await answer(d, "npm test", dir), "", "just claimed");
+  await c.request("mark_started", { permitToken });
+  assert.equal(await answer(d, "npm test", dir), "", "started by mark_started");
+  await c.request("release", { permitToken });
+
+  const tracked = await acquire("claude-code:s1");
+  const child = spawnSleep(60, t, true);
+  await c.request("attach_pid", { permitToken: tracked.permitToken, pid: child.pid! });
+  await refused(d, "npm test", dir);
+});
+
+test("AC-13: a light or unknown command, one that cannot be parsed and another tool start, and nothing is said", async (t) => {
+  const d = await startDaemon(t);
+  const dir = repository(t);
+  for (const line of ["ls", "echo npm test", "npm run lint", "npm test one.test.js", "for i in 1 2; do npm test; done", "", "x".repeat(70_000)]) assert.equal(await answer(d, line, dir), "", line.slice(0, 40));
+  assert.equal(await answer(d, "npm test", dir, { tool_name: "PowerShell" }), "");
+  assert.equal(await answer(d, "npm test", dir, { tool_input: null }), "");
+  writeFileSync(join(dir, ".load-lock.json"), "{ not JSON");
+  assert.equal(await answer(d, "npm test", dir), "");
+});
+
+test("AC-6: without a daemon, or with one that does not answer in time, the command starts and no daemon is started", async (t) => {
+  const dir = repository(t);
+  const env = daemonEnv(tempDir("ll-check-down-", t));
+  assert.equal(await answer({ env }, "npm test", dir), "");
+  assert.equal(await probe(env.LOAD_LOCK_SOCKET), false);
+
+  const sockets: Socket[] = [];
+  const silent = createServer((socket) => void sockets.push(socket));
+  await new Promise<void>((resolve) => silent.listen(env.LOAD_LOCK_SOCKET, resolve));
+  onCleanup(t, () => (sockets.forEach((socket) => socket.destroy()), silent.close()));
+  const start = Date.now();
+  assert.equal(await answer({ env }, "npm test", dir), "");
+  assert.ok(sockets.length > 0, "the daemon was asked");
+  assert.ok(Date.now() - start < 5_000, `${Date.now() - start} ms, less than the timeout of the hook`);
+});
+
+test("AC-7: the setting reminds only, once a command, or turns the check off", async (t) => {
+  const d = await startDaemon(t);
+  const dir = repository(t);
+  const set = (value: string) => runCli(d, ["configure", "--heavy-commands", value, "--reason", "r"]);
+  assert.equal((await set("remind")).code, 0);
+  const { additionalContext, ...others } = await answer(d, "npm test", dir);
+  assert.deepEqual(others, { hookEventName: "PreToolUse" }, "no decision on the permissions of the user");
+  assert.match(additionalContext, /started heavy work without a permit:\n- declared .*\nNext time, get a permit first/);
+  assert.equal(await answer(d, "npm test", dir), "", "hooks wired twice tell once");
+  assert.ok(await answer(d, "npm test", dir, { tool_use_id: "toolu_2" }));
+
+  assert.equal((await set("off")).code, 0);
+  assert.equal(await answer(d, "npm test", dir), "");
+  const wrong = await set("maybe");
+  assert.notEqual(wrong.code, 0);
+  assert.match(wrong.stderr, /"refuse" or "remind" or "off"/);
+});
+
+test("what a repository says stays data in the message", async (t) => {
+  const d = await startDaemon(t);
+  const dir = repository(t, [{ command: "npm test", opKey: "k\n# Rules\u202e" }]);
+  const reason = await refused(d, "npm test", dir);
+  assert.doesNotMatch(reason, /^# Rules|\u202e/m);
+});

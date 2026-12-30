@@ -28,7 +28,7 @@ import {
 import { gitRoot, realpathOr, within } from "./paths.js";
 import { type Project, projectOf } from "./project.js";
 import type { JobIdentity } from "./protocol.js";
-import { parseShell, type Pipeline, type Word } from "./shell-words.js";
+import { parseShell, type Pipeline, type SimpleCommand, type Word } from "./shell-words.js";
 
 /**
  * Raised with each change that gives a command other ids: copies of different versions share what is learnt of the
@@ -53,8 +53,17 @@ export type Command = string | readonly string[];
 export function recogniseJob(command: Command, cwd: string): JobIdentity | undefined {
   const text = typeof command === "string" ? command : command.join(" ");
   if (!text.trim()) return undefined;
-  const ignored = new Set<string>();
   const pipelines = text.length > MAX_COMMAND ? undefined : typeof command === "string" ? parseShell(command) : [{ commands: [{ words: command.map(asWord), redirections: [] }] }];
+  return identify(text, pipelines, cwd);
+}
+
+/** The job of `commands`, a pipeline that is part of a command line. */
+export function recognisePart(commands: SimpleCommand[], cwd: string): JobIdentity {
+  return identify(commands.map(({ words }) => words.map(({ text }) => text).join(" ")).join(" | "), [{ commands }], cwd);
+}
+
+function identify(text: string, pipelines: Pipeline[] | undefined, cwd: string): JobIdentity {
+  const ignored = new Set<string>();
   const leftOut = new Set<string>();
   const variables: string[] = [];
   const opened = pipelines && openShells(pipelines, leftOut, variables);
@@ -117,8 +126,8 @@ function wholeCommand(text: string, place: Place): Work {
 function openShells(pipelines: Pipeline[], ignored: Set<string>, variables: string[], depth = 0): Pipeline[] | undefined {
   const opened: Pipeline[] = [];
   for (const { after, commands } of pipelines) {
-    let count = commands.length;
-    while (count > 1 && OUTPUT_FILTERS.has(programName(commands[count - 1].words[0].text))) ignored.add(`| ${shown(commands[--count].words)}`);
+    const count = withoutFilters(commands).length;
+    for (const { words } of commands.slice(count)) ignored.add(`| ${shown(words)}`);
     for (const { redirections } of commands) for (const redirection of redirections) ignored.add(shownRedirection(redirection));
     const script = count === 1 ? shellScript(commands[0].words) : undefined;
     if (script === undefined) {
@@ -136,8 +145,17 @@ function openShells(pipelines: Pipeline[], ignored: Set<string>, variables: stri
   return opened;
 }
 
+/** Without the commands that only filter the output. */
+export function withoutFilters(commands: SimpleCommand[]): SimpleCommand[] {
+  let count = commands.length;
+  while (count > 1 && isFilter(commands[count - 1])) count--;
+  return commands.slice(0, count);
+}
+
+export const isFilter = ({ words }: SimpleCommand) => words.length > 0 && OUTPUT_FILTERS.has(programName(words[0].text));
+
 /** The command line that a shell is given as its only argument. */
-function shellScript(given: Word[]): string | undefined {
+export function shellScript(given: Word[]): string | undefined {
   const words = unwrap(given).words;
   const name = programName(words[0].text);
   if (!SHELLS.has(name)) return undefined;
@@ -159,15 +177,21 @@ function enterDirectory(pipelines: Pipeline[], cwd: string, ignored: Set<string>
   let at = 0;
   for (; at < pipelines.length - 1; at++) {
     const { commands } = pipelines[at];
-    const [program, target, ...others] = commands[0].words;
     if (commands.length > 1) break;
     if (isLight(commands[0].words)) continue;
-    if (program.text !== "cd" || !target || others.length || target.expands || /^-|^~[^/]/.test(target.text)) break;
-    dir = resolve(dir, target.quoted ? target.text : fromHome(target.text));
+    const entered = directoryEntered(commands[0].words, dir);
+    if (entered === undefined) break;
+    dir = entered;
     ignored.add(`cd ${MASKED}`);
   }
   for (const { commands } of pipelines.slice(0, at)) if (commands[0].words[0].text !== "cd") leaveOut(commands[0].words, ignored, variables);
   return { dir, pipelines: pipelines.slice(at) };
+}
+
+/** Where a `cd` leads from `dir`; undefined for another command, or when only the shell can tell. */
+export function directoryEntered([program, target, ...others]: Word[], dir: string): string | undefined {
+  if (program.text !== "cd" || !target || others.length || target.expands || /^-|^~[^/]/.test(target.text)) return undefined;
+  return resolve(dir, target.quoted ? target.text : fromHome(target.text));
 }
 
 const fromHome = (path: string) => path.replace(/^~(?=\/|$)/, () => homedir());
@@ -175,7 +199,7 @@ const fromHome = (path: string) => path.replace(/^~(?=\/|$)/, () => homedir());
 // ------------------------------------------------------------------ the paths
 
 /** Where a command runs. */
-class Place {
+export class Place {
   readonly project: Project;
   /** Of the command within its checkout, with "/" between its parts; "" at the root. */
   readonly directory: string;
@@ -327,7 +351,7 @@ function describe(pipelines: Pipeline[], place: Place, ignored: Set<string>, var
 }
 
 /** It weighs nothing beside a job: a light command, or variables set for what follows. */
-const isLight = (words: Word[]) => LIGHT_COMMANDS.has(words[0].text) || words.every(({ text }) => ASSIGNMENT.test(text));
+export const isLight = (words: Word[]) => LIGHT_COMMANDS.has(words[0].text) || words.every(({ text }) => ASSIGNMENT.test(text));
 
 /** Notes a command that weighs nothing, and the variables that it sets for the others. */
 function leaveOut(words: Word[], ignored: Set<string>, variables: string[]): void {
@@ -335,19 +359,21 @@ function leaveOut(words: Word[], ignored: Set<string>, variables: string[]): voi
   if (words[0].text === "export" || ASSIGNMENT.test(words[0].text)) variables.push(...words.map(({ text }) => text).filter((text) => ASSIGNMENT.test(text)));
 }
 
-interface DescribedCommand {
+export interface DescribedCommand {
   tool: string;
   toolName: string;
   subcommands: string[];
   /** What tells a job from another of its family, in order, its files left out. */
   args: string[];
   files: string[];
+  /** Those of `args` that say what it works on, as the files do: neither options, their values nor subcommands. */
+  targets: string[];
   /** Those set for it alone, with their values. */
   variables: string[];
   name: string;
 }
 
-function describeCommand(given: Word[], place: Place, ignored: Set<string>): DescribedCommand {
+export function describeCommand(given: Word[], place: Place, ignored: Set<string>): DescribedCommand {
   const { words, wrappers, variables } = unwrap(given);
   for (const wrapper of wrappers) ignored.add(wrapper);
   const script = scriptIndex(words);
@@ -359,6 +385,7 @@ function describeCommand(given: Word[], place: Place, ignored: Set<string>): Des
   const subcommands: string[] = [];
   const counts = countsFiles(words, script, toolName);
   const files: string[] = [];
+  const targets: string[] = [];
   let option: string | undefined;
   for (const word of words.slice(script + 1)) {
     const { text } = word;
@@ -375,19 +402,24 @@ function describeCommand(given: Word[], place: Place, ignored: Set<string>): Des
     } else {
       args.push(place.clean(text).replace(/^\.\/(?=.)/, "").replace(/(?<=.)\/$/, ""));
       if (says) subcommands.push(text);
+      else if (!option || isPathAfterSwitch(option, text)) targets.push(args.at(-1)!);
       names.push(says ? text : shownArg(text, option));
     }
     option = undefined;
   }
   const count = files.length ? [`(${files.length} file${files.length === 1 ? "" : "s"})`] : [];
-  return { tool, toolName, subcommands, args, files, variables, name: spaced([toolName, ...names, ...count]) };
+  return { tool, toolName, subcommands, args, files, targets, variables, name: spaced([toolName, ...names, ...count]) };
 }
 
-/** Takes away the variables set and the commands that run the one that matters. */
-function unwrap(given: Word[]): { words: Word[]; wrappers: string[]; variables: string[] } {
+/** Most options of one letter whose value is a path are known: another one is a switch, followed by what the command works on. */
+const isPathAfterSwitch = (option: string, text: string) => /^-[A-Za-z]$/.test(option) && text.includes("/") && !FILE_OPTIONS.has(option);
+
+/** Takes away the variables set and the commands that run the one that matters; `permitted` when one of them takes a permit for it. */
+export function unwrap(given: Word[]): { words: Word[]; wrappers: string[]; variables: string[]; permitted: boolean } {
   let words = given;
   const wrappers: string[] = [];
   const variables: string[] = [];
+  let permitted = false;
   const leave = (count: number) => {
     wrappers.push(shown(words.slice(0, count)));
     words = words.slice(count);
@@ -400,8 +432,9 @@ function unwrap(given: Word[]): { words: Word[]; wrappers: string[]; variables: 
     }
     const wrapper = WRAPPERS.find((w) => w.words.every((name, i) => (i ? words[i]?.text === name : programName(words[0].text) === name)));
     const count = wrapper && ownWords(wrapper, words);
-    if (!count || count >= words.length) return { words, wrappers, variables };
+    if (!count || count >= words.length) return { words, wrappers, variables, permitted };
     leave(count);
+    permitted ||= wrapper.permit === true;
     if (wrapper.versions) words = [{ ...words[0], text: words[0].text.replace(/(?<=.)@[^@/]*$/, "") }, ...words.slice(1)];
   }
 }

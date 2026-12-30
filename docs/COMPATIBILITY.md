@@ -247,6 +247,11 @@ tarball contains no devDependencies.
   [Session identity](#session-identity-per-harness)), the hook continues the
   session with a claim instruction (decision block). A hook that gets no
   session id matches the cwd of the request instead. Honors `stop_hook_active` to avoid loops; silent otherwise.
+- **check-command** (Claude Code, `PreToolUse` of `Bash`) → looks at a shell command
+  before it starts. A heavy one without a permit is answered by the `deny`
+  permission decision, whose reason Claude reads instead of the output; with the setting `remind`,
+  by `additionalContext` alone, which leaves the permissions as they are. It says nothing otherwise,
+  and never answers `allow`. From Claude Code 2.1.314 on, it sees the commands of the Monitor tool too.
 - **tell-queued** (Claude Code, `PostToolUse` of `acquire` and `rejoin`) → when
   the answer is `queued`, a `systemMessage` that Claude Code shows to the user, not
   to the model: `load-lock: queued #2, starts in ~6m`. It reads the answer alone,

@@ -15,6 +15,9 @@ It provides:
   `claim`, `agent_guide`);
 - a `SessionStart` hook that injects the policy brief at startup and again
   after compaction;
+- a `PreToolUse` hook that keeps a heavy shell command from starting without a
+  permit, and tells the agent how to get one
+  (`load-lock configure --heavy-commands remind|off` changes that);
 - a `Stop` hook and an async `await-offer` watcher (`asyncRewake`, for up
   to 4 hours) that wake the session when capacity is offered to it;
 - a `PostToolUse` hook that shows you, when a request is queued, its place and

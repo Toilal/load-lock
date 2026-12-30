@@ -119,6 +119,7 @@ export function defaultConfig(): MachineConfig {
     untrackedLeaseMs: 15 * 60_000,
     sampleFootprint: true,
     lowerPriority: true,
+    heavyCommands: "refuse",
     guidance: {},
   };
 }
@@ -1370,6 +1371,7 @@ export class Machine {
     if (c.untrackedLeaseMs !== undefined) next.untrackedLeaseMs = c.untrackedLeaseMs;
     if (c.sampleFootprint !== undefined) next.sampleFootprint = c.sampleFootprint;
     if (c.lowerPriority !== undefined) next.lowerPriority = c.lowerPriority;
+    if (c.heavyCommands !== undefined) next.heavyCommands = c.heavyCommands;
     next.guidance = next.guidance ?? {};
     if (c.guidance) {
       if (c.guidance.heavyWorkHeuristic !== undefined) next.guidance.heavyWorkHeuristic = c.guidance.heavyWorkHeuristic;

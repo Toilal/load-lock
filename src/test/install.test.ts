@@ -684,7 +684,8 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
 
   const s = JSON.parse(readFileSync(settingsFile, "utf8"));
   assert.equal(s.theme, "dark", "unrelated user settings preserved");
-  assert.equal(s.hooks.PreToolUse.length, 1, "unrelated event untouched");
+  assert.equal(s.hooks.PreToolUse.length, 2, "user PreToolUse hook preserved, ours appended");
+  assert.equal(s.hooks.PreToolUse[0].hooks[0].command, "/usr/local/bin/guard");
   assert.equal(s.hooks.SessionStart.length, 2, "our policy hook + await-offer watcher");
   assert.ok(s.hooks.SessionStart[0].hooks[0].command.includes(shellQuote(cliMainPath)), "command embeds the quoted cli path");
   assert.ok(s.hooks.SessionStart[0].hooks[0].command.endsWith("hook claude-code session-start"));
@@ -697,6 +698,7 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   const plugin = JSON.parse(readFileSync(join(REPO_ROOT, "plugins", "claude-code", "hooks", "hooks.json"), "utf8")).hooks;
   assert.deepEqual(Object.keys(s.hooks).sort(), ["PostToolUse", "PreToolUse", "SessionEnd", "SessionStart", "Stop"]);
   const shape = (groups: any[]) => groups.map((g) => [g.matcher, ...g.hooks.map(({ command, ...rest }: any) => ({ sub: command.split(" ").pop(), ...rest }))]);
+  assert.deepEqual(shape(s.hooks.PreToolUse.slice(1)), shape(plugin.PreToolUse));
   assert.deepEqual(shape(s.hooks.PostToolUse), shape(plugin.PostToolUse));
   assert.deepEqual(shape(s.hooks.SessionStart), shape(plugin.SessionStart), "the plugin's hooks, timeouts included");
   assert.deepEqual(shape(s.hooks.Stop.slice(1)), shape(plugin.Stop));
@@ -719,6 +721,7 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   assert.equal(s2.hooks.SessionStart.length, 2, "re-install must not duplicate SessionStart entries");
   assert.equal(s2.hooks.Stop.length, 3, "re-install must not duplicate Stop entries");
   assert.equal(s2.hooks.SessionEnd.length, 1, "nor the SessionEnd one");
+  assert.equal(s2.hooks.PreToolUse.length, 2, "nor the PreToolUse one");
   assert.equal(count(readFileSync(claudeMd, "utf8"), MARKER_BEGIN), 1, "re-install must not duplicate the section");
 
   // -- uninstall removes exactly our entries
@@ -729,7 +732,7 @@ test("claude-code: install/uninstall round-trip on a populated HOME; re-install 
   assert.deepEqual(Object.keys(s3.hooks).sort(), ["PreToolUse", "Stop"], "our entries removed");
   assert.equal(s3.hooks.Stop.length, 1, "only the user's Stop hook remains");
   assert.equal(s3.hooks.Stop[0].hooks[0].command, "/usr/local/bin/user-stop");
-  assert.equal(s3.hooks.PreToolUse.length, 1, "user PreToolUse hook preserved");
+  assert.deepEqual(s3.hooks.PreToolUse, [{ hooks: [{ type: "command", command: "/usr/local/bin/guard" }] }], "only the user's PreToolUse hook remains");
   assert.equal(s3.theme, "dark", "unrelated settings survive uninstall");
 
   const cj2 = JSON.parse(readFileSync(claudeJson, "utf8"));
