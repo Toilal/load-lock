@@ -295,7 +295,22 @@ you — pick the best available:
    frees the capacity, but during that window nobody can guarantee the
    unseen work has stopped. Prefer 1 or 2 whenever possible.
 
-One of the three is mandatory: running the command in your own shell tells the
+**In Claude Code**, on Linux and macOS, start the work with the Bash tool instead,
+the permit tied to its shell:
+
+```sh
+load-lock attach-pid --permit <permit-token> && npm test
+```
+
+Run it in the background when it is long: Claude Code tells you when it ends, and
+its whole output stays readable. The permission rules of your user then apply to
+the command. When the permit was taken back, `attach-pid` fails and the command
+does not start. The daemon releases the permit once the shell and what it left
+running have ended. Use `run_with_permit` for work that must outlive your
+session, or when `load-lock` cannot run there (not on the PATH, a version that asks
+for `--pid`, a sandbox), never for a command that was refused.
+
+One of these is mandatory: running the command in your own shell tells the
 daemon nothing, and the permit is taken back at the start deadline.
 
 The equivalent CLI forms exist for shell-driven flows:

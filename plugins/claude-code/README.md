@@ -25,6 +25,13 @@ It provides:
 - a `SessionEnd` hook that cancels the requests the session still waits for;
   permits it holds are kept.
 
+Agents are told to start heavy work with the `Bash` tool, as
+`load-lock attach-pid --permit <permit-token> && <command>`, so that your permission
+rules apply to the command. Allow the first part once, with
+`Bash(load-lock attach-pid:*)`. This needs `load-lock` on the PATH, at least as recent as the
+copy that the plugin runs, and Linux or macOS; else they are told to use `run_with_permit`, which your rules on
+`Bash` do not see.
+
 The plugin has no skill. Install the `load-lock` skill separately if you
 want it; the full guide is also available through the `agent_guide` tool.
 

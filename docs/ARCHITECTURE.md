@@ -111,7 +111,10 @@ request paused for 1 hour is cancelled, with a `cancelled` event saying why.
    (`ignorePgids`), and a pid in one of them is tracked alone, as it is when
    what started it still runs in its group, on Windows, when no group is
    found, or when the caller sends no `ignorePgids`. The result says so
-   (`tracks: "pid"` and a `note`).
+   (`tracks: "pid"` and a `note`). `load-lock attach-pid` without `--pid` takes the
+   shell that runs it, as in `load-lock attach-pid --permit <token> && <command>`; it
+   refuses one with job control, as at a prompt, which would hold the permit
+   until it is closed.
 3. **Running, untracked** — `mark_started` for jobs the daemon cannot
    observe. Held under a lease (default 15 min) kept alive by heartbeats
    (the MCP server and the OpenCode and Hermes plugins heartbeat automatically,

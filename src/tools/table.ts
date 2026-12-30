@@ -8,7 +8,7 @@ import { POLICY_BRIEF } from "../policy/text.js";
 import { agentGuideText } from "../shared/agent-guide.js";
 import { attachPid } from "../shared/attach-pid.js";
 import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../shared/configure.js";
-import { acquireNextAction, releaseNote, START_WORK, waitEstimate, waitsForText } from "../shared/next-action.js";
+import { acquireNextAction, releaseNote, startWork, waitEstimate, waitsForText } from "../shared/next-action.js";
 import { requestWithOffers, withOffers } from "../shared/offers.js";
 import type { AcquireResult, EntrySnapshot, HolderAhead, OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { jobOf } from "../shared/recognise.js";
@@ -125,7 +125,7 @@ Pass a short reason, the command you will run and a stable op_key identifying th
         permit_token: e.permitToken,
         start_deadline: e.startDeadline,
         reason: e.reason,
-        next_action: acquireNextAction(res),
+        next_action: acquireNextAction(res, host.inBash),
         waits_for: e.waitsFor && waitsForText(e.waitsFor),
         estimate: res.state === "queued" ? waitEstimate(res) : undefined,
         ahead: aheadAnswer(ahead),
@@ -156,7 +156,7 @@ Pass a short reason, the command you will run and a stable op_key identifying th
           permit_token: e.permitToken,
           phase: e.phase,
           start_deadline: e.startDeadline,
-          next_action: `Permit claimed. ${START_WORK}`,
+          next_action: `Permit claimed. ${startWork(host.inBash)}`,
           entry: res.entry,
         },
         res.pending,
@@ -266,6 +266,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
           requestId: input.request_id,
           timeoutMs: input.timeout_ms,
           signal: host.signal,
+          inBash: host.inBash,
         });
         if (r.state === "granted") keepAlive(host, r.entry);
         const result = await answer(input, host, waitForTurnAnswer(r));

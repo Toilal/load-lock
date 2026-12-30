@@ -10,6 +10,7 @@ import path from "node:path";
 import { CLAUDE_HOOKS, claudeHooks } from "../claude-hooks.js";
 import { ConfigFileError, checkMdRemoval, checkReplaceable, leftAsItIs } from "../md-section.js";
 import { CLAUDE_PLUGIN_NAME, hooksIn, isObject, mcpServersIn, readJson, skillDirOwner, skillsIn } from "./entries.js";
+import { isWindows } from "../../shared/transport.js";
 import type { Package } from "./package.js";
 import { hooksPart, mcpPart, prepareFile, removeHooks, removeOwn, sectionPart } from "./parts.js";
 import { integrationsOf, unreadableConfigs } from "./scan.js";
@@ -49,7 +50,7 @@ function looseParts(c: Ctx): Part[] {
       hooks: claudeHooks,
       says: (file) => `hooks (SessionStart policy, PreToolUse check of heavy commands, Stop offer wakeup, await-offer watcher, message of a queued request, SessionEnd cleanup) in ${file}`,
     }),
-    sectionPart({ file: path.join(root, "CLAUDE.md"), scope: "user", root, note: "A load-lock hook wakes you when an offer arrives while you are idle." }),
+    sectionPart({ file: path.join(root, "CLAUDE.md"), scope: "user", root, note: "A load-lock hook wakes you when an offer arrives while you are idle.", inBash: !isWindows() }),
   ];
 }
 

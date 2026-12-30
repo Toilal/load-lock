@@ -21,7 +21,8 @@ import { z } from "zod";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { LLClient } from "../shared/client.js";
-import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
+import { BASH_POLICY_BRIEF, POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
+import { startsInBash } from "../shared/bash-start.js";
 import { detectCliDrift, type CliDrift } from "../shared/drift.js";
 import { packageVersion } from "../shared/version.js";
 import { harnessGroup, processGroup, sessionIdentity } from "../shared/identity.js";
@@ -65,9 +66,10 @@ export function buildServer(opts: McpServerOptions): McpServer {
   // initialize instructions so any MCP client sees it exactly once.
   const drift = opts.drift !== undefined ? opts.drift : detectCliDrift(packageVersion());
   if (drift) process.stderr.write(drift.message + "\n");
+  const inBash = startsInBash();
   const server = new McpServer(
     { name: opts.serverName ?? "load-lock", version: packageVersion() },
-    { instructions: POLICY_BRIEF + "\n\n" + SETUP_HINT + (drift ? "\n\n" + drift.message : "") },
+    { instructions: (inBash ? BASH_POLICY_BRIEF : POLICY_BRIEF) + "\n\n" + SETUP_HINT + (drift ? "\n\n" + drift.message : "") },
   );
 
   const host: ToolHost = {
@@ -75,6 +77,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
     agentId: session.id,
     harness: session.harness,
     cwd: process.cwd(),
+    inBash,
     jobs: new Map(),
     onJobStart: opts.onJobStart,
     renewed: new Set(),

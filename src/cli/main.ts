@@ -34,7 +34,8 @@ import { serviceRestart, serviceStart, serviceStatus, serviceStop, ServiceError 
 import { updateCommand } from "./update.js";
 import { applyPlan, formatInventory, formatPlan, inventory, planConverge, selfCopy } from "./setup.js";
 import { agentGuidePath, agentGuideText } from "../shared/agent-guide.js";
-import { attachPid } from "../shared/attach-pid.js";
+import { attachCallingShell, attachPid, NoShellError } from "../shared/attach-pid.js";
+import { startsInBash } from "../shared/bash-start.js";
 import { releaseNote, startText, waitEstimate, waitsForText } from "../shared/next-action.js";
 import { harnessGroup, sessionIdentity, type SessionIdentity } from "../shared/identity.js";
 
@@ -446,8 +447,15 @@ async function main(): Promise<void> {
 
     case "attach-pid": {
       const token = requirePermit();
-      const pid = N("pid") || fail("attach-pid: --pid required");
-      out(await withClient((c) => attachPid(c, token, pid, [harnessGroup()], jobOf(S("command"), process.cwd()))));
+      const pid = N("pid");
+      const job = jobOf(S("command"), process.cwd());
+      const attach = (c: LLClient) => (pid === undefined ? attachCallingShell(c, token, job) : attachPid(c, token, pid, [harnessGroup()], job));
+      out(
+        await withClient(attach).catch((err) => {
+          if (err instanceof NoShellError) fail(`attach-pid: ${err.message}`);
+          throw err;
+        }),
+      );
       return;
     }
 
@@ -498,7 +506,7 @@ async function main(): Promise<void> {
           fail(`wait: job is ${r.state.replace(/_/g, " ")} — ${r.nextAction}`, 69);
         }
         const id = S("id") || fail("wait: --id <request-id> (queue wait) or --job <request-id> (job wait) required");
-        const r = await waitForTurn({ client: c, ...caller(), requestId: id, timeoutMs, agentOption });
+        const r = await waitForTurn({ client: c, ...caller(), requestId: id, timeoutMs, agentOption, inBash: startsInBash() });
         // Hermes plugins up to 1.7.4 look for the advice in `detail`.
         out({ ...waitForTurnAnswer(r), detail: r.detail ?? r.nextAction });
         if (r.state === "granted" && r.entry?.permitToken) return refuseRunning("wait", r.entry);

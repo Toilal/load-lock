@@ -1,5 +1,5 @@
 /** `attach_pid` as every TypeScript surface calls it. */
-import { holdsCaller } from "./identity.js";
+import { callingShell, harnessGroup, holdsCaller, holdsHarness, processGroup } from "./identity.js";
 import type { AttachPidResult, JobIdentity } from "./protocol.js";
 
 /**
@@ -15,10 +15,24 @@ export async function attachPid(
   pid: number,
   outliving: (number | undefined)[],
   job?: JobIdentity,
+  holds = holdsCaller(pid),
 ): Promise<AttachPidResult & Record<string, unknown>> {
   const known = outliving.filter((pgid) => pgid !== undefined);
   const ignorePgids = known.length === outliving.length ? known : undefined;
-  const res: AttachPidResult & Record<string, unknown> = await client.request("attach_pid", { permitToken, pid, ignorePgids, holdsCaller: holdsCaller(pid), job });
+  const res: AttachPidResult & Record<string, unknown> = await client.request("attach_pid", { permitToken, pid, ignorePgids, holdsCaller: holds, job });
   if (res.tracks) return res;
   return { ...res, tracks: "pid", note: "The running daemon is an older version: it tracks this pid only, and the permit is released when it exits, even if its children still run." };
+}
+
+export class NoShellError extends Error {}
+
+/** Ties the shell that runs this command to a permit: `load-lock attach-pid --permit <token> && <command>`. */
+export async function attachCallingShell(client: Parameters<typeof attachPid>[0], permitToken: string, job?: JobIdentity): ReturnType<typeof attachPid> {
+  const shell = callingShell();
+  if (shell === undefined) throw new NoShellError("the shell that runs this command cannot be told; give the process with --pid");
+  // A shell with job control, as at a prompt, gives each command a group of its own.
+  if (processGroup(process.pid) !== processGroup(shell)) {
+    throw new NoShellError("this shell stays open after the work, as one at a prompt does, and would hold the permit until it is closed; use load-lock run --permit <token> -- <command>");
+  }
+  return attachPid(client, permitToken, shell, [harnessGroup()], job, holdsHarness(shell));
 }
