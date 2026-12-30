@@ -7,7 +7,7 @@ import { needsText } from "../dashboard/view.js";
 import type { LLClient } from "../shared/client.js";
 import { type CommandLine, declaredIn, type FoundDeclared, jobsOf, readCommandLine } from "../shared/command-parts.js";
 import { HEAVY_COMMANDS_FILE, visible } from "../shared/heavy-commands.js";
-import type { ExplainJobResult, Forecast, HeavyCommands, JobIdentity, PendingResult } from "../shared/protocol.js";
+import { type ExplainJobResult, type Forecast, type HeavyCommands, type JobIdentity, type PendingResult, ProtocolError } from "../shared/protocol.js";
 import { boundedText, MAX_CWD } from "../shared/text.js";
 
 /** A job that ends sooner is not worth a place in the queue. */
@@ -54,7 +54,12 @@ interface Learnt {
 async function learntHeavy(c: LLClient, line: string, cwd: string, read: CommandLine): Promise<Learnt[]> {
   const { whole, parts } = jobsOf(line, cwd, read);
   const known = async (jobs: JobIdentity[]) => {
-    const found = await Promise.all(jobs.map(async (job) => ({ job, forecast: ((await c.request("explain_job", { job }).catch(() => undefined)) as ExplainJobResult | undefined)?.forecast })));
+    const explain = (job: JobIdentity): Promise<ExplainJobResult | undefined> =>
+      c.request("explain_job", { job }).catch((err) => {
+        if (err instanceof ProtocolError && err.code === "unavailable") throw err;
+        return undefined;
+      });
+    const found = await Promise.all(jobs.map(async (job) => ({ job, forecast: (await explain(job))?.forecast })));
     return found.filter((each): each is Learnt => each.forecast?.from === "job");
   };
   const unique = [...new Map([...parts, ...(whole ? [whole] : [])].map((job) => [job.variant ?? job.job.id, job])).values()];

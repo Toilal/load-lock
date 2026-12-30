@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { HEAVY_MS, isHeavy } from "../cli/command-check.js";
 import { saveLearnt } from "../core/persist.js";
 import { declaredIn, jobsOf, readCommandLine } from "../shared/command-parts.js";
@@ -269,6 +270,26 @@ test("AC-6: without a daemon, or with one that does not answer in time, the comm
   assert.equal(await answer({ env }, "npm test", dir), "");
   assert.ok(sockets.length > 0, "the daemon was asked");
   assert.ok(Date.now() - start < 5_000, `${Date.now() - start} ms, less than the timeout of the hook`);
+});
+
+test("AC-6: a daemon that answers some of the forecasts only is not waited for longer", async (t) => {
+  const env = daemonEnv(tempDir("ll-check-slow-", t));
+  const asked: string[] = [];
+  const sockets: Socket[] = [];
+  const slow = createServer((socket) => {
+    sockets.push(socket);
+    createInterface({ input: socket }).on("line", (text) => {
+      const { id, method } = JSON.parse(text);
+      asked.push(method);
+      const forecast = { from: "job", confidence: "low", runs: 1, durationMs: 60_000, cores: 10_000 };
+      const results: Record<string, object> = { get_config: { config: {} }, pending: { held: [] }, ...(asked.filter((each) => each === "explain_job").length === 1 && { explain_job: { forecast } }) };
+      if (results[method]) socket.write(JSON.stringify({ id, ok: true, result: results[method] }) + "\n");
+    });
+  });
+  await new Promise<void>((resolve) => slow.listen(env.LOAD_LOCK_SOCKET, resolve));
+  onCleanup(t, () => (sockets.forEach((socket) => socket.destroy()), slow.close()));
+  assert.equal(await answer({ env }, "cargo build; cargo test", repository(t, [])), "");
+  assert.ok(asked.includes("explain_job") && !asked.includes("inspect"), asked.join());
 });
 
 test("AC-7: the setting reminds only, once a command, or turns the check off", async (t) => {
