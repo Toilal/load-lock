@@ -375,7 +375,7 @@ function toolAnswer(response: unknown): Record<string, any> | undefined {
  * of which nothing tells the session.
  */
 async function heldFor(c: LLClient, harness: string, agents: string[], cwd: string): Promise<EntrySnapshot[]> {
-  const own = heldBy(c, agents, harness === "hermes" ? undefined : harnessProcess()?.id);
+  const own = heldBy(c, agents, harnessProcess()?.id);
   if (harness === "hermes") return own;
   const [held, { pools }] = await Promise.all([own, c.request<StatusResult>("status", {})]);
   const named = pools.flatMap(({ holders }) => holders).filter((e) => !isDerivedId(e.agentId) && e.cwd && spellings(cwd).some((dir) => sameWorkspace(e.cwd!, dir)));

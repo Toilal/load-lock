@@ -190,6 +190,16 @@ test("opencode: the permit that the session took as another agent counts, and ot
   assert.equal((await call.shell("npm test")).started, false, "nor while this session waits as that agent");
 });
 
+test("hermes: a permit taken with the CLI from the terminal counts", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const call = hermesTools(d, t);
+  await call("work_in", { cwd: repository(t) });
+  const { entry } = await call("cli", { args: ["acquire", "--reason", "r", "--op-key", "k"] });
+  assert.deepEqual(await call("terminal", { id: "call_1", args: { command: "npm test" } }), STARTS);
+  await d.client().request("release", { permitToken: entry.permitToken });
+  assert.equal((await call("terminal", { id: "call_1", args: { command: "npm test" } })).started, false);
+});
+
 test("hermes: the permit that the session took as another agent counts", { skip: noPython }, async (t) => {
   const d = await startDaemon(t);
   const call = hermesTools(d, t);
