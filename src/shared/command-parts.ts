@@ -159,15 +159,20 @@ const pathOf = (text: string, dir: string) => realpathOr(resolve(realpathOr(dir)
  */
 function isRunBy(declared: Single, run: Single): boolean {
   if (run.program !== declared.program || !declared.variables.every((set) => run.variables.includes(set))) return false;
+  const makes = subcommandsOf(run.program, []) > 1;
+  if (makes && run.variables.some((set) => !declared.variables.includes(set) && !isSetting(set))) return false;
   const added = [...run.words];
   for (const word of declared.words) {
     const at = added.findIndex((other) => sameWord(word, declared.dir, other, run.dir));
     if (at === -1) return false;
     added.splice(at, 1);
   }
-  const makes = subcommandsOf(run.program, []) > 1;
-  return added.every(({ text }) => (makes && /^\w+[:+?]?=/.test(text)) || AMOUNT.test(text) || (/^-./.test(text) && !choosesWork(text, makes)));
+  return added.every(({ text }) => (makes && isSetting(text)) || AMOUNT.test(text) || (/^-./.test(text) && !choosesWork(text, makes)));
 }
+
+/** The variables of a makefile that say how it works. Those not known may name what it works on, as `TESTS=one` does. */
+const SETTINGS = new Set("V VERBOSE Q DEBUG CI CC CXX LD AR CFLAGS CXXFLAGS CPPFLAGS LDFLAGS NO_COLOR FORCE_COLOR TERM LANG LC_ALL TZ PATH".split(" "));
+const isSetting = (text: string) => SETTINGS.has(/^(\w+)[:+?]?=/.exec(text)?.[1] ?? "");
 
 /** The value of an option such as `-j 8` or `-n auto`. */
 const AMOUNT = /^(?:\d+(?:\.\d+)?%?|auto)$/;
@@ -190,9 +195,11 @@ const CHOOSING = new Set(
 /** The same for those of one letter, whose value may be stuck to them. */
 const CHOOSING_LETTERS = /^-[Cfgkmptw]/;
 const CHOOSING_LETTERS_OF_MAKE = /^-[CfI]/;
+/** A property of Maven or Gradle that picks or skips tests. */
+const PROPERTY_OF_TESTS = /^-[DP].*(?:test|skip)/i;
 
 function choosesWork(option: string, makes: boolean): boolean {
   const name = option.replace(/=.*/s, "");
-  if (CHOOSING.has(name)) return true;
+  if (CHOOSING.has(name) || (makes && PROPERTY_OF_TESTS.test(name))) return true;
   return !name.startsWith("--") && !LONG_OPTIONS.has(name) && (makes ? CHOOSING_LETTERS_OF_MAKE : CHOOSING_LETTERS).test(option);
 }
