@@ -82,9 +82,11 @@ const toolContent = (result: ToolResult) => ({
   content: [{ type: "text" as const, text: typeof result === "string" ? result : JSON.stringify(result, null, 2) }],
 });
 
-/** By call of the shell tool, what to add to its result. */
+/** By session and call of the shell tool, what to add to its result. */
 const reminders = new Map<string, string>();
 const MAX_REMINDERS = 100;
+/** The providers that number their calls give two sessions the same id. */
+const callKey = ({ sessionID, id }: { sessionID: string; id: string }) => `${sessionID} ${id}`;
 
 type Part = { type: "text"; text: string };
 const contentParts = <P>(content: string | P | readonly P[] | undefined): (Exclude<P, string> | Part)[] =>
@@ -104,7 +106,7 @@ async function checkBeforeStart({ id, sessionID, input }: { id: string; sessionI
   const verdict = await checkCommand(command, cwd, (c) => heldIn(c, sessionID));
   if (verdict?.setting === "refuse") throw new Error(verdict.text);
   if (!verdict) return;
-  reminders.set(id, verdict.text);
+  reminders.set(callKey({ sessionID, id }), verdict.text);
   if (reminders.size > MAX_REMINDERS) reminders.delete(reminders.keys().next().value!);
 }
 
@@ -180,9 +182,9 @@ const plugin: Plugin.Plugin = {
     // ------------------------------------------- heavy commands without a permit
     void ctx.tool.hook?.("execute.before", (event) => (event.tool === "shell" ? checkBeforeStart(event, ctx.location.directory) : undefined));
     void ctx.tool.hook?.("execute.after", (event) => {
-      const text = reminders.get(event.id);
+      const text = reminders.get(callKey(event));
       if (text === undefined) return;
-      reminders.delete(event.id);
+      reminders.delete(callKey(event));
       if (event.status === "completed") event.result = { ...event.result, content: [...contentParts(event.result.content), { type: "text", text }] };
     });
 

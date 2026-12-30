@@ -373,7 +373,7 @@ class TerminalCheck(FakeCli):
         self.assertEqual(verdict, {"action": "block", "message": "heavy: use load_lock_run_with_permit"})
         self.assertEqual(sent, {
             "tool_name": "terminal", "tool_input": {"command": "npm test"}, "cwd": "/repo",
-            "session_id": "hermes:s1", "tool_use_id": "c1", "agents": ["hermes:s1"],
+            "agents": ["hermes:s1"],
         })
 
     def test_the_command_starts_when_the_check_fails(self):
@@ -419,11 +419,12 @@ class TerminalCheck(FakeCli):
         reminder = json.dumps({"hookSpecificOutput": {"additionalContext": "next time, run_with_permit"}})
         told = "next time, load_lock_run_with_permit"
 
-        def result(text, call="c1", name="terminal"):
-            return tools.transform_tool_result(tool_name=name, args={}, result=text, tool_call_id=call)
+        def result(text, call="c1", name="terminal", session="s1"):
+            return tools.transform_tool_result(tool_name=name, args={}, result=text, tool_call_id=call, task_id="t1", session_id=session)
 
         self.assertIsNone(self.check(reminder)[0])
         self.assertIsNone(result("{}", call="c2"))
+        self.assertIsNone(result("{}", session="s2"))
         self.assertIsNone(result("{}", name="read_file"))
         self.assertEqual(json.loads(result('{"output": "\u00e9"}')), {"output": "\u00e9", "load_lock": told})
         self.assertIsNone(result("{}"))

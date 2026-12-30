@@ -44,8 +44,8 @@ export interface OpenCodePlugin {
   tmp: string;
   /** Sends an event of OpenCode to the plugin. */
   emit: (event: unknown) => void;
-  /** Runs a command with the shell tool of OpenCode, as the session "ses_1": what the plugin says, and whether it let it start. */
-  shell: (command: string, more?: { id?: string; workdir?: string; tool?: string }) => Promise<{ started: boolean; told: string }>;
+  /** Runs a command with the shell tool of OpenCode, as the session "ses_1" unless told: what the plugin says, and whether it let it start. */
+  shell: (command: string, more?: { id?: string; workdir?: string; tool?: string; during?: () => Promise<unknown>; sessionID?: string }) => Promise<{ started: boolean; told: string }>;
   /** Sends the plugin's heartbeats, as its interval does. */
   beat: () => void;
 }
@@ -99,13 +99,14 @@ export async function openCodeTools(t: CleanupScope, d: Pick<DaemonHandle, "dir"
     await onContext({ system });
     return system.map((part) => part.text).join("\n");
   };
-  const shell: OpenCodePlugin["shell"] = async (command, { id = "call_1", workdir, tool = "shell" } = {}) => {
-    const event = { tool, sessionID: "ses_1", id, input: { command, ...(workdir !== undefined && { workdir }) } };
+  const shell: OpenCodePlugin["shell"] = async (command, { id = "call_1", workdir, tool = "shell", during, sessionID = "ses_1" } = {}) => {
+    const event = { tool, sessionID, id, input: { command, ...(workdir !== undefined && { workdir }) } };
     try {
       await toolHooks.get("execute.before")!(event);
     } catch (err) {
       return { started: false, told: (err as Error).message };
     }
+    await during?.();
     const after = { ...event, status: "completed", result: { content: [{ type: "text", text: "the output" }] } };
     await toolHooks.get("execute.after")!(after);
     const [output, ...added] = after.result.content;

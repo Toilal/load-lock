@@ -1540,7 +1540,7 @@ def post_compaction(**kwargs):
 
 # Longest that a command waits for its check: Hermes blocks a tool whose hook takes 30 s.
 _CHECK_S = 3.0
-_REMINDERS: "OrderedDict[str, str]" = OrderedDict()  # tool call -> what to add to its result
+_REMINDERS: "OrderedDict[Tuple[str, str], str]" = OrderedDict()  # (session, tool call) -> what to add to its result
 _MAX_REMINDERS = 100
 
 
@@ -1608,7 +1608,7 @@ def _check_terminal(args: Dict[str, Any], task_id: str, kwargs: Dict[str, Any]) 
             ["hook", "hermes", "check-command"], json_output=False, timeout_s=_CHECK_S, env=runtime.NO_SPAWN,
             stdin=json.dumps({
                 "tool_name": "terminal", "tool_input": {"command": command}, "cwd": _terminal_cwd(args.get("workdir"), task_id),
-                "session_id": session, "tool_use_id": call, "agents": [session, *REQUESTS_AS.owners(session)],
+                "agents": [session, *REQUESTS_AS.owners(session)],
             }),
         )
         if code != 0 or not stdout.strip():
@@ -1617,7 +1617,7 @@ def _check_terminal(args: Dict[str, Any], task_id: str, kwargs: Dict[str, Any]) 
         if answer.get("permissionDecision") == "deny":
             return {"action": "block", "message": _hermes_names(answer["permissionDecisionReason"])}
         if call and answer.get("additionalContext"):
-            _REMINDERS[call] = _hermes_names(answer["additionalContext"])
+            _REMINDERS[session, call] = _hermes_names(answer["additionalContext"])
             if len(_REMINDERS) > _MAX_REMINDERS:
                 _REMINDERS.popitem(last=False)
     except Exception:
@@ -1627,7 +1627,7 @@ def _check_terminal(args: Dict[str, Any], task_id: str, kwargs: Dict[str, Any]) 
 
 def transform_tool_result(tool_name: str = "", result: Any = None, tool_call_id: str = "", **kwargs):
     """Add the reminder of a heavy command that started without a permit to its result."""
-    text = _REMINDERS.pop(tool_call_id, None) if tool_name == "terminal" else None
+    text = _REMINDERS.pop((agent_id(kwargs), tool_call_id), None) if tool_name == "terminal" else None
     if text is None or not isinstance(result, str):
         return None
     try:

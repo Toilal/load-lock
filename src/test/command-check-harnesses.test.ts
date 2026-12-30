@@ -118,6 +118,7 @@ inEach("the setting reminds with the result, once a command, or turns the check 
   assert.match(told, /started heavy work without a permit:\n- declared .*\nNext time, get a permit first/);
   assert.deepEqual(await shell("ls", { id: "call_2" }), STARTS);
   assert.match((await shell("npm test", { id: "call_3" })).told, /without a permit/);
+  assert.match((await shell("npm test", { id: "call_5" })).told, /without a permit/);
   await set("off");
   assert.deepEqual(await shell("npm test", { id: "call_4" }), STARTS);
 });
@@ -188,6 +189,22 @@ test("opencode: the permit that the session took as another agent counts, and ot
   assert.equal((await call.shell("npm test")).started, false, "the permit that another session took as that agent");
   assert.equal((await call("acquire", { reason: "r", op_key: "k3", agent_id: "another" })).state, "queued");
   assert.equal((await call.shell("npm test")).started, false, "nor while this session waits as that agent");
+});
+
+test("opencode: a reminder goes to the call of its session, whatever the ids of the others", async (t) => {
+  const d = await startDaemon(t);
+  assert.equal((await runCli(d, ["configure", "--heavy-commands", "remind", "--reason", "r"])).code, 0);
+  const { shell } = await openCodeTools(t, d, "1", repository(t));
+  const during = async () => assert.deepEqual(await shell("ls", { sessionID: "ses_2" }), STARTS);
+  assert.match((await shell("npm test", { during })).told, /without a permit/);
+});
+
+test("hermes: two heavy commands under one call id are both told of", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  assert.equal((await runCli(d, ["configure", "--heavy-commands", "remind", "--reason", "r"])).code, 0);
+  const call = hermesTools(d, t);
+  await call("work_in", { cwd: repository(t) });
+  for (let i = 0; i < 2; i++) assert.match((await call("terminal", { id: "call_0", args: { command: "npm test" } })).told, /without a permit/);
 });
 
 test("hermes: a permit taken with the CLI from the terminal counts", { skip: noPython }, async (t) => {
