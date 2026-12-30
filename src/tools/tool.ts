@@ -20,6 +20,8 @@ export interface ToolHost {
   outlivingGroups: () => (number | undefined)[];
   /** The agent ids the adapter sends heartbeats for beside `agentId`: the tools add those they took a permit as. */
   renewed: Set<string>;
+  /** See startsInBash. */
+  inBash?: boolean;
   /** See AcquireParams.session. */
   session?: string;
   /** Given each request the session asks for, joins, claims or starts; `counted` as in AcquireResult, when the answer says it. */

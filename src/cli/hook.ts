@@ -33,6 +33,7 @@
  */
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import { BASH_START, bashFindsCli } from "../shared/bash-start.js";
 import { cancelWaiting } from "../shared/cancel-waiting.js";
 import { LLClient, unreachableBrief } from "../shared/client.js";
 import { checkCommand, heldBy } from "../shared/command-check.js";
@@ -43,7 +44,7 @@ import { realpathOr, within } from "../shared/paths.js";
 import type { EntrySnapshot, OwnerEntrySnapshot, PendingResult, StatusResult } from "../shared/protocol.js";
 import { startText } from "../shared/next-action.js";
 import { MAX_CWD, boundedText } from "../shared/text.js";
-import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
+import { BASH_POLICY_BRIEF, POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 import { poolsBrief } from "../shared/pool-names.js";
 import { AWAIT_OFFER_MS } from "./claude-hooks.js";
 
@@ -110,14 +111,16 @@ async function firstHook(
   }
 }
 
+const startsInBash = (harness: string) => harness === "claude-code" && bashFindsCli();
+
 /** Read by the model as a prompt: only fixed words and what the daemon generated, never the text of a request. */
-function claimInstruction(offer: OwnerEntrySnapshot, seconds: number, matchedByCwd: boolean): string {
+function claimInstruction(offer: OwnerEntrySnapshot, seconds: number, matchedByCwd: boolean, harness: string): string {
   return (
     `load-lock: capacity is now reserved for ${matchedByCwd ? "a request from this directory" : "you"} ` +
     `(request ${offer.requestId}; the load-lock pending tool shows its op_key and reason` +
     `${matchedByCwd ? ", unless it is another agent's: leave it then" : ""}). Claim it NOW with the load-lock claim tool ` +
     `passing offer_token "${offer.offerToken}" — the reservation expires in ~${seconds}s and passes to the next ` +
-    `agent if unused. After claiming, start your heavy work immediately (run_with_permit / attach_pid / mark_started).`
+    `agent if unused. After claiming, start your heavy work immediately (${startsInBash(harness) ? `with the Bash tool: ${BASH_START}` : "run_with_permit / attach_pid / mark_started"}).`
   );
 }
 
@@ -241,7 +244,7 @@ async function deliverOffer(
     await c.connect();
     for (const o of (await sessionWait(c, harness, sessionId, cwd)).offers) {
       if (!(await firstToTell(c, harness, offerKey(harness, sessionId), o))) continue;
-      process.stdout.write(JSON.stringify(answer(claimInstruction(o, secondsLeft(o), !sessionId))) + "\n");
+      process.stdout.write(JSON.stringify(answer(claimInstruction(o, secondsLeft(o), !sessionId, harness))) + "\n");
       return;
     }
   } catch {
@@ -395,6 +398,7 @@ async function checkBeforeStart(harness: string, input: HookInput, cwd: string):
     cwd,
     (c) => heldFor(c, harness, agents, cwd),
     (c) => firstHook(c, harness, "check-command", input.session_id, { occurrence: input.tool_use_id }),
+    startsInBash(harness),
   );
   if (!verdict) return;
   const answer = verdict.setting === "refuse" ? { permissionDecision: "deny", permissionDecisionReason: verdict.text } : { additionalContext: verdict.text };
@@ -447,7 +451,7 @@ export async function hookCommand(rest: string[]): Promise<void> {
       } finally {
         c.close();
       }
-      process.stdout.write([POLICY_BRIEF, SETUP_HINT, declared, machine].filter(Boolean).join("\n\n") + "\n");
+      process.stdout.write([startsInBash(harness) ? BASH_POLICY_BRIEF : POLICY_BRIEF, SETUP_HINT, declared, machine].filter(Boolean).join("\n\n") + "\n");
       return;
     }
 

@@ -28,7 +28,7 @@ import {
   WaitForTurnState,
 } from "./protocol.js";
 import { LLClient } from "./client.js";
-import { heldNextAction, START_WORK, startText, waitsForText } from "./next-action.js";
+import { heldNextAction, startText, startWork, waitsForText } from "./next-action.js";
 import { GIVE_BACK_POLL_MS, GiveBackWindow } from "./give-back.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { printableJson } from "./text.js";
@@ -52,6 +52,8 @@ export interface WaitForTurnOpts {
   signal?: AbortSignal;
   /** How the caller's surface names an agent id. Defaults to the parameter of the tools. */
   agentOption?: (agentId: string) => string;
+  /** See startsInBash. */
+  inBash?: boolean;
 }
 
 /** What `load-lock wait --id` and the wait_for_turn tools answer. */
@@ -205,7 +207,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       }
       owner = entry.agentId;
       if (entry.state === "held") {
-        return outcome("granted", heldNextAction(entry), {
+        return outcome("granted", heldNextAction(entry, opts.inBash), {
           autoClaimed: false,
           entry,
         });
@@ -222,7 +224,7 @@ export async function waitForTurn(opts: WaitForTurnOpts): Promise<WaitForTurnRes
       if (signal?.aborted) throw new WaitAbortedError();
       try {
         const claimed = (await client.request("claim", { offerToken: entry.offerToken, ...caller }, { signal })) as { entry: OwnerEntrySnapshot };
-        return outcome("granted", `Permit claimed for you. ${START_WORK}`, {
+        return outcome("granted", `Permit claimed for you. ${startWork(opts.inBash)}`, {
           autoClaimed: true,
           entry: claimed.entry,
         });

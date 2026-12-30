@@ -1,15 +1,21 @@
 import type { AcquireResult, EndCause, ExpectedStart, HolderAhead, OwnerEntrySnapshot, ReleaseResult, WaitsFor } from "./protocol.js";
+import { BASH_START } from "./bash-start.js";
 import { fmtDuration, roughDuration } from "./text.js";
 
 /** What to do with a permit just obtained. */
 export const START_WORK =
   "Start the heavy work now via run_with_permit (best: it releases the permit itself), or start it yourself with attach_pid right after starting a background process, or mark_started right before a command that blocks you, then release when done.";
 
+const START_WORK_IN_BASH = `Start the heavy work now with the Bash tool: ${BASH_START} (several commands: chained with &&, never ;). The permit is released by itself once the work has ended. Before you stop that work yourself, run load-lock mark-stopping --permit <permit-token>, so that its short run is not learnt.`;
+
+/** `inBash`: see startsInBash. */
+export const startWork = (inBash = false): string => (inBash ? START_WORK_IN_BASH : START_WORK);
+
 /** What to do with a permit already held, whose work may be running. */
-export function heldNextAction(entry: Pick<OwnerEntrySnapshot, "phase"> | null): string {
+export function heldNextAction(entry: Pick<OwnerEntrySnapshot, "phase"> | null, inBash = false): string {
   if (entry?.phase === "running_tracked") return "You hold the permit and its work is already running: do not start it again. Sleep with wait_for_completion(request_id).";
   if (entry?.phase === "running_untracked") return "You hold the permit and its work is marked as started: do not start it again. Release when it has ended.";
-  return `You hold the permit. ${START_WORK}`;
+  return `You hold the permit. ${startWork(inBash)}`;
 }
 
 const ACQUIRE: Record<Exclude<AcquireResult["state"], "granted">, string> = {
@@ -19,8 +25,8 @@ const ACQUIRE: Record<Exclude<AcquireResult["state"], "granted">, string> = {
 };
 
 /** What an agent does next, by the state of its `acquire`. plugins/hermes/tools.py says the same with its own tool names. */
-export function acquireNextAction({ state, entry }: Pick<AcquireResult, "state" | "entry">): string {
-  return state === "granted" ? heldNextAction(entry) : ACQUIRE[state];
+export function acquireNextAction({ state, entry }: Pick<AcquireResult, "state" | "entry">, inBash = false): string {
+  return state === "granted" ? heldNextAction(entry, inBash) : ACQUIRE[state];
 }
 
 /** "starts in ~6m". */
@@ -61,9 +67,10 @@ const TAKEN_BACK: Partial<Record<EndCause, { why: string; next?: string }>> = {
 };
 
 /** What a `release` did. Daemons up to 1.7.4 send no `endCause`. */
-export function releaseNote({ releasedNow, entry }: ReleaseResult): string {
+export function releaseNote({ releasedNow, entry }: ReleaseResult, inBash = false): string {
   if (releasedNow) return "Permit released; queued agents will be offered capacity.";
   const taken = entry?.endCause && TAKEN_BACK[entry.endCause];
   if (!taken) return "Already released (idempotent).";
-  return `This permit had already been taken back: ${taken.why}. Other heavy work may have overlapped yours since.${taken.next ? ` Next time, ${taken.next}.` : ""}`;
+  const next = taken.next && inBash ? `start the work with the Bash tool as soon as you have the permit: ${BASH_START}` : taken.next;
+  return `This permit had already been taken back: ${taken.why}. Other heavy work may have overlapped yours since.${next ? ` Next time, ${next}.` : ""}`;
 }

@@ -106,7 +106,8 @@ current pressure.
    Claim an offer promptly with `claim`: it expires (default 30s), then
    capacity passes to the next waiter and your request pauses until you
    `rejoin`.
-4. Only after `granted`/`claim` succeeds, start the heavy work. Start the work
+4. Only after `granted`/`claim` succeeds, start the heavy work. In Claude Code,
+   the last way below comes first; elsewhere, the first one. Start the work
    through `run_with_permit` (best). Otherwise call `attach_pid` right after
    starting a background process, or `mark_started` right before a command
    that blocks you until it ends: a permit not started within the start
@@ -118,6 +119,12 @@ current pressure.
      group exits, or that process alone if the result says `tracks: pid`.
    - `mark_started(permit_token)` — last resort, no process association
      (heartbeat lease applies instead).
+   - In Claude Code (Linux, macOS), prefer the Bash tool, the permit tied to its
+     shell: `load-lock attach-pid --permit <permit-token> && <command>`, in the
+     background when it is long; chain several commands with `&&`, as what follows
+     a `;` would start without the permit too. The permission rules of your user then apply to the
+     command. Keep `run_with_permit` for work that must outlive your session, or
+     when `load-lock` cannot run there, never for a command that was refused.
 5. Out of light work while it runs? Sleep with `wait_for_completion`, which
    sees the work started through `run_with_permit` or `attach_pid` only; do
    not guess sleeps or poll `job_status` in a loop.

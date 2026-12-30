@@ -21,13 +21,14 @@ import { z } from "zod";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { LLClient } from "../shared/client.js";
-import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
+import { BASH_POLICY_BRIEF, POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
+import { startsInBash } from "../shared/bash-start.js";
 import { detectCliDrift, type CliDrift } from "../shared/drift.js";
 import { packageVersion } from "../shared/version.js";
 import { harnessGroup, processGroup, sessionIdentity } from "../shared/identity.js";
 import type { InputSchema } from "../shared/input-schema.js";
 import { jobSettled, type PermitJob } from "../shared/run-job.js";
-import { TOOLS } from "../tools/table.js";
+import { descriptionOf, TOOLS } from "../tools/table.js";
 import { type ToolHost, ToolRefusedError, type ToolResult } from "../tools/tool.js";
 
 export interface McpServerOptions {
@@ -65,9 +66,10 @@ export function buildServer(opts: McpServerOptions): McpServer {
   // initialize instructions so any MCP client sees it exactly once.
   const drift = opts.drift !== undefined ? opts.drift : detectCliDrift(packageVersion());
   if (drift) process.stderr.write(drift.message + "\n");
+  const inBash = startsInBash();
   const server = new McpServer(
     { name: opts.serverName ?? "load-lock", version: packageVersion() },
-    { instructions: POLICY_BRIEF + "\n\n" + SETUP_HINT + (drift ? "\n\n" + drift.message : "") },
+    { instructions: (inBash ? BASH_POLICY_BRIEF : POLICY_BRIEF) + "\n\n" + SETUP_HINT + (drift ? "\n\n" + drift.message : "") },
   );
 
   const host: ToolHost = {
@@ -75,6 +77,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
     agentId: session.id,
     harness: session.harness,
     cwd: process.cwd(),
+    inBash,
     jobs: new Map(),
     onJobStart: opts.onJobStart,
     renewed: new Set(),
@@ -84,7 +87,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
 
   for (const tool of TOOLS) {
     const inputSchema = z.object(zodShape(tool.input)).meta({ additionalProperties: false });
-    server.registerTool(tool.name, { title: tool.title, description: tool.description, inputSchema }, async (input, extra) => {
+    server.registerTool(tool.name, { title: tool.title, description: descriptionOf(tool, inBash), inputSchema }, async (input, extra) => {
       try {
         const call = tool.run(input, { ...host, signal: extra?.signal });
         opts.onCall?.(call);

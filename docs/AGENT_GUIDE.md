@@ -86,6 +86,9 @@ acquire(reason, op_key, command)
                 wait for it, and you are not queued → retry later, or acquire to queue
 offer arrives (token, expiry) → claim(token) BEFORE the window closes
 claim → held → start the heavy work, within the start deadline
+  in Claude Code: load-lock attach-pid --permit <permit-token> && <command>
+                                                  # with the Bash tool, see
+                                                  # section 3; else, as elsewhere:
   best:  run_with_permit(permit_token, command)   # daemon tracks the process
   else:  attach_pid(permit_token, pid)            # right after starting it
   else:  mark_started(permit_token)               # right before a blocking
@@ -115,7 +118,8 @@ Rules, in order of importance:
    a background process, or `mark_started` right before a command that blocks
    you until it ends: a permit not started within the start deadline (2
    minutes by default) is taken back, even if the work is running. Another
-   heavy job may then overlap yours.
+   heavy job may then overlap yours. In Claude Code, on Linux and macOS, the Bash
+   tool comes first: see section 3.
 5. **Hold until the process truly finishes** — including background
    execution. If the shell returned but the job still runs, you still hold
    the permit (that is the point).
@@ -295,7 +299,25 @@ you — pick the best available:
    frees the capacity, but during that window nobody can guarantee the
    unseen work has stopped. Prefer 1 or 2 whenever possible.
 
-One of the three is mandatory: running the command in your own shell tells the
+**In Claude Code**, on Linux and macOS, start the work with the Bash tool instead,
+the permit tied to its shell:
+
+```sh
+load-lock attach-pid --permit <permit-token> && npm test
+```
+
+Run it in the background when it is long: Claude Code tells you when it ends, and
+its whole output stays readable. The permission rules of your user then apply to
+the command. When the permit was taken back, `attach-pid` fails and the command
+does not start: chain several commands with `&&`, as what follows a `;` would start
+all the same. The daemon releases the permit once the shell and what it left
+running have ended. Before you stop the work yourself, run
+`load-lock mark-stopping --permit <permit-token>`: load-lock does not see how such work
+ended, and would learn its short run as an ordinary one. Use `run_with_permit` for work that must outlive your
+session, or when `load-lock` cannot run there (not on the PATH, a version that asks
+for `--pid`, a sandbox), never for a command that was refused.
+
+One of these is mandatory: running the command in your own shell tells the
 daemon nothing, and the permit is taken back at the start deadline.
 
 The equivalent CLI forms exist for shell-driven flows:

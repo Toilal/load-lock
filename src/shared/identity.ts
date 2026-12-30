@@ -20,7 +20,7 @@
  * Pure apart from reading /proc or running `ps`; every input is injectable
  * for tests.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, join } from "node:path";
 import { procStat } from "./proc-stat.js";
@@ -63,6 +63,8 @@ const SHELLS = new Set([
   "sh", "bash", "dash", "zsh", "ksh", "mksh", "fish", "tcsh", "csh", "nu", "pwsh", "busybox",
   "env", "timeout", "nohup", "setsid", "stdbuf", "nice", "xargs",
 ]);
+/** Those of SHELLS that run one command only: what they start is not a shell of its own. */
+const RUNNERS = new Set(["env", "timeout", "nohup", "setsid", "stdbuf", "nice", "xargs"]);
 /** Launcher scripts recognized in argv[0..1] (node/bun running npm/npx, nested load-lock, plugin launcher). */
 const WRAPPER_SCRIPTS = new Set([
   "npm", "npx", "npm-cli.js", "npx-cli.js", "pnpm", "pnpx", "yarn", "bunx", "load-lock", "load-lock.mjs",
@@ -250,6 +252,44 @@ export function holdsCaller(pid: number, startPid = process.pid, reader = proces
   return undefined;
 }
 
+/** The shell that runs this command, past the launchers in between; undefined when there is none, or on Windows. */
+export function callingShell(startPid = process.ppid, reader = processReader()): number | undefined {
+  let pid = startPid;
+  for (let depth = 0; depth < 32 && pid > 1; depth++) {
+    const p = reader?.stat(pid);
+    if (!p) return undefined;
+    if (!RUNNERS.has(p.comm) && !isLauncher(p, reader!)) return SHELLS.has(p.comm) ? pid : undefined;
+    pid = p.ppid;
+  }
+  return undefined;
+}
+
+/**
+ * Whether the pids this process reads are those of the daemon too, which runs as `daemonPid`: not in a sandbox or a container
+ * with processes of its own, even one that shows the /proc of the machine.
+ */
+export function sharesPidsWith(daemonPid: number, reader = processReader(), self = ownPid()): boolean {
+  return self === process.pid && (reader?.argv(daemonPid).slice(0, 8).some((arg) => /\bdaemon-main\.[jt]s$/.test(arg)) ?? false);
+}
+
+/** This process as its /proc names it. */
+function ownPid(): number | undefined {
+  if (process.platform !== "linux") return process.pid;
+  try {
+    return Number(readlinkSync("/proc/self"));
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether `pid` holds the harness this process runs under; undefined when that cannot be read. */
+export function holdsHarness(pid: number): boolean | undefined {
+  const reader = processReader();
+  const harness = reader && firstNonWrapper(process.ppid, reader);
+  if (!harness) return undefined;
+  return harness === "init" ? false : holdsCaller(pid, harness.pid, reader);
+}
+
 /** Process group of a pid; undefined on Windows, or when it cannot be read or lies outside this pid namespace. */
 export function processGroup(pid: number, platform: NodeJS.Platform = process.platform, ps: PsRunner = runPs): number | undefined {
   if (platform === "win32") return undefined;
@@ -270,8 +310,9 @@ export function readProc(pid: number, procRoot = "/proc"): ProcInfo | null {
   return { pid, ppid: stat.ppid, comm: stat.comm, startTime: stat.startTime };
 }
 
-function isWrapper(p: ProcInfo, reader: ProcReader): boolean {
-  if (SHELLS.has(p.comm)) return true;
+const isWrapper = (p: ProcInfo, reader: ProcReader): boolean => SHELLS.has(p.comm) || isLauncher(p, reader);
+
+function isLauncher(p: ProcInfo, reader: ProcReader): boolean {
   const argv = reader.argv(p.pid).slice(0, 2);
   return NPM_TITLE.test(argv[0] ?? "") || argv.some((a) => a && WRAPPER_SCRIPTS.has(basename(a)));
 }

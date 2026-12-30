@@ -240,8 +240,8 @@ export function policyRule(note: string): string {
 }
 
 /** The marked policy section of an instructions file of the harness. */
-export function sectionPart(p: Place & { note?: string }): Part {
-  const section = `${MD_BEGIN}\n## ${POLICY_TITLE}\n\n${shortPolicy(p.note)}${MD_END}\n`;
+export function sectionPart(p: Place & { note?: string; inBash?: boolean }): Part {
+  const section = `${MD_BEGIN}\n## ${POLICY_TITLE}\n\n${shortPolicy(p.note, p.inBash)}${MD_END}\n`;
   const detail = `${path.basename(p.file)} section`;
   return {
     configs: [],

@@ -37,8 +37,26 @@ your user and with the adapter's environment. Approving or allow-listing that
 tool in a harness is therefore the same as approving its shell tool, and the
 harness's allow and deny rules on shell commands do not apply to it. To keep
 those rules, leave the tool on "ask", or deny it and have the agent run the
-command with its own shell tool between `mark_started` and `release`. The
-Hermes plugin differs: it passes the command through Hermes's dangerous-command
+command with its own shell tool between `mark_started` and `release`.
+
+In Claude Code, on Linux and macOS, the policy recommends the `Bash` tool instead, when the `load-lock` it
+finds on the PATH is not older than the copy that gives the policy:
+`load-lock attach-pid --permit <permit-token> && <command>`. It ties the permit to
+the shell of that call. Your permission rules and `PreToolUse` hooks then see the
+command. Tried with Claude Code 2.1.358:
+
+- Claude Code judges each command of a line: a rule `Bash(npm test:*)` applies to
+  `load-lock attach-pid --permit prm_x && npm test`, to allow it and to deny it.
+  Allow the first part once, with `Bash(load-lock attach-pid:*)`.
+- It does not look behind a wrapper that it does not know: the same rule does not
+  apply to `load-lock run --permit prm_x -- npm test`, even to deny it. Allowing
+  `Bash(load-lock:*)`, or `Bash(load-lock run:*)`, allows any command.
+
+`run_with_permit` stays there for work that must outlive the session, as Claude Code
+ends its background commands when it exits. Deny the tool when your rules must hold
+for every command.
+
+The Hermes plugin differs: it passes the command through Hermes's dangerous-command
 check, refuses under a non-local terminal backend and runs the command with an
 allow-listed environment.
 

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "../cli/args.js";
 import { releaseNote, START_WORK } from "../shared/next-action.js";
 import type { EntrySnapshot } from "../shared/protocol.js";
-import { AGENT_TOOLS, POLICY_BRIEF, policyBrief, sharedRules, shortPolicy } from "../policy/text.js";
+import { AGENT_TOOLS, BASH_POLICY_BRIEF, POLICY_BRIEF, policyBrief, sharedRules, shortPolicy } from "../policy/text.js";
 import { poolsBrief } from "../shared/pool-names.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -34,11 +34,11 @@ test("policy: every tool the brief and the installed sections name is a register
 });
 
 test("policy: the commands the texts give are accepted by the CLI", () => {
-  for (const text of [POLICY_BRIEF, shortPolicy()]) {
+  for (const text of [POLICY_BRIEF, BASH_POLICY_BRIEF, shortPolicy()]) {
     const commands = quoted(text).filter((word) => word.startsWith("load-lock "));
     assert.ok(commands.length > 0);
     for (const command of commands) {
-      const { name, values, error } = parseArgs(command.split(" ").slice(1));
+      const { name, values, error } = parseArgs(command.split(" && ")[0].split(" ").slice(1));
       assert.equal(error, undefined, command);
       if (name === "wait") assert.ok(values.id ?? values.job, `${command} needs a request id`);
     }
@@ -99,9 +99,10 @@ for (const [harness, file] of INSTALLED) {
     const r = await runNode([cliMainPath, "install", "--harness", harness, "--project", home], { env: homeEnv(home) });
     assert.equal(r.code, 0, r.stderr);
     const text = readFileSync(join(home, file), "utf8");
-    for (const [name, rule] of Object.entries(sharedRules())) {
+    const inBash = harness === "claude-code" && process.platform !== "win32";
+    for (const [name, rule] of Object.entries(sharedRules(undefined, inBash))) {
       assert.ok(text.includes(rule), `${name}: ${rule}`);
-      assert.ok(POLICY_BRIEF.includes(rule), `the brief lacks ${name}`);
+      assert.ok((inBash ? BASH_POLICY_BRIEF : POLICY_BRIEF).includes(rule), `the brief lacks ${name}`);
     }
     assert.ok(text.includes(AGENT_TOOLS.join(", ")));
   });

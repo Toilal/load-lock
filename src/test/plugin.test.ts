@@ -14,7 +14,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { POLICY_BRIEF } from "../policy/text.js";
+import { BASH_POLICY_BRIEF } from "../policy/text.js";
 import { AWAIT_OFFER_MS, claudeHooks } from "../cli/claude-hooks.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -138,7 +138,7 @@ test("plugin commands run as the plugin runs them (launcher -> PATH copy of this
 
     const s = runHook("session-start", { session_id: "plug-1", cwd: tmp, source: "startup", hook_event_name: "SessionStart" });
     assert.equal(s.status, 0, s.stderr);
-    assert.ok(s.stdout.startsWith(POLICY_BRIEF), s.stdout);
+    assert.ok(s.stdout.startsWith(BASH_POLICY_BRIEF), s.stdout);
     assert.match(s.stdout, /load-lock now: pool "heavy"/);
     assert.match(s.stderr, /launcher: path /);
 

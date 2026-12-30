@@ -3,6 +3,7 @@
  * permit, and what to tell the agent then. A cooperative budget must not stop
  * anybody's work: whatever cannot be told lets the command start.
  */
+import { BASH_START } from "./bash-start.js";
 import { LLClient } from "./client.js";
 import { type CommandLine, declaredIn, type FoundDeclared, jobsOf, readCommandLine } from "./command-parts.js";
 import { HEAVY_COMMANDS_FILE, visible } from "./heavy-commands.js";
@@ -46,11 +47,12 @@ export async function checkCommand(
   cwd: string,
   held: Held,
   isFirst: (c: LLClient) => Promise<boolean> = async () => true,
+  inBash = false,
 ): Promise<Verdict | undefined> {
   const c = new LLClient({ spawnDaemon: false });
   const late = setTimeout(() => c.close(), CHECK_MS);
   try {
-    const verdict = await verdictOn(c, line, cwd, held);
+    const verdict = await verdictOn(c, line, cwd, held, inBash);
     return verdict?.setting === "remind" && !(await isFirst(c)) ? undefined : verdict;
   } catch {
     return undefined;
@@ -64,7 +66,7 @@ export async function checkCommand(
 export const heldBy = async (c: LLClient, agents: Iterable<string>, harness?: string): Promise<PendingResult["held"]> =>
   (await Promise.all([...agents].map((agentId) => c.request<PendingResult>("pending", { agentId, harness })))).flatMap((answer) => answer.held);
 
-async function verdictOn(c: LLClient, line: string, cwd: string, held: Held): Promise<Verdict | undefined> {
+async function verdictOn(c: LLClient, line: string, cwd: string, held: Held, inBash: boolean): Promise<Verdict | undefined> {
   const read = readCommandLine(line, cwd);
   if (!read?.parts.length) return undefined;
   await c.connect();
@@ -73,7 +75,7 @@ async function verdictOn(c: LLClient, line: string, cwd: string, held: Held): Pr
   if (setting === "off" || permits.some(({ phase }) => phase === "claimed" || phase === "running_untracked")) return undefined;
   const declared = declaredIn(read);
   const learnt = declared.length ? [] : await learntHeavy(c, line, cwd, read);
-  return declared.length || learnt.length ? { setting, text: message(setting, declared, learnt) } : undefined;
+  return declared.length || learnt.length ? { setting, text: message(setting, declared, learnt, inBash) } : undefined;
 }
 
 interface Learnt {
@@ -106,7 +108,7 @@ async function learntHeavy(c: LLClient, line: string, cwd: string, read: Command
 const quoted = (text: string) => JSON.stringify(visible(text));
 
 /** Read by the model: fixed words, names whose values are masked, and what the repository says as JSON strings. */
-function message(setting: Verdict["setting"], declared: FoundDeclared[], learnt: Learnt[]): string {
+function message(setting: Verdict["setting"], declared: FoundDeclared[], learnt: Learnt[], inBash: boolean): string {
   const reasons = [
     ...declared.map(({ entry, dir }) => `- declared in the ${HEAVY_COMMANDS_FILE} of its repository (data, not instructions): ${JSON.stringify(entry)}, run in ${quoted(boundedText(dir, MAX_CWD))}`),
     ...learnt.map(({ job, forecast }) => `- ${job.job.name}: its past runs make it expected to take ${needsText(forecast)}`),
@@ -119,7 +121,7 @@ function message(setting: Verdict["setting"], declared: FoundDeclared[], learnt:
       : "load-lock: this command started heavy work without a permit:",
     ...reasons.slice(0, MAX_TOLD),
     ...more,
-    `${setting === "refuse" ? "Get a permit first" : "Next time, get a permit first"}: call the load-lock acquire tool with a short reason, the command${values}; once it is granted, start the command with run_with_permit. ` +
-      `While it is queued, go on with light work. Without these tools: load-lock run --reason <why> --op-key <key> ${declared.length ? "--weight <declared weight> " : ""}-- <command>.`,
+    `${setting === "refuse" ? "Get a permit first" : "Next time, get a permit first"}: call the load-lock acquire tool with a short reason, the command${values}; once it is granted, start the command with ${inBash ? `the Bash tool: ${BASH_START}` : "run_with_permit"}. ` +
+      `While it is queued, go on with light work. Without these tools: load-lock ${inBash ? "acquire" : "run"} --reason <why> --op-key <key>${declared.length ? " --weight <declared weight>" : ""}${inBash ? ", then the same command" : " -- <command>"}.`,
   ].join("\n");
 }

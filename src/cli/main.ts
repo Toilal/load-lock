@@ -34,7 +34,8 @@ import { serviceRestart, serviceStart, serviceStatus, serviceStop, ServiceError 
 import { updateCommand } from "./update.js";
 import { applyPlan, formatInventory, formatPlan, inventory, planConverge, selfCopy } from "./setup.js";
 import { agentGuidePath, agentGuideText } from "../shared/agent-guide.js";
-import { attachPid } from "../shared/attach-pid.js";
+import { attachCallingShell, attachPid, NoShellError } from "../shared/attach-pid.js";
+import { startsInBash } from "../shared/bash-start.js";
 import { releaseNote, startText, waitEstimate, waitsForText } from "../shared/next-action.js";
 import { harnessGroup, sessionIdentity, type SessionIdentity } from "../shared/identity.js";
 
@@ -403,7 +404,7 @@ async function main(): Promise<void> {
     case "release": {
       const token = requirePermit();
       const r = await withClient((c) => c.request("release", { permitToken: token, outcome: S("outcome") || undefined, reason: S("reason") || undefined }));
-      out({ ...r, note: releaseNote(r) });
+      out({ ...r, note: releaseNote(r, startsInBash()) });
       return;
     }
 
@@ -446,8 +447,16 @@ async function main(): Promise<void> {
 
     case "attach-pid": {
       const token = requirePermit();
-      const pid = N("pid") || fail("attach-pid: --pid required");
-      out(await withClient((c) => attachPid(c, token, pid, [harnessGroup()], jobOf(S("command"), process.cwd()))));
+      const pid = N("pid");
+      if (pid === 0) fail("attach-pid: --pid must be the id of a process");
+      const job = jobOf(S("command"), process.cwd());
+      const attach = (c: LLClient) => (pid === undefined ? attachCallingShell(c, token, job) : attachPid(c, token, pid, [harnessGroup()], job));
+      out(
+        await withClient(attach).catch((err) => {
+          if (err instanceof NoShellError) fail(`attach-pid: ${err.message}`);
+          throw err;
+        }),
+      );
       return;
     }
 
@@ -479,7 +488,7 @@ async function main(): Promise<void> {
       try {
         const job = S("job");
         if (job) {
-          const r = await waitForTrackedJob({ client: c, requestId: job, timeoutMs });
+          const r = await waitForTrackedJob({ client: c, requestId: job, timeoutMs, inBash: startsInBash() });
           out({
             state: r.state,
             cause: r.cause,
@@ -498,7 +507,7 @@ async function main(): Promise<void> {
           fail(`wait: job is ${r.state.replace(/_/g, " ")} — ${r.nextAction}`, 69);
         }
         const id = S("id") || fail("wait: --id <request-id> (queue wait) or --job <request-id> (job wait) required");
-        const r = await waitForTurn({ client: c, ...caller(), requestId: id, timeoutMs, agentOption });
+        const r = await waitForTurn({ client: c, ...caller(), requestId: id, timeoutMs, agentOption, inBash: startsInBash() });
         // Hermes plugins up to 1.7.4 look for the advice in `detail`.
         out({ ...waitForTurnAnswer(r), detail: r.detail ?? r.nextAction });
         if (r.state === "granted" && r.entry?.permitToken) return refuseRunning("wait", r.entry);
@@ -944,6 +953,10 @@ const agentFlag = (entry: OwnerEntrySnapshot) => ` ${agentOption(entry.agentId)}
 /** The `--cwd` given to this command, for the commands its output suggests. */
 const cwdFlag = () => (S("cwd") ? ` --cwd ${quoted(resolve(S("cwd")))}` : "");
 
+/** How to start the command once its request has a permit, where the caller starts its work (bash-start.ts). */
+const underPermit = () =>
+  startsInBash() ? `with the Bash tool: load-lock attach-pid --permit <permit_token> &&${S("cwd") ? ` cd ${quoted(resolve(S("cwd")))} &&` : ""} <cmd>` : `load-lock run --permit <permit_token>${cwdFlag()} -- <cmd>`;
+
 /** What to do about a request that waits for its turn, or missed it. */
 function notGranted(entry: OwnerEntrySnapshot): string {
   const id = entry.requestId;
@@ -956,7 +969,7 @@ function notGranted(entry: OwnerEntrySnapshot): string {
       : `queued at position ${entry.position ?? "?"} (request ${id}); the command was not started. Sleep until its turn, then run the command under the permit it prints:`,
     ...(paused ? [`  load-lock rejoin --id ${id}${agentFlag(entry)}`] : []),
     `  load-lock wait --id ${id}${agentFlag(entry)}`,
-    `  load-lock run --permit <permit_token>${cwdFlag()} -- <cmd>`,
+    `  ${underPermit()}`,
   ].join("\n");
 }
 

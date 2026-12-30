@@ -8,7 +8,8 @@ import { POLICY_BRIEF } from "../policy/text.js";
 import { agentGuideText } from "../shared/agent-guide.js";
 import { attachPid } from "../shared/attach-pid.js";
 import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../shared/configure.js";
-import { acquireNextAction, releaseNote, START_WORK, waitEstimate, waitsForText } from "../shared/next-action.js";
+import { BASH_START } from "../shared/bash-start.js";
+import { acquireNextAction, releaseNote, startWork, waitEstimate, waitsForText } from "../shared/next-action.js";
 import { requestWithOffers, withOffers } from "../shared/offers.js";
 import type { AcquireResult, EntrySnapshot, HolderAhead, OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { jobOf } from "../shared/recognise.js";
@@ -125,7 +126,7 @@ Pass a short reason, the command you will run and a stable op_key identifying th
         permit_token: e.permitToken,
         start_deadline: e.startDeadline,
         reason: e.reason,
-        next_action: acquireNextAction(res),
+        next_action: acquireNextAction(res, host.inBash),
         waits_for: e.waitsFor && waitsForText(e.waitsFor),
         estimate: res.state === "queued" ? waitEstimate(res) : undefined,
         ahead: aheadAnswer(ahead),
@@ -156,7 +157,7 @@ Pass a short reason, the command you will run and a stable op_key identifying th
           permit_token: e.permitToken,
           phase: e.phase,
           start_deadline: e.startDeadline,
-          next_action: `Permit claimed. ${START_WORK}`,
+          next_action: `Permit claimed. ${startWork(host.inBash)}`,
           entry: res.entry,
         },
         res.pending,
@@ -185,7 +186,7 @@ Pass a short reason, the command you will run and a stable op_key identifying th
           released_now: res.releasedNow,
           request_id: res.entry?.requestId,
           end_cause: res.entry?.endCause,
-          note: releaseNote(res),
+          note: releaseNote(res, host.inBash),
         },
         res.pending,
       );
@@ -266,6 +267,7 @@ Input: request_id (default: your oldest offered, then front-most queued, then ol
           requestId: input.request_id,
           timeoutMs: input.timeout_ms,
           signal: host.signal,
+          inBash: host.inBash,
         });
         if (r.state === "granted") keepAlive(host, r.entry);
         const result = await answer(input, host, waitForTurnAnswer(r));
@@ -500,7 +502,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
           detail: "no identifier given",
         });
       }
-      const r = await waitForTrackedJob({ client: host.client, requestId, timeoutMs: input.timeout_ms, signal: host.signal });
+      const r = await waitForTrackedJob({ client: host.client, requestId, timeoutMs: input.timeout_ms, signal: host.signal, inBash: host.inBash });
       return answer(input, host, {
         state: r.state,
         cause: r.cause,
@@ -518,3 +520,16 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
     },
   }),
 ];
+
+/** What the descriptions say of how to start the work, and what they say instead where it starts with the Bash tool of Claude Code. */
+const IN_BASH: Record<string, [from: string, to: string]> = {
+  claim: ["via run_with_permit (best: full process tracking incl. background jobs), attach_pid, or mark_started", `with the Bash tool: ${BASH_START}`],
+  run_with_permit: ["Run the heavy command you hold a permit for, with full", `For work that must outlive your session, or when load-lock cannot run in the Bash tool; otherwise start it there: ${BASH_START}. Run the heavy command you hold a permit for, with full`],
+  attach_pid: ["Prefer run_with_permit for full lifecycle ownership.", `To start the work, use the Bash tool: ${BASH_START}.`],
+  mark_started: ["Prefer run_with_permit whenever possible.", `Prefer the Bash tool: ${BASH_START}.`],
+};
+
+export function descriptionOf({ name, description }: Tool, inBash: boolean): string {
+  const [from, to] = (inBash && IN_BASH[name]) || ["", ""];
+  return description.replace(from, () => to);
+}
