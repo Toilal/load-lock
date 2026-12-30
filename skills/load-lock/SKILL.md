@@ -120,7 +120,8 @@ current pressure.
      (heartbeat lease applies instead).
    - In Claude Code (Linux, macOS), prefer the Bash tool, the permit tied to its
      shell: `load-lock attach-pid --permit <permit-token> && <command>`, in the
-     background when it is long. The permission rules of your user then apply to the
+     background when it is long; chain several commands with `&&`, as what follows
+     a `;` would start without the permit too. The permission rules of your user then apply to the
      command. Keep `run_with_permit` for work that must outlive your session, or
      when `load-lock` cannot run there, never for a command that was refused.
 5. Out of light work while it runs? Sleep with `wait_for_completion`, which

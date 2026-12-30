@@ -74,6 +74,7 @@ test("the brief for Claude Code differs from the common one by how the work star
   const [line, ...more] = changed(BASH_POLICY_BRIEF, POLICY_BRIEF);
   assert.deepEqual(more, []);
   assert.ok(line.startsWith(`5. Start the work with the Bash tool`) && line.includes(`\`${BASH_START}\``), line);
+  assert.match(line, /chain several commands with `&&`, as what follows a `;` would start without the permit too/);
   assert.match(line, /Use `run_with_permit` only for work that must outlive your session, or when `load-lock` cannot run there, never for a command that was refused\. A permit not started within the start deadline/);
   assert.ok(!POLICY_BRIEF.includes("Bash"));
   assert.ok(BASH_POLICY_BRIEF.length + SETUP_HINT.length < 8_000, "leaves room for the repository and the machine");
