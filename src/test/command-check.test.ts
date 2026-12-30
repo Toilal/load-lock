@@ -58,6 +58,7 @@ test("AC-9: a declared command without a permit does not start, and the agent is
   assert.match(reason, /was not started/);
   assert.ok(reason.includes(`{"command":"npm test","weight":2,"op_key":"tests"}, run in ${JSON.stringify(dir)}`), reason);
   assert.match(reason, /acquire tool with a short reason, the command, the declared weight .* op_key, "<directory it runs in>\/<declared op_key>".* run_with_permit/);
+  assert.ok(reason.endsWith("load-lock run --reason <why> --op-key <key> --weight <declared weight> -- <command>."), reason);
   assert.equal(JSON.parse((await runCli(d, ["pending", "--agent", "claude-code:s1"])).stdout).queue.length, 0, "nothing is asked for in its name");
 });
 
@@ -217,6 +218,7 @@ test("AC-11: a job whose own runs were heavy is refused, as a part or as the who
   const reason = await refused(d, "git status && cargo build 2>&1 | tail -3", dir);
   assert.match(reason, /^- cargo build: its past runs make it expected to take 1m 00s, 10000\.0 cores$/m);
   assert.match(reason, /the command and a stable op_key;/);
+  assert.doesNotMatch(reason, /weight/);
   assert.match(await refused(d, "ls -l; gen.sh | import.sh", dir), /^- gen\.sh \| import\.sh: /m);
   assert.match(await refused(d, "lint.sh; types.sh", dir), /^- lint\.sh ; types\.sh: /m);
   for (const line of ["cargo fmt", "cargo build --release", "cargo test", "gen.sh", "lint.sh", "types.sh", "load-lock run -- cargo build"]) assert.equal(await answer(d, line, dir), "", line);

@@ -89,6 +89,6 @@ function message(setting: Verdict["setting"], declared: FoundDeclared[], learnt:
     ...reasons.slice(0, MAX_TOLD),
     ...more,
     `${setting === "refuse" ? "Get a permit first" : "Next time, get a permit first"}: call the load-lock acquire tool with a short reason, the command${values}; once it is granted, start the command with run_with_permit. ` +
-      "While it is queued, go on with light work. Without these tools: load-lock run --reason <why> --op-key <key> -- <command>.",
+      `While it is queued, go on with light work. Without these tools: load-lock run --reason <why> --op-key <key> ${declared.length ? "--weight <declared weight> " : ""}-- <command>.`,
   ].join("\n");
 }
