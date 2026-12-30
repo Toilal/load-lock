@@ -22,7 +22,8 @@
  * session: npx runs with --offline (cache only, so it fails fast instead of
  * downloading), the run is bounded by LOAD_LOCK_LAUNCHER_TIMEOUT_MS (default
  * 15s; not applied to the long-lived `await-offer` watcher), and any failure
- * exits 0. Exit 2 passes through (await-offer's asyncRewake signal). On
+ * exits 0. `check-command`, which runs before each shell command, never
+ * goes through npx. Exit 2 passes through (await-offer's asyncRewake signal). On
  * SessionStart a failure prints one line instead of the policy: how to
  * install, or what became of the runtime that was found.
  * Other modes (the MCP server) pass the child's exit code through.
@@ -255,6 +256,7 @@ function main(argv) {
     if (!hook) process.stderr.write(`load-lock launcher: no runtime found and npx is unavailable. ${installHint()}`);
     return finish(1, false);
   }
+  if (hook && argv[2] === "check-command" && rt.source === "npx") return finish(0, false);
   if (debug) process.stderr.write(`load-lock launcher: ${rt.source} ${rt.version}: ${rt.command} ${rt.args.join(" ")}\n`);
 
   let wrote = false;
