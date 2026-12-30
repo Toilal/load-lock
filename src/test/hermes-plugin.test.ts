@@ -61,6 +61,10 @@ test("hermes plugin: the tools take the parameters of the shared table (#19)", {
     Object.fromEntries(Object.entries(schemas).map(([name, { parameters }]) => [name, params(parameters)])),
     Object.fromEntries(TOOLS.map((tool) => [`load_lock_${tool.name}`, params(tool.input)])),
   );
+  const heavyCommands = (input: any) => input.properties.changes.properties.heavy_commands.description;
+  const shared = heavyCommands(TOOLS.find((tool) => tool.name === "configure")!.input);
+  assert.equal(heavyCommands(schemas.load_lock_configure.parameters), shared);
+  assert.match(shared, /in Claude Code, Codex, OpenCode and Hermes/);
 });
 
 test("wait_for_turn says the same of granted everywhere: follow next_action, and never start again work that runs (#147)", { skip: noPython }, () => {

@@ -436,6 +436,25 @@ class TerminalCheck(FakeCli):
             self.assertEqual(result(text), f"{text}\n\n{told}")
 
 
+class Approval(FakeCli):
+    def asked(self, detect=None):
+        """The answer of the hook to a job, with Hermes's detector or without."""
+        modules = {"tools": types.ModuleType("tools"), "tools.approval_detection": detect and types.SimpleNamespace(detect_dangerous_command=detect)}
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(runtime, "run_cli") as cli:
+            verdict = tools.pre_tool_call(tool_name="load_lock_run_with_permit", args={"permit_token": "p", "command": "rm -rf /x; npm test"}, session_id="s1", tool_call_id="c1")
+            self.assertFalse(cli.called)
+            return verdict
+
+    def test_a_dangerous_job_goes_to_the_approval_of_the_user_and_the_others_run(self):
+        self.assertEqual(self.asked(lambda command: (command.startswith("rm -rf"), "rm", "recursive delete")), {
+            "action": "approve", "message": "load-lock run_with_permit: recursive delete", "rule_key": "load-lock:rm",
+        })
+        self.assertIsNone(self.asked(lambda command: (False, None, None)))
+
+    def test_every_job_goes_to_the_approval_of_the_user_without_a_detector(self):
+        self.assertEqual(self.asked()["action"], "approve")
+
+
 class Jobs(FakeCli):
     def setUp(self):
         super().setUp()
