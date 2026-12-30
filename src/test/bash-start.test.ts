@@ -157,6 +157,9 @@ test("a heavy command refused, and an offer told to an idle session, say how to 
   const input = { cwd, tool_name: "Bash", tool_input: { command: "npm test" }, tool_use_id: "toolu_1" };
   const reason = async (harness: string, PATH: string) => JSON.parse((await hook(d, PATH, [harness, "check-command"], input)).stdout).hookSpecificOutput.permissionDecisionReason;
   assert.ok((await reason("claude-code", withCli)).includes(`start the command with the Bash tool: ${BASH_START}.`));
+  const inBash = await reason("claude-code", withCli);
+  assert.ok(inBash.endsWith("Without these tools: load-lock acquire --reason <why> --op-key <key> --weight <declared weight>, then the same command."), inBash);
+  assert.ok(!inBash.includes("load-lock run"), "a rule that denies the command would not apply");
   for (const [harness, PATH] of [["claude-code", without], ["codex", withCli]]) assert.match(await reason(harness, PATH), /start the command with run_with_permit\./);
 
   const { c, permit } = await permitOf(t, d, "other");
