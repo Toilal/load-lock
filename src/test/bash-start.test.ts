@@ -13,6 +13,8 @@ import { callingShell, type ProcReader, sharesPidsWith } from "../shared/identit
 import { releaseNote, START_WORK } from "../shared/next-action.js";
 import type { EndCause, EntrySnapshot } from "../shared/protocol.js";
 import { recogniseJob } from "../shared/recognise.js";
+import type { LLClient } from "../shared/client.js";
+import { waitForTrackedJob } from "../shared/wait-completion.js";
 import { TOOLS } from "../tools/table.js";
 
 const posix = { skip: process.platform === "win32" ? "POSIX shells" : false };
@@ -143,10 +145,22 @@ test("a permit taken back: the way to start next time", () => {
 test("load-lock wait says the same in a session of Claude Code", posix, async (t) => {
   const d = await startDaemon(t);
   const { requestId } = await permitOf(t, d);
-  const wait = async (env: Record<string, string>) =>
-    JSON.parse((await runNode([cliMainPath, "wait", "--id", requestId, "--agent", "claude-code:s1", "--timeout", "0"], { env: { ...d.env, PATH: pathWith(t), ...env } })).stdout).next_action;
+  const wait = async (env: Record<string, string>, by = "--id") =>
+    JSON.parse((await runNode([cliMainPath, "wait", by, requestId, "--agent", "claude-code:s1", "--timeout", "0"], { env: { ...d.env, PATH: pathWith(t), ...env } })).stdout).next_action;
   assert.ok((await wait(CLAUDE)).includes(BASH_START));
   assert.ok((await wait({})).includes(START_WORK));
+  const ofJob = await wait(CLAUDE, "--job");
+  assert.ok(ofJob.includes(BASH_START) && !ofJob.includes("run_with_permit"), ofJob);
+  assert.match(await wait({}, "--job"), /start the job first via run_with_permit/);
+  const daemon174 = { state: "job_unknown", nextAction: "start the job (run_with_permit / attach_pid / start_job) first", detail: 'held permit in phase "claimed"' };
+  const client = { request: async (method: string) => (method === "wait_for_completion" ? daemon174 : {}) } as unknown as LLClient;
+  assert.ok((await waitForTrackedJob({ client, requestId: "r", timeoutMs: 0, inBash: true })).nextAction!.includes(BASH_START));
+
+  const run = async (env: Record<string, string>) =>
+    (await runNode([cliMainPath, "run", "--op-key", "other", "--wait-ms", "0", "--cwd", "/tmp", "--", "true"], { env: { ...d.env, PATH: pathWith(t), ...env } })).stderr;
+  const refused = await run(CLAUDE);
+  assert.ok(refused.includes("with the Bash tool: load-lock attach-pid --permit <permit_token> && cd '/tmp' && <cmd>") && !refused.includes("load-lock run"), refused);
+  assert.ok((await run({})).includes("  load-lock run --permit <permit_token> --cwd '/tmp' -- <cmd>"));
 });
 
 test("a heavy command refused, and an offer told to an idle session, say how to start", posix, async (t) => {

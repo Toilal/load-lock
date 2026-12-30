@@ -9,8 +9,7 @@ import { agentGuideText } from "../shared/agent-guide.js";
 import { attachPid } from "../shared/attach-pid.js";
 import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../shared/configure.js";
 import { BASH_START } from "../shared/bash-start.js";
-import { START_FIRST } from "../shared/completion.js";
-import { acquireNextAction, heldNextAction, releaseNote, startWork, waitEstimate, waitsForText } from "../shared/next-action.js";
+import { acquireNextAction, releaseNote, startWork, waitEstimate, waitsForText } from "../shared/next-action.js";
 import { requestWithOffers, withOffers } from "../shared/offers.js";
 import type { AcquireResult, EntrySnapshot, HolderAhead, OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { jobOf } from "../shared/recognise.js";
@@ -503,7 +502,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
           detail: "no identifier given",
         });
       }
-      const r = await waitForTrackedJob({ client: host.client, requestId, timeoutMs: input.timeout_ms, signal: host.signal });
+      const r = await waitForTrackedJob({ client: host.client, requestId, timeoutMs: input.timeout_ms, signal: host.signal, inBash: host.inBash });
       return answer(input, host, {
         state: r.state,
         cause: r.cause,
@@ -515,7 +514,7 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
         waited_ms: r.waitedMs,
         effective_wait_ms: r.effectiveWaitMs,
         started_at: r.startedAt,
-        next_action: host.inBash && r.nextAction === START_FIRST ? heldNextAction(null, true) : r.nextAction,
+        next_action: r.nextAction,
         detail: r.detail,
       });
     },

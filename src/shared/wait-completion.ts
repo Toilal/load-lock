@@ -31,6 +31,7 @@ import {
   isUnknownMethod,
 } from "./protocol.js";
 import { completionOutcome, endCauseOf, JOB_DONE_NEXT_ACTION, stillRunning } from "./completion.js";
+import { heldNextAction } from "./next-action.js";
 import { LLClient } from "./client.js";
 import { cursorAt, pullNewEvents, type EventCursor } from "./event-cursor.js";
 import { DEFAULT_WAIT_MS, POLL_MS, sleep, waitBudget } from "./wait-start.js";
@@ -82,6 +83,8 @@ export interface WaitForTrackedJobOpts {
   pollMs?: number;
   /** Caller cancellation — resolves as { state: "aborted" }; the job is untouched. */
   signal?: AbortSignal;
+  /** The caller starts its heavy work with the Bash tool of Claude Code (bash-start.ts). */
+  inBash?: boolean;
 }
 
 export interface WaitForLocalJobOpts {
@@ -154,6 +157,15 @@ function abortedResult(job: { id?: string; requestId?: string; startedAt?: numbe
  * except that it rejects when the daemon is unreachable as the wait starts.
  */
 export async function waitForTrackedJob(opts: WaitForTrackedJobOpts): Promise<WaitForCompletionResult> {
+  const res = await waitForTracked(opts);
+  // Told by `detail`, the same from every daemon.
+  return opts.inBash && res.detail === NOT_STARTED ? { ...res, nextAction: heldNextAction(null, true) } : res;
+}
+
+/** The `detail` for a permit that no work started under. */
+const NOT_STARTED = 'held permit in phase "claimed"';
+
+async function waitForTracked(opts: WaitForTrackedJobOpts): Promise<WaitForCompletionResult> {
   const { client, requestId, signal } = opts;
   const pollMs = opts.pollMs ?? POLL_MS;
   const start = Date.now();

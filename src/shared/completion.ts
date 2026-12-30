@@ -6,11 +6,8 @@ type CompletionOutcome = Omit<WaitForCompletionResult, "waitedMs">;
 
 export const JOB_DONE_NEXT_ACTION = "job finished and the permit is released — capacity is free; proceed with the next step";
 
-/** The `nextAction` for a permit that no work started under. */
-export const START_FIRST = "permit is held but no process is attached yet — start the job first via run_with_permit, or start it yourself and call attach_pid";
-
 const WHEN_HELD: Record<Exclude<NonNullable<EntrySnapshot["phase"]>, "running_tracked">, string> = {
-  claimed: START_FIRST,
+  claimed: "permit is held but no process is attached yet — start the job first via run_with_permit, or start it yourself and call attach_pid",
   running_untracked:
     "permit is running untracked (no process association) — completion is not observable; check on your work directly, and release when it has ended",
 };

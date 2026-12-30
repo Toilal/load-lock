@@ -488,7 +488,7 @@ async function main(): Promise<void> {
       try {
         const job = S("job");
         if (job) {
-          const r = await waitForTrackedJob({ client: c, requestId: job, timeoutMs });
+          const r = await waitForTrackedJob({ client: c, requestId: job, timeoutMs, inBash: startsInBash() });
           out({
             state: r.state,
             cause: r.cause,
@@ -953,6 +953,10 @@ const agentFlag = (entry: OwnerEntrySnapshot) => ` ${agentOption(entry.agentId)}
 /** The `--cwd` given to this command, for the commands its output suggests. */
 const cwdFlag = () => (S("cwd") ? ` --cwd ${quoted(resolve(S("cwd")))}` : "");
 
+/** How to start the command once its request has a permit, where the caller starts its work (bash-start.ts). */
+const underPermit = () =>
+  startsInBash() ? `with the Bash tool: load-lock attach-pid --permit <permit_token> &&${S("cwd") ? ` cd ${quoted(resolve(S("cwd")))} &&` : ""} <cmd>` : `load-lock run --permit <permit_token>${cwdFlag()} -- <cmd>`;
+
 /** What to do about a request that waits for its turn, or missed it. */
 function notGranted(entry: OwnerEntrySnapshot): string {
   const id = entry.requestId;
@@ -965,7 +969,7 @@ function notGranted(entry: OwnerEntrySnapshot): string {
       : `queued at position ${entry.position ?? "?"} (request ${id}); the command was not started. Sleep until its turn, then run the command under the permit it prints:`,
     ...(paused ? [`  load-lock rejoin --id ${id}${agentFlag(entry)}`] : []),
     `  load-lock wait --id ${id}${agentFlag(entry)}`,
-    `  load-lock run --permit <permit_token>${cwdFlag()} -- <cmd>`,
+    `  ${underPermit()}`,
   ].join("\n");
 }
 
