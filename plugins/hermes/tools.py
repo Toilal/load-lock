@@ -1544,6 +1544,29 @@ _REMINDERS: "OrderedDict[str, str]" = OrderedDict()  # tool call -> what to add 
 _MAX_REMINDERS = 100
 
 
+class _CheckRuntime:
+    """Whether the check has a load-lock to ask: never npx, which may use the network before each command."""
+
+    RETRY_S = 300.0
+
+    def __init__(self) -> None:
+        self._missing_until = 0.0
+
+    def usable(self) -> bool:
+        """A load-lock that was not found is not looked for again at each command, as that may take seconds."""
+        if time.monotonic() < self._missing_until:
+            return False
+        try:
+            prefix, _source = runtime.resolve_runtime()
+        except RuntimeNotFound:
+            self._missing_until = time.monotonic() + self.RETRY_S
+            return False
+        return not any(Path(word).stem == "npx" for word in prefix)
+
+
+_RUNTIME = _CheckRuntime()
+
+
 def _runs_here(task_id: str) -> bool:
     """Whether the terminal of this call is the one of this machine."""
     if runtime.terminal_backend() != "local":
@@ -1577,7 +1600,7 @@ def _check_terminal(args: Dict[str, Any], task_id: str, kwargs: Dict[str, Any]) 
     """
     try:
         command = args.get("command")
-        if not isinstance(command, str) or not _runs_here(task_id) or runtime.command_source() in ("npx", "missing"):
+        if not isinstance(command, str) or not _runs_here(task_id) or not _RUNTIME.usable():
             return None
         session = agent_id({**kwargs, "task_id": task_id})
         call = str(kwargs.get("tool_call_id") or "")

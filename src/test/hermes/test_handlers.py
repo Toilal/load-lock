@@ -350,7 +350,7 @@ class Brief(FakeCli):
 class TerminalCheck(FakeCli):
     REFUSAL = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "heavy: use run_with_permit"}}
 
-    def check(self, stdout="", code=0, backend="local", source="path", terminal=None, cwd="/repo", **args):
+    def check(self, stdout="", code=0, backend="local", prefix=("load-lock",), terminal=None, cwd="/repo", **args):
         """The answer of the hook to a terminal call, and what it sent to the CLI."""
         modules = {"agent": types.ModuleType("agent"), "agent.runtime_cwd": types.ModuleType("agent.runtime_cwd")}
         modules["agent.runtime_cwd"].resolve_agent_cwd = lambda: Path(cwd)
@@ -359,7 +359,7 @@ class TerminalCheck(FakeCli):
         backends = {"side_effect": backend} if isinstance(backend, Exception) else {"return_value": backend}
         answer = {"side_effect": stdout} if isinstance(stdout, Exception) else {"return_value": (code, stdout, "")}
         with mock.patch.dict(sys.modules, modules), mock.patch.object(runtime, "terminal_backend", **backends), \
-                mock.patch.object(runtime, "command_source", return_value=source), \
+                mock.patch.object(runtime, "resolve_runtime", return_value=(list(prefix), "test")), \
                 mock.patch.object(runtime, "run_cli", **answer) as cli:
             verdict = tools.pre_tool_call(tool_name="terminal", args={"command": "npm test", **args}, task_id="t1", session_id="s1", tool_call_id="c1")
             sent = json.loads(cli.call_args.kwargs["stdin"]) if cli.called else None
@@ -387,13 +387,24 @@ class TerminalCheck(FakeCli):
     def test_only_a_command_of_this_machine_is_checked_and_never_through_npx(self):
         overrides = {"tool_session_cwd": lambda task: None, "resolve_task_overrides": lambda task: {"task": task}}
         unchecked = (
-            {"backend": "docker"}, {"backend": "ssh"}, {"source": "npx"}, {"source": "missing"}, {"command": None}, {"command": ["npm", "test"]},
+            {"backend": "docker"}, {"backend": "ssh"}, {"prefix": ("/usr/bin/npx", "--yes", "@aron98/load-lock")}, {"prefix": ("C:/node/npx.cmd", "load-lock")}, {"prefix": ("env", "npx", "load-lock")}, {"command": None}, {"command": ["npm", "test"]},
             {"terminal": {**overrides, "bound_env_type": lambda found: "docker" if found == {"task": "t1"} else ""}},
         )
         for call in unchecked:
             with self.subTest(str(call)):
                 self.assertEqual(self.check(json.dumps(self.REFUSAL), **call), (None, None))
         self.assertIsNotNone(self.check(json.dumps(self.REFUSAL), terminal={**overrides, "bound_env_type": lambda found: ""})[0])
+
+    def test_a_load_lock_not_found_is_not_looked_for_at_each_command(self):
+        check = tools._CheckRuntime()
+        with mock.patch.object(tools, "_RUNTIME", check), \
+                mock.patch.object(runtime, "resolve_runtime", side_effect=runtime.RuntimeNotFound("none")) as resolve:
+            for _ in range(3):
+                self.assertIsNone(tools.pre_tool_call(tool_name="terminal", args={"command": "ls"}, session_id="s1", tool_call_id="c1"))
+            self.assertEqual(resolve.call_count, 1)
+            check._missing_until = 0.0
+            resolve.side_effect, resolve.return_value = None, (["load-lock"], "path")
+            self.assertTrue(check.usable())
 
     def test_a_command_is_judged_where_the_terminal_runs_it(self):
         followed = {"bound_env_type": lambda found: "", "resolve_task_overrides": lambda task: {}, "tool_session_cwd": lambda task: "/after/cd" if task == "t1" else None}
