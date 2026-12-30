@@ -191,13 +191,17 @@ const isPath = (word: Word) => !/^[-@$]|=|:\/\//.test(word.text) && (word.text.i
 /** Options that say where a command works, or on what part of its work, by their names. */
 const CHOOSING = new Set(
   (
-    "--directory --dir --cwd --chdir --prefix --root --rootdir --rootDir --workspace --package --filter --project --projects --manifest-path --file --makefile --config --exclude --ignore --scope " +
+    "--directory --dir --cwd --chdir --prefix --root --rootdir --rootDir --workspace --package --packages --filter --project --projects --manifest-path --file --makefile --config --exclude --ignore --scope " +
     "--grep --match --only --run --bin --example --lib --test --testNamePattern --testPathPattern --testPathPatterns --test-name-pattern --tests --shard --last-failed --lf --changed --onlyChanged --related --skip"
   ).split(" "),
 );
+const CHOOSING_OF_GO = /^-(?:C|run|skip|bench|fuzz|list)$/;
 /** The same for the tools whose long options start with one dash. */
 const CHOOSING_OF_TOOL: Record<string, RegExp> = {
-  go: /^-(?:C|run|skip|bench|fuzz|list)$/,
+  go: CHOOSING_OF_GO,
+  gotestsum: CHOOSING_OF_GO,
+  gotest: CHOOSING_OF_GO,
+  richgo: CHOOSING_OF_GO,
   mvn: /^-(?:f|file|pl|projects|rf|N|P.+)$/,
   xcodebuild: /^-(?:project|workspace|scheme|target|testPlan|only-testing.*|skip-testing.*)$/,
 };
