@@ -90,12 +90,18 @@ type Part = { type: "text"; text: string };
 const contentParts = <P>(content: string | P | readonly P[] | undefined): (Exclude<P, string> | Part)[] =>
   (content === undefined ? [] : Array.isArray(content) ? content : [content]).map((part) => (typeof part === "string" ? { type: "text", text: part } : part));
 
+/** The permits of a session, those it took as another agent included, but not the others of that agent. */
+async function heldIn(c: LLClient, sessionID: string): Promise<EntrySnapshot[]> {
+  const agents = new Set([sessionID, ...[...requestsAs.values()].filter(({ sessions }) => sessions.has(sessionID)).map(({ agentId }) => agentId)]);
+  return (await heldBy(c, agents)).filter((e) => e.agentId === sessionID || requestsAs.get(e.requestId)?.sessions.has(sessionID));
+}
+
 /** Throws, which keeps the command from starting and gives the model the message, when it is heavy and the session has no permit. */
 async function checkBeforeStart({ id, sessionID, input }: { id: string; sessionID: string; input: unknown }, directory: string): Promise<void> {
   const { command, workdir } = (input ?? {}) as { command?: unknown; workdir?: unknown };
   if (typeof command !== "string") return;
   const cwd = typeof workdir === "string" ? resolve(directory, workdir) : directory;
-  const verdict = await checkCommand(command, cwd, (c) => heldBy(c, renewedBy.get(sessionID) ?? [sessionID]));
+  const verdict = await checkCommand(command, cwd, (c) => heldIn(c, sessionID));
   if (verdict?.setting === "refuse") throw new Error(verdict.text);
   if (!verdict) return;
   reminders.set(id, verdict.text);

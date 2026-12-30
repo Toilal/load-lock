@@ -182,6 +182,12 @@ test("opencode: the permit that the session took as another agent counts, and ot
   assert.equal((await call.shell("npm test")).started, false);
   assert.equal((await call("acquire", { reason: "r", op_key: "k", agent_id: "another" })).state, "granted");
   assert.deepEqual(await call.shell("npm test"), STARTS);
+  const c = d.client();
+  await c.request("release", { permitToken: (await c.request("pending", { agentId: "another" })).held[0].permitToken! });
+  await c.request("acquire", { agentId: "another", opKey: "k2", reason: "r" });
+  assert.equal((await call.shell("npm test")).started, false, "the permit that another session took as that agent");
+  assert.equal((await call("acquire", { reason: "r", op_key: "k3", agent_id: "another" })).state, "queued");
+  assert.equal((await call.shell("npm test")).started, false, "nor while this session waits as that agent");
 });
 
 test("hermes: the permit that the session took as another agent counts", { skip: noPython }, async (t) => {
