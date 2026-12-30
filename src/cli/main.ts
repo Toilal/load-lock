@@ -448,6 +448,7 @@ async function main(): Promise<void> {
     case "attach-pid": {
       const token = requirePermit();
       const pid = N("pid");
+      if (pid === 0) fail("attach-pid: --pid must be the id of a process");
       const job = jobOf(S("command"), process.cwd());
       const attach = (c: LLClient) => (pid === undefined ? attachCallingShell(c, token, job) : attachPid(c, token, pid, [harnessGroup()], job));
       out(

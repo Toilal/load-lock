@@ -246,6 +246,9 @@ test("a shell that stays open, or none, is not tied to a permit", posix, async (
   assert.match(await said(bash(t, d, `set -m; load-lock attach-pid --permit ${permit}; exit $?`)), /this shell stays open after the work.*load-lock run --permit/);
   const direct = spawn(process.execPath, [cliMainPath, "attach-pid", "--permit", permit], { env: d.env, stdio: ["ignore", "pipe", "pipe"] });
   assert.match(await said(trackChild(direct, t)), /the shell that runs this command cannot be told; give the process with --pid/);
+  const zero = await runNode([cliMainPath, "attach-pid", "--permit", permit, "--pid", "0"], { env: d.env });
+  assert.deepEqual([zero.code, zero.stdout], [64, ""]);
+  assert.match(zero.stderr, /--pid must be the id of a process/);
   assert.equal((await c.request("status")).pools[0].holders[0].phase, "claimed", "the permit is still there to use");
 });
 
