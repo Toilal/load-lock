@@ -347,6 +347,80 @@ class Brief(FakeCli):
             self.assertIn("now: another pool: 0/1 in use.", self.injected({"pool": name, **figures}))
 
 
+class TerminalCheck(FakeCli):
+    REFUSAL = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "heavy: use run_with_permit"}}
+
+    def check(self, stdout="", code=0, backend="local", source="path", terminal=None, cwd="/repo", **args):
+        """The answer of the hook to a terminal call, and what it sent to the CLI."""
+        modules = {"agent": types.ModuleType("agent"), "agent.runtime_cwd": types.ModuleType("agent.runtime_cwd")}
+        modules["agent.runtime_cwd"].resolve_agent_cwd = lambda: Path(cwd)
+        if terminal:
+            modules.update({"tools": types.ModuleType("tools"), "tools.terminal_tool": types.SimpleNamespace(**terminal)})
+        backends = {"side_effect": backend} if isinstance(backend, Exception) else {"return_value": backend}
+        answer = {"side_effect": stdout} if isinstance(stdout, Exception) else {"return_value": (code, stdout, "")}
+        with mock.patch.dict(sys.modules, modules), mock.patch.object(runtime, "terminal_backend", **backends), \
+                mock.patch.object(runtime, "command_source", return_value=source), \
+                mock.patch.object(runtime, "run_cli", **answer) as cli:
+            verdict = tools.pre_tool_call(tool_name="terminal", args={"command": "npm test", **args}, task_id="t1", session_id="s1", tool_call_id="c1")
+            sent = json.loads(cli.call_args.kwargs["stdin"]) if cli.called else None
+            if cli.called:
+                self.assertEqual(cli.call_args.kwargs["env"], runtime.NO_SPAWN)
+                self.assertLess(cli.call_args.kwargs["timeout_s"], 10)
+            return verdict, sent
+
+    def test_a_refusal_blocks_the_command_with_the_names_of_the_tools_here(self):
+        verdict, sent = self.check(json.dumps(self.REFUSAL))
+        self.assertEqual(verdict, {"action": "block", "message": "heavy: use load_lock_run_with_permit"})
+        self.assertEqual(sent, {
+            "tool_name": "terminal", "tool_input": {"command": "npm test"}, "cwd": "/repo",
+            "session_id": "hermes:s1", "tool_use_id": "c1", "agents": ["hermes:s1"],
+        })
+
+    def test_the_command_starts_when_the_check_fails(self):
+        for failure in (
+            {"stdout": ""}, {"stdout": "not JSON"}, {"stdout": "[]"}, {"stdout": '{"hookSpecificOutput": {"permissionDecision": "deny"}}'},
+            {"stdout": json.dumps(self.REFUSAL), "code": 70}, {"stdout": RuntimeError("no CLI")}, {"backend": RuntimeError("no policy")},
+        ):
+            with self.subTest(str(failure)):
+                self.assertIsNone(self.check(**failure)[0])
+
+    def test_only_a_command_of_this_machine_is_checked_and_never_through_npx(self):
+        overrides = {"tool_session_cwd": lambda task: None, "resolve_task_overrides": lambda task: {"task": task}}
+        unchecked = (
+            {"backend": "docker"}, {"backend": "ssh"}, {"source": "npx"}, {"source": "missing"}, {"command": None}, {"command": ["npm", "test"]},
+            {"terminal": {**overrides, "bound_env_type": lambda found: "docker" if found == {"task": "t1"} else ""}},
+        )
+        for call in unchecked:
+            with self.subTest(str(call)):
+                self.assertEqual(self.check(json.dumps(self.REFUSAL), **call), (None, None))
+        self.assertIsNotNone(self.check(json.dumps(self.REFUSAL), terminal={**overrides, "bound_env_type": lambda found: ""})[0])
+
+    def test_a_command_is_judged_where_the_terminal_runs_it(self):
+        followed = {"bound_env_type": lambda found: "", "resolve_task_overrides": lambda task: {}, "tool_session_cwd": lambda task: "/after/cd" if task == "t1" else None}
+        for call, cwd in (
+            ({}, "/repo"), ({"workdir": "/else"}, "/else"), ({"workdir": "ui"}, "/repo/ui"), ({"workdir": "~/x"}, str(self.dir / "x")),
+            ({"terminal": followed}, "/after/cd"), ({"terminal": followed, "workdir": "ui"}, "/after/cd/ui"), ({"terminal": followed, "workdir": "/else"}, "/else"),
+        ):
+            with self.subTest(str(call)):
+                self.assertEqual(self.check(**call)[1]["cwd"], cwd)
+
+    def test_a_reminder_is_added_to_the_result_of_its_call_alone_and_once(self):
+        reminder = json.dumps({"hookSpecificOutput": {"additionalContext": "next time, run_with_permit"}})
+        told = "next time, load_lock_run_with_permit"
+
+        def result(text, call="c1", name="terminal"):
+            return tools.transform_tool_result(tool_name=name, args={}, result=text, tool_call_id=call)
+
+        self.assertIsNone(self.check(reminder)[0])
+        self.assertIsNone(result("{}", call="c2"))
+        self.assertIsNone(result("{}", name="read_file"))
+        self.assertEqual(json.loads(result('{"output": "\u00e9"}')), {"output": "\u00e9", "load_lock": told})
+        self.assertIsNone(result("{}"))
+        for text in ("plain", "[1]"):
+            self.check(reminder)
+            self.assertEqual(result(text), f"{text}\n\n{told}")
+
+
 class Jobs(FakeCli):
     def setUp(self):
         super().setUp()

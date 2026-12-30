@@ -1,5 +1,6 @@
 /** The adapters' tools as a harness calls them: the MCP server over stdio, the OpenCode plugin through its API surface. */
 import { type CleanupScope, type DaemonHandle, mcpMainPath, onCleanup, setEnv, tempDir } from "./testutil.js";
+import assert from "node:assert/strict";
 import { EventEmitter, on } from "node:events";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -43,6 +44,8 @@ export interface OpenCodePlugin {
   tmp: string;
   /** Sends an event of OpenCode to the plugin. */
   emit: (event: unknown) => void;
+  /** Runs a command with the shell tool of OpenCode, as the session "ses_1": what the plugin says, and whether it let it start. */
+  shell: (command: string, more?: { id?: string; workdir?: string; tool?: string }) => Promise<{ started: boolean; told: string }>;
   /** Sends the plugin's heartbeats, as its interval does. */
   beat: () => void;
 }
@@ -50,7 +53,7 @@ export interface OpenCodePlugin {
 /** Calls a tool of the OpenCode plugin and parses its answer. */
 export type CallTool = (name: string, input?: unknown) => Promise<any>;
 
-export async function openCodeTools(t: CleanupScope, d: Pick<DaemonHandle, "dir" | "sock">, noSpawn = "1"): Promise<CallTool & OpenCodePlugin> {
+export async function openCodeTools(t: CleanupScope, d: Pick<DaemonHandle, "dir" | "sock">, noSpawn = "1", directory = d.dir): Promise<CallTool & OpenCodePlugin> {
   const home = tempDir("ll-oc-", t);
   const tmp = join(home, "tmp");
   mkdirSync(tmp);
@@ -61,11 +64,13 @@ export async function openCodeTools(t: CleanupScope, d: Pick<DaemonHandle, "dir"
   const wakeups: string[] = [];
   const woken: string[] = [];
   const events = new EventEmitter();
+  const toolHooks = new Map<string, (event: any) => unknown>();
   const ctx = {
-    location: { directory: d.dir },
+    location: { directory },
     tool: {
       transform: (edit: (editor: unknown) => void) =>
         edit({ namespace: () => {}, add: (tool: RegisteredTool) => tools.set(tool.name, tool) }),
+      hook: async (name: string, hook: (event: any) => unknown) => void toolHooks.set(name, hook),
     },
     session: { hook: async (_name: string, hook: typeof onContext) => void (onContext = hook), synthetic: async ({ sessionID, text }: { sessionID: string; text: string }) => void (wakeups.push(text), woken.push(sessionID)) },
     event: {
@@ -94,6 +99,19 @@ export async function openCodeTools(t: CleanupScope, d: Pick<DaemonHandle, "dir"
     await onContext({ system });
     return system.map((part) => part.text).join("\n");
   };
+  const shell: OpenCodePlugin["shell"] = async (command, { id = "call_1", workdir, tool = "shell" } = {}) => {
+    const event = { tool, sessionID: "ses_1", id, input: { command, ...(workdir !== undefined && { workdir }) } };
+    try {
+      await toolHooks.get("execute.before")!(event);
+    } catch (err) {
+      return { started: false, told: (err as Error).message };
+    }
+    const after = { ...event, status: "completed", result: { content: [{ type: "text", text: "the output" }] } };
+    await toolHooks.get("execute.after")!(after);
+    const [output, ...added] = after.result.content;
+    assert.equal(output.text, "the output");
+    return { started: true, told: added.map(({ text }) => text).join("\n") };
+  };
   const emit = (event: unknown) => void events.emit("event", event);
-  return Object.assign(call, { names: [...tools.keys()], registered: [...tools.values()], text, from, wakeups, woken, skills, context, tmp, emit, beat });
+  return Object.assign(call, { names: [...tools.keys()], registered: [...tools.values()], text, from, wakeups, woken, skills, context, tmp, emit, shell, beat });
 }

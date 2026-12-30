@@ -1089,7 +1089,10 @@ test("codex: install/uninstall round-trip on a populated HOME; re-install never 
   assert.equal(r.code, 0, `install failed: ${r.stderr}`);
 
   const h = JSON.parse(readFileSync(hooksFile, "utf8"));
-  assert.equal(h.hooks.PreToolUse.length, 1, "unrelated event untouched");
+  assert.equal(h.hooks.PreToolUse.length, 2, "the user's PreToolUse hook preserved, ours appended");
+  assert.equal(h.hooks.PreToolUse[0].hooks[0].command, "/usr/local/bin/guard");
+  assert.equal(h.hooks.PreToolUse[1].matcher, "^Bash$");
+  assert.ok(h.hooks.PreToolUse[1].hooks[0].command.endsWith("hook codex check-command"));
   assert.equal(h.hooks.SessionStart.length, 1, "one SessionStart entry (ours)");
   assert.equal(h.hooks.SessionStart[0].matcher, "startup|resume|clear|compact|fork", "SessionStart matcher preserved");
   assert.ok(h.hooks.SessionStart[0].hooks[0].command.includes(shellQuote(cliMainPath)), "command embeds the quoted cli path");
@@ -1117,6 +1120,7 @@ test("codex: install/uninstall round-trip on a populated HOME; re-install never 
   assert.equal(h2.hooks.SessionStart.length, 1, "re-install must not duplicate SessionStart entries");
   assert.equal(h2.hooks.SubagentStart.length, 1, "re-install must not duplicate SubagentStart entries");
   assert.equal(h2.hooks.Stop.length, 2, "re-install must not duplicate Stop entries");
+  assert.equal(h2.hooks.PreToolUse.length, 2, "re-install must not duplicate PreToolUse entries");
   assert.equal(count(readFileSync(agentsMd, "utf8"), MARKER_BEGIN), 1, "re-install must not duplicate the section");
 
   // -- uninstall removes exactly our entries
@@ -1128,7 +1132,7 @@ test("codex: install/uninstall round-trip on a populated HOME; re-install never 
   assert.ok(!("SubagentStart" in h3.hooks), "our SubagentStart entries removed");
   assert.equal(h3.hooks.Stop.length, 1, "only the user's Stop hook remains");
   assert.equal(h3.hooks.Stop[0].hooks[0].command, "/usr/local/bin/user-stop");
-  assert.equal(h3.hooks.PreToolUse.length, 1, "user PreToolUse hook preserved");
+  assert.deepEqual(h3.hooks.PreToolUse, [{ hooks: [{ type: "command", command: "/usr/local/bin/guard" }] }], "only the user's PreToolUse hook remains");
 
   const toml2 = readFileSync(tomlFile, "utf8");
   assert.ok(!toml2.includes("[mcp_servers.load-lock]"), "our toml block removed");

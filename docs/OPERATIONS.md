@@ -185,12 +185,13 @@ to a node that path no longer exists for, re-run `load-lock install`.
   removes loose entries only and names the `/plugin uninstall …` command
   for the plugin (#62).
 - **codex** — writes `~/.codex/hooks.json` (`SessionStart`, `SubagentStart`,
-  `Stop`), adds `[mcp_servers.load-lock]` under a comment naming load-lock to
+  `PreToolUse`, `Stop`), adds `[mcp_servers.load-lock]` under a comment naming load-lock to
   `~/.codex/config.toml` (a server of that name you wrote is kept as it is, in
   any TOML spelling; `uninstall` removes our table with what was added under it),
   adds a marked section to `~/.codex/AGENTS.md`. A `config.toml` where a
   bracket is never closed above our table is refused, exit 65. **Then run `/hooks`
-  inside Codex once to trust the hooks.**
+  inside Codex to trust the hooks**, again after an update that adds or changes one:
+  Codex runs no hook that is not trusted.
 - **gemini-cli** — writes `mcpServers.load-lock` (stdio: `node` + absolute
   path to `dist/mcp/main.js`) into `~/.gemini/settings.json`, adds a marked
   section to `~/.gemini/GEMINI.md`. MCP-fallback tier: Gemini CLI has no
@@ -1010,7 +1011,7 @@ hook included: name the commands in their instructions file.
 
 ### Heavy commands without a permit
 
-In Claude Code, a `PreToolUse` hook looks at each command before the shell tool runs it, those of
+In Claude Code, Codex CLI, OpenCode and Hermes, a hook looks at each command before the shell tool runs it, those of
 subagents and those sent to the background included. A heavy one without a permit does not
 start: the agent reads which part is heavy, why, and how to get a permit.
 
@@ -1033,11 +1034,14 @@ What starts, with nothing said: a command that `load-lock run` runs; any command
 claimed, or started with `mark_started` (a permit whose tracked job runs is for that job only); a command that is light, not
 known, in a directory that only the shell can tell
 (`cd "$DIR"`), in a command substitution (`$(npm test)`), or on a line that cannot be parsed (a loop, a here-document); and every command when the daemon does not
-run or does not answer within a second. The hook starts no daemon. It adds about 0.1 s to each shell command.
+run or does not answer within a second. The hook starts no daemon. It adds about 0.1 s to each shell command, less in OpenCode, whose plugin checks it in its own process.
+
+In Codex, the hook only runs once you have trusted it with `/hooks`. In Hermes, only the commands of a `local` terminal are looked at,
+and only with a load-lock installed on the machine, not through npx.
 
 `load-lock configure --heavy-commands remind --reason "..."` lets the command start and tells the agent with its result;
-`off` turns the check off. This stays a help for agents that cooperate: a script is not looked into, and other
-harnesses have no such hook.
+`off` turns the check off. This stays a help for agents that cooperate: a script is not looked into, nor what an agent runs with
+another tool than its shell, and the other harnesses have no such check.
 
 ## Dashboard: watching the budget live
 

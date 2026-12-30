@@ -1,5 +1,5 @@
 /**
- * Codex: ~/.codex/hooks.json (SessionStart/SubagentStart/Stop),
+ * Codex: ~/.codex/hooks.json (SessionStart/SubagentStart/PreToolUse/Stop),
  * [mcp_servers.load-lock] in ~/.codex/config.toml, ~/.codex/AGENTS.md
  * section. Trust must be granted via /hooks.
  */
@@ -216,7 +216,7 @@ function serverPart(file: string, root: string | undefined): Part {
 export const codex: HarnessDescriptor = {
   id: "codex",
   provides: ["mcp", "hooks", "policy"],
-  hooks: ["SessionStart:session-start", "SubagentStart:subagent-start", "Stop:stop"],
+  hooks: ["SessionStart:session-start", "SubagentStart:subagent-start", "PreToolUse:check-command", "Stop:stop"],
   mcpSlot: "[mcp_servers.load-lock]",
 
   parts(c) {
@@ -234,10 +234,11 @@ export const codex: HarnessDescriptor = {
           return {
             SessionStart: [{ matcher: "startup|resume|clear|compact|fork", ...run("session-start") }],
             SubagentStart: [{ matcher: "*", ...run("subagent-start") }],
+            PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command: command("check-command"), timeout: 5 }] }],
             Stop: [run("stop")],
           };
         },
-        says: (file) => `hooks in ${file} (SessionStart/SubagentStart/Stop)`,
+        says: (file) => `hooks in ${file} (SessionStart/SubagentStart/PreToolUse/Stop)`,
       }),
       serverPart(path.join(dir, "config.toml"), root),
       sectionPart({ file: path.join(dir, "AGENTS.md"), scope: "user", root }),

@@ -12,10 +12,9 @@ import {
   type FeedState,
   type HolderCard,
   type PoolView,
-  fmtBytes,
   fmtClock,
 } from "./view.js";
-import { fmtDuration } from "../shared/text.js";
+import { fmtBytes, fmtDuration } from "../shared/text.js";
 
 export type Role = "base" | "dim" | "accent" | "good" | "warn" | "bad";
 

@@ -96,6 +96,9 @@ Global plugin (`load-lock install --harness opencode`) registers:
 - daemon event watcher → `ctx.session.synthetic` offer messages with the
   real claim token, delivered at execution boundaries,
 - per-session heartbeats,
+- a check of each command of the `shell` tool (`execute.before`): a heavy one without a
+  permit fails with the message that tells how to get one, or, with the setting `remind`, runs
+  with that message added to its result (`execute.after`),
 - the package's `./tui` export: a **live lock-status dashboard panel**
   (issue #10) inside the opencode TUI — `/load-lock` opens the
   `load-lock.dashboard` session panel in-window (issue #24: side panel,
@@ -252,6 +255,10 @@ tarball contains no devDependencies.
   permission decision, whose reason Claude reads instead of the output; with the setting `remind`,
   by `additionalContext` alone, which leaves the permissions as they are. It says nothing otherwise,
   and never answers `allow`. From Claude Code 2.1.314 on, it sees the commands of the Monitor tool too.
+- **check-command** (Codex, `PreToolUse` of `Bash`) → the same, with the same answers. Observed on Codex
+  0.179.0 with a stub model: a refused command does not start and the model reads `Command blocked by PreToolUse
+  hook:` with the reason, `additionalContext` alone reaches it as a developer message, the `cwd` of the
+  hook is the `workdir` of the command when it has one, and a hook that fails lets the command start.
 - **tell-queued** (Claude Code, `PostToolUse` of `acquire` and `rejoin`) → when
   the answer is `queued`, a `systemMessage` that Claude Code shows to the user, not
   to the model: `load-lock: queued #2, starts in ~6m`. It reads the answer alone,

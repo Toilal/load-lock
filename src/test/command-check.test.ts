@@ -6,7 +6,7 @@ import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { HEAVY_MS, isHeavy } from "../cli/command-check.js";
+import { HEAVY_MS, isHeavy } from "../shared/command-check.js";
 import { saveLearnt } from "../core/persist.js";
 import { declaredIn, jobsOf, readCommandLine } from "../shared/command-parts.js";
 import type { Forecast } from "../shared/protocol.js";

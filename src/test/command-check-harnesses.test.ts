@@ -1,0 +1,160 @@
+/** The check of heavy commands without a permit, as Codex, OpenCode and Hermes run it (#225). */
+import { type CleanupScope, cliMainPath, daemonEnv, type DaemonHandle, onCleanup, probe, runCli, runNode, spawnSleep, startDaemon, tempDir } from "./testutil.js";
+import { hermesTools, noPython } from "./hermes-tools.js";
+import { openCodeTools } from "./surfaces.js";
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
+import { join, resolve } from "node:path";
+
+interface Answer {
+  started: boolean;
+  told: string;
+}
+type Shell = (command: string, more?: { id?: string; workdir?: string }) => Promise<Answer>;
+type Daemon = Pick<DaemonHandle, "dir" | "sock" | "env">;
+
+interface Harness {
+  name: string;
+  /** The agent that the session acquires as. */
+  agent: string;
+  skip?: string | false;
+  open: (t: CleanupScope, d: Daemon, dir: string) => Promise<Shell>;
+}
+
+const HARNESSES: Harness[] = [
+  {
+    name: "codex",
+    agent: "codex-1",
+    open: async (_t, d, dir) => async (command, { id = "call_1", workdir = "." } = {}) => {
+      const input = { session_id: "s1", turn_id: "t1", cwd: resolve(dir, workdir), hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, tool_use_id: id };
+      const { code, stdout, stderr } = await runNode([cliMainPath, "hook", "codex", "check-command"], { env: { ...d.env, LOAD_LOCK_AGENT: "codex-1" }, input: JSON.stringify(input) });
+      assert.deepEqual([code, stderr], [0, ""]);
+      if (!stdout) return { started: true, told: "" };
+      const { hookEventName, permissionDecision, permissionDecisionReason, additionalContext } = JSON.parse(stdout).hookSpecificOutput;
+      assert.equal(hookEventName, "PreToolUse");
+      return { started: permissionDecision !== "deny", told: permissionDecisionReason ?? additionalContext };
+    },
+  },
+  { name: "opencode", agent: "ses_1", open: async (t, d, dir) => (await openCodeTools(t, d, "1", dir)).shell },
+  {
+    name: "hermes",
+    agent: "hermes:s1",
+    skip: noPython,
+    open: async (t, d, dir) => {
+      const call = hermesTools(d, t);
+      await call("work_in", { cwd: dir });
+      return async (command, { id = "call_1", workdir } = {}) => {
+        const { action, ...answer } = await call("terminal", { id, args: { command, ...(workdir !== undefined && { workdir }) } });
+        assert.equal(action, answer.started ? undefined : "block");
+        return answer;
+      };
+    },
+  },
+];
+
+const inEach = (name: string, run: (t: CleanupScope, harness: Harness) => Promise<void>) => {
+  for (const harness of HARNESSES) test(`${harness.name}: ${name}`, { skip: harness.skip || false }, (t) => run(t, harness));
+};
+
+/** A git repository that declares `npm test`, and in its directory `other`, a repository that declares `make`. */
+function repository(t: CleanupScope): string {
+  const dir = realpathSync(tempDir("ll-check-", t));
+  mkdirSync(join(dir, ".git"));
+  mkdirSync(join(dir, "other", ".git"), { recursive: true });
+  writeFileSync(join(dir, ".load-lock.json"), JSON.stringify({ heavyCommands: [{ command: "npm test", weight: 2, opKey: "tests" }] }));
+  writeFileSync(join(dir, "other", ".load-lock.json"), JSON.stringify({ heavyCommands: [{ command: "make" }] }));
+  return dir;
+}
+
+const STARTS = { started: true, told: "" };
+
+inEach("a declared command without a permit does not start, a light one does, each judged where it runs", async (t, { agent, open }) => {
+  const d = await startDaemon(t);
+  const dir = repository(t);
+  const shell = await open(t, d, dir);
+  const { started, told } = await shell("git status; npm test 2>&1 | tail");
+  assert.equal(started, false);
+  assert.match(told, /was not started/);
+  assert.ok(told.includes(`{"command":"npm test","weight":2,"op_key":"tests"}, run in ${JSON.stringify(dir)}`), told);
+  assert.match(told, /acquire tool with a short reason.*run_with_permit/);
+  assert.equal(JSON.parse((await runCli(d, ["pending", "--agent", agent])).stdout).queue.length, 0, "nothing is asked for in its name");
+
+  for (const line of ["ls", "make", "npm test one.test.js", "for i in 1 2; do npm test; done", "load-lock run --reason r -- npm test", ""]) assert.deepEqual(await shell(line), STARTS, line);
+  assert.deepEqual(await shell("npm test", { workdir: join(dir, "other") }), STARTS);
+  assert.match((await shell("make", { workdir: "other" })).told, /"command":"make"/);
+});
+
+inEach("a permit of the session that nothing runs under yet lets the command start", async (t, { agent, open }) => {
+  const d = await startDaemon(t);
+  const shell = await open(t, d, repository(t));
+  const c = d.client();
+  const acquire = async (agentId: string) => {
+    await c.request("acquire", { agentId, opKey: "k", reason: "r" });
+    return (await c.request("pending", { agentId })).held[0].permitToken!;
+  };
+  const other = await acquire("another");
+  assert.equal((await shell("npm test")).started, false);
+  await c.request("release", { permitToken: other });
+
+  const permitToken = await acquire(agent);
+  assert.deepEqual(await shell("npm test"), STARTS);
+  await c.request("mark_started", { permitToken });
+  assert.deepEqual(await shell("npm test"), STARTS);
+  await c.request("release", { permitToken });
+
+  await c.request("attach_pid", { permitToken: await acquire(agent), pid: spawnSleep(60, t, true).pid! });
+  assert.equal((await shell("npm test")).started, false, "the permit is that of another job");
+});
+
+inEach("the setting reminds with the result, once a command, or turns the check off", async (t, { open }) => {
+  const d = await startDaemon(t);
+  const shell = await open(t, d, repository(t));
+  const set = async (value: string) => assert.equal((await runCli(d, ["configure", "--heavy-commands", value, "--reason", "r"])).code, 0);
+  await set("remind");
+  const { started, told } = await shell("npm test");
+  assert.equal(started, true);
+  assert.match(told, /started heavy work without a permit:\n- declared .*\nNext time, get a permit first/);
+  assert.deepEqual(await shell("ls", { id: "call_2" }), STARTS);
+  assert.match((await shell("npm test", { id: "call_3" })).told, /without a permit/);
+  await set("off");
+  assert.deepEqual(await shell("npm test", { id: "call_4" }), STARTS);
+});
+
+inEach("without a daemon, or with one that does not answer in time, the command starts and no daemon is started", async (t, { open }) => {
+  const dir = tempDir("ll-check-down-", t);
+  const env = daemonEnv(dir);
+  const sock = env.LOAD_LOCK_SOCKET;
+  const shell = await open(t, { dir, sock, env: { ...env, LOAD_LOCK_NO_SPAWN: "0" } }, repository(t));
+  assert.deepEqual(await shell("npm test"), STARTS);
+  assert.equal(await probe(sock), false);
+
+  const sockets: Socket[] = [];
+  const silent = createServer((socket) => void sockets.push(socket));
+  await new Promise<void>((listening) => silent.listen(sock, listening));
+  onCleanup(t, () => (sockets.forEach((socket) => socket.destroy()), silent.close()));
+  const start = Date.now();
+  assert.deepEqual(await shell("npm test"), STARTS);
+  assert.ok(sockets.length > 0, "the daemon was asked");
+  assert.ok(Date.now() - start < 5_000, `${Date.now() - start} ms`);
+});
+
+test("opencode: the permit that the session took as another agent counts, and other tools are not looked at", async (t) => {
+  const d = await startDaemon(t);
+  const call = await openCodeTools(t, d, "1", repository(t));
+  assert.deepEqual(await call.shell("npm test", { tool: "other" }), STARTS);
+  assert.equal((await call.shell("npm test")).started, false);
+  assert.equal((await call("acquire", { reason: "r", op_key: "k", agent_id: "another" })).state, "granted");
+  assert.deepEqual(await call.shell("npm test"), STARTS);
+});
+
+test("hermes: the permit that the session took as another agent counts", { skip: noPython }, async (t) => {
+  const d = await startDaemon(t);
+  const call = hermesTools(d, t);
+  await call("work_in", { cwd: repository(t) });
+  const terminal = () => call("terminal", { id: "call_1", args: { command: "npm test" } });
+  assert.equal((await terminal()).started, false);
+  assert.equal((await call("h_acquire", { reason: "r", op_key: "k", agent_id: "another" }, { session_id: "s1" })).state, "granted");
+  assert.deepEqual(await terminal(), STARTS);
+});

@@ -39,6 +39,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -111,6 +112,11 @@ class RequestsAs:
     def forget(self, request_id: Any) -> None:
         with self._lock:
             self._sessions.pop(request_id, None)
+
+    def owners(self, session: str) -> List[str]:
+        """The other agents that the session acts as."""
+        with self._lock:
+            return sorted({owner for owner, sessions in self._sessions.values() if session in sessions})
 
     def end_session(self, session: str) -> Dict[str, set]:
         """The requests of the session, by agent id."""
@@ -1532,8 +1538,85 @@ def post_compaction(**kwargs):
     return None
 
 
+# Longest that a command waits for its check: Hermes blocks a tool whose hook takes 30 s.
+_CHECK_S = 3.0
+_REMINDERS: "OrderedDict[str, str]" = OrderedDict()  # tool call -> what to add to its result
+_MAX_REMINDERS = 100
+
+
+def _runs_here(task_id: str) -> bool:
+    """Whether the terminal of this call is the one of this machine."""
+    if runtime.terminal_backend() != "local":
+        return False
+    try:
+        from tools.terminal_tool import bound_env_type, resolve_task_overrides
+    except Exception:  # a Hermes whose tasks have no terminal of their own
+        return True
+    return (bound_env_type(resolve_task_overrides(task_id)) or "local") == "local"
+
+
+def _terminal_cwd(workdir: Any, task_id: str) -> str:
+    """Where the terminal runs a command: its own directory, else where the last ``cd`` of the session led."""
+    try:
+        from tools.terminal_tool import tool_session_cwd
+
+        base = tool_session_cwd(task_id)
+    except Exception:
+        base = None
+    if not base:
+        from agent.runtime_cwd import resolve_agent_cwd
+
+        base = str(resolve_agent_cwd())
+    return os.path.join(base, os.path.expanduser(workdir)) if isinstance(workdir, str) and workdir else base
+
+
+def _check_terminal(args: Dict[str, Any], task_id: str, kwargs: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """Block a heavy command that has no permit, as the CLI judges it.
+
+    Never raises: Hermes would block the command. Whatever cannot be told lets it start.
+    """
+    try:
+        command = args.get("command")
+        if not isinstance(command, str) or not _runs_here(task_id) or runtime.command_source() in ("npx", "missing"):
+            return None
+        session = agent_id({**kwargs, "task_id": task_id})
+        call = str(kwargs.get("tool_call_id") or "")
+        code, stdout, _stderr = runtime.run_cli(
+            ["hook", "hermes", "check-command"], json_output=False, timeout_s=_CHECK_S, env=runtime.NO_SPAWN,
+            stdin=json.dumps({
+                "tool_name": "terminal", "tool_input": {"command": command}, "cwd": _terminal_cwd(args.get("workdir"), task_id),
+                "session_id": session, "tool_use_id": call, "agents": [session, *REQUESTS_AS.owners(session)],
+            }),
+        )
+        if code != 0 or not stdout.strip():
+            return None
+        answer = json.loads(stdout)["hookSpecificOutput"]
+        if answer.get("permissionDecision") == "deny":
+            return {"action": "block", "message": _hermes_names(answer["permissionDecisionReason"])}
+        if call and answer.get("additionalContext"):
+            _REMINDERS[call] = _hermes_names(answer["additionalContext"])
+            if len(_REMINDERS) > _MAX_REMINDERS:
+                _REMINDERS.popitem(last=False)
+    except Exception:
+        pass
+    return None
+
+
+def transform_tool_result(tool_name: str = "", result: Any = None, tool_call_id: str = "", **kwargs):
+    """Add the reminder of a heavy command that started without a permit to its result."""
+    text = _REMINDERS.pop(tool_call_id, None) if tool_name == "terminal" else None
+    if text is None or not isinstance(result, str):
+        return None
+    try:
+        return json.dumps({**json.loads(result), "load_lock": text}, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return f"{result}\n\n{text}"
+
+
 def pre_tool_call(tool_name: str = "", args: Optional[Dict[str, Any]] = None, task_id: str = "", **kwargs):
-    """Give load_lock_run_with_permit the terminal tool's dangerous-command gate.
+    """Check the commands of the terminal, and give load_lock_run_with_permit the terminal tool's dangerous-command gate.
+
+    A heavy command of the terminal that has no permit is blocked: see _check_terminal.
 
     run_with_permit spawns a model-chosen shell command, so a command
     Hermes's own detector flags as dangerous is escalated to the
@@ -1542,6 +1625,8 @@ def pre_tool_call(tool_name: str = "", args: Optional[Dict[str, Any]] = None, ta
     Ordinary heavy work (``npm test``) is not flagged and never prompts.
     If the detector cannot be loaded, every command is escalated instead.
     """
+    if tool_name == "terminal":
+        return _check_terminal(args or {}, task_id, kwargs)
     if tool_name != "load_lock_run_with_permit":
         return None
     command = _as_str((args or {}).get("command"))

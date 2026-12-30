@@ -1,7 +1,7 @@
 ---
 issue: 222
 date: 2026-12-30
-paths: ["src/cli/command-check.ts", "src/shared/command-parts.ts", "src/cli/claude-hooks.ts"]
+paths: ["src/shared/command-check.ts", "src/shared/command-parts.ts", "src/cli/claude-hooks.ts"]
 ---
 # A heavy command without a permit is refused before it starts, and whatever cannot be told starts
 

@@ -92,7 +92,7 @@ test("hermes plugin: hooks and skill are declared and present", () => {
   const declaredHooks = yamlStringList(manifest, "provides_hooks");
   assert.deepEqual(
     declaredHooks.sort(),
-    ["on_session_finalize", "post_compaction", "pre_llm_call", "pre_tool_call"],
+    ["on_session_finalize", "post_compaction", "pre_llm_call", "pre_tool_call", "transform_tool_result"],
     "unexpected provides_hooks",
   );
   const tools = read("tools.py");

@@ -8,13 +8,16 @@
  *    "context" hook (compaction-proof by construction)
  *  - idle wakeup: daemon watch -> ctx.session.synthetic when an offer
  *    targets an OpenCode session
+ *  - a check of each shell command: a heavy one without a permit does not start
  *  - automatic per-session heartbeats (untracked leases never lapse until the
  *    session is deleted or OpenCode exits; the model never has to remember)
  *  - a registered skill with the detailed agent guide
  */
 import type { Plugin } from "@opencode/plugin";
+import { resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { LLClient, unreachableBrief } from "../../shared/client.js";
+import { checkCommand, heldBy } from "../../shared/command-check.js";
 import { standingOffer } from "../../shared/offers.js";
 import type { EntrySnapshot, MachineEvent } from "../../shared/protocol.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../../policy/text.js";
@@ -78,6 +81,26 @@ async function statusBrief(): Promise<string> {
 const toolContent = (result: ToolResult) => ({
   content: [{ type: "text" as const, text: typeof result === "string" ? result : JSON.stringify(result, null, 2) }],
 });
+
+/** By call of the shell tool, what to add to its result. */
+const reminders = new Map<string, string>();
+const MAX_REMINDERS = 100;
+
+type Part = { type: "text"; text: string };
+const contentParts = <P>(content: string | P | readonly P[] | undefined): (Exclude<P, string> | Part)[] =>
+  (content === undefined ? [] : Array.isArray(content) ? content : [content]).map((part) => (typeof part === "string" ? { type: "text", text: part } : part));
+
+/** Throws, which keeps the command from starting and gives the model the message, when it is heavy and the session has no permit. */
+async function checkBeforeStart({ id, sessionID, input }: { id: string; sessionID: string; input: unknown }, directory: string): Promise<void> {
+  const { command, workdir } = (input ?? {}) as { command?: unknown; workdir?: unknown };
+  if (typeof command !== "string") return;
+  const cwd = typeof workdir === "string" ? resolve(directory, workdir) : directory;
+  const verdict = await checkCommand(command, cwd, (c) => heldBy(c, renewedBy.get(sessionID) ?? [sessionID]));
+  if (verdict?.setting === "refuse") throw new Error(verdict.text);
+  if (!verdict) return;
+  reminders.set(id, verdict.text);
+  if (reminders.size > MAX_REMINDERS) reminders.delete(reminders.keys().next().value!);
+}
 
 /** The agent is its id, or in other versions of OpenCode an object that names it. */
 function agentLabel(agent: string | { name?: string; id?: string } | undefined): string {
@@ -146,6 +169,15 @@ const plugin: Plugin.Plugin = {
     void ctx.session.hook("context", async (event) => {
       const parts = [POLICY_BRIEF, SETUP_HINT, heavyCommandsBrief(ctx.location.directory), await statusBrief()];
       event.system.push({ type: "text", text: parts.filter(Boolean).join("\n\n") + DRIFT_NOTE });
+    });
+
+    // ------------------------------------------- heavy commands without a permit
+    void ctx.tool.hook?.("execute.before", (event) => (event.tool === "shell" ? checkBeforeStart(event, ctx.location.directory) : undefined));
+    void ctx.tool.hook?.("execute.after", (event) => {
+      const text = reminders.get(event.id);
+      if (text === undefined) return;
+      reminders.delete(event.id);
+      if (event.status === "completed") event.result = { ...event.result, content: [...contentParts(event.result.content), { type: "text", text }] };
     });
 
     // -------------------------------------------------- idle wakeup via watch

@@ -717,6 +717,20 @@ test("setup --yes: a read-only file it has to clean stops the harness before its
   assert.deepEqual(snapshot(sb.root), before);
 });
 
+test("setup --yes: the hooks that an install of Codex lacks are added, the others kept (#225)", async (t) => {
+  const sb = sandbox(t);
+  await install(sb, "codex");
+  const hooksFile = join(sb.home, ".codex", "hooks.json");
+  const installed = JSON.parse(readFileSync(hooksFile, "utf8"));
+  const { PreToolUse, ...others } = installed.hooks;
+  assert.equal(PreToolUse.length, 1);
+  const mine = { matcher: "^Bash$", hooks: [{ type: "command", command: "/usr/local/bin/guard" }] };
+  writeJsonFile(hooksFile, { hooks: { ...others, PreToolUse: [mine] } });
+  const r = await runCli(sb, ["setup", "--yes"]);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(hooksFile, "utf8")).hooks, { ...others, PreToolUse: [mine, ...PreToolUse] });
+});
+
 test("doctor warns of hooks that run a removed copy, or that a broken config hides (#37)", async (t) => {
   const sb = sandbox(t);
   await install(sb, "codex");
@@ -730,9 +744,9 @@ test("doctor warns of hooks that run a removed copy, or that a broken config hid
   for (const [name, text, state, expected] of [
     ["as installed", installed, "wired", []],
     ["all removed copies", stale, "incomplete", [GONE]],
-    ["one removed copy", JSON.stringify({ hooks: { ...part(installed, "SessionStart", "SubagentStart"), ...part(stale, "Stop") } }), "incomplete", [GONE]],
-    ["a removed copy and a missing hook", JSON.stringify({ hooks: part(stale, "SessionStart", "SubagentStart") }), "incomplete", [GONE, MISSING]],
-    ["a missing hook", JSON.stringify({ hooks: part(installed, "SessionStart", "SubagentStart") }), "incomplete", [MISSING]],
+    ["one removed copy", JSON.stringify({ hooks: { ...part(installed, "SessionStart", "SubagentStart", "PreToolUse"), ...part(stale, "Stop") } }), "incomplete", [GONE]],
+    ["a removed copy and a missing hook", JSON.stringify({ hooks: part(stale, "SessionStart", "SubagentStart", "PreToolUse") }), "incomplete", [GONE, MISSING]],
+    ["a missing hook", JSON.stringify({ hooks: part(installed, "SessionStart", "SubagentStart", "PreToolUse") }), "incomplete", [MISSING]],
     ["none", "{}", "none", []],
     ["not valid JSON", installed + ",", "unknown", [/^codex: .*hooks\.json is not valid JSON .*: load-lock can neither read nor edit it$/]],
   ] as [string, string, string, RegExp[]][]) {

@@ -35,6 +35,7 @@ provides_hooks:
   - post_compaction
   - on_session_finalize
   - pre_tool_call
+  - transform_tool_result
 requires_env: []
 
 # ---- forward-compatibility fields (used by newer Hermes and the catalog;

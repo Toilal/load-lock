@@ -20,8 +20,8 @@ import { spawn, spawnSync } from "node:child_process";
 import type * as P from "../shared/protocol.js";
 import { DashboardFeed } from "../dashboard/feed.js";
 import { lineText, renderFrame, utilizationBar } from "../dashboard/frame.js";
-import { buildDashboardView, eventText, fmtBytes, type DashboardInputs } from "../dashboard/view.js";
-import { fmtDuration } from "../shared/text.js";
+import { buildDashboardView, eventText, type DashboardInputs } from "../dashboard/view.js";
+import { fmtBytes, fmtDuration } from "../shared/text.js";
 
 const NOW = 1_760_000_000_000;
 

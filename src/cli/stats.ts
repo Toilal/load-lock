@@ -1,7 +1,7 @@
 /** `load-lock stats` as text: a table, or a list where the terminal is too narrow for one. */
 import type { DurationStats, EndedPermitStats, ExplainJobResult, FootprintStats, Forecast, JobIdentity, JobRun, LearntJob, MemoryKind, StatsResult } from "../shared/protocol.js";
-import { fmtDuration, printable } from "../shared/text.js";
-import { fmtBytes, fmtClock, needsText, trunc } from "../dashboard/view.js";
+import { fmtBytes, fmtDuration, needsText, printable } from "../shared/text.js";
+import { fmtClock, trunc } from "../dashboard/view.js";
 
 const NONE = "-";
 const GAP = "  ";
