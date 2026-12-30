@@ -106,7 +106,8 @@ current pressure.
    Claim an offer promptly with `claim`: it expires (default 30s), then
    capacity passes to the next waiter and your request pauses until you
    `rejoin`.
-4. Only after `granted`/`claim` succeeds, start the heavy work. Start the work
+4. Only after `granted`/`claim` succeeds, start the heavy work. In Claude Code,
+   the last way below comes first; elsewhere, the first one. Start the work
    through `run_with_permit` (best). Otherwise call `attach_pid` right after
    starting a background process, or `mark_started` right before a command
    that blocks you until it ends: a permit not started within the start

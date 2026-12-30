@@ -86,6 +86,9 @@ acquire(reason, op_key, command)
                 wait for it, and you are not queued → retry later, or acquire to queue
 offer arrives (token, expiry) → claim(token) BEFORE the window closes
 claim → held → start the heavy work, within the start deadline
+  in Claude Code: load-lock attach-pid --permit <permit-token> && <command>
+                                                  # with the Bash tool, see
+                                                  # section 3; else, as elsewhere:
   best:  run_with_permit(permit_token, command)   # daemon tracks the process
   else:  attach_pid(permit_token, pid)            # right after starting it
   else:  mark_started(permit_token)               # right before a blocking
@@ -115,7 +118,8 @@ Rules, in order of importance:
    a background process, or `mark_started` right before a command that blocks
    you until it ends: a permit not started within the start deadline (2
    minutes by default) is taken back, even if the work is running. Another
-   heavy job may then overlap yours.
+   heavy job may then overlap yours. In Claude Code, on Linux and macOS, the Bash
+   tool comes first: see section 3.
 5. **Hold until the process truly finishes** — including background
    execution. If the shell returned but the job still runs, you still hold
    the permit (that is the point).
