@@ -4,7 +4,7 @@
  * for the recognition of a job, nothing of it is run, and it is not trusted.
  */
 import { isAbsolute, resolve } from "node:path";
-import { LONG_OPTIONS, subcommandsOf } from "./command-tools.js";
+import { subcommandsOf } from "./command-tools.js";
 import { type DeclaredCommand, declaredCommands } from "./heavy-commands.js";
 import { realpathOr } from "./paths.js";
 import type { JobIdentity } from "./protocol.js";
@@ -167,7 +167,7 @@ function isRunBy(declared: Single, run: Single): boolean {
     if (at === -1) return false;
     added.splice(at, 1);
   }
-  return added.every(({ text }) => (makes && isSetting(text)) || AMOUNT.test(text) || (/^-./.test(text) && !choosesWork(text, makes)));
+  return added.every(({ text }) => (makes && isSetting(text)) || AMOUNT.test(text) || (/^-./.test(text) && !choosesWork(text, run.program, makes)));
 }
 
 /** The variables of a makefile that say how it works. Those not known may name what it works on, as `TESTS=one` does. */
@@ -189,17 +189,24 @@ const isPath = (word: Word) => !/^[-@$]|=|:\/\//.test(word.text) && (word.text.i
 const CHOOSING = new Set(
   (
     "--directory --dir --cwd --chdir --prefix --root --rootdir --rootDir --workspace --package --filter --project --projects --manifest-path --file --makefile --config --exclude --ignore --scope " +
-    "--grep --match --only --run --bin --example --lib --test --testNamePattern --testPathPattern --testPathPatterns --test-name-pattern --tests --shard --last-failed --lf --changed --onlyChanged --related -run -bench"
+    "--grep --match --only --run --bin --example --lib --test --testNamePattern --testPathPattern --testPathPatterns --test-name-pattern --tests --shard --last-failed --lf --changed --onlyChanged --related --skip"
   ).split(" "),
 );
-/** The same for those of one letter, whose value may be stuck to them. */
+/** The same for the tools whose long options start with one dash. */
+const CHOOSING_OF_TOOL: Record<string, RegExp> = {
+  go: /^-(?:C|run|skip|bench|fuzz|list)$/,
+  mvn: /^-(?:f|file|pl|projects|rf|N|P.+)$/,
+  xcodebuild: /^-(?:project|workspace|scheme|target|testPlan|only-testing.*|skip-testing.*)$/,
+};
+/** The same for those of one letter of the other tools, whose value may be stuck to them. */
 const CHOOSING_LETTERS = /^-[Cfgkmptw]/;
 const CHOOSING_LETTERS_OF_MAKE = /^-[CfI]/;
 /** A property of Maven or Gradle that picks or skips tests. */
 const PROPERTY_OF_TESTS = /^-[DP].*(?:test|skip)/i;
 
-function choosesWork(option: string, makes: boolean): boolean {
+function choosesWork(option: string, tool: string, makes: boolean): boolean {
   const name = option.replace(/=.*/s, "");
   if (CHOOSING.has(name) || (makes && PROPERTY_OF_TESTS.test(name))) return true;
-  return !name.startsWith("--") && !LONG_OPTIONS.has(name) && (makes ? CHOOSING_LETTERS_OF_MAKE : CHOOSING_LETTERS).test(option);
+  if (Object.hasOwn(CHOOSING_OF_TOOL, tool)) return CHOOSING_OF_TOOL[tool].test(name);
+  return (makes ? CHOOSING_LETTERS_OF_MAKE : CHOOSING_LETTERS).test(option);
 }
