@@ -50,13 +50,13 @@ interface SharedRequest {
 
 const ENDED = new Set<MachineEvent["type"]>(["released", "auto_released", "reclaimed", "cancelled"]);
 
-function noteRequest(sessionID: string, { requestId, agentId }: EntrySnapshot, counted = false): void {
+function noteRequest(sessionID: string, { requestId, agentId }: EntrySnapshot, counted?: boolean): void {
   if (agentId === sessionID) return;
   const request = requestsAs.get(requestId) ?? { agentId, sessions: new Set(), counted: false };
   requestsAs.set(requestId, request);
   request.sessions.delete(sessionID);
   request.sessions.add(sessionID);
-  request.counted = counted;
+  request.counted = counted ?? request.counted;
 }
 
 /** Forgets that a session made its requests, and returns them. */

@@ -191,6 +191,25 @@ test("opencode: the permit that the session took as another agent counts, and ot
   assert.equal((await call.shell("npm test")).started, false, "nor while this session waits as that agent");
 });
 
+test("opencode: a permit asked for elsewhere counts once the session claims it or starts work under it", async (t) => {
+  const d = await startDaemon(t);
+  const call = await openCodeTools(t, d, "1", repository(t));
+  const c = d.client();
+  const ask = async (opKey: string) => c.request("acquire", { agentId: "worker", opKey, reason: "r" });
+  await ask("k1");
+  const permit_token = (await c.request("pending", { agentId: "worker" })).held[0].permitToken!;
+  assert.equal((await call.shell("npm test")).started, false);
+  await call("mark_started", { permit_token, agent_id: "worker" });
+  assert.deepEqual(await call.shell("npm test"), STARTS);
+
+  await ask("k2");
+  await c.request("release", { permitToken: permit_token });
+  const { offerToken } = (await c.request("pending", { agentId: "worker" })).offers[0];
+  assert.equal((await call.shell("npm test")).started, false);
+  assert.equal((await call("claim", { offer_token: offerToken, agent_id: "worker" })).entry.state, "held");
+  assert.deepEqual(await call.shell("npm test"), STARTS);
+});
+
 test("opencode: a reminder goes to the call of its session, whatever the ids of the others", async (t) => {
   const d = await startDaemon(t);
   assert.equal((await runCli(d, ["configure", "--heavy-commands", "remind", "--reason", "r"])).code, 0);

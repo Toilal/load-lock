@@ -56,9 +56,11 @@ const relay = (input: MaybeAs, host: ToolHost, method: string, params: Record<st
 
 const aheadAnswer = (ahead: HolderAhead | undefined) => ahead && { usual_hold_ms: ahead.usualHoldMs, held_for_ms: ahead.heldForMs };
 
-/** Has the adapter renew the lease of the permits of this agent. */
+/** Has the adapter renew the lease of the permits of this agent, and know this one as of its session. */
 function keepAlive(host: ToolHost, entry?: EntrySnapshot | null): void {
-  if (entry) host.renewed.add(entry.agentId);
+  if (!entry) return;
+  host.renewed.add(entry.agentId);
+  host.onRequest?.(entry);
 }
 
 /** The full guide, or the brief in a copy that ships without docs/. */

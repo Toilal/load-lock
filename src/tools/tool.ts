@@ -22,7 +22,7 @@ export interface ToolHost {
   renewed: Set<string>;
   /** See AcquireParams.session. */
   session?: string;
-  /** Given each request `acquire` or `rejoin` answers with; `counted` as in AcquireResult. */
+  /** Given each request the session asks for, joins, claims or starts; `counted` as in AcquireResult, when the answer says it. */
   onRequest?: (entry: EntrySnapshot, counted?: boolean) => void;
   /** Aborted when the harness cancels the call. */
   signal?: AbortSignal;
