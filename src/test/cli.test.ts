@@ -333,6 +333,7 @@ test("configure: every flag reaches the config, and a version that has moved on 
     "--start-timeout-ms": 44_000,
     "--untracked-lease-ms": 65_000,
     "--sample-footprint": "on",
+    "--heavy-commands": "remind",
     "--heavy-work-heuristic": "full builds",
   };
   const common = ["configure", "--expected-version", "1", "--reason", "more room"];
@@ -341,7 +342,7 @@ test("configure: every flag reaches the config, and a version that has moved on 
   const { config, history } = JSON.parse((await runCli(own, ["config"])).stdout);
   const { pools, guidance, ...settings } = config;
   assert.deepEqual([pools, guidance], [{ heavy: { capacity: 3 } }, { heavyWorkHeuristic: "full builds" }]);
-  assert.deepEqual(settings, { version: 2, offerTimeoutMs: 41_000, maxWaitMs: 42_000, maxTurnWaitMs: 43_000, startTimeoutMs: 44_000, untrackedLeaseMs: 65_000, sampleFootprint: true, lowerPriority: true });
+  assert.deepEqual(settings, { version: 2, offerTimeoutMs: 41_000, maxWaitMs: 42_000, maxTurnWaitMs: 43_000, startTimeoutMs: 44_000, untrackedLeaseMs: 65_000, sampleFootprint: true, lowerPriority: true, heavyCommands: "remind" });
   assert.deepEqual([history.length, history[0].author, history[0].reason], [1, "me", "more room"]);
 
   for (const [args, code, message] of [

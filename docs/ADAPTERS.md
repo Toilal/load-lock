@@ -100,6 +100,9 @@ to the CLI:
   session (by cwd when the harness gives no session id) and, if one
   exists, prints the harness's "continue the session" JSON with the claim
   token. Honors any stop-loop flags the harness provides.
+- `load-lock hook claude-code check-command` → before a shell command, prints the refusal
+  or the reminder when it is heavy and the session has no permit for it, and
+  nothing otherwise. Claude Code only for now.
 - See `src/cli/hook.ts` for the implementation pattern and
   `src/cli/harnesses/` for the config-writing/installer pattern: one
   descriptor per harness, made of parts (MCP server, hooks, marked section,

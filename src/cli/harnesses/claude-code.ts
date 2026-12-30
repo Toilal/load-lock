@@ -47,7 +47,7 @@ function looseParts(c: Ctx): Part[] {
       root,
       harness: "claude-code",
       hooks: claudeHooks,
-      says: (file) => `hooks (SessionStart policy, Stop offer wakeup, await-offer watcher, message of a queued request, SessionEnd cleanup) in ${file}`,
+      says: (file) => `hooks (SessionStart policy, PreToolUse check of heavy commands, Stop offer wakeup, await-offer watcher, message of a queued request, SessionEnd cleanup) in ${file}`,
     }),
     sectionPart({ file: path.join(root, "CLAUDE.md"), scope: "user", root, note: "A load-lock hook wakes you when an offer arrives while you are idle." }),
   ];

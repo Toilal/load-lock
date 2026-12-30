@@ -73,6 +73,10 @@ Three agents, one budget — the queue drains FIFO while everyone keeps coding:
   commands of a repository with their weight, and the agents of Claude Code, Codex CLI,
   OpenCode and Hermes get that list with the policy
   ([docs/OPERATIONS.md](docs/OPERATIONS.md#heavy-commands-of-a-repository)).
+- **Heavy commands stopped without a permit** — in Claude Code, a hook keeps a
+  command that the repository declares, or whose past runs were heavy, from
+  starting without a permit, and tells the agent how to get one
+  ([docs/OPERATIONS.md](docs/OPERATIONS.md#heavy-commands-without-a-permit)).
 - **Resource-aware** — `inspect_machine` reports cgroup/container CPU and
   memory limits, current pressure and a suggested capacity; never assumes
   cores = capacity, never changes it by itself.

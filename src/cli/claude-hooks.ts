@@ -18,6 +18,7 @@ const HOOKS: Record<string, [sub: string, options: Record<string, unknown>, matc
     ["session-start", { timeout: 30 }],
     ["await-offer", WATCHER],
   ],
+  PreToolUse: [["check-command", { timeout: 5 }, "^Bash$"]],
   PostToolUse: [
     ["await-offer", WATCHER, QUEUEING_TOOLS],
     ["tell-queued", { timeout: 10 }, QUEUEING_TOOLS],

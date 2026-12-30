@@ -460,6 +460,7 @@ test("mcp: every configure field reaches the config, and the history holds the d
     [{ untracked_lease_ms: 71_000 }, { untrackedLeaseMs: 71_000 }],
     [{ sample_footprint: true }, { sampleFootprint: true }],
     [{ lower_priority: false }, { lowerPriority: false }],
+    [{ heavy_commands: "remind" }, { heavyCommands: "remind" }],
   ];
   for (const [sent, stored] of cases) {
     const { config, history } = await change(sent);

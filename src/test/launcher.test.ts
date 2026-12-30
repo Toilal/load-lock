@@ -152,6 +152,14 @@ test("state branch: no path is taken from state files without a formatVersion", 
   }
 });
 
+test("the check before each shell command does not go through npx", (t) => {
+  const sb = sandbox(t);
+  const npxCli = join(sb.dir, "npx-cli.js");
+  writeFileSync(npxCli, `process.stdout.write("npx");`);
+  const { status, stdout, stderr } = run(sb, ["hook", "claude-code", "check-command"], { LOAD_LOCK_LAUNCHER_NPX_CLI: npxCli });
+  assert.deepEqual([status, stdout, stderr], [0, "", ""]);
+});
+
 test("npx branch: pinned --package, --offline only in hook mode, bin after --", (t) => {
   const sb = sandbox(t);
   const npxCli = join(sb.dir, "npx-cli.js");

@@ -1,5 +1,5 @@
 {
-  "description": "load-lock: policy brief at session start and after compaction, offer wakeups on Stop and while idle, queued requests shown to the user, waiting requests cancelled at session end",
+  "description": "load-lock: policy brief at session start and after compaction, heavy commands stopped when they start without a permit, offer wakeups on Stop and while idle, queued requests shown to the user, waiting requests cancelled at session end",
   "hooks": {
     "SessionStart": [
       {
@@ -19,6 +19,18 @@
             "async": true,
             "asyncRewake": true,
             "timeout": 14460
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^Bash$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/load-lock.mjs\" hook claude-code check-command",
+            "timeout": 5
           }
         ]
       }

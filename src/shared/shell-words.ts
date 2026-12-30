@@ -17,6 +17,8 @@ export interface SimpleCommand {
   words: Word[];
   /** Each as its operator then its target. */
   redirections: string[];
+  /** What `( … )` or `{ …; }` runs, instead of words. */
+  group?: { pipelines: Pipeline[]; subshell: boolean };
 }
 
 /** The commands of a pipeline, with the operator between it and the one before. */
@@ -30,10 +32,10 @@ class Unparsable extends Error {}
 const MAX_NESTING = 50;
 const RESERVED = new Set(["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "select", "function", "coproc", "{", "}", "[[", "!"]);
 
-/** Undefined for a line that cannot be parsed, or that runs nothing. */
-export function parseShell(line: string): Pipeline[] | undefined {
+/** Undefined for a line that cannot be parsed, or that runs nothing. A group cannot be, unless `groups` is given. */
+export function parseShell(line: string, { groups = false } = {}): Pipeline[] | undefined {
   try {
-    const pipelines = new Reader(line).pipelines();
+    const pipelines = new Reader(line, groups).pipelines();
     return pipelines.length ? pipelines : undefined;
   } catch (err) {
     if (err instanceof Unparsable) return undefined;
@@ -44,12 +46,15 @@ export function parseShell(line: string): Pipeline[] | undefined {
 class Reader {
   private at = 0;
 
-  constructor(private readonly line: string) {}
+  /** What ends each of the groups that are open. */
+  private readonly closers: (")" | "}")[] = [];
+
+  constructor(private readonly line: string, private readonly groups: boolean) {}
 
   pipelines(): Pipeline[] {
     const all: Pipeline[] = [];
     let after: Pipeline["after"];
-    while (this.skipBlanks(true)) {
+    while (this.skipBlanks(true) && !this.closes()) {
       const commands = [this.command()];
       while (this.takes("|&") || (!this.sees("||") && this.takes("|"))) {
         this.skipBlanks(true);
@@ -68,12 +73,32 @@ class Reader {
       if (op === ";" && this.sees(";")) throw new Unparsable();
       return op === "\n" ? ";" : op;
     }
-    if (this.at < this.line.length) throw new Unparsable();
+    if (this.at < this.line.length && !this.closes()) throw new Unparsable();
     return undefined;
   }
 
+  private closes(): boolean {
+    const closer = this.closers.at(-1);
+    return closer === "}" ? /^\}(?:[\s;&|<>)]|$)/.test(this.line.slice(this.at, this.at + 2)) : closer === ")" && this.sees(closer);
+  }
+
+  private group(): SimpleCommand["group"] {
+    const open = this.groups && /^(?:\((?!\()|\{(?=\s))/.exec(this.line.slice(this.at, this.at + 2))?.[0];
+    if (!open) return undefined;
+    if (this.closers.length >= MAX_NESTING) throw new Unparsable();
+    this.closers.push(open === "(" ? ")" : "}");
+    this.at++;
+    const pipelines = this.pipelines();
+    if (!pipelines.length || !this.closes()) throw new Unparsable();
+    this.at++;
+    this.closers.pop();
+    return { pipelines, subshell: open === "(" };
+  }
+
   private command(): SimpleCommand {
-    const command: SimpleCommand = { words: [], redirections: [] };
+    this.skipBlanks(false);
+    const group = this.group();
+    const command: SimpleCommand = { words: [], redirections: [], ...(group && { group }) };
     while (this.skipBlanks(false)) {
       const redirection = /^(?:&>>?|\d*(?:>>|>&|>\||>|<&|<>|<))/.exec(this.line.slice(this.at, this.at + 12))?.[0];
       if (redirection) {
@@ -82,16 +107,21 @@ class Reader {
         if (this.sees("<") || this.sees("(")) throw new Unparsable();
         this.skipBlanks(false);
         command.redirections.push(redirection + this.word().text);
-      } else if (/[|&;\n]/.test(this.line[this.at])) {
+      } else if (/[|&;\n]/.test(this.line[this.at]) || this.endsSubshell()) {
         break;
       } else {
+        if (group) throw new Unparsable();
         const word = this.word();
         if (!command.words.length && !word.quoted && RESERVED.has(word.text)) throw new Unparsable();
         command.words.push(word);
       }
     }
-    if (!command.words.length) throw new Unparsable();
+    if (!command.words.length && !group) throw new Unparsable();
     return command;
+  }
+
+  private endsSubshell(): boolean {
+    return this.closers.at(-1) === ")" && this.sees(")");
   }
 
   private word(): Word {
@@ -104,7 +134,7 @@ class Reader {
       text += line.slice(this.at, end);
       this.at = end;
     };
-    for (; this.at < line.length && !/[\s|&;<>]/.test(line[this.at]); ) {
+    for (; this.at < line.length && !/[\s|&;<>]/.test(line[this.at]) && !this.endsSubshell(); ) {
       const c = line[this.at];
       if (c === "(" || c === ")") throw new Unparsable();
       if (c === "\\") {

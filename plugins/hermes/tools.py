@@ -1153,6 +1153,11 @@ def h_configure(args: Dict[str, Any], **kwargs) -> Dict[str, Any]:
         if not isinstance(switch, bool):
             return {"ok": False, "error": f"{key} must be a boolean"}
         cli += [option, "on" if switch else "off"]
+    heavy_commands = changes.get("heavy_commands")
+    if heavy_commands is not None:
+        if not isinstance(heavy_commands, str):
+            return {"ok": False, "error": "heavy_commands must be a string"}
+        cli.append(flag("heavy-commands", heavy_commands))
     guidance = changes.get("guidance") or {}
     if isinstance(guidance, dict):
         heuristic = _as_str(guidance.get("heavy_work_heuristic"))

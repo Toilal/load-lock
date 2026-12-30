@@ -171,7 +171,7 @@ to a node that path no longer exists for, re-run `load-lock install`.
   `load-lock 1.7.2 @aron98/load-lock@1.7.2`. OpenCode 1.x used the
   `plugin` key and was not checked.
 - **claude-code** — adds `mcpServers.load-lock` to `~/.claude.json`; hooks
-  (`SessionStart`, `Stop`, `SessionEnd`, and the async `await-offer` on the first
+  (`SessionStart`, `PreToolUse`, `Stop`, `SessionEnd`, and the async `await-offer` on the first
   two and on `PostToolUse`, where `tell-queued` also shows the user a request that is queued) to `~/.claude/settings.json`;
   a marked section to `~/.claude/CLAUDE.md`; copies the skill to
   `~/.claude/skills/load-lock/`. A skill dir it didn't write (an ACE
@@ -349,7 +349,8 @@ in `plugins/claude-code/`:
   through the launcher (`--bin load-lock-mcp`). Tools are named
   `mcp__plugin_load-lock-plugin_load-lock__<tool>`.
 - **Hooks** in `hooks/hooks.json`, the same as the loose install, timeouts
-  included: `SessionStart` (policy + machine summary), `Stop` (offer
+  included: `SessionStart` (policy + machine summary), `PreToolUse` (`check-command`: see
+  [Heavy commands without a permit](#heavy-commands-without-a-permit)), `Stop` (offer
   continuation), `SessionEnd` (cancels what the session still waits for) and, on
   the first two and after `acquire` and `rejoin` (`PostToolUse`), the `async` +
   `asyncRewake` `await-offer` watcher ([its lifetime](#claude-code-idle-wakeup)). After `acquire` and `rejoin`,
@@ -849,6 +850,9 @@ Semantics of changes:
   "Diagnostics & recovery"). An older daemon refuses it. Off, the processes are still looked at as long as `lower_priority` is on.
 - **Priority** (`--lower-priority on|off`, `lower_priority` in the tools; on by default) — makes the last
   job started give way while the machine is short of CPU (see "When the CPU runs short"). An older daemon refuses it.
+- **Heavy commands** (`--heavy-commands refuse|remind|off`, `heavy_commands` in the tools; `refuse` by default) — what
+  becomes of a heavy command that a Claude Code session is about to run without a permit (see
+  "Heavy commands without a permit"). An older daemon refuses it.
 
 ```sh
 load-lock configure --pool gpu --capacity 1 --create --reason "one GPU" --author ops
@@ -1003,6 +1007,37 @@ hook included: name the commands in their instructions file.
 - **A file that is wrong** (malformed, over 64 KiB, unreadable, not a regular
   file, a link that leaves the repository) is ignored: the policy is the plain
   one, with one line that says what is wrong.
+
+### Heavy commands without a permit
+
+In Claude Code, a `PreToolUse` hook looks at each command before the shell tool runs it, those of
+subagents and those sent to the background included. A heavy one without a permit does not
+start: the agent reads which part is heavy, why, and how to get a permit.
+
+What counts as heavy:
+
+- **a declared command**, from the `.load-lock.json` nearest to the directory where it runs, among the 20 that the
+  policy lists. It is the same command when it has the program, the words and the variables of the declaration, its paths leading to the
+  same files. Options may be added (`npm test -- --verbose`, `make -j8 build`), but not a file, a target or an option that chooses where or on what it
+  works (`-C docs`, `--workspace ui`, `--grep one`, or `TESTS=one` for a makefile): it may be much smaller then, so only what it took before counts. The value of an option added
+  is written after `=`, or is a number: another word could be a target;
+- **a job that took a notable part of the machine before**: expected to last 30 s or more, and to take
+  an eighth of the effective processors on average (one at least) or an eighth of the effective memory at most. Only the runs of the job
+  itself count (`load-lock explain "<command>"` shows them), not a guess from other jobs. When its duration is not known, its memory
+  alone counts.
+
+A command is recognised as a job is, whatever its wrappers, filters and paths, and each part of a line is looked at, where the `cd`
+before it leads: `cd ui && npm test & npm run lint`, `( npm test ) &`, `bash -c "npm test"`.
+
+What starts, with nothing said: a command that `load-lock run` runs; any command while the session holds a permit just
+claimed, or started with `mark_started` (a permit whose tracked job runs is for that job only); a command that is light, not
+known, in a directory that only the shell can tell
+(`cd "$DIR"`), in a command substitution (`$(npm test)`), or on a line that cannot be parsed (a loop, a here-document); and every command when the daemon does not
+run or does not answer within a second. The hook starts no daemon. It adds about 0.1 s to each shell command.
+
+`load-lock configure --heavy-commands remind --reason "..."` lets the command start and tells the agent with its result;
+`off` turns the check off. This stays a help for agents that cooperate: a script is not looked into, and other
+harnesses have no such hook.
 
 ## Dashboard: watching the budget live
 

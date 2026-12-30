@@ -49,7 +49,7 @@ function readBounded(path: string, root: string): string {
 /** Line separators, and characters that show nothing or reorder the others. */
 const UNSEEN = /[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
 
-const visible = (text: string) => printable(text.replace(UNSEEN, " "));
+export const visible = (text: string) => printable(text.replace(UNSEEN, " "));
 
 function textOf(value: unknown, what: string): string {
   if (typeof value !== "string" || !visible(value).trim()) throw new FileProblem(`${what} must be a text that is not empty`);
@@ -61,7 +61,15 @@ function boundedCommand(command: string): string {
   return text.length > MAX_COMMAND_TEXT ? `${boundedText(text, MAX_COMMAND_TEXT - 1)}…` : text;
 }
 
-function parseCommands(json: string): { command: string; weight: number; op_key?: string }[] {
+/** An entry as agents are given it. */
+export interface DeclaredCommand {
+  command: string;
+  weight: number;
+  op_key?: string;
+}
+
+/** `line` is the command as written. */
+function parseCommands(json: string): { line: string; entry: DeclaredCommand }[] {
   let content: unknown;
   try {
     content = JSON.parse(json.replace(/^\ufeff/, ""));
@@ -75,12 +83,22 @@ function parseCommands(json: string): { command: string; weight: number; op_key?
     const { command, weight = 1, opKey } = entry;
     if (!Number.isSafeInteger(weight) || (weight as number) < 1) throw new FileProblem(`the "weight" of ${which} must be a whole number, 1 or more`);
     const key = opKey === undefined ? undefined : textOf(opKey, `the "opKey" of ${which}`);
+    const line = textOf(command, `the "command" of ${which}`);
     return {
-      command: boundedCommand(textOf(command, `the "command" of ${which}`)),
-      weight: weight as number,
-      ...(key === undefined ? {} : { op_key: boundedOpKey(key, visible(key)) }),
+      line,
+      entry: { command: boundedCommand(line), weight: weight as number, ...(key === undefined ? {} : { op_key: boundedOpKey(key, visible(key)) }) },
     };
   });
+}
+
+/** What the file for `cwd` declares, up to the number that the policy lists, and the directory of that file; undefined without a file that can be read. */
+export function declaredCommands(cwd: string): { dir: string; commands: { line: string; entry: DeclaredCommand }[] } | undefined {
+  try {
+    const file = findFile(cwd);
+    return file && { dir: dirname(file.path), commands: parseCommands(readBounded(file.path, file.root)).slice(0, MAX_HEAVY_COMMANDS) };
+  } catch {
+    return undefined;
+  }
 }
 
 /** What the policy of a session in `cwd` adds for its repository: the declared commands, the problem met, or "" without a file. */
@@ -90,7 +108,7 @@ export function heavyCommandsBrief(cwd: string): string {
   try {
     const commands = parseCommands(readBounded(file.path, file.root));
     if (!commands.length) return "";
-    const lines = commands.slice(0, MAX_HEAVY_COMMANDS).map((command) => JSON.stringify(command));
+    const lines = commands.slice(0, MAX_HEAVY_COMMANDS).map(({ entry }) => JSON.stringify(entry));
     let length = 0;
     const listed = lines.filter((line) => (length += line.length + 1) <= MAX_LIST_LENGTH);
     const count = listed.length < commands.length ? ` (the first ${listed.length} of ${commands.length})` : "";

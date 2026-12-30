@@ -28,7 +28,7 @@ import {
 import { gitRoot, realpathOr, within } from "./paths.js";
 import { type Project, projectOf } from "./project.js";
 import type { JobIdentity } from "./protocol.js";
-import { parseShell, type Pipeline, type Word } from "./shell-words.js";
+import { parseShell, type Pipeline, type SimpleCommand, type Word } from "./shell-words.js";
 
 /**
  * Raised with each change that gives a command other ids: copies of different versions share what is learnt of the
@@ -53,8 +53,17 @@ export type Command = string | readonly string[];
 export function recogniseJob(command: Command, cwd: string): JobIdentity | undefined {
   const text = typeof command === "string" ? command : command.join(" ");
   if (!text.trim()) return undefined;
-  const ignored = new Set<string>();
   const pipelines = text.length > MAX_COMMAND ? undefined : typeof command === "string" ? parseShell(command) : [{ commands: [{ words: command.map(asWord), redirections: [] }] }];
+  return identify(text, pipelines, cwd);
+}
+
+/** The job of `commands`, a pipeline that is part of a command line. */
+export function recognisePart(commands: SimpleCommand[], cwd: string): JobIdentity {
+  return identify(commands.map(({ words }) => words.map(({ text }) => text).join(" ")).join(" | "), [{ commands }], cwd);
+}
+
+function identify(text: string, pipelines: Pipeline[] | undefined, cwd: string): JobIdentity {
+  const ignored = new Set<string>();
   const leftOut = new Set<string>();
   const variables: string[] = [];
   const opened = pipelines && openShells(pipelines, leftOut, variables);
@@ -117,8 +126,8 @@ function wholeCommand(text: string, place: Place): Work {
 function openShells(pipelines: Pipeline[], ignored: Set<string>, variables: string[], depth = 0): Pipeline[] | undefined {
   const opened: Pipeline[] = [];
   for (const { after, commands } of pipelines) {
-    let count = commands.length;
-    while (count > 1 && OUTPUT_FILTERS.has(programName(commands[count - 1].words[0].text))) ignored.add(`| ${shown(commands[--count].words)}`);
+    const count = withoutFilters(commands).length;
+    for (const { words } of commands.slice(count)) ignored.add(`| ${shown(words)}`);
     for (const { redirections } of commands) for (const redirection of redirections) ignored.add(shownRedirection(redirection));
     const script = count === 1 ? shellScript(commands[0].words) : undefined;
     if (script === undefined) {
@@ -136,8 +145,17 @@ function openShells(pipelines: Pipeline[], ignored: Set<string>, variables: stri
   return opened;
 }
 
+/** Without the commands that only filter the output. */
+export function withoutFilters(commands: SimpleCommand[]): SimpleCommand[] {
+  let count = commands.length;
+  while (count > 1 && isFilter(commands[count - 1])) count--;
+  return commands.slice(0, count);
+}
+
+export const isFilter = ({ words }: SimpleCommand) => words.length > 0 && OUTPUT_FILTERS.has(programName(words[0].text));
+
 /** The command line that a shell is given as its only argument. */
-function shellScript(given: Word[]): string | undefined {
+export function shellScript(given: Word[]): string | undefined {
   const words = unwrap(given).words;
   const name = programName(words[0].text);
   if (!SHELLS.has(name)) return undefined;
@@ -159,23 +177,29 @@ function enterDirectory(pipelines: Pipeline[], cwd: string, ignored: Set<string>
   let at = 0;
   for (; at < pipelines.length - 1; at++) {
     const { commands } = pipelines[at];
-    const [program, target, ...others] = commands[0].words;
     if (commands.length > 1) break;
     if (isLight(commands[0].words)) continue;
-    if (program.text !== "cd" || !target || others.length || target.expands || /^-|^~[^/]/.test(target.text)) break;
-    dir = resolve(dir, target.quoted ? target.text : fromHome(target.text));
+    const entered = directoryEntered(commands[0].words, dir);
+    if (entered === undefined) break;
+    dir = entered;
     ignored.add(`cd ${MASKED}`);
   }
   for (const { commands } of pipelines.slice(0, at)) if (commands[0].words[0].text !== "cd") leaveOut(commands[0].words, ignored, variables);
   return { dir, pipelines: pipelines.slice(at) };
 }
 
-const fromHome = (path: string) => path.replace(/^~(?=\/|$)/, () => homedir());
+/** Where a `cd` leads from `dir`; undefined for another command, or when only the shell can tell. */
+export function directoryEntered([program, target, ...others]: Word[], dir: string): string | undefined {
+  if (program.text !== "cd" || !target || others.length || target.expands || /^-|^~[^/]/.test(target.text)) return undefined;
+  return resolve(dir, target.quoted ? target.text : fromHome(target.text));
+}
+
+export const fromHome = (path: string) => path.replace(/^~(?=\/|$)/, () => homedir());
 
 // ------------------------------------------------------------------ the paths
 
 /** Where a command runs. */
-class Place {
+export class Place {
   readonly project: Project;
   /** Of the command within its checkout, with "/" between its parts; "" at the root. */
   readonly directory: string;
@@ -327,7 +351,7 @@ function describe(pipelines: Pipeline[], place: Place, ignored: Set<string>, var
 }
 
 /** It weighs nothing beside a job: a light command, or variables set for what follows. */
-const isLight = (words: Word[]) => LIGHT_COMMANDS.has(words[0].text) || words.every(({ text }) => ASSIGNMENT.test(text));
+export const isLight = (words: Word[]) => LIGHT_COMMANDS.has(words[0].text) || words.every(({ text }) => ASSIGNMENT.test(text));
 
 /** Notes a command that weighs nothing, and the variables that it sets for the others. */
 function leaveOut(words: Word[], ignored: Set<string>, variables: string[]): void {
@@ -383,11 +407,12 @@ function describeCommand(given: Word[], place: Place, ignored: Set<string>): Des
   return { tool, toolName, subcommands, args, files, variables, name: spaced([toolName, ...names, ...count]) };
 }
 
-/** Takes away the variables set and the commands that run the one that matters. */
-function unwrap(given: Word[]): { words: Word[]; wrappers: string[]; variables: string[] } {
+/** Takes away the variables set and the commands that run the one that matters; `permitted` when one of them takes a permit for it. */
+export function unwrap(given: Word[]): { words: Word[]; wrappers: string[]; variables: string[]; permitted: boolean } {
   let words = given;
   const wrappers: string[] = [];
   const variables: string[] = [];
+  let permitted = false;
   const leave = (count: number) => {
     wrappers.push(shown(words.slice(0, count)));
     words = words.slice(count);
@@ -400,8 +425,9 @@ function unwrap(given: Word[]): { words: Word[]; wrappers: string[]; variables: 
     }
     const wrapper = WRAPPERS.find((w) => w.words.every((name, i) => (i ? words[i]?.text === name : programName(words[0].text) === name)));
     const count = wrapper && ownWords(wrapper, words);
-    if (!count || count >= words.length) return { words, wrappers, variables };
+    if (!count || count >= words.length) return { words, wrappers, variables, permitted };
     leave(count);
+    permitted ||= wrapper.permit === true;
     if (wrapper.versions) words = [{ ...words[0], text: words[0].text.replace(/(?<=.)@[^@/]*$/, "") }, ...words.slice(1)];
   }
 }
@@ -428,7 +454,7 @@ function ownWords(wrapper: Wrapper, words: Word[]): number | undefined {
 
 const isOption = (text: string) => /^-./s.test(text);
 /** A name with an extension, or a test in one: `test_a.py::test_one`. */
-function isFile({ text, expands }: Word): boolean {
+export function isFile({ text, expands }: Word): boolean {
   if (expands || text.length > MAX_PATH || /[\s=]|:\/\//.test(text)) return false;
   const name = text.replace(/::.*$|:\d+(?::\d+)?$/, "").split("/").at(-1)!;
   const dot = name.lastIndexOf(".");
@@ -436,7 +462,7 @@ function isFile({ text, expands }: Word): boolean {
 }
 
 /** The name of a program, whatever the directory it is installed in and its version. */
-function programName(text: string): string {
+export function programName(text: string): string {
   const name = text.replace(/^.*[/\\]/, "").replace(/\.(?:exe|cmd|bat)$/i, "");
   const interpreter = name.replace(/[\d.]+$/, "");
   if (interpreter !== name && Object.hasOwn(INTERPRETERS, interpreter)) return interpreter;
@@ -447,7 +473,7 @@ function programName(text: string): string {
 const isInterpreterOption = (text: string) => /^[-+]./s.test(text);
 
 /** The word that says what is run: the script of an interpreter, else the program. */
-function scriptIndex(words: Word[]): number {
+export function scriptIndex(words: Word[]): number {
   const name = programName(words[0].text);
   if (!Object.hasOwn(INTERPRETERS, name)) return 0;
   const { code, values, flags, words: before } = INTERPRETERS[name];
@@ -469,14 +495,19 @@ function countsFiles(words: Word[], script: number, tool: string): boolean {
   return !["go", "deno"].includes(tool) || words[1]?.text !== "run";
 }
 
+/** Whether a program is an installed one, whichever copy of it. */
+export function goesByName(text: string, place: Place): boolean {
+  const path = fromHome(text);
+  const installed = place.isOutside(path) ? /\/s?bin\/[^/]*$/ : /(?:^|\/)(?:\.bin|(?:\.?venv|env|node_modules|vendor|\.tox\/[^/]+)\/bin|\.?venv\/Scripts)\/[^/]*$/;
+  return !text.includes("/") || installed.test(path) || Object.values(ALIASES).includes(programName(text));
+}
+
 /** A program that is installed goes by its name, one of the project by its path too. */
 function toolOf({ text }: Word, place: Place): { tool: string; toolName: string } {
   const name = programName(text);
   const toolName = /^[\w.+@-]{1,60}$/.test(name) && !ASSIGNMENT.test(text) ? name : MASKED;
-  const path = fromHome(text);
-  const installed = place.isOutside(path) ? /\/s?bin\/[^/]*$/ : /(?:^|\/)(?:\.bin|(?:\.?venv|env|node_modules|vendor|\.tox\/[^/]+)\/bin|\.?venv\/Scripts)\/[^/]*$/;
-  if (!text.includes("/") || installed.test(path) || Object.values(ALIASES).includes(name)) return { tool: name, toolName };
-  return { tool: place.isTemporary(path) ? `${TEMPORARY}/${name}` : place.clean(text).replace(/^(?:\.\/)+/, ""), toolName };
+  if (goesByName(text, place)) return { tool: name, toolName };
+  return { tool: place.isTemporary(fromHome(text)) ? `${TEMPORARY}/${name}` : place.clean(text).replace(/^(?:\.\/)+/, ""), toolName };
 }
 
 // ---------------------------------------------------------------- what is shown

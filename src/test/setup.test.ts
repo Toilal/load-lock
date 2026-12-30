@@ -420,7 +420,9 @@ test("setup converge: from the home directory, whose settings are read twice, co
   assert.deepEqual(installs(await setupOut(home)), []);
 
   const { SessionEnd, ...lacking } = JSON.parse(complete).hooks;
-  for (const hooks of [lacking, { ...lacking, SessionEnd: [...SessionEnd, ...SessionEnd] }]) {
+  const { PreToolUse, ...olderInstall } = JSON.parse(complete).hooks;
+  assert.equal(PreToolUse.length, 1);
+  for (const hooks of [lacking, { ...lacking, SessionEnd: [...SessionEnd, ...SessionEnd] }, olderInstall]) {
     writeJsonFile(file, { ...JSON.parse(complete), hooks });
     assert.deepEqual(installs(await setupYes(home)), ["install"]);
     assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), JSON.parse(complete));

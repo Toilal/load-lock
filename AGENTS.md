@@ -72,7 +72,8 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   permit, behind `run_with_permit` and `load-lock run`. `heavy-commands.ts` is
   the one reader of the `.load-lock.json` of a repository, which is not trusted.
   `recognise.ts` tells the job of a command, with `project.ts` (its repository),
-  `shell-words.ts` (its words) and `command-tools.ts` (the tools it knows).
+  `shell-words.ts` (its words) and `command-tools.ts` (the tools it knows);
+  `command-parts.ts` takes a whole command line apart, for the check before it starts.
 - `src/tools/` — `table.ts`, the one definition of the agent tools (names,
   parameters, handlers), registered by the MCP server and the OpenCode plugin;
   `plugins/hermes/schemas.py` is its Python copy, compared by
@@ -87,7 +88,7 @@ node --test --test-name-pattern "offer" dist/test/core.test.js
   `harnesses/` (one descriptor per harness: its files, what install writes,
   how our entries are recognised; read by `install.ts`, `setup.ts`,
   `doctor.ts`), `claude-hooks.ts` and `md-section.ts` (what they write in),
-  `hook.ts` (harness hook handlers), `service.ts` (start, stop and restart of
+  `hook.ts` (harness hook handlers), `command-check.ts` (a heavy command without a permit), `service.ts` (start, stop and restart of
   the daemon), `update.ts` (`load-lock update`), `copies.ts` (the copies of
   load-lock on the machine), `top.ts`.
 - `src/policy/text.ts` — the policy text injected into agent contexts and
