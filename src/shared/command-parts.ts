@@ -160,7 +160,7 @@ const pathOf = (text: string, dir: string) => realpathOr(resolve(realpathOr(dir)
 function isRunBy(declared: Single, run: Single): boolean {
   if (run.program !== declared.program || !declared.variables.every((set) => run.variables.includes(set))) return false;
   const makes = subcommandsOf(run.program, []) > 1;
-  if (makes && run.variables.some((set) => !declared.variables.includes(set) && !isSetting(set))) return false;
+  if (makes && run.variables.some((set) => !declared.variables.includes(set) && NARROWING.test(set))) return false;
   const added = [...run.words];
   for (const word of declared.words) {
     const at = added.findIndex((other) => sameWord(word, declared.dir, other, run.dir));
@@ -170,7 +170,10 @@ function isRunBy(declared: Single, run: Single): boolean {
   return added.every(({ text }) => (makes && isSetting(text)) || AMOUNT.test(text) || (/^-./.test(text) && !choosesWork(text, run.program, makes)));
 }
 
-/** The variables of a makefile that say how it works. Those not known may name what it works on, as `TESTS=one` does. */
+/** A variable of the environment that a build file may read to choose its work. Most others, such as `JAVA_HOME`, do not. */
+const NARROWING = /^(?:\w+_)?(?:T|TESTS?|SPECS?|SUITES?|CASES?|ONLY|SKIP|FILTER|GREP|MATCH|PATTERN|PKGS?|PACKAGES?|MODULES?|FILES?|ARGS)=/i;
+
+/** The variables given to make as arguments that say how it works. Those not known may name what it works on, as `TESTS=one` does. */
 const SETTINGS = new Set("V VERBOSE Q DEBUG CI CC CXX LD AR CFLAGS CXXFLAGS CPPFLAGS LDFLAGS NO_COLOR FORCE_COLOR TERM LANG LC_ALL TZ PATH".split(" "));
 const isSetting = (text: string) => SETTINGS.has(/^(\w+)[:+?]?=/.exec(text)?.[1] ?? "");
 
