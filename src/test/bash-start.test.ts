@@ -6,10 +6,10 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { BASH_POLICY_BRIEF, POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 import { BASH_START, bashFindsCli, startsInBash } from "../shared/bash-start.js";
-import { callingShell, type ProcReader } from "../shared/identity.js";
+import { callingShell, type ProcReader, sharesPidsWith } from "../shared/identity.js";
 import { START_WORK } from "../shared/next-action.js";
 
 const posix = { skip: process.platform === "win32" ? "POSIX shells" : false };
@@ -207,6 +207,33 @@ test("a shell that stays open, or none, is not tied to a permit", posix, async (
   const direct = spawn(process.execPath, [cliMainPath, "attach-pid", "--permit", permit], { env: d.env, stdio: ["ignore", "pipe", "pipe"] });
   assert.match(await said(trackChild(direct, t)), /the shell that runs this command cannot be told; give the process with --pid/);
   assert.equal((await c.request("status")).pools[0].holders[0].phase, "claimed", "the permit is still there to use");
+});
+
+test("a shell whose processes the daemon does not see is not tied to a permit", posix, async (t) => {
+  const reader: ProcReader = { stat: () => null, argv: (pid) => (pid === 7 ? ["/usr/bin/node", "/opt/load-lock/dist/core/daemon-main.js"] : pid === 8 ? ["bash"] : []) };
+  assert.equal(sharesPidsWith(7, reader), true);
+  assert.equal(sharesPidsWith(8, reader), false, "another process has its pid here");
+  assert.equal(sharesPidsWith(9, reader), false, "no process has it");
+  assert.equal(sharesPidsWith(7, reader, 41_000), false, "the /proc of the machine, seen from a sandbox");
+  assert.equal(sharesPidsWith(7, null), false);
+
+  const dir = tempDir("ll-ns-", t);
+  const script = join(dir, "attach.mjs");
+  const attach = join(dirname(dirname(cliMainPath)), "shared", "attach-pid.js");
+  writeFileSync(
+    script,
+    `import { attachCallingShell } from ${JSON.stringify(attach)};
+const asked = [];
+const client = { request: async (method) => (asked.push(method), { pid: process.pid }) };
+await attachCallingShell(client, "prm_x").catch((err) => console.log(err.message));
+console.log(asked.join());`,
+  );
+  const shell = trackChild(spawn("bash", ["-c", `'${process.execPath}' '${script}'; exit`], { stdio: ["ignore", "pipe", "inherit"], detached: true }), t);
+  let out = "";
+  shell.stdout!.on("data", (s) => (out += s));
+  await once(shell, "close");
+  assert.match(out, /^the daemon does not see the processes of this shell.*run_with_permit.*mark-started/);
+  assert.equal(out.trim().split("\n")[1], "hello", "nothing is tied");
 });
 
 test("the calling shell is found past what launches load-lock", async () => {

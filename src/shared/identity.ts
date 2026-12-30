@@ -20,7 +20,7 @@
  * Pure apart from reading /proc or running `ps`; every input is injectable
  * for tests.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, join } from "node:path";
 import { procStat } from "./proc-stat.js";
@@ -262,6 +262,24 @@ export function callingShell(startPid = process.ppid, reader = processReader()):
     pid = p.ppid;
   }
   return undefined;
+}
+
+/**
+ * Whether the pids this process reads are those of the daemon too, which runs as `daemonPid`: not in a sandbox or a container
+ * with processes of its own, even one that shows the /proc of the machine.
+ */
+export function sharesPidsWith(daemonPid: number, reader = processReader(), self = ownPid()): boolean {
+  return self === process.pid && (reader?.argv(daemonPid).slice(0, 8).some((arg) => /\bdaemon-main\.[jt]s$/.test(arg)) ?? false);
+}
+
+/** This process as its /proc names it. */
+function ownPid(): number | undefined {
+  if (process.platform !== "linux") return process.pid;
+  try {
+    return Number(readlinkSync("/proc/self"));
+  } catch {
+    return undefined;
+  }
 }
 
 /** Whether `pid` holds the harness this process runs under; undefined when that cannot be read. */

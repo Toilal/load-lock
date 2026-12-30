@@ -1703,7 +1703,8 @@ whose liveness sweep then auto-releases the permit while the job is still
 running. Inside sandboxes the recipe is therefore always:
 `acquire` → `mark_started` (+ heartbeats where the harness provides them)
 → explicit `release` — never `run`, `attach-pid`, or `start-job` from the
-sandboxed side. Save `run` for host-side invocations where the daemon sees
+sandboxed side (`attach-pid` without `--pid` refuses there, as the daemon does not see its
+shell). Save `run` for host-side invocations where the daemon sees
 the job's pid.
 
 Tradeoff (deliberate, and the `recover list` output says so): an untracked
