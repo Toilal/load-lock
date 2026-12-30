@@ -8,13 +8,16 @@
  *    "context" hook (compaction-proof by construction)
  *  - idle wakeup: daemon watch -> ctx.session.synthetic when an offer
  *    targets an OpenCode session
+ *  - a check of each shell command: a heavy one without a permit does not start
  *  - automatic per-session heartbeats (untracked leases never lapse until the
  *    session is deleted or OpenCode exits; the model never has to remember)
  *  - a registered skill with the detailed agent guide
  */
 import type { Plugin } from "@opencode/plugin";
+import { resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { LLClient, unreachableBrief } from "../../shared/client.js";
+import { checkCommand, heldBy } from "../../shared/command-check.js";
 import { standingOffer } from "../../shared/offers.js";
 import type { EntrySnapshot, MachineEvent } from "../../shared/protocol.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../../policy/text.js";
@@ -47,13 +50,13 @@ interface SharedRequest {
 
 const ENDED = new Set<MachineEvent["type"]>(["released", "auto_released", "reclaimed", "cancelled"]);
 
-function noteRequest(sessionID: string, { requestId, agentId }: EntrySnapshot, counted = false): void {
+function noteRequest(sessionID: string, { requestId, agentId }: EntrySnapshot, counted?: boolean): void {
   if (agentId === sessionID) return;
   const request = requestsAs.get(requestId) ?? { agentId, sessions: new Set(), counted: false };
   requestsAs.set(requestId, request);
   request.sessions.delete(sessionID);
   request.sessions.add(sessionID);
-  request.counted = counted;
+  request.counted = counted ?? request.counted;
 }
 
 /** Forgets that a session made its requests, and returns them. */
@@ -78,6 +81,34 @@ async function statusBrief(): Promise<string> {
 const toolContent = (result: ToolResult) => ({
   content: [{ type: "text" as const, text: typeof result === "string" ? result : JSON.stringify(result, null, 2) }],
 });
+
+/** By session and call of the shell tool, what to add to its result. */
+const reminders = new Map<string, string>();
+const MAX_REMINDERS = 100;
+/** The providers that number their calls give two sessions the same id. */
+const callKey = ({ sessionID, id }: { sessionID: string; id: string }) => `${sessionID} ${id}`;
+
+type Part = { type: "text"; text: string };
+const contentParts = <P>(content: string | P | readonly P[] | undefined): (Exclude<P, string> | Part)[] =>
+  (content === undefined ? [] : Array.isArray(content) ? content : [content]).map((part) => (typeof part === "string" ? { type: "text", text: part } : part));
+
+/** The permits of a session, those it took as another agent included, but not the others of that agent. */
+async function heldIn(c: LLClient, sessionID: string): Promise<EntrySnapshot[]> {
+  const agents = new Set([sessionID, ...[...requestsAs.values()].filter(({ sessions }) => sessions.has(sessionID)).map(({ agentId }) => agentId)]);
+  return (await heldBy(c, agents)).filter((e) => e.agentId === sessionID || requestsAs.get(e.requestId)?.sessions.has(sessionID));
+}
+
+/** Throws, which keeps the command from starting and gives the model the message, when it is heavy and the session has no permit. */
+async function checkBeforeStart({ id, sessionID, input }: { id: string; sessionID: string; input: unknown }, directory: string): Promise<void> {
+  const { command, workdir } = (input ?? {}) as { command?: unknown; workdir?: unknown };
+  if (typeof command !== "string") return;
+  const cwd = typeof workdir === "string" ? resolve(directory, workdir) : directory;
+  const verdict = await checkCommand(command, cwd, (c) => heldIn(c, sessionID));
+  if (verdict?.setting === "refuse") throw new Error(verdict.text);
+  if (!verdict) return;
+  reminders.set(callKey({ sessionID, id }), verdict.text);
+  if (reminders.size > MAX_REMINDERS) reminders.delete(reminders.keys().next().value!);
+}
 
 /** The agent is its id, or in other versions of OpenCode an object that names it. */
 function agentLabel(agent: string | { name?: string; id?: string } | undefined): string {
@@ -146,6 +177,15 @@ const plugin: Plugin.Plugin = {
     void ctx.session.hook("context", async (event) => {
       const parts = [POLICY_BRIEF, SETUP_HINT, heavyCommandsBrief(ctx.location.directory), await statusBrief()];
       event.system.push({ type: "text", text: parts.filter(Boolean).join("\n\n") + DRIFT_NOTE });
+    });
+
+    // ------------------------------------------- heavy commands without a permit
+    void ctx.tool.hook?.("execute.before", (event) => (event.tool === "shell" ? checkBeforeStart(event, ctx.location.directory) : undefined));
+    void ctx.tool.hook?.("execute.after", (event) => {
+      const text = reminders.get(callKey(event));
+      if (text === undefined) return;
+      reminders.delete(callKey(event));
+      if (event.status === "completed") event.result = { ...event.result, content: [...contentParts(event.result.content), { type: "text", text }] };
     });
 
     // -------------------------------------------------- idle wakeup via watch

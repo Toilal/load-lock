@@ -13,10 +13,10 @@ export const noPython = spawnSync("python3", ["--version"]).status !== 0 && "pyt
 /** Runs h_* calls, one [name, args, context] per line on stdin, one JSON answer per line on stdout. */
 export const DRIVER = `
 import importlib.util, json, sys, threading, time, types
-root, node, cli = sys.argv[1:4]
+root, node, cli_path = sys.argv[1:4]
 package = types.ModuleType("hermes"); package.__path__ = [root]; sys.modules["hermes"] = package
 from hermes import runtime, tools
-runtime.resolve_runtime = lambda *a, **k: ([node, cli], "test")
+runtime.resolve_runtime = lambda *a, **k: ([node, cli_path], "test")
 call_cli = runtime.call_cli
 def fail_pending(args):
     runtime.call_cli = lambda a, **k: {"ok": False, "exit_code": 70, "stderr": "pending failed"} if args["on"] and a[0] == "pending" else call_cli(a, **k)
@@ -43,7 +43,7 @@ def stop_once_exited(args):
     return {"stop": stop, "end": end}
 tools.stop_once_exited = stop_once_exited
 def preload_run(args):
-    runtime.resolve_runtime = lambda *a, **k: ([node, *(["--require", args["file"]] if args["file"] else []), cli], "test")
+    runtime.resolve_runtime = lambda *a, **k: ([node, *(["--require", args["file"]] if args["file"] else []), cli_path], "test")
 tools.preload_run = preload_run
 tools.slash = lambda args: json.loads(tools.slash_load_lock(**args))
 hooks = {}
@@ -58,6 +58,21 @@ plugin.register(Context())
 runtime.get_settings = settings
 def fire(event):
     return lambda args: hooks[event](**args) if event in hooks else None
+def cli(args):
+    """Runs load-lock as a command of the terminal does."""
+    return json.loads(call_cli.__globals__["subprocess"].run([node, cli_path, *args["args"], "--json"], capture_output=True, timeout=30).stdout)
+tools.cli = cli
+def terminal(args):
+    """Runs a command with the terminal of Hermes: what the plugin says, and whether it let it start."""
+    call = {"tool_name": "terminal", "args": args["args"], "task_id": "", "session_id": "s1", "tool_call_id": args["id"]}
+    verdict = hooks["pre_tool_call"](**call)
+    if verdict: return {"started": False, "told": verdict["message"], "action": verdict["action"]}
+    result = hooks["transform_tool_result"](**call, result=json.dumps({"output": "the output", "exit_code": 0}))
+    if result is None: return {"started": True, "told": ""}
+    result = json.loads(result)
+    assert result["output"] == "the output"
+    return {"started": True, "told": result["load_lock"]}
+tools.terminal = terminal
 tools.end_turn = fire("on_session_end")
 tools.end_session = fire("on_session_finalize")
 tools.first_turn = lambda args: tools.pre_llm_call(is_first_turn=True, **args)
@@ -74,7 +89,7 @@ for line in sys.stdin:
 `;
 
 /** Calls the plugin's handlers, in one Python process, against the daemon. */
-export function hermesTools(d: DaemonHandle, t: CleanupScope, noSpawn = "1"): ((name: string, args: unknown, context?: Record<string, string>) => Promise<any>) & { hermes: ChildProcess } {
+export function hermesTools(d: Pick<DaemonHandle, "env">, t: CleanupScope, noSpawn = "1"): ((name: string, args: unknown, context?: Record<string, string>) => Promise<any>) & { hermes: ChildProcess } {
   const python = trackChild(
     spawn("python3", ["-B", "-c", DRIVER, pluginDir, process.execPath, cliMainPath], { env: { ...d.env, LOAD_LOCK_NO_SPAWN: noSpawn }, stdio: ["pipe", "pipe", "inherit"], detached: true }),
     t,

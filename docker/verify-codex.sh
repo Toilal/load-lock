@@ -102,7 +102,7 @@ note "pty probe (TUI boot + hook trust + OSC-7501 turn-marker detection)"
 cat > /workspace/pty-probe-driver.txt <<'EOF'
 sleep 15
 # First boot shows the hooks-trust dialog (load-lock installs user-layer
-# SessionStart/SubagentStart/Stop hooks): "2" = Trust all and continue.
+# SessionStart/SubagentStart/PreToolUse/Stop hooks): "2" = Trust all and continue.
 send 2
 sleep 3
 # Defensive: clear any stray input (if the dialog did not appear, the "2"

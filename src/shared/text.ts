@@ -99,3 +99,20 @@ export function roughDuration(ms: number): string {
   const minutes = Math.round(ms / 60_000) || 1;
   return minutes < 60 ? `${minutes}m` : fmtDuration(Math.round(minutes / 5) * 5 * 60_000);
 }
+
+/** Byte counts: "12.4Gi", "512Mi", "3.4Ki". */
+export function fmtBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "–";
+  const units = ["B", "Ki", "Mi", "Gi", "Ti"];
+  let v = bytes;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) {
+    v /= 1024;
+    u++;
+  }
+  return `${v >= 100 || u === 0 ? Math.round(v) : v.toFixed(1)}${units[u]}`;
+}
+
+/** "45s, 3.2 cores, 1.1Gi": what is known of them. */
+export const needsText = ({ durationMs, cores, memoryBytes }: { durationMs?: number; cores?: number; memoryBytes?: number }): string =>
+  [durationMs !== undefined && fmtDuration(durationMs), cores !== undefined && `${cores.toFixed(1)} cores`, memoryBytes !== undefined && fmtBytes(memoryBytes)].filter(Boolean).join(", ");

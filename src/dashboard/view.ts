@@ -11,7 +11,7 @@
 import type * as P from "../shared/protocol.js";
 import { startText, waitsForText } from "../shared/next-action.js";
 import { ignoresCapacity } from "../shared/pool-names.js";
-import { fmtDuration, printable } from "../shared/text.js";
+import { fmtBytes, fmtDuration, needsText, printable } from "../shared/text.js";
 import { packageVersion, compareVersions } from "../shared/version.js";
 import type { InstallDrift } from "../shared/installs.js";
 
@@ -180,28 +180,11 @@ export interface DashboardView {
 
 // ---------------------------------------------------------------- formatters
 
-/** Byte counts: "12.4Gi", "512Mi", "3.4Ki". */
-export function fmtBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return "–";
-  const units = ["B", "Ki", "Mi", "Gi", "Ti"];
-  let v = bytes;
-  let u = 0;
-  while (v >= 1024 && u < units.length - 1) {
-    v /= 1024;
-    u++;
-  }
-  return `${v >= 100 || u === 0 ? Math.round(v) : v.toFixed(1)}${units[u]}`;
-}
-
 /** Local clock time HH:MM:SS. */
 export function fmtClock(ts: number): string {
   const d = new Date(ts);
   return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
 }
-
-/** "45s, 3.2 cores, 1.1Gi": what is known of them. */
-export const needsText = ({ durationMs, cores, memoryBytes }: { durationMs?: number; cores?: number; memoryBytes?: number }): string =>
-  [durationMs !== undefined && fmtDuration(durationMs), cores !== undefined && `${cores.toFixed(1)} cores`, memoryBytes !== undefined && fmtBytes(memoryBytes)].filter(Boolean).join(", ");
 
 const GUESS: Record<P.Forecast["from"], string> = { job: "", family: " (a guess from its family)", project: " (a guess from its project)" };
 

@@ -186,6 +186,13 @@ dashboard tab) cover the same jobs.
   `tools.approval_detection`; if it cannot be loaded, every command is
   escalated. The plugin never bypasses approvals or unattended-mode
   switches.
+- **Heavy commands**: the same `pre_tool_call` hook blocks a `terminal`
+  command that the repository declares as heavy, or whose past runs were,
+  while the session has no permit; the agent reads how to get one. It asks
+  the load-lock CLI, never through npx, and only when the terminal backend is
+  `local`. A check that fails or takes too long lets the command start.
+  `load-lock configure --heavy-commands remind` adds a reminder to the result
+  instead (`transform_tool_result`), `off` turns it off.
 - **Child environment**: every process the plugin starts (the CLI, the
   daemon it auto-starts, and the job `load_lock_run_with_permit` runs) gets
   an environment built from an allowlist: `PATH`, `HOME`, locale, temp and

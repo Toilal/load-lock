@@ -3,12 +3,11 @@
  * permit, and what to tell the agent then. A cooperative budget must not stop
  * anybody's work: whatever cannot be told lets the command start.
  */
-import { needsText } from "../dashboard/view.js";
-import type { LLClient } from "../shared/client.js";
-import { type CommandLine, declaredIn, type FoundDeclared, jobsOf, readCommandLine } from "../shared/command-parts.js";
-import { HEAVY_COMMANDS_FILE, visible } from "../shared/heavy-commands.js";
-import { type ExplainJobResult, type Forecast, type HeavyCommands, type JobIdentity, type PendingResult, ProtocolError } from "../shared/protocol.js";
-import { boundedText, MAX_CWD } from "../shared/text.js";
+import { LLClient } from "./client.js";
+import { type CommandLine, declaredIn, type FoundDeclared, jobsOf, readCommandLine } from "./command-parts.js";
+import { HEAVY_COMMANDS_FILE, visible } from "./heavy-commands.js";
+import { type EntrySnapshot, type ExplainJobResult, type Forecast, type HeavyCommands, type JobIdentity, type PendingResult, ProtocolError } from "./protocol.js";
+import { boundedText, MAX_CWD, needsText } from "./text.js";
 
 /** A job that ends sooner is not worth a place in the queue. */
 export const HEAVY_MS = 30_000;
@@ -27,17 +26,49 @@ export function isHeavy({ from, durationMs, cores = 0, memoryBytes = 0 }: Foreca
   return memoryBytes >= machine.memoryBytes * HEAVY_SHARE || cores >= Math.max(1, machine.cores * HEAVY_SHARE);
 }
 
+/** Finds the permits of the session. */
+type Held = (c: LLClient) => Promise<Pick<EntrySnapshot, "phase">[]>;
+
 interface Verdict {
   setting: Exclude<HeavyCommands, "off">;
   text: string;
 }
 
-/** Undefined when the command may start and nothing is to be said. `held` gives the permits of the session. */
-export async function checkCommand(c: LLClient, line: string, cwd: string, held: () => Promise<PendingResult["held"]>): Promise<Verdict | undefined> {
+/** Longest that a command waits to be checked. */
+const CHECK_MS = 1_000;
+
+/**
+ * Undefined when the command may start and nothing is to be said: without a daemon, which is not started, or one that answers in
+ * time, too. `held` gives the permits of the session, `isFirst` whether a reminder of this command is not given already.
+ */
+export async function checkCommand(
+  line: string,
+  cwd: string,
+  held: Held,
+  isFirst: (c: LLClient) => Promise<boolean> = async () => true,
+): Promise<Verdict | undefined> {
+  const c = new LLClient({ spawnDaemon: false });
+  const late = setTimeout(() => c.close(), CHECK_MS);
+  try {
+    const verdict = await verdictOn(c, line, cwd, held);
+    return verdict?.setting === "remind" && !(await isFirst(c)) ? undefined : verdict;
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(late);
+    c.close();
+  }
+}
+
+/** The permits that any of `agents` holds. */
+export const heldBy = async (c: LLClient, agents: Iterable<string>, harness?: string): Promise<PendingResult["held"]> =>
+  (await Promise.all([...agents].map((agentId) => c.request<PendingResult>("pending", { agentId, harness })))).flatMap((answer) => answer.held);
+
+async function verdictOn(c: LLClient, line: string, cwd: string, held: Held): Promise<Verdict | undefined> {
   const read = readCommandLine(line, cwd);
   if (!read?.parts.length) return undefined;
   await c.connect();
-  const [{ config }, permits] = await Promise.all([c.request("get_config", {}), held()]);
+  const [{ config }, permits] = await Promise.all([c.request("get_config", {}), held(c)]);
   const setting = config.heavyCommands ?? "refuse";
   if (setting === "off" || permits.some(({ phase }) => phase === "claimed" || phase === "running_untracked")) return undefined;
   const declared = declaredIn(read);

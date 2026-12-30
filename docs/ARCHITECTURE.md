@@ -589,8 +589,8 @@ belongs to whoever wrote the repository, so it is read within bounds (a regular
 file of the repository, 64 KiB, 20 entries, a list of 4,000 characters) and given as JSON strings without
 control or invisible characters; what is wrong with it is told without quoting it.
 
-A rule read at the start of a session can be forgotten in the middle of it. So a Claude Code
-hook (`src/cli/command-check.ts`) also stops a heavy command that starts without a permit, from what the
+A rule read at the start of a session can be forgotten in the middle of it. So a hook
+of Claude Code, Codex, OpenCode and Hermes (`src/shared/command-check.ts`) also stops a heavy command that starts without a permit, from what the
 repository declares and what was learnt of its job. The client recognises the command, which is not sent to the daemon:
 the hook asks it for the configuration, the permits of the session and the forecasts. Whatever cannot be told lets the command start.
 

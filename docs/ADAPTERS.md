@@ -100,9 +100,9 @@ to the CLI:
   session (by cwd when the harness gives no session id) and, if one
   exists, prints the harness's "continue the session" JSON with the claim
   token. Honors any stop-loop flags the harness provides.
-- `load-lock hook claude-code check-command` → before a shell command, prints the refusal
+- `load-lock hook <harness> check-command` (Claude Code, Codex, Hermes) → before a shell command, prints the refusal
   or the reminder when it is heavy and the session has no permit for it, and
-  nothing otherwise. Claude Code only for now.
+  nothing otherwise. OpenCode calls `checkCommand` (`src/shared/command-check.ts`) in its own process.
 - See `src/cli/hook.ts` for the implementation pattern and
   `src/cli/harnesses/` for the config-writing/installer pattern: one
   descriptor per harness, made of parts (MCP server, hooks, marked section,
@@ -168,7 +168,11 @@ What it registers:
   end of every turn.
 - `pre_tool_call` giving `run_with_permit` the `terminal` tool's
   dangerous-command gate: a command Hermes's detector flags is escalated
-  to the human-approval gate via the `approve` directive.
+  to the human-approval gate via the `approve` directive. It also blocks a heavy command of
+  the `terminal` tool that has no permit, as `load-lock hook hermes check-command`
+  judges it, and `transform_tool_result` adds the reminder of the setting `remind` to the
+  result. Hermes blocks a tool whose hook fails or takes 30 s, so this check catches
+  every failure and lasts a few seconds at most.
 - A read-only dashboard tab (`dashboard/`): API routes shell out to
   `status` / `inspect` / `events --since`, the frontend polls them. They start
   no daemon: the tab and the pane say that it is not running.

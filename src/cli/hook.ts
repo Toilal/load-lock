@@ -20,7 +20,8 @@
  *  - Claude Code PreToolUse: hookSpecificOutput with permissionDecision "deny"
  *    keeps the command from starting, the model reading the reason instead of its
  *    output; with additionalContext alone, it starts and the model reads both —
- *    used by check-command.
+ *    used by check-command. Codex PreToolUse: the same, `cwd` being that of the
+ *    command.
  *  - Codex SessionStart/SubagentStart: plain stdout = additionalContext.
  *  - Codex Stop: {"decision":"block","reason":...} continues; async hooks
  *    cannot wake an idle Codex session (documented limitation).
@@ -34,17 +35,17 @@ import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { cancelWaiting } from "../shared/cancel-waiting.js";
 import { LLClient, unreachableBrief } from "../shared/client.js";
+import { checkCommand, heldBy } from "../shared/command-check.js";
 import { GIVE_BACK_POLL_MS, GiveBackWindow } from "../shared/give-back.js";
 import { heavyCommandsBrief } from "../shared/heavy-commands.js";
-import { HARNESS_SESSION_ENV, harnessArgv, harnessProcess, sessionIdentity } from "../shared/identity.js";
+import { HARNESS_SESSION_ENV, harnessArgv, harnessProcess, isDerivedId, sessionIdentity } from "../shared/identity.js";
 import { realpathOr, within } from "../shared/paths.js";
-import type { OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
+import type { EntrySnapshot, OwnerEntrySnapshot, PendingResult, StatusResult } from "../shared/protocol.js";
 import { startText } from "../shared/next-action.js";
 import { MAX_CWD, boundedText } from "../shared/text.js";
 import { POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 import { poolsBrief } from "../shared/pool-names.js";
 import { AWAIT_OFFER_MS } from "./claude-hooks.js";
-import { checkCommand } from "./command-check.js";
 
 interface HookInput {
   session_id?: string;
@@ -58,6 +59,8 @@ interface HookInput {
   tool_input?: { command?: unknown };
   tool_use_id?: string;
   tool_response?: unknown;
+  /** From the Hermes plugin: the agents that the session acts as. */
+  agents?: string[];
   // Cursor stop-hook fields (hooks v1)
   conversation_id?: string;
   workspace_roots?: string[];
@@ -367,29 +370,35 @@ function toolAnswer(response: unknown): Record<string, any> | undefined {
   return undefined;
 }
 
-/** Longest that a command waits to be checked, once Node is started. */
-const CHECK_COMMAND_MS = 1_000;
+/**
+ * The permits that may be of the session: its own, and those taken for this workspace under an id that somebody chose,
+ * of which nothing tells the session.
+ */
+async function heldFor(c: LLClient, harness: string, agents: string[], cwd: string): Promise<EntrySnapshot[]> {
+  const own = heldBy(c, agents, harnessProcess()?.id);
+  if (harness === "hermes") return own;
+  const [held, { pools }] = await Promise.all([own, c.request<StatusResult>("status", {})]);
+  const named = pools.flatMap(({ holders }) => holders).filter((e) => !isDerivedId(e.agentId) && e.cwd && spellings(cwd).some((dir) => sameWorkspace(e.cwd!, dir)));
+  return [...held, ...named];
+}
 
-/** Keeps a heavy command without a permit from starting, or tells of it, as the setting says. */
+/** The tool of each harness that runs a shell command, as its hook names it. */
+const SHELL_TOOLS: Record<string, string> = { "claude-code": "Bash", codex: "Bash", hermes: "terminal" };
+
+/** Keeps a heavy command without a permit from starting, or tells of it, as the setting says. The Hermes plugin gets the same answer. */
 async function checkBeforeStart(harness: string, input: HookInput, cwd: string): Promise<void> {
   const line = input.tool_input?.command;
-  const agentId = agentOf(harness, input.session_id);
-  if (input.tool_name !== "Bash" || typeof line !== "string" || !agentId) return;
-  const c = new LLClient({ spawnDaemon: false });
-  const late = setTimeout(() => c.close(), CHECK_COMMAND_MS);
-  try {
-    const verdict = await checkCommand(c, line, cwd, async () => (await c.request("pending", { agentId, harness: harnessProcess()?.id })).held);
-    if (!verdict) return;
-    const { setting, text } = verdict;
-    if (setting === "remind" && !(await firstHook(c, harness, "check-command", input.session_id, { occurrence: input.tool_use_id }))) return;
-    const answer = setting === "refuse" ? { permissionDecision: "deny", permissionDecisionReason: text } : { additionalContext: text };
-    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", ...answer } }) + "\n");
-  } catch {
-    /* no daemon, or too slow: the command starts */
-  } finally {
-    clearTimeout(late);
-    c.close();
-  }
+  const agents = harness === "hermes" ? (input.agents ?? []) : [agentOf(harness, input.session_id)].filter(Boolean);
+  if (input.tool_name !== SHELL_TOOLS[harness] || typeof line !== "string" || !agents.length) return;
+  const verdict = await checkCommand(
+    line,
+    cwd,
+    (c) => heldFor(c, harness, agents, cwd),
+    (c) => firstHook(c, harness, "check-command", input.session_id, { occurrence: input.tool_use_id }),
+  );
+  if (!verdict) return;
+  const answer = verdict.setting === "refuse" ? { permissionDecision: "deny", permissionDecisionReason: verdict.text } : { additionalContext: verdict.text };
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", ...answer } }) + "\n");
 }
 
 /** For the person: no free text of a request. */
@@ -476,6 +485,8 @@ export async function hookCommand(rest: string[]): Promise<void> {
     }
 
     case "claude-code/check-command":
+    case "codex/check-command":
+    case "hermes/check-command":
       return checkBeforeStart(harness, input, cwd);
 
     case "claude-code/session-end":
