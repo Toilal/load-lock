@@ -67,9 +67,10 @@ const TAKEN_BACK: Partial<Record<EndCause, { why: string; next?: string }>> = {
 };
 
 /** What a `release` did. Daemons up to 1.7.4 send no `endCause`. */
-export function releaseNote({ releasedNow, entry }: ReleaseResult): string {
+export function releaseNote({ releasedNow, entry }: ReleaseResult, inBash = false): string {
   if (releasedNow) return "Permit released; queued agents will be offered capacity.";
   const taken = entry?.endCause && TAKEN_BACK[entry.endCause];
   if (!taken) return "Already released (idempotent).";
-  return `This permit had already been taken back: ${taken.why}. Other heavy work may have overlapped yours since.${taken.next ? ` Next time, ${taken.next}.` : ""}`;
+  const next = taken.next && inBash ? `start the work with the Bash tool as soon as you have the permit: ${BASH_START}` : taken.next;
+  return `This permit had already been taken back: ${taken.why}. Other heavy work may have overlapped yours since.${next ? ` Next time, ${next}.` : ""}`;
 }

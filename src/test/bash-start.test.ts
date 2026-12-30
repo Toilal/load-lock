@@ -10,7 +10,9 @@ import { delimiter, dirname, join } from "node:path";
 import { BASH_POLICY_BRIEF, POLICY_BRIEF, SETUP_HINT } from "../policy/text.js";
 import { BASH_START, bashFindsCli, startsInBash } from "../shared/bash-start.js";
 import { callingShell, type ProcReader, sharesPidsWith } from "../shared/identity.js";
-import { START_WORK } from "../shared/next-action.js";
+import { releaseNote, START_WORK } from "../shared/next-action.js";
+import type { EndCause, EntrySnapshot } from "../shared/protocol.js";
+import { TOOLS } from "../tools/table.js";
 
 const posix = { skip: process.platform === "win32" ? "POSIX shells" : false };
 const SWEEPS_MS = 1_200;
@@ -104,8 +106,15 @@ test("the MCP server says the same in its instructions and once a permit is ther
     const call = async (name: string, args: object) => JSON.parse(((await mcp.callTool({ name, arguments: { ...args } })) as any).content[0].text);
     const says = ({ next_action }: any, how: string) => assert.ok(next_action.includes(start) && !next_action.includes(not), `${how}: ${next_action}`);
 
+    for (const { name, description } of (await mcp.listTools()).tools) {
+      const common = TOOLS.find((tool) => tool.name === name)!.description;
+      if (brief === POLICY_BRIEF || !/run_with_permit \(best|Prefer run_with_permit|you hold a permit for/.test(common)) assert.equal(description, common, name);
+      else assert.ok(description!.includes(BASH_START) && !/run_with_permit \(best|Prefer run_with_permit/.test(description!), `${name}: ${description}`);
+    }
     const first = await call("acquire", { op_key: "a", reason: "r" });
     says(first, "acquire");
+    const early = await call("wait_for_completion", { request_id: first.entry.requestId, timeout_ms: 0 });
+    assert.match(early.next_action, brief === POLICY_BRIEF ? /start the job first via run_with_permit/ : /with the Bash tool: load-lock attach-pid/);
     says(await call("wait_for_turn", { request_id: first.entry.requestId, timeout_ms: 0 }), "wait_for_turn, already held");
     const waiting = await call("acquire", { op_key: "b", reason: "r" });
     await call("release", { permit_token: first.entry.permitToken });
@@ -119,6 +128,15 @@ test("the MCP server says the same in its instructions and once a permit is ther
     await call("release", { permit_token: (await call("pending", {})).held[0].permitToken });
     assert.equal(last.state, "queued");
   }
+});
+
+test("a permit taken back: the way to start next time", () => {
+  const note = (endCause: EndCause, inBash?: boolean) => releaseNote({ releasedNow: false, entry: { endCause } as EntrySnapshot }, inBash);
+  for (const cause of ["start_deadline", "lease_expired"] as const) {
+    assert.ok(note(cause, true).endsWith(`Next time, start the work with the Bash tool as soon as you have the permit: ${BASH_START}.`), note(cause, true));
+    assert.match(note(cause), /Next time, start the work via run_with_permit/);
+  }
+  assert.ok(!note("admin", true).includes("Next time"));
 });
 
 test("load-lock wait says the same in a session of Claude Code", posix, async (t) => {

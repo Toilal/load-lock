@@ -28,7 +28,7 @@ import { packageVersion } from "../shared/version.js";
 import { harnessGroup, processGroup, sessionIdentity } from "../shared/identity.js";
 import type { InputSchema } from "../shared/input-schema.js";
 import { jobSettled, type PermitJob } from "../shared/run-job.js";
-import { TOOLS } from "../tools/table.js";
+import { descriptionOf, TOOLS } from "../tools/table.js";
 import { type ToolHost, ToolRefusedError, type ToolResult } from "../tools/tool.js";
 
 export interface McpServerOptions {
@@ -87,7 +87,7 @@ export function buildServer(opts: McpServerOptions): McpServer {
 
   for (const tool of TOOLS) {
     const inputSchema = z.object(zodShape(tool.input)).meta({ additionalProperties: false });
-    server.registerTool(tool.name, { title: tool.title, description: tool.description, inputSchema }, async (input, extra) => {
+    server.registerTool(tool.name, { title: tool.title, description: descriptionOf(tool, inBash), inputSchema }, async (input, extra) => {
       try {
         const call = tool.run(input, { ...host, signal: extra?.signal });
         opts.onCall?.(call);

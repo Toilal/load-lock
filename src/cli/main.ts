@@ -404,7 +404,7 @@ async function main(): Promise<void> {
     case "release": {
       const token = requirePermit();
       const r = await withClient((c) => c.request("release", { permitToken: token, outcome: S("outcome") || undefined, reason: S("reason") || undefined }));
-      out({ ...r, note: releaseNote(r) });
+      out({ ...r, note: releaseNote(r, startsInBash()) });
       return;
     }
 

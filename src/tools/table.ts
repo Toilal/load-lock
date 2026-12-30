@@ -8,7 +8,9 @@ import { POLICY_BRIEF } from "../policy/text.js";
 import { agentGuideText } from "../shared/agent-guide.js";
 import { attachPid } from "../shared/attach-pid.js";
 import { CONFIGURE_CHANGES_SCHEMA, toConfigChanges } from "../shared/configure.js";
-import { acquireNextAction, releaseNote, startWork, waitEstimate, waitsForText } from "../shared/next-action.js";
+import { BASH_START } from "../shared/bash-start.js";
+import { START_FIRST } from "../shared/completion.js";
+import { acquireNextAction, heldNextAction, releaseNote, startWork, waitEstimate, waitsForText } from "../shared/next-action.js";
 import { requestWithOffers, withOffers } from "../shared/offers.js";
 import type { AcquireResult, EntrySnapshot, HolderAhead, OwnerEntrySnapshot, PendingResult } from "../shared/protocol.js";
 import { jobOf } from "../shared/recognise.js";
@@ -185,7 +187,7 @@ Pass a short reason, the command you will run and a stable op_key identifying th
           released_now: res.releasedNow,
           request_id: res.entry?.requestId,
           end_cause: res.entry?.endCause,
-          note: releaseNote(res),
+          note: releaseNote(res, host.inBash),
         },
         res.pending,
       );
@@ -513,9 +515,22 @@ Input: job_id OR request_id (one of them), timeout_ms (default 600000, clamped t
         waited_ms: r.waitedMs,
         effective_wait_ms: r.effectiveWaitMs,
         started_at: r.startedAt,
-        next_action: r.nextAction,
+        next_action: host.inBash && r.nextAction === START_FIRST ? heldNextAction(null, true) : r.nextAction,
         detail: r.detail,
       });
     },
   }),
 ];
+
+/** What the descriptions say of how to start the work, and what they say instead where it starts with the Bash tool of Claude Code. */
+const IN_BASH: Record<string, [from: string, to: string]> = {
+  claim: ["via run_with_permit (best: full process tracking incl. background jobs), attach_pid, or mark_started", `with the Bash tool: ${BASH_START}`],
+  run_with_permit: ["Run the heavy command you hold a permit for, with full", `For work that must outlive your session, or when load-lock cannot run in the Bash tool; otherwise start it there: ${BASH_START}. Run the heavy command you hold a permit for, with full`],
+  attach_pid: ["Prefer run_with_permit for full lifecycle ownership.", `To start the work, use the Bash tool: ${BASH_START}.`],
+  mark_started: ["Prefer run_with_permit whenever possible.", `Prefer the Bash tool: ${BASH_START}.`],
+};
+
+export function descriptionOf({ name, description }: Tool, inBash: boolean): string {
+  const [from, to] = (inBash && IN_BASH[name]) || ["", ""];
+  return description.replace(from, () => to);
+}
